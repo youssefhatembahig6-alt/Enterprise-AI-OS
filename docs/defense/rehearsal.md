@@ -11,7 +11,8 @@ Use this list for every rehearsal and on the defense day. Steps refer to [demo-s
 - [ ] One complete run of sections 0–3 (and 4, if kept) against a timer. Target 11–13 minutes of talking.
 - [ ] Recording made and played back once ([Recording outline](#recording-outline)). Copy it to a USB stick or the presentation laptop.
 - [ ] Slides include the architecture diagram and the "What was tested where" table.
-- [ ] **Required to finish M8:** a teammate follows [setup-clean-checkout.md](setup-clean-checkout.md) from a fresh clone on their own machine and records the commit, OS, commands, and any deviations. The M8 roadmap exit criterion requires it ("another team member reproduces setup and results"). Not done yet.
+- [ ] **Required to finish M8:** a teammate follows [setup-clean-checkout.md](setup-clean-checkout.md) from a fresh clone on their own machine and records the commit, OS, commands, and any deviations. The M8 roadmap exit criterion requires it ("another team member reproduces setup and results"). Not done yet: commands and the record to return are in [teammate-reproduction.md](teammate-reproduction.md).
+- [ ] The UI for the live part is the automated-test build (`VITE_TEST_ALLOW_FAKE_MODEL=true`, badge **FAKE model (test build)**) served next to the presentation API; the normal UI shows **Real model offline** on a fake-mode stack and cannot send ([demo-script.md](demo-script.md), first note).
 
 **Defense day, 15 minutes before**
 
@@ -32,6 +33,21 @@ Use this list for every rehearsal and on the defense day. Steps refer to [demo-s
 - [ ] Open citations from the small teal numbers in the answer; they open the **Sources** panel.
 - [ ] Use **Send email** under the report you want to send and **Prepare draft for approval**; Approvals opens on that draft as **Pending approval**.
 - [ ] Approve and send within 15 minutes.
+
+## Defense order (M8 closeout, from `5d7db37`)
+
+About 13 minutes. **Live** = the presentation stack with the labelled fake double (say so once at the start). **Recorded** = captured real-Qwen evidence from the Colab T4 runs; never present a live fake answer as model output.
+
+| # | Topic | Show | How |
+| --- | --- | --- | --- |
+| 1 | Architecture, what is real and what is a stand-in | Slide | Routing is fixed server rules; the fake double is labelled **FAKE model (test build)**; the employee UI is real-model only |
+| 2 | **Permissions** | **Live** | sales.reader: *"Why did collections lag revenue in Q1 2026?"* → **Documents**, no-sources refusal, no restricted figures. Then the normal UI against the fake backend: **Real model offline**, Send disabled |
+| 3 | **Citations** | **Live** | finance.reader: same question → cited answer; open **[1]** → passage, **text hash verified** |
+| 4 | **Verified Q1 report** | **Live** | *"What were fulfilled sales in Q1 2026?"* → **Sales report (SQL)**: 291 orders, net USD 80,934,385.00, tax 11,330,813.90, gross 92,265,198.90, **Numbers match query rows**; open the SQL evidence (**hash verified**) |
+| 5 | **Approval through Mailpit** | **Live** | Mailpit shows 0 → **Send email** under that report → unauthorized recipient refused → finance.reader → **Prepare draft for approval** → **Pending approval** → **Approve this version** → **Send now** → Mailpit **1**; reload Mailpit after 30 s, still 1 |
+| 6 | Saved chats and re-checked access | Live (short) or recorded | Reopen a chat from **Recents**: *Re-checking your access…* then the answers return |
+| 7 | **Real model** | **Recorded** | Colab T4 bundle: `versions.json` (commit, Tesla T4, `Qwen/Qwen3-8B-AWQ@4da05a8…`), badge **Connected · Qwen3-8B-AWQ**, "hello" → General, cited Documents answer, the same Q1 figures from real Qwen, the draft at **Pending approval**, the offline gate. Use the run at `5d7db37` once it exists; until then the `e57dbda` run ([evidence](../evidence/m8-chat-routing/README.md#colab-t4-on-the-real-qwen-gateway-owners-run-29-november-2026)), stated as predating email drafting and the reopen fix |
+| 8 | Limitations | Slide | Colab cannot host the live demo; no Mailpit on Colab (real-model run stops at Pending approval); checker training and blind evaluation are separate work |
 
 ## Rehearsal results (27 November 2026)
 

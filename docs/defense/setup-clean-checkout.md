@@ -52,7 +52,7 @@ python3 scripts/m7_acceptance.py seed            # users, NileTech sales data, d
 python3 scripts/m7_acceptance.py seed-legal      # 3 contracts; exits 0 only if all are ready and searchable
 ```
 
-Open http://localhost:13000 (app) and http://localhost:18025 (Mailpit). The header must read **API ready** and **Model inference: FAKE (development double, not a model)**.
+Open http://localhost:13000 (app) and http://localhost:18025 (Mailpit). After sign-in, the chat header reads **Real model offline** and **Send** is disabled. That is expected since M8 (PR #22/#23): the normal UI is real-model only, and this stack runs the labelled fake double. To type questions on this stack (rehearsal, live demo), serve the automated-test UI build (`VITE_TEST_ALLOW_FAKE_MODEL=true`, badge **FAKE model (test build)**) as the runbook's "Real-model only" section and [demo-script.md](demo-script.md) describe.
 
 To print one user's password (the file is git-ignored, mode 0600; never paste it anywhere):
 

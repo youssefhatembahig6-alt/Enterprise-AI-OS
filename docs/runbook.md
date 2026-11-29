@@ -188,11 +188,11 @@ The defense demo script (`defense/demo-script.md`) uses automatic routing.
 
 A run that fails on the model ends with `model_unavailable` plus a `detail` class, and the answer shows the reason in words. Document answers now also verify the served model and revision before calling it (SQL reports already did; the legal pack uses no model). The gateway token stays server-side (`MODEL_GATEWAY_TOKEN`).
 
-**Browser test on the real gateway (Colab T4, loopback only).** Open [`ml/colab-m8-chat/m8_real_model_chat.ipynb` in Colab](https://colab.research.google.com/github/youssefhatembahig6-alt/Enterprise-AI-OS/blob/feature/m8-chat-routing-history/ml/colab-m8-chat/m8_real_model_chat.ipynb). Choose **Runtime → Change runtime type → T4 GPU**, then run the cells in order:
+**Browser test on the real gateway (Colab T4, loopback only).** Open [`ml/colab-m8-chat/m8_real_model_chat.ipynb` in Colab](https://colab.research.google.com/github/youssefhatembahig6-alt/Enterprise-AI-OS/blob/main/ml/colab-m8-chat/m8_real_model_chat.ipynb). Choose **Runtime → Change runtime type → T4 GPU**, then run the cells in order:
 
 | Cell | Does | Time |
 | --- | --- | --- |
-| 1 | Clone the branch, show the commit and the GPU | < 1 min |
+| 1 | Clone the repository and check out the commit under test: set `COMMIT` to the full 40-character commit (for example the merge commit on `main`), or leave it `""` for the tip of `REF` (default `main`). The cell stops if HEAD is not `COMMIT` or the worktree is not clean, so `versions.json` names the commit you meant. Shows the GPU | < 1 min |
 | 2 | Install the pinned vLLM environment | about 5 min |
 | 3 | Launch the gateway on 127.0.0.1:8100 (pinned Qwen3-8B-AWQ, BGE-M3, development checker; utilization 0.75, context 4096) | 10–20 min first time |
 | 4 | `run_m8_chat_colab.py all`. Starts PostgreSQL/Redis/Qdrant, migrates and seeds the synthetic NileTech data, starts the API (`MODEL_MODE=gateway`) on 127.0.0.1:18000, seeds the document corpus with real BGE-M3 embeddings, imports the synthetic NileTech sales data, builds the web UI with Node 20.19.2 (checksum-verified) and serves it on 127.0.0.1:13000, then runs `scripts/m8_chat_ui_check.py --expect-inference gateway` in headless Chromium (Playwright 1.55.0) | 20–30 min |
@@ -271,7 +271,7 @@ PLAYWRIGHT_BROWSERS_PATH=<browsers> <venv>/bin/python scripts/m8_chat_ui_check.p
 5. **Back to the fake model:** run `python3 scripts/m8_connect_gateway.py disconnect`. Documents re-embedded with BGE-M3 are then not searchable with the fake model until `reindex` runs again.
 
 **Private chat preview in Colab (no tunnel).** This is how to type your own questions on the real Qwen today, without a laptop connection:
-1. Open [`ml/colab-m8-chat/m8_real_model_chat.ipynb` in Colab](https://colab.research.google.com/github/youssefhatembahig6-alt/Enterprise-AI-OS/blob/feature/m8-chat-routing-history/ml/colab-m8-chat/m8_real_model_chat.ipynb) and choose **Runtime → Change runtime type → T4 GPU**.
+1. Open [`ml/colab-m8-chat/m8_real_model_chat.ipynb` in Colab](https://colab.research.google.com/github/youssefhatembahig6-alt/Enterprise-AI-OS/blob/main/ml/colab-m8-chat/m8_real_model_chat.ipynb) and choose **Runtime → Change runtime type → T4 GPU**.
 2. Run cells 1–3 (clone, vLLM environment, gateway). Cell 4, the full browser test, is optional.
 3. Run **cell 7**. It:
    - builds the UI with a relative API base and `VITE_FETCH_CREDENTIALS=same-origin`. Colab's port window admits a request only with your Colab session cookie, so this build lets the browser send cookies to its own origin; every other build sends none. Sign-in is still the bearer token, and the proxy drops cookies before the API;

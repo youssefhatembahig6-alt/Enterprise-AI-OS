@@ -2,6 +2,24 @@
 
 Branch `feature/m8-chat-routing-history`, stacked on PR #22 (`feature/m8-real-model-chat`), whose General mode it routes to. Synthetic NileTech fixtures only.
 
+## Merged commit `5d7db37` (main after PR #23): closeout validation, 29 November 2026
+
+Fresh clone of `origin/main` at `5d7db3781f4f255cf0d36046cc52e9eca1bc6db5`, clean worktree. Disposable Compose project `eaios-m8cc` (web :33000, API :38000, Mailpit :38025, own volumes and image tags, override and secrets outside the repository), seeded with `seed`, `import-business-data` (fingerprint matches source), the document corpus and the 3 legal contracts. The owner's `eaios` and `eaios-m7acc` stacks were not touched. Host: Debian 13, Python 3.13.5, Node 20.19.2, Playwright 1.55.0 (headless Chromium).
+
+| Run (13:26–13:34 UTC) | Inference | Result |
+| --- | --- | --- |
+| `scripts/dev.py check` (Ruff, format, Mypy, unit tests, ESLint, tsc, Vite build, compose config) | none | **PASS**; unit tests 752 passed, 5 skipped |
+| `npm run test:web` / `npm run test:desktop` | none | **46/46** / **26/26** pass |
+| `scripts/dev.py test-backend -q` (Compose, real PostgreSQL 17.6 + Redis + Mailpit) | Fake | **1239 passed, 6 skipped**, exit 0 (4 min 54 s) |
+| `smoke_stack.py`, `m2_demo_capture.py`, `m6_demo.py` | Fake | **PASS**: 13 smoke checks; 291 orders, net USD 80,934,385.00 verified; exactly one Mailpit message ([m2](2026-11-29-merged-5d7db37-local-fake/m2-demo-capture.json), [m6](2026-11-29-merged-5d7db37-local-fake/m6-demo.json)) |
+| Browser check, test build (`VITE_TEST_ALLOW_FAKE_MODEL=true`) on :33101 → :38000, `--expect-inference fake --mailpit http://localhost:38025` | **Fake** (UI and plumbing only, never model evidence) | **PASS**, 11/11 ([JSON](2026-11-29-merged-5d7db37-local-fake/ui-check-fake-mailpit.json)) |
+| Real-model-only gate, normal UI :33000 against the fake-mode backend, `--expect-inference offline` | Fake backend = **Real model offline** | **PASS**, 3/3: Send disabled, 0 requests sent, saved chats open ([JSON](2026-11-29-merged-5d7db37-local-fake/ui-check-offline-gate.json)) |
+| **Real Qwen, Colab T4, at `5d7db37`** | Real | **PENDING** (owner's run; notebook cell 1 now pins `COMMIT`, see `fix/m8-colab-pin-commit`) |
+
+**Email draft from the selected report (fake test double).** The report run `6c2898ef-8b30-4911-8ebd-57c1a261a56d` (Fulfilled sales, Q1 2026) → **Send email** → finance.reader → **Prepare draft for approval** created exactly one new draft, `a8771bb7…`, whose `source_run_id` is that same run, status `draft`, no delivery, Approvals row **Pending approval** with **Approve this version** and no question form ([screenshot](2026-11-29-merged-5d7db37-local-fake/5-email-pending-approval.png)). After **Approve this version** → **Send now**: `delivered`, 1 attempt, Mailpit 0 → **1**, the one message's subject *Verified report: Fulfilled sales, Q1 2026* to finance.reader ([screenshot](2026-11-29-merged-5d7db37-local-fake/5b-email-delivered.png)). Checked again afterwards through `GET /api/v1/actions/email-drafts` (one draft, same `source_run_id`, Message-ID equal to the single Mailpit message's).
+
+The browser check's draft scenario has one report in the chat, so it proves "that answer's own run", not a choice between two reports; the choice between several reports is covered by the web tests (`emailDraft.test.ts`).
+
 | Run | Inference | Result |
 | --- | --- | --- |
 | Browser check, answering checks: automated-test UI build (`VITE_TEST_ALLOW_FAKE_MODEL=true`) on :13101 → disposable API :18000, with `--mailpit`, 29 Nov 2026 00:30 UTC | **Fake** (labelled test double; UI and routing evidence only, never model evidence) | **PASS**, all 11 checks incl. `email_draft` (Pending approval → Approve → Send now → delivered, Mailpit 5 → 6) and the history-loading race ([JSON](2026-11-28-local-routing-history-fake-model.json)) |
