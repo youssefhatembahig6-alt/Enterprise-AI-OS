@@ -1,0 +1,30 @@
+/**
+ * Email from a chat answer (M8). "Send email" under a verified sales report prepares a
+ * draft for exactly that report: the draft is created from the answer's own run id, never
+ * from "the latest report", so a slower or newer report cannot take its place. Preparing a
+ * draft sends nothing: the draft waits in Approvals as "Pending approval" until the
+ * employee approves that exact version and presses "Send now" (ADR 0601).
+ */
+
+import { actions, type Draft } from "./actions.js";
+
+export function prepareEmailDraft(token: string, reportRunId: string, recipientUserId: string): Promise<Draft> {
+  return actions.create(token, reportRunId, recipientUserId);
+}
+
+/** Short status names shown to employees (the API's own status names stay unchanged). */
+const LABELS: Record<string, string> = {
+  draft: "Pending approval",
+  approved: "Approved — not sent",
+  queued: "Sending",
+  sending: "Sending",
+  uncertain: "Delivery uncertain",
+  delivered: "Delivered",
+  blocked: "Blocked",
+  failed: "Failed",
+  cancelled: "Cancelled",
+};
+
+export function draftStatusLabel(status: string): string {
+  return LABELS[status] ?? status;
+}

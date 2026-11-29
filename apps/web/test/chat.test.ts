@@ -330,3 +330,56 @@ test("an unsaved chat (no server id yet) is not revalidated", () => {
   const unsaved = chatReducer(INITIAL_CHAT, { type: "ask", conversationId: "local-2", turnId: "t2", question: "x", view: EMPTY_RUN });
   assert.equal(canRevalidate(must(activeConversation(unsaved))), false);
 });
+
+test("a newer reply that finishes while the history is loading is kept, not left re-checking", () => {
+  const cited = fold([
+    { id: 1, event: "status", data: { step: "accepted", state: "completed", label: "Accepted", run_id: "run-old", handler: "documents", handler_label: "Documents" } },
+    { id: 2, event: "token", data: { part: "text", text: "Collections lagged revenue.", citations: ["c1"] } },
+    { id: 3, event: "citation", data: { citation_id: "c1", document_id: "d1", title: "Q1 2026 finance commentary", quote: "370 open invoices" } },
+    { id: 4, event: "done", data: { outcome: "published", message_id: "m", verification: null, abstention: null, inference: "gateway" } },
+  ]);
+  let s: ChatState = chatReducer(INITIAL_CHAT, { type: "saved", items: [{ serverId: "srv-a", title: "Why?" }] });
+  s = chatReducer(s, {
+    type: "opened",
+    conversationId: "srv-a",
+    turns: [{ id: "s-1", question: "Why did collections lag?", view: cited, failure: null, running: false }],
+  });
+  s = chatReducer(s, { type: "select", id: "srv-a" });
+  s = chatReducer(s, { type: "ask", conversationId: "srv-a", turnId: "t-live", question: "hello", view: EMPTY_RUN });
+  const liveStart = fold([{ id: 1, event: "status", data: { step: "accepted", state: "completed", label: "Accepted", run_id: "run-live", handler: "general", handler_label: "General" } }]);
+  s = chatReducer(s, { type: "view", conversationId: "srv-a", turnId: "t-live", view: liveStart });
+
+  // Reopen; while the history request is in flight, the live reply finishes.
+  s = chatReducer(s, { type: "revalidating", conversationId: "srv-a" });
+  const liveDone = applyEvent(
+    applyEvent(liveStart, { id: 2, event: "token", data: { part: "text", text: "Hello! How can I help?", citations: [] } }),
+    { id: 3, event: "done", data: { outcome: "published", message_id: "m2", verification: null, abstention: null, inference: "gateway" } },
+  );
+  s = chatReducer(s, { type: "view", conversationId: "srv-a", turnId: "t-live", view: liveDone });
+  s = chatReducer(s, { type: "finish", conversationId: "srv-a", turnId: "t-live", failure: null });
+
+  // The history arrives (both runs): the finished reply is kept with its content.
+  s = chatReducer(s, {
+    type: "opened",
+    conversationId: "srv-a",
+    turns: [
+      { id: "s-1", question: "Why did collections lag?", view: { ...EMPTY_RUN, runId: "run-old", handler: "documents", handlerLabel: "Documents" }, failure: null, running: true, reopening: true },
+      { id: "s-2", question: "hello", view: { ...EMPTY_RUN, runId: "run-live", handler: "general", handlerLabel: "General" }, failure: null, running: true, reopening: true },
+    ],
+  });
+  const [older, newer] = must(activeConversation(s)).turns;
+  assert.equal(must(activeConversation(s)).turns.length, 2);
+  assert.equal(must(newer).id, "t-live");
+  assert.equal(must(newer).running, false);
+  assert.equal(runKind(must(newer).view, null), "answer");
+  assert.equal(must(newer).view.sentences[0]?.text, "Hello! How can I help?");
+  // The older answer is still hidden, waiting for its own replay.
+  assert.equal(must(older).reopening, true);
+  assert.deepEqual(must(older).view.citations, []);
+
+  // A later reopen hides the (now completed) newer reply too and re-checks it.
+  s = chatReducer(s, { type: "revalidating", conversationId: "srv-a" });
+  const hidden = must(must(activeConversation(s)).turns[1]);
+  assert.equal(hidden.reopening, true);
+  assert.deepEqual(hidden.view.sentences, []);
+});

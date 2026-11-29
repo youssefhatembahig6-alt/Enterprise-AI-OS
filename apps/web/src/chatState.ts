@@ -196,7 +196,11 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         ...state,
         conversations: state.conversations.map((c) => {
           if (c.id !== action.conversationId) return c;
-          const live = c.turns.filter(isLive);
+          // Kept from this page: replies that were not hidden by the reopen, i.e. a reply
+          // still streaming, or one that finished while the history was loading (it then
+          // has a run id and was never marked `reopening`). Hidden saved answers and
+          // clarifying questions come from the server's list instead.
+          const live = c.turns.filter((t) => (t.view.runId ? !t.reopening && !t.id.startsWith("s-") : isLive(t)));
           const byRun = new Map(live.filter((t) => t.view.runId).map((t) => [t.view.runId, t]));
           const used = new Set<string>();
           const turns = action.turns.map((t) => {

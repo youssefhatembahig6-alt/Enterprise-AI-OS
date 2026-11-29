@@ -1,10 +1,8 @@
 import { Alert, Button, Card, Field, StatusPill, type StatusTone } from "@eaios/ui";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { actions, STATUS_TEXT, type Approval, type Draft, type Recipient, type Schedule } from "./actions";
 import { ApiError } from "./api";
-
-export type { ReportSource } from "./emailSource";
-import type { ReportSource } from "./emailSource";
+import { draftStatusLabel } from "./emailDraft";
 
 function tone(status: string): StatusTone {
   if (status === "delivered") return "ok";
@@ -18,7 +16,7 @@ function message(err: unknown): string {
   return "Could not reach the API.";
 }
 
-function RecipientSelect({
+export function RecipientSelect({
   id,
   recipients,
   value,
@@ -118,7 +116,7 @@ function DraftEditor({
   return (
     <div className="flex flex-col gap-3 rounded-md border border-border p-3">
       <div className="flex flex-wrap items-center gap-2">
-        <StatusPill tone={tone(draft.status)}>{draft.status}</StatusPill>
+        <StatusPill tone={tone(draft.status)}>{draftStatusLabel(draft.status)}</StatusPill>
         <span className="text-xs text-muted-fg">
           Version {draft.version}
           {draft.edited ? " (edited)" : ""} · {draft.origin === "briefing" ? "scheduled briefing" : "from a report"}
@@ -215,12 +213,16 @@ function DraftEditor({
   );
 }
 
-export function ActionsPanel({ token, source }: { token: string; source: ReportSource | null }) {
+/**
+ * Approvals: the employee's email drafts and scheduled briefings. Drafts are prepared from
+ * a verified report in the chat ("Send email"); `focusDraftId` opens the one just prepared.
+ */
+export function ActionsPanel({ token, focusDraftId }: { token: string; focusDraftId: string | null }) {
   const [recipients, setRecipients] = useState<Recipient[]>([]);
   const [drafts, setDrafts] = useState<Draft[]>([]);
   const [schedules, setSchedules] = useState<Schedule[]>([]);
-  const [open, setOpen] = useState<string | null>(null);
-  const [to, setTo] = useState("");
+  const [open, setOpen] = useState<string | null>(focusDraftId);
+  const focused = useRef<HTMLLIElement | null>(null);
   const [question, setQuestion] = useState("");
   const [briefTo, setBriefTo] = useState("");
   const [interval, setInterval_] = useState(86400);
@@ -242,6 +244,18 @@ export function ActionsPanel({ token, source }: { token: string; source: ReportS
     void refresh();
   }, [refresh]);
 
+  // A draft just prepared from the chat: reload the list, open it and bring it into view.
+  useEffect(() => {
+    if (!focusDraftId) return;
+    setOpen(focusDraftId);
+    void refresh();
+  }, [focusDraftId, refresh]);
+  useEffect(() => {
+    if (focusDraftId && drafts.some((d) => d.action_id === focusDraftId)) {
+      focused.current?.scrollIntoView({ block: "nearest" });
+    }
+  }, [focusDraftId, drafts]);
+
   // Delivery runs in the background; refresh while anything is in flight.
   useEffect(() => {
     if (!drafts.some((d) => ["queued", "sending", "uncertain"].includes(d.status))) return;
@@ -250,21 +264,6 @@ export function ActionsPanel({ token, source }: { token: string; source: ReportS
   }, [drafts, refresh]);
 
   const replace = (d: Draft) => setDrafts((all) => all.map((x) => (x.action_id === d.action_id ? d : x)));
-
-  const createDraft = async () => {
-    if (!source || !to) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const d = await actions.create(token, source.runId, to);
-      setDrafts((all) => [d, ...all]);
-      setOpen(d.action_id);
-    } catch (err) {
-      setError(message(err));
-    } finally {
-      setBusy(false);
-    }
-  };
 
   const createSchedule = async () => {
     setBusy(true);
@@ -283,23 +282,11 @@ export function ActionsPanel({ token, source }: { token: string; source: ReportS
   return (
     <Card title="Email and briefings">
       <p className="mb-4 text-sm text-muted-fg">
-        Emails are drafted from verified reports and are sent only after you approve the exact version. Development
-        delivery goes to the local Mailpit inbox.
+        To email a verified report, press <b>Send email</b> under it in the chat: the draft appears here as{" "}
+        <b>Pending approval</b>. Nothing is sent until you approve the exact version and press <b>Send now</b>.
+        Development delivery goes to the local Mailpit inbox.
       </p>
       {error ? <Alert>{error}</Alert> : null}
-      {source ? (
-        <div className="mb-6 flex flex-col gap-3">
-          <p className="text-sm font-medium">Email “{source.title}”</p>
-          <RecipientSelect id="new-draft-to" recipients={recipients} value={to} onChange={setTo} />
-          <div>
-            <Button disabled={busy || !to} onClick={() => void createDraft()}>
-              Create draft for review
-            </Button>
-          </div>
-        </div>
-      ) : (
-        <p className="mb-6 text-sm text-muted-fg">Run a verified sales report to draft an email from it.</p>
-      )}
 
       <div className="mb-2 flex items-center justify-between">
         <h3 className="text-sm font-semibold">Your drafts</h3>
@@ -310,13 +297,18 @@ export function ActionsPanel({ token, source }: { token: string; source: ReportS
       {drafts.length === 0 ? <p className="text-sm text-muted-fg">No drafts yet.</p> : null}
       <ul className="flex flex-col gap-3">
         {drafts.map((d) => (
-          <li key={d.action_id} className="flex flex-col gap-2">
+          <li
+            key={d.action_id}
+            ref={d.action_id === focusDraftId ? focused : undefined}
+            className="flex flex-col gap-2"
+            data-draft={d.action_id}
+          >
             <button
               className="flex flex-wrap items-center gap-2 text-left text-sm"
               onClick={() => setOpen(open === d.action_id ? null : d.action_id)}
               aria-expanded={open === d.action_id}
             >
-              <StatusPill tone={tone(d.status)}>{d.status}</StatusPill>
+              <StatusPill tone={tone(d.status)}>{draftStatusLabel(d.status)}</StatusPill>
               <span className="font-medium">{d.subject ?? "(content hidden)"}</span>
               <span className="text-muted-fg">→ {d.recipient.display_name}</span>
             </button>

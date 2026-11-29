@@ -30,7 +30,7 @@ Use this list for every rehearsal and on the defense day. Steps refer to [demo-s
 - [ ] Sign in fresh at each section. Never reload the page (a reload signs you out).
 - [ ] Type and press **Enter**; the server routes the question. Check the label on the answer (**Documents**, **Sales report (SQL)**, **Contracts**, **General**).
 - [ ] Open citations from the small teal numbers in the answer; they open the **Sources** panel.
-- [ ] Use **Email this report for approval** under the report you want to send; it opens **Approvals** for that report.
+- [ ] Use **Send email** under the report you want to send and **Prepare draft for approval**; Approvals opens on that draft as **Pending approval**.
 - [ ] Approve and send within 15 minutes.
 
 ## Rehearsal results (27 November 2026)

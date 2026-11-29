@@ -1,7 +1,7 @@
 /**
  * Pure state for one run of POST /api/v1/chat (docs/contracts/reports.md): the
- * events of one stream folded into what the UI shows. Shared by the dashboard's
- * ReportPanel and the Chat page. Type-only imports, so it also runs under node:test.
+ * events of one stream folded into what the chat shows. Type-only imports, so it also
+ * runs under node:test.
  */
 
 import type { Citation, DonePayload, ReportEvent, ReportTable } from "./reports";

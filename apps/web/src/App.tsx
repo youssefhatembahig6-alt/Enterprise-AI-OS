@@ -1,8 +1,7 @@
 import { Alert, Button, Card, StatusPill, type StatusTone } from "@eaios/ui";
-import { useCallback, useEffect, useReducer, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { admin, type TenantSettings } from "./admin";
 import { ActionsPanel } from "./ActionsPanel";
-import { emailSourceReducer, INITIAL_EMAIL_SOURCE, newerThanPinned } from "./emailSource";
 import { AdminPanel } from "./AdminPanel";
 import { AppearanceSettings } from "./AppearanceSettings";
 import { useAppearance } from "./useAppearance";
@@ -11,7 +10,6 @@ import { api, ApiError, TEST_ALLOW_FAKE_MODEL, type Identity } from "./api";
 import { desktop } from "./desktop";
 import { DocumentsPanel } from "./DocumentsPanel";
 import { LocalFoldersPanel } from "./LocalFoldersPanel";
-import { ReportPanel } from "./ReportPanel";
 import { useApiStatus, type ApiStatus } from "./useApiStatus";
 
 interface Session {
@@ -184,18 +182,9 @@ export function App() {
   const [notice, setNotice] = useState<string | null>(null);
   const [settings, setSettings] = useState<TenantSettings | null>(null);
   const [desktopSession, setDesktopSession] = useState<{ session: Session; ready: boolean } | null>(null);
-  const [emailSource, dispatchEmailSource] = useReducer(emailSourceReducer, INITIAL_EMAIL_SOURCE);
   const [view, setView] = useState<ShellView>("chat");
-  // A finished run becomes the email source only until the user explicitly picks one;
-  // after that, later runs (slower chat turns, Approvals-page reports) never replace it.
-  const onReportPublished = useCallback(
-    (runId: string, title: string) => dispatchEmailSource({ type: "published", runId, title }),
-    [],
-  );
-  const onEmailReport = useCallback(
-    (runId: string, title: string) => dispatchEmailSource({ type: "select", runId, title }),
-    [],
-  );
+  // A draft prepared from a chat answer ("Send email") opens in Approvals as Pending approval.
+  const [focusDraft, setFocusDraft] = useState<string | null>(null);
 
   useEffect(() => {
     let current = true;
@@ -206,7 +195,7 @@ export function App() {
     );
     setDesktopSession(null);
     setSettings(null);
-    dispatchEmailSource({ type: "clear" });
+    setFocusDraft(null);
     if (session) {
       void admin.tenantSettings(session.token).then(
         (value) => { if (current) setSettings(value); },
@@ -265,8 +254,10 @@ export function App() {
       showActivity={showActivity}
       view={view}
       onNavigate={setView}
-      onReportPublished={onReportPublished}
-      onEmailReport={onEmailReport}
+      onDraftPrepared={(draftId) => {
+        setFocusDraft(draftId);
+        setView("approvals");
+      }}
       onSignOut={() => void signOut()}
       pages={{
         files: (
@@ -297,36 +288,15 @@ export function App() {
           <>
             <h1>Approvals</h1>
             <p className="note">
-              Emails are drafted from a verified report — the latest one from chat, or one you run
-              here — and are sent only after you approve the exact version.
+              Questions start in the chat. To email a verified report, press <b>Send email</b> under it there; the draft
+              waits here as <b>Pending approval</b> and is sent only after you approve the exact version and press{" "}
+              <b>Send now</b>.
             </p>
             {settings?.enabled_packs.includes("actions") ? (
-              <>
-                {newerThanPinned(emailSource) ? (
-                  <p className="note">
-                    A newer report finished; this form keeps the report you chose.{" "}
-                    <button
-                      type="button"
-                      className="btn small"
-                      onClick={() => {
-                        const n = newerThanPinned(emailSource);
-                        if (n) dispatchEmailSource({ type: "select", runId: n.runId, title: n.title });
-                      }}
-                    >
-                      Use the newer report instead
-                    </button>
-                  </p>
-                ) : null}
-                <ActionsPanel token={session.token} source={emailSource.source} />
-              </>
+              <ActionsPanel token={session.token} focusDraftId={focusDraft} />
             ) : (
               <p className="note">The actions pack is not enabled for your organization.</p>
             )}
-            <ReportPanel
-              token={session.token}
-              packs={settings?.enabled_packs ?? null}
-              onReportPublished={onReportPublished}
-            />
           </>
         ),
         activity: (

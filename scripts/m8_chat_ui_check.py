@@ -11,9 +11,13 @@ and each answer must carry the label of the handler that replied. Checks:
   documents_leave  a fresh annual-leave question: label Documents, published with a
                    citation whose passage opens ("text hash verified") through
                    GET /api/v1/runs/{id}/citations/{cid} (access re-checked).
-  sales_report     a sales question: label Sales report (SQL), a verified table, and the
-                   "Email this report for approval" action opening the approval form for
-                   that report (nothing is drafted or sent here).
+  sales_report     a sales question: label Sales report (SQL) and a verified table.
+  email_draft      "Send email" under that report, a recipient, "Prepare draft for
+                   approval": Approvals opens on a draft for exactly that report's run,
+                   labelled Pending approval, with nothing sent; Approvals has no question
+                   form (questions start in chat). With --mailpit: Approve this version,
+                   Send now, the draft is delivered and Mailpit has exactly one new
+                   message with that report's subject.
   clarify          a vague request ("the numbers?") gets one short clarifying question,
                    labelled as such, with no run.
   revalidation     same session, no reload: finance.reader gets a cited answer from the
@@ -93,6 +97,7 @@ CHECKS = (
     "general",
     "documents_leave",
     "sales_report",
+    "email_draft",
     "clarify",
     "revalidation",
     "sales_refusal",
@@ -279,6 +284,97 @@ def real(record: dict[str, Any], expect: str, purpose: str) -> list[str]:
     return problems
 
 
+def mailpit_messages(mailpit: str) -> list[dict[str, Any]]:
+    with urllib.request.urlopen(f"{mailpit}/api/v1/messages?limit=200", timeout=30) as resp:  # noqa: S310
+        data = json.loads(resp.read())
+    return list(data.get("messages") or [])
+
+
+def email_workflow(  # noqa: PLR0915 - one scripted scenario
+    page: Page, ui: Ui, args: argparse.Namespace, tokens: dict[str, str], run_id: str | None
+) -> dict[str, Any]:
+    problems: list[str] = []
+    answer = page.locator(".convo .a").last
+    send_email = answer.get_by_role("button", name="Send email")
+    if not run_id or not send_email.count():
+        return {"problems": ["no 'Send email' action under the report"], "pass": False}
+    before = {
+        d["action_id"] for d in api_json(args.api, "/api/v1/actions/email-drafts", tokens[FINANCE])
+    }
+    mail_before = len(mailpit_messages(args.mailpit)) if args.mailpit else None
+    send_email.click()
+    form = answer.get_by_role("group", name="Email")
+    form.get_by_label("Recipient").select_option(label=f"Finance Reader ({FINANCE})")
+    form.get_by_role("button", name="Prepare draft for approval").click()
+    page.get_by_role("heading", name="Approvals").wait_for(timeout=15_000)
+    drafts = api_json(args.api, "/api/v1/actions/email-drafts", tokens[FINANCE])
+    new = [d for d in drafts if d["action_id"] not in before]
+    draft = new[0] if len(new) == 1 else None
+    result: dict[str, Any] = {"report_run_id": run_id, "new_drafts": len(new)}
+    if draft is None:
+        problems.append(f"expected exactly one new draft, found {len(new)}")
+        return {**result, "problems": problems, "pass": False}
+    row = page.locator(f"li[data-draft='{draft['action_id']}']")
+    row.wait_for(timeout=15_000)
+    pill = row.locator("button").first.inner_text()
+    result.update(
+        {
+            "draft_id": draft["action_id"],
+            "source_run_id": draft["source_run_id"],
+            "status": draft["status"],
+            "delivery": draft["delivery"],
+            "subject": draft["subject"],
+            "approvals_row": pill,
+            "approvals_buttons": row.get_by_role("button").all_inner_texts(),
+            "question_forms_on_approvals": page.locator(
+                "section.view:not([hidden]) #question, section.view:not([hidden]) #ask-mode"
+            ).count(),
+            "screenshot": ui.shot("5-email-pending-approval"),
+        }
+    )
+    if draft["source_run_id"] != run_id:
+        problems.append(f"draft is for run {draft['source_run_id']}, not the report {run_id}")
+    if draft["status"] != "draft" or draft["delivery"] is not None:
+        problems.append(f"draft not pending: {draft['status']} {draft['delivery']}")
+    if "Pending approval" not in pill:
+        problems.append(f"Approvals does not show Pending approval: {pill!r}")
+    if "Approve this version" not in result["approvals_buttons"]:
+        problems.append("no 'Approve this version' button")
+    if result["question_forms_on_approvals"]:
+        problems.append("Approvals still has a question form")
+    if args.mailpit:
+        row.get_by_role("button", name="Approve this version").click()
+        row.get_by_role("button", name="Send now").click()
+        deadline = time.monotonic() + 90
+        status = draft["status"]
+        while time.monotonic() < deadline:
+            current = api_json(
+                args.api, f"/api/v1/actions/email-drafts/{draft['action_id']}", tokens[FINANCE]
+            )
+            status = current["status"]
+            if status in ("delivered", "failed", "blocked", "cancelled"):
+                break
+            time.sleep(1)
+        time.sleep(3)  # a duplicate send would land by now
+        mails = mailpit_messages(args.mailpit)
+        mine = [m for m in mails if (m.get("Subject") or "") == draft["subject"]]
+        result.update(
+            {
+                "after_send_status": status,
+                "mailpit_before": mail_before,
+                "mailpit_after": len(mails),
+                "mailpit_matching_subject": len(mine),
+                "delivered_screenshot": ui.shot("5b-email-delivered"),
+            }
+        )
+        if status != "delivered":
+            problems.append(f"draft ended {status!r}, not delivered")
+        if mail_before is None or len(mails) != mail_before + 1:
+            problems.append(f"Mailpit went {mail_before} -> {len(mails)}, expected exactly +1")
+    page.locator(".rail button[aria-label='Ask']").click()
+    return {**result, "problems": problems, "pass": not problems}
+
+
 def answer_state(page: Page, index: int = -1) -> dict[str, Any]:
     answers = page.locator(".convo .a")
     answer = answers.last if index == -1 else answers.nth(index)
@@ -349,21 +445,27 @@ def revalidation(  # noqa: PLR0915 - one scripted scenario
     after: dict[str, Any] = {}
     live: dict[str, Any] = {}
     restored: dict[str, Any] = {}
+    history_held: list[Any] = []
+    history_pattern = f"**/api/v1/conversations/{chat}"
+    race: dict[str, Any] = {}
     try:
+        # Hold the chat's history request and the older answer's replay, so the moments
+        # "history loading" and "re-checking" can be inspected.
+        page.route(history_pattern, lambda route: history_held.append(route))
         page.route(pattern, lambda route: held.append(route))
         row = page.locator(f".side .recent[data-conversation='{chat}'] button.row")
         row.click()
         deadline = time.monotonic() + 30
-        while not held and time.monotonic() < deadline:
+        while not history_held and time.monotonic() < deadline:
             page.wait_for_timeout(200)
         during = answer_state(page, 0)
         during["answers"] = page.locator(".convo .a").count()
         during["live_reply"] = answer_state(page, -1)
-        during["replay_held"] = bool(held)
+        during["history_held"] = bool(history_held)
         during["page_has_old_text"] = any(t in page.inner_text("body") for t in old_reply)
         during["screenshot"] = ui.shot("7b-revalidation-during")
-        if not held:
-            problems.append("the reopen did not replay the older answer from the server")
+        if not history_held:
+            problems.append("the reopen did not load the chat's history from the server")
         if during["page_has_old_text"] or during["citations"] or during["passages"]:
             problems.append(f"old answer visible while re-checking: {during}")
         if not any("Re-checking your access" in t for t in during["status"]):
@@ -372,6 +474,36 @@ def revalidation(  # noqa: PLR0915 - one scripted scenario
             "Working" in t for t in during["live_reply"]["status"]
         ):
             problems.append(f"the newer reply is not still in flight: {during['live_reply']}")
+
+        # Race: the newer reply finishes while the history is still loading.
+        for route in live_held:
+            route.continue_()
+        live_held.clear()
+        page.unroute("**/api/v1/chat")
+        wait_finished(page, 1, args.timeout)
+        race["live_before_history"] = answer_state(page, 1)
+        for route in history_held:
+            route.continue_()
+        page.unroute(history_pattern)
+        deadline = time.monotonic() + 30
+        while not held and time.monotonic() < deadline:
+            page.wait_for_timeout(200)
+        page.wait_for_timeout(500)
+        race["replay_held"] = bool(held)
+        race["older_after_history"] = answer_state(page, 0)
+        race["live_after_history"] = live = answer_state(page, 1)
+        race["screenshot"] = ui.shot("7c-revalidation-race")
+        if not held:
+            problems.append("the reopen did not replay the older answer from the server")
+        if live["label"] != ["General"] or not any(t.strip() for t in live["reply"]):
+            problems.append(f"the newer reply was lost when the history arrived: {live}")
+        if any("Re-checking" in t for t in live["status"]):
+            problems.append("the finished newer reply was left re-checking")
+        older = race["older_after_history"]
+        if older["citations"] or any(t in page.inner_text("body") for t in old_reply):
+            problems.append("the older answer appeared before its replay was re-checked")
+
+        # Release the older answer's replay: it ends with access_revoked and stays hidden.
         for route in held:
             route.continue_()
         page.unroute(pattern)
@@ -379,7 +511,7 @@ def revalidation(  # noqa: PLR0915 - one scripted scenario
         after = answer_state(page, 0)
         after["page_has_old_text"] = any(t in page.inner_text("body") for t in old_reply)
         after["leaked_markers"] = [m for m in RESTRICTED_MARKERS if m in page.content()]
-        after["screenshot"] = ui.shot("7c-revalidation-after")
+        after["screenshot"] = ui.shot("7d-revalidation-after")
         after["citation_status"] = [
             api_status(args.api, f"/api/v1{path}", tokens[FINANCE]) for path in citation_paths
         ]
@@ -391,22 +523,12 @@ def revalidation(  # noqa: PLR0915 - one scripted scenario
             problems.append(f"no access_revoked after re-checking: {after['error']}")
         if not citation_paths or any(code != 404 for code in after["citation_status"]):
             problems.append(f"citation endpoint after revocation: {after['citation_status']}")
-        # Release the newer question: the live reply keeps working and finishes.
-        for route in live_held:
-            route.continue_()
-        live_held.clear()
-        page.unroute("**/api/v1/chat")
-        wait_finished(page, 1, args.timeout)
-        live = answer_state(page, 1)
-        live["screenshot"] = ui.shot("7d-revalidation-live-reply")
-        if live["label"] != ["General"] or not any(t.strip() for t in live["reply"]):
-            problems.append(f"the newer reply did not finish normally: {live}")
-        still_hidden = answer_state(page, 0)
-        if still_hidden["citations"] or any(t in page.inner_text("body") for t in old_reply):
-            problems.append("the older answer reappeared when the newer reply finished")
+        final_live = answer_state(page, 1)
+        if final_live["reply"] != live["reply"]:
+            problems.append("the newer reply changed when the older answer's replay ended")
     finally:
         set_groups(args.api, admin, FINANCE, lambda g: original)
-        for route in live_held:  # still held only if the scenario stopped early
+        for route in [*live_held, *history_held, *held]:  # only if it stopped early
             with contextlib.suppress(Exception):
                 route.continue_()
     # Reopen again with access restored: revalidation runs every time, so it comes back.
@@ -426,6 +548,7 @@ def revalidation(  # noqa: PLR0915 - one scripted scenario
         "revoked": "finance.reader removed from finance-team by access.admin",
         "during": during,
         "after": after,
+        "race": race,
         "live_reply": live,
         "restored": restored,
         "problems": problems,
@@ -515,6 +638,12 @@ def main() -> int:  # noqa: PLR0915
         "--documents-question", default=LEAVE_Q, help="annual-leave question (fresh wording)"
     )
     ap.add_argument("--general-question", default=GENERAL_Q, help="open-ended General question")
+    ap.add_argument(
+        "--mailpit",
+        default=None,
+        help="Mailpit base URL: also approve and send the drafted email and check exactly "
+        "one delivery (omit where no Mailpit runs, e.g. Colab: stops at Pending approval)",
+    )
     ap.add_argument(
         "--run-id",
         default=None,
@@ -673,9 +802,7 @@ def main() -> int:  # noqa: PLR0915
             sales_rec = run_record(args.api, tokens[FINANCE], sales["run_id"])
             answer = page.locator(".convo .a").last
             table_rows = answer.locator("table.res tbody tr").count()
-            email = answer.get_by_role("button", name="Email this report for approval")
             sales["table_rows"] = table_rows
-            sales["email_action"] = email.count()
             sales["screenshot"] = ui.shot("4-sales-report")
             problems = labelled(sales, "Sales report (SQL)") + real(
                 sales_rec, args.expect_inference, "sql"
@@ -686,19 +813,6 @@ def main() -> int:  # noqa: PLR0915
                 problems.append("no verified table")
             if not any("Numbers match query rows" in p for p in sales["pills"]):
                 problems.append("figures not shown as verified")
-            approval_form = ""
-            if email.count():
-                email.click()
-                form = page.get_by_text("Email “", exact=False).first
-                form.wait_for(timeout=15_000)
-                approval_form = form.inner_text()
-                sales["approval_screenshot"] = ui.shot("5-email-approval-form")
-                page.get_by_role("button", name="Ask").first.click()
-            else:
-                problems.append("no 'Email this report for approval' action")
-            if email.count() and "Q1 2026" not in approval_form:
-                problems.append(f"approval form is not for this report: {approval_form!r}")
-            sales["approval_form"] = approval_form
             checks["sales_report"] = {
                 "question": SALES_Q,
                 "ui": sales,
@@ -706,6 +820,10 @@ def main() -> int:  # noqa: PLR0915
                 "problems": problems,
                 "pass": not problems,
             }
+
+            # email: "Send email" under the report prepares a draft for that exact report;
+            # Approvals shows it as Pending approval; delivery only after Approve -> Send now.
+            checks["email_draft"] = email_workflow(page, ui, args, tokens, sales["run_id"])
 
             # clarify: a vague request gets a short question back and starts no run.
             page.get_by_role("button", name="New chat").click()

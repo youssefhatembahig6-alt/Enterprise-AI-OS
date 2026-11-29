@@ -55,9 +55,9 @@ Still `finance.reader`, under the report from section 2.
 
 | # | Click / type | Expected result |
 | --- | --- | --- |
-| 3.0 | Click **Email this report for approval** under the report | The **Approvals** page opens with **Email "Fulfilled sales, Q1 2026 · report …"**: the report you clicked, identified by its run reference |
-| 3.1 | Recipient → **Sales Reader (unauthorized for finance)** → **Create draft for review** | Red alert: *"The recipient is not authorized to see this report."* |
-| 3.2 | Recipient → **Finance Reader** → **Create draft for review** | Draft opens: **Draft — not approved**, Version 1 |
+| 3.0 | Click **Send email** under the report | A small form opens under the report: *Email "Fulfilled sales, Q1 2026" to …* |
+| 3.1 | Recipient → **Sales Reader (unauthorized for finance)** → **Prepare draft for approval** | Red alert under the form: *"The recipient is not authorized to see this report."* |
+| 3.2 | Recipient → **Finance Reader** → **Prepare draft for approval** | **Approvals** opens on the new draft for that exact report: **Pending approval**, Version 1. Nothing has been sent |
 | 3.3 | **Approve this version** | *"You approved version 1. The approval expires at … and any edit cancels it."* **Send now** appears |
 | 3.4 | Click the end of **Subject**, type ` (edited)` | **Send now** disappears immediately |
 | 3.5 | **Save as new version** | *Version 2 (edited)*, **Draft — not approved** |

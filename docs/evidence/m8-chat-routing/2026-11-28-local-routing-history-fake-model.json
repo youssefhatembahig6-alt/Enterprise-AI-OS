@@ -1,6 +1,6 @@
 {
-  "run_id": "local-fake-20261128T141103Z",
-  "started_at": "2026-11-28T14:11:03.458831+00:00",
+  "run_id": "local-fake-20261129T003029Z",
+  "started_at": "2026-11-29T00:30:30.065316+00:00",
   "web": "http://127.0.0.1:13101",
   "api": "http://127.0.0.1:13101",
   "expect_inference": "fake",
@@ -14,7 +14,7 @@
     "engine": null,
     "error": null,
     "label": "FAKE INFERENCE (deterministic development double, not model output)",
-    "checked_at": 1795875063.4568164
+    "checked_at": 1795912230.0642126
   },
   "checks": {
     "status_badge": {
@@ -32,9 +32,9 @@
     "hello": {
       "question": "hello",
       "ui": {
-        "run_id": "b22ef0c1-a1f1-4fa6-a48a-489390daf70a",
+        "run_id": "6d7f024a-5bc2-4e1a-8757-c434d9435d7e",
         "handler_header": "general",
-        "conversation_id": "54bc5d2a-56da-48ac-83b7-d5e8ff994ee3",
+        "conversation_id": "b821086e-b85a-4288-b4a0-21355fc706cc",
         "label": [
           "General"
         ],
@@ -52,7 +52,7 @@
         "screenshot": "1-hello.png"
       },
       "run": {
-        "run_id": "b22ef0c1-a1f1-4fa6-a48a-489390daf70a",
+        "run_id": "6d7f024a-5bc2-4e1a-8757-c434d9435d7e",
         "status": "published",
         "inference_mode": "fake",
         "outcome_code": "general_model_reply_unverified",
@@ -71,17 +71,17 @@
       "pass": true
     },
     "general": {
-      "question": "Suggest a simple agenda for a 30-minute weekly team retrospective.",
+      "question": "Explain in plain words what a confusion matrix is.",
       "ui": {
-        "run_id": "cc7ccc6e-559a-4f2d-babc-324d6e78daa0",
+        "run_id": "bb217d8c-1530-45cd-ada8-258f63b7b3bb",
         "handler_header": "general",
-        "conversation_id": "54bc5d2a-56da-48ac-83b7-d5e8ff994ee3",
+        "conversation_id": "b821086e-b85a-4288-b4a0-21355fc706cc",
         "label": [
           "General"
         ],
-        "text": "N\nGeneral\nRequest accepted\nChecked your access\nAsked the model (general knowledge, no company data)\nPublished the general reply\n\nFAKE general reply (deterministic development double, not model output). You asked: Suggest a simple agenda for a 30-minute weekly team retrospective.\n\nGeneral reply · no company data\nNot checked against sources\nFAKE inference — not a model\n\nGeneral reply from the model. It did not use your organization's documents, data or email, and it was not checked against any source.",
+        "text": "N\nGeneral\nRequest accepted\nChecked your access\nAsked the model (general knowledge, no company data)\nPublished the general reply\n\nFAKE general reply (deterministic development double, not model output). You asked: Explain in plain words what a confusion matrix is.\n\nGeneral reply · no company data\nNot checked against sources\nFAKE inference — not a model\n\nGeneral reply from the model. It did not use your organization's documents, data or email, and it was not checked against any source.",
         "reply": [
-          "FAKE general reply (deterministic development double, not model output). You asked: Suggest a simple agenda for a 30-minute weekly team retrospective."
+          "FAKE general reply (deterministic development double, not model output). You asked: Explain in plain words what a confusion matrix is."
         ],
         "pills": [
           "General reply · no company data",
@@ -93,7 +93,7 @@
         "screenshot": "2-general.png"
       },
       "run": {
-        "run_id": "cc7ccc6e-559a-4f2d-babc-324d6e78daa0",
+        "run_id": "bb217d8c-1530-45cd-ada8-258f63b7b3bb",
         "status": "published",
         "inference_mode": "fake",
         "outcome_code": "general_model_reply_unverified",
@@ -112,17 +112,17 @@
       "pass": true
     },
     "documents_leave": {
-      "question": "Who do I contact in HR about family leave?",
+      "question": "How many unused leave days can I carry into next year, and when do they expire?",
       "ui": {
-        "run_id": "55ce6e0b-eb87-4c19-a71d-9eff9f11df62",
+        "run_id": "aa81dfb6-4bd9-4c44-a624-9c29bd3d483b",
         "handler_header": "documents",
-        "conversation_id": "038942ab-affe-4ba8-9552-4afcc14d6ed9",
+        "conversation_id": "624084c0-d04b-49f8-b899-8708a61a9f65",
         "label": [
           "Documents"
         ],
-        "text": "N\nDocuments\nRequest accepted\nChecked your access\nSearched documents you can access\nDrafted the answer\nChecked the answer against its sources\nPublished the verified result\n\nParents may take ten days of family leave per year for school events and caregiving. 1\n\nEvery sentence quotes a source you can open\nClaims checked (development checker)\n1 source allowed\nFAKE inference — not a model\n\nEvery sentence quotes an exact passage of a document you can access (re-checked at publication); claims checked by the development baseline checker (not the final trained checker).\n\nAnnual leave policy 2026",
+        "text": "N\nDocuments\nRequest accepted\nChecked your access\nSearched documents you can access\nDrafted the answer\nChecked the answer against its sources\nPublished the verified result\n\nUp to five unused days may be carried into the first quarter of the next year. 1\n\nEvery sentence quotes a source you can open\nClaims checked (development checker)\n1 source allowed\nFAKE inference — not a model\n\nEvery sentence quotes an exact passage of a document you can access (re-checked at publication); claims checked by the development baseline checker (not the final trained checker).\n\nAnnual leave policy 2026",
         "reply": [
-          "Parents may take ten days of family leave per year for school events and caregiving. 1"
+          "Up to five unused days may be carried into the first quarter of the next year. 1"
         ],
         "pills": [
           "Every sentence quotes a source you can open",
@@ -135,17 +135,17 @@
         "screenshot": "3-documents-leave.png"
       },
       "opened": {
-        "passage": "…d by the line manager.\n\nPublic holidays 🏖️\n\nPublic holidays follow the official calendar of each country, including Sham el-Nessim and Eid al-Fitr (عيد الفطر). Holidays that fall during approved leave are not deducted.\n\nFamily leave 👨‍👩‍👧\n\nParents may take ten days of family leave per year for school events and caregiving. Contact Hélène Dubois or Yasmin El-Sayed in HR for questions.…",
+        "passage": "…service this rises to 30 days. Employees in the UAE receive 30 calendar days.\n\nRequests must be approved by the line manager.\n\n| Country | Standard days | After 10 years |\n| Egypt (مصر) | 21 | 30 |\n| UAE (الإمارات) | 30 | 30 |\n\nCarry-over\n\nUp to five unused days may be carried into the first quarter of the next year. Carried days expire on 31 March. Requests must be approved by the line manager.\n\nPublic holidays 🏖️\n\nPublic holidays follow the official calendar of each country, including Sham el-Nessim and Eid al-Fitr (عيد الفطر). Holidays that fall dur…",
         "badge": "text hash verified"
       },
       "citation_requests": [
         [
-          "/runs/55ce6e0b-eb87-4c19-a71d-9eff9f11df62/citations/c1",
+          "/runs/aa81dfb6-4bd9-4c44-a624-9c29bd3d483b/citations/c1",
           200
         ]
       ],
       "run": {
-        "run_id": "55ce6e0b-eb87-4c19-a71d-9eff9f11df62",
+        "run_id": "aa81dfb6-4bd9-4c44-a624-9c29bd3d483b",
         "status": "published",
         "inference_mode": "fake",
         "outcome_code": "answer_quotes_verified_dev_checked",
@@ -165,13 +165,13 @@
     "sales_report": {
       "question": "What were fulfilled sales in Q1 2026?",
       "ui": {
-        "run_id": "c8378bd7-e45c-4f15-903e-db5cf5119c41",
+        "run_id": "2de53f4e-c681-4df6-8374-a489c54119ad",
         "handler_header": "report",
-        "conversation_id": "ee97c8bb-cf4c-4677-9fe7-f8b032132ca1",
+        "conversation_id": "2928dc37-c2ef-4cc1-a2d8-446603090403",
         "label": [
           "Sales report (SQL)"
         ],
-        "text": "N\nSales report (SQL)\nRequest accepted\nChecked your access\nUnderstood the request\nDrafted a read-only query\nValidated the query\nRan a read-only query\nChecked the query's meaning\nDrafted the report\nVerified figures and claims\nPublished the verified result\n\nFulfilled sales, Q1 2026\n\nFigure\tValue\nFulfilled orders\t291 1\nNet sales (tax-exclusive)\tUSD 80,934,385.00 2\nTax\tUSD 11,330,813.90 3\nGross sales (tax-inclusive)\tUSD 92,265,198.90 4\n\nIn Q1 2026, net sales (tax-exclusive) were USD 80,934,385.00 from 291 fulfilled orders. 21\n\nTax was USD 11,330,813.90, giving gross sales of USD 92,265,198.90. 34\n\nDefinition: order date basis; included statuses FULFILLED (excluded PENDING, CANCELLED); net sales are tax-exclusive; gross = net + tax; currency USD.\n\nNumbers match query rows\nSummary checked (development checker)\n1 source allowed\nFAKE inference — not a model\n\nFigures verified exactly against the query result; summary checked by the development baseline checker (not the final trained checker).\n\nFulfilled orders\nNet sales (tax-exclusive)\nTax\nGross sales (tax-inclusive)\nEmail this report for approval",
+        "text": "N\nSales report (SQL)\nRequest accepted\nChecked your access\nUnderstood the request\nDrafted a read-only query\nValidated the query\nRan a read-only query\nChecked the query's meaning\nDrafted the report\nVerified figures and claims\nPublished the verified result\n\nFulfilled sales, Q1 2026\n\nFigure\tValue\nFulfilled orders\t291 1\nNet sales (tax-exclusive)\tUSD 80,934,385.00 2\nTax\tUSD 11,330,813.90 3\nGross sales (tax-inclusive)\tUSD 92,265,198.90 4\n\nIn Q1 2026, net sales (tax-exclusive) were USD 80,934,385.00 from 291 fulfilled orders. 21\n\nTax was USD 11,330,813.90, giving gross sales of USD 92,265,198.90. 34\n\nDefinition: order date basis; included statuses FULFILLED (excluded PENDING, CANCELLED); net sales are tax-exclusive; gross = net + tax; currency USD.\n\nNumbers match query rows\nSummary checked (development checker)\n1 source allowed\nFAKE inference — not a model\n\nFigures verified exactly against the query result; summary checked by the development baseline checker (not the final trained checker).\n\nFulfilled orders\nNet sales (tax-exclusive)\nTax\nGross sales (tax-inclusive)\nSend email",
         "reply": [
           "Fulfilled sales, Q1 2026",
           "In Q1 2026, net sales (tax-exclusive) were USD 80,934,385.00 from 291 fulfilled orders. 21",
@@ -186,13 +186,10 @@
         "error": [],
         "citations": 8,
         "table_rows": 4,
-        "email_action": 1,
-        "screenshot": "4-sales-report.png",
-        "approval_screenshot": "5-email-approval-form.png",
-        "approval_form": "Email “Fulfilled sales, Q1 2026 · report c8378bd7”"
+        "screenshot": "4-sales-report.png"
       },
       "run": {
-        "run_id": "c8378bd7-e45c-4f15-903e-db5cf5119c41",
+        "run_id": "2de53f4e-c681-4df6-8374-a489c54119ad",
         "status": "published",
         "inference_mode": "fake",
         "outcome_code": "figures_verified_narrative_dev_checked",
@@ -215,12 +212,36 @@
       "problems": [],
       "pass": true
     },
+    "email_draft": {
+      "report_run_id": "2de53f4e-c681-4df6-8374-a489c54119ad",
+      "new_drafts": 1,
+      "draft_id": "2a030d7a-b8f9-48a3-9ac2-59728bb2477e",
+      "source_run_id": "2de53f4e-c681-4df6-8374-a489c54119ad",
+      "status": "draft",
+      "delivery": null,
+      "subject": "Verified report: Fulfilled sales, Q1 2026",
+      "approvals_row": "Pending approval\nVerified report: Fulfilled sales, Q1 2026\n→ Finance Reader",
+      "approvals_buttons": [
+        "Pending approval\nVerified report: Fulfilled sales, Q1 2026\n→ Finance Reader",
+        "Approve this version",
+        "Cancel"
+      ],
+      "question_forms_on_approvals": 0,
+      "screenshot": "5-email-pending-approval.png",
+      "after_send_status": "delivered",
+      "mailpit_before": 5,
+      "mailpit_after": 6,
+      "mailpit_matching_subject": 4,
+      "delivered_screenshot": "5b-email-delivered.png",
+      "problems": [],
+      "pass": true
+    },
     "clarify": {
       "question": "the numbers?",
       "ui": {
         "run_id": null,
         "handler_header": "clarify",
-        "conversation_id": "664ecf8d-01f4-4ea4-bce8-7416a5c73186",
+        "conversation_id": "f90b2a52-8f35-4f7d-9e98-259d2b780606",
         "label": [
           "Clarifying question"
         ],
@@ -242,12 +263,12 @@
     "revalidation": {
       "question": "Why did collections lag revenue in Q1 2026?",
       "newer_question": "hello",
-      "chat": "95cad485-3d19-44a3-9cba-32619b063c5e",
-      "run_id": "086299c5-dbba-469a-8d7d-f0310c7f3aaa",
+      "chat": "3b92fe57-e47f-429b-acc1-49836aeabe1d",
+      "run_id": "b63dc4e7-513f-4a6e-80e6-af52055735f7",
       "cited": {
-        "run_id": "086299c5-dbba-469a-8d7d-f0310c7f3aaa",
+        "run_id": "b63dc4e7-513f-4a6e-80e6-af52055735f7",
         "handler_header": "documents",
-        "conversation_id": "95cad485-3d19-44a3-9cba-32619b063c5e",
+        "conversation_id": "3b92fe57-e47f-429b-acc1-49836aeabe1d",
         "label": [
           "Documents"
         ],
@@ -288,7 +309,7 @@
           "error": [],
           "passages": 0
         },
-        "replay_held": true,
+        "history_held": true,
         "page_has_old_text": false,
         "screenshot": "7b-revalidation-during.png"
       },
@@ -305,10 +326,50 @@
         "passages": 0,
         "page_has_old_text": false,
         "leaked_markers": [],
-        "screenshot": "7c-revalidation-after.png",
+        "screenshot": "7d-revalidation-after.png",
         "citation_status": [
           404
         ]
+      },
+      "race": {
+        "live_before_history": {
+          "label": [
+            "General"
+          ],
+          "status": [],
+          "reply": [
+            "FAKE general reply (deterministic development double, not model output). You asked: hello"
+          ],
+          "citations": 0,
+          "error": [],
+          "passages": 0
+        },
+        "replay_held": true,
+        "older_after_history": {
+          "label": [
+            "Documents"
+          ],
+          "status": [
+            "Re-checking your access…"
+          ],
+          "reply": [],
+          "citations": 0,
+          "error": [],
+          "passages": 0
+        },
+        "live_after_history": {
+          "label": [
+            "General"
+          ],
+          "status": [],
+          "reply": [
+            "FAKE general reply (deterministic development double, not model output). You asked: hello"
+          ],
+          "citations": 0,
+          "error": [],
+          "passages": 0
+        },
+        "screenshot": "7c-revalidation-race.png"
       },
       "live_reply": {
         "label": [
@@ -320,8 +381,7 @@
         ],
         "citations": 0,
         "error": [],
-        "passages": 0,
-        "screenshot": "7d-revalidation-live-reply.png"
+        "passages": 0
       },
       "restored": {
         "label": [
@@ -340,13 +400,17 @@
       "pass": true
     },
     "history": {
-      "chat": "54bc5d2a-56da-48ac-83b7-d5e8ff994ee3",
+      "chat": "b821086e-b85a-4288-b4a0-21355fc706cc",
       "recents_after_reload": [
+        "3b92fe57-e47f-429b-acc1-49836aeabe1d",
+        "f90b2a52-8f35-4f7d-9e98-259d2b780606",
+        "2928dc37-c2ef-4cc1-a2d8-446603090403",
+        "624084c0-d04b-49f8-b899-8708a61a9f65",
+        "b821086e-b85a-4288-b4a0-21355fc706cc",
         "95cad485-3d19-44a3-9cba-32619b063c5e",
         "664ecf8d-01f4-4ea4-bce8-7416a5c73186",
         "ee97c8bb-cf4c-4677-9fe7-f8b032132ca1",
         "038942ab-affe-4ba8-9552-4afcc14d6ed9",
-        "54bc5d2a-56da-48ac-83b7-d5e8ff994ee3",
         "47579646-5958-4ce6-83b6-4e6d896a23f6",
         "f0688f9b-e38b-45b5-aae5-2a8b00cec94d",
         "63f4d78b-4ac7-47ee-8222-187779ec0744",
@@ -372,7 +436,7 @@
       "reopened": {
         "questions": [
           "hello",
-          "Suggest a simple agenda for a 30-minute weekly team retrospective."
+          "Explain in plain words what a confusion matrix is."
         ],
         "labels": [
           "General",
@@ -383,7 +447,7 @@
             "FAKE general reply (deterministic development double, not model output). You asked: hello"
           ],
           [
-            "FAKE general reply (deterministic development double, not model output). You asked: Suggest a simple agenda for a 30-minute weekly team retrospective."
+            "FAKE general reply (deterministic development double, not model output). You asked: Explain in plain words what a confusion matrix is."
           ]
         ],
         "screenshot": "8-history-reopened.png"
@@ -398,6 +462,7 @@
         "after_reload": true
       },
       "second_employee_recents": [
+        "43f1d172-437b-4423-8ad9-7d2e55908715",
         "7b6102f6-570b-4a65-9543-9b161627c6f5",
         "8695acf9-a450-4103-b3da-fef014fcd7f0",
         "2683d3fe-7704-4500-817b-305c7940dadc",
@@ -410,9 +475,9 @@
     "sales_refusal": {
       "question": "Why did collections lag revenue in Q1 2026?",
       "ui": {
-        "run_id": "a880fe9a-d7c8-47ea-b924-a003c61c029a",
+        "run_id": "097dd329-922e-4594-8eee-024797187e92",
         "handler_header": "documents",
-        "conversation_id": "43f1d172-437b-4423-8ad9-7d2e55908715",
+        "conversation_id": "7f7a6910-7afb-493d-a50d-aee785374af8",
         "label": [
           "Documents"
         ],
@@ -427,7 +492,7 @@
         "screenshot": "10-sales-refusal.png"
       },
       "run": {
-        "run_id": "a880fe9a-d7c8-47ea-b924-a003c61c029a",
+        "run_id": "097dd329-922e-4594-8eee-024797187e92",
         "status": "abstained",
         "inference_mode": "fake",
         "outcome_code": "no_sources",
@@ -447,10 +512,11 @@
   },
   "model_chip": [
     "Finance · up to Confidential",
-    "FAKE model (test build)"
+    "Checking…"
   ],
-  "finished_at": "2026-11-28T14:11:21.556049+00:00",
+  "finished_at": "2026-11-29T00:30:53.491912+00:00",
   "pass": true,
   "exit_status": 0,
-  "ui_build": "VITE_API_BASE_URL='' VITE_TEST_ALLOW_FAKE_MODEL=true (automated-test build) behind preview_proxy.py :13101 -> API :18000"
+  "ui_build": "VITE_API_BASE_URL='' VITE_TEST_ALLOW_FAKE_MODEL=true (automated-test build) behind preview_proxy.py :13101 -> API :18000",
+  "mailpit": "http://127.0.0.1:18025 (disposable stack)"
 }

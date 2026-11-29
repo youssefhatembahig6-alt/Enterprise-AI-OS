@@ -1,6 +1,6 @@
 {
-  "run_id": "local-offline-fake-20261128T141035Z",
-  "started_at": "2026-11-28T14:10:35.956625+00:00",
+  "run_id": "local-offline-20261129T003208Z",
+  "started_at": "2026-11-29T00:32:08.934753+00:00",
   "web": "http://127.0.0.1:13000",
   "api": "http://127.0.0.1:18000",
   "expect_inference": "offline",
@@ -14,7 +14,7 @@
     "engine": null,
     "error": null,
     "label": "FAKE INFERENCE (deterministic development double, not model output)",
-    "checked_at": 1795875035.9552515
+    "checked_at": 1795912328.933673
   },
   "checks": {
     "offline_badge": {
@@ -35,7 +35,7 @@
       "pass": true
     },
     "history_available": {
-      "saved_chats": 21,
+      "saved_chats": 33,
       "label": [
         "Documents"
       ],
@@ -51,7 +51,7 @@
       "pass": true
     }
   },
-  "finished_at": "2026-11-28T14:10:40.393575+00:00",
+  "finished_at": "2026-11-29T00:32:12.532124+00:00",
   "pass": true,
   "exit_status": 0,
   "ui_build": "normal (real-model only) web image :13000",

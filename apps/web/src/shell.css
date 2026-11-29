@@ -67,6 +67,11 @@ body { font-family: var(--font); font-size: 14px; line-height: 1.5; background: 
 .eaios-shell .btn.small.danger { color: var(--crit); border-color: color-mix(in srgb, var(--crit) 50%, var(--bg)); }
 /* M8: real-model only; shown under the composer while sending is paused. */
 .eaios-shell .offline-note { margin: 8px auto 0; max-width: 680px; font-size: 13px; color: var(--crit); text-align: center; }
+/* M8: "Send email" under a verified report prepares a draft for approval. */
+.eaios-shell .emailform { display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; max-width: 520px; }
+.eaios-shell .emailform label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.eaios-shell .emailform select { font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--fg); }
+.eaios-shell .emailform .acts { display: flex; gap: 8px; }
 /* M8: which handler answered. */
 .eaios-shell .a .chip.handler { align-self: flex-start; font-size: 11.5px; padding: 1px 8px; }
 .eaios-shell .a p.clarify { color: var(--fg); }

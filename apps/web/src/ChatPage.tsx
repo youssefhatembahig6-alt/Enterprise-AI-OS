@@ -28,6 +28,8 @@ import {
   type Conversation,
   type Turn,
 } from "./chatState";
+import { actions, type Recipient } from "./actions";
+import { prepareEmailDraft } from "./emailDraft";
 import { history } from "./history";
 import { cancelReport, type Citation } from "./reports";
 import { executeChatTurn, replayRun } from "./runStream";
@@ -224,6 +226,83 @@ function Composer({
   );
 }
 
+/**
+ * "Send email" under a verified report: choose a recipient, then prepare a draft for this
+ * exact report (its own run id). Nothing is sent here: the draft opens in Approvals as
+ * Pending approval, where the employee approves that version and presses Send now.
+ */
+function EmailDraftForm({
+  token,
+  runId,
+  title,
+  onPrepared,
+}: {
+  token: string;
+  runId: string;
+  title: string;
+  onPrepared: (draftId: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [recipients, setRecipients] = useState<Recipient[] | null>(null);
+  const [to, setTo] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!open || recipients) return;
+    actions.recipients(token).then(setRecipients, (err: unknown) =>
+      setError(err instanceof ApiError ? err.message : "Could not load recipients."),
+    );
+  }, [open, recipients, token]);
+  if (!open) {
+    return (
+      <button type="button" className="btn small" onClick={() => setOpen(true)}>
+        Send email
+      </button>
+    );
+  }
+  const prepare = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const draft = await prepareEmailDraft(token, runId, to);
+      onPrepared(draft.action_id);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not prepare the draft.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="emailform" role="group" aria-label={`Email ${title}`}>
+      <label>
+        <span>Email “{title}” to</span>
+        <select aria-label="Recipient" value={to} onChange={(e) => setTo(e.target.value)} disabled={!recipients}>
+          <option value="">{recipients ? "Choose a recipient…" : "Loading…"}</option>
+          {(recipients ?? []).map((r) => (
+            <option key={r.user_id} value={r.user_id}>
+              {r.display_name} ({r.email})
+            </option>
+          ))}
+        </select>
+      </label>
+      <div className="acts">
+        <button type="button" className="btn small" disabled={!to || busy} onClick={() => void prepare()}>
+          Prepare draft for approval
+        </button>
+        <button type="button" className="btn small" onClick={() => setOpen(false)}>
+          Cancel
+        </button>
+      </div>
+      <p className="note">Nothing is sent now: the draft waits in Approvals until you approve it and press Send now.</p>
+      {error ? (
+        <p className="errbox" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 function Answer({
   turn,
   served,
@@ -232,7 +311,8 @@ function Answer({
   onCite,
   onCancel,
   canEmail,
-  onEmail,
+  token,
+  onDraftPrepared,
 }: {
   turn: Turn;
   served: ModelStatus | null;
@@ -241,7 +321,8 @@ function Answer({
   onCite: (citationId: string) => void;
   onCancel: () => void;
   canEmail: boolean;
-  onEmail: (runId: string, title: string) => void;
+  token: string;
+  onDraftPrepared: (draftId: string) => void;
 }) {
   const { view, failure } = turn;
   const kind = runKind(view, failure);
@@ -372,13 +453,7 @@ function Answer({
           </div>
         ) : null}
         {kind === "report" && canEmail && view.runId ? (
-          <button
-            type="button"
-            className="btn small"
-            onClick={() => view.runId && onEmail(view.runId, view.title ?? "Verified report")}
-          >
-            Email this report for approval
-          </button>
+          <EmailDraftForm token={token} runId={view.runId} title={view.title ?? "Verified report"} onPrepared={onDraftPrepared} />
         ) : null}
       </div>
     </div>
@@ -449,8 +524,7 @@ export function ChatPage({
   view,
   onNavigate,
   pages,
-  onReportPublished,
-  onEmailReport,
+  onDraftPrepared,
   onSignOut,
 }: {
   token: string;
@@ -462,12 +536,14 @@ export function ChatPage({
   view: ShellView;
   onNavigate: (view: ShellView) => void;
   pages: Record<Exclude<ShellView, "chat">, ReactNode>;
-  onReportPublished: (runId: string, title: string) => void;
-  /** The clicked report becomes the email source (not just the latest one). */
-  onEmailReport: (runId: string, title: string) => void;
+  /** "Send email" prepared a draft for that exact report: show it in Approvals. */
+  onDraftPrepared: (draftId: string) => void;
   onSignOut: () => void;
 }) {
   const [state, dispatch] = useReducer(chatReducer, INITIAL_CHAT);
+  // The latest state for callbacks that resolve later (a chat's history loading).
+  const stateRef = useRef(state);
+  stateRef.current = state;
   const [draft, setDraft] = useState("");
   // Recents: the server's list of this employee's chats, and the row awaiting a Delete confirmation.
   const [historyNote, setHistoryNote] = useState<string | null>(null);
@@ -582,7 +658,7 @@ export function ChatPage({
         current?.serverId ?? null,
         controller.signal,
         (next) => dispatch({ type: "view", conversationId, turnId, view: next }),
-        onReportPublished,
+        () => {}, // drafts are prepared explicitly with "Send email" under the report
         (start) => {
           if (start.conversationId) dispatch({ type: "bind", conversationId, serverId: start.conversationId });
         },
@@ -592,7 +668,7 @@ export function ChatPage({
         dispatch({ type: "finish", conversationId, turnId, failure });
       });
     },
-    [state, token, onReportPublished, sendable],
+    [state, token, sendable],
   );
 
   // Reopen a chat (every time, not only the first): hide its saved answers at once, fetch
@@ -604,8 +680,6 @@ export function ChatPage({
       if (!canRevalidate(conversation) || !conversation.serverId) return;
       const conversationId = conversation.id;
       // A newer reply still streaming here keeps running; only saved answers are re-checked.
-      const live = conversation.turns.filter(isLive);
-      const liveRuns = new Set(live.map((t) => t.view.runId).filter(Boolean));
       conversation.turns.filter((t) => !isLive(t)).forEach((t) => controllers.current.get(t.id)?.abort());
       dispatch({ type: "revalidating", conversationId });
       setOpens({});
@@ -622,6 +696,14 @@ export function ChatPage({
             running: Boolean(t.run_id),
             reopening: Boolean(t.run_id),
           }));
+          // Replies produced in this page and not hidden by the reopen (still streaming, or
+          // finished while the history was loading) are kept as they are, not replayed.
+          const current = stateRef.current.conversations.find((c) => c.id === conversationId);
+          const liveRuns = new Set(
+            (current?.turns ?? [])
+              .filter((t) => t.view.runId && !t.reopening && !t.id.startsWith("s-"))
+              .map((t) => t.view.runId),
+          );
           dispatch({ type: "opened", conversationId, turns });
           for (const t of turns) {
             const runId = t.view.runId;
@@ -926,10 +1008,8 @@ export function ChatPage({
                     onCite={(id) => openCitation(turn.id, id)}
                     onCancel={() => void cancel(turn)}
                     canEmail={canEmail}
-                    onEmail={(runId, title) => {
-                      onEmailReport(runId, title);
-                      go("approvals");
-                    }}
+                    token={token}
+                    onDraftPrepared={onDraftPrepared}
                   />
                 </div>
               ))}
