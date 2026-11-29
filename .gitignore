@@ -21,3 +21,4 @@ ml/gpu-feasibility/**/vllm-*.log
 apps/desktop/smoke-report*.json
 dist-test/
 dist-preview/
+dist-testfake/
