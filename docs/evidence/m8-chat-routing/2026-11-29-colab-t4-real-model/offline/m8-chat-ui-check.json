@@ -1,0 +1,56 @@
+{
+  "run_id": "20261129T000649970265Z-8d979416",
+  "started_at": "2026-11-29T00:06:50.497593+00:00",
+  "web": "http://127.0.0.1:13101",
+  "api": "http://127.0.0.1:13101",
+  "expect_inference": "offline",
+  "model_status": {
+    "mode": "gateway",
+    "verified": false,
+    "authenticated": false,
+    "chat": null,
+    "embed": null,
+    "checker": null,
+    "engine": null,
+    "error": "unavailable",
+    "label": null,
+    "checked_at": 1795910810.495576
+  },
+  "checks": {
+    "offline_badge": {
+      "label": "Real model offline",
+      "title": "The model gateway could not be reached (is the Colab runtime and its connection up?). New questions are paused; your saved chats stay available. Click to check again.",
+      "screenshot": "0-offline-badge.png",
+      "problems": [],
+      "pass": true
+    },
+    "send_blocked": {
+      "send_disabled": true,
+      "requests_sent": 0,
+      "note": [
+        "Real model offline: sending is paused until the server is connected to the real model. Your saved chats stay available."
+      ],
+      "screenshot": "1-offline-send-blocked.png",
+      "problems": [],
+      "pass": true
+    },
+    "history_available": {
+      "saved_chats": 4,
+      "label": [
+        "Documents"
+      ],
+      "status": [],
+      "reply": [
+        "Collections lagged revenue because 370 open invoices were already past their due date at the reference date. 1"
+      ],
+      "citations": 1,
+      "error": [],
+      "passages": 1,
+      "screenshot": "2-offline-history.png",
+      "problems": [],
+      "pass": true
+    }
+  },
+  "finished_at": "2026-11-29T00:06:55.775029+00:00",
+  "pass": true
+}

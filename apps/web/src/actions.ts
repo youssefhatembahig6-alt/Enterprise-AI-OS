@@ -139,7 +139,7 @@ export const actions = {
 
 /** Plain-language delivery states, including the explicit uncertain state. */
 export const STATUS_TEXT: Record<string, string> = {
-  draft: "Draft — not approved",
+  draft: "Pending approval — review it, then Approve this version and Send now. Nothing has been sent.",
   approved: "Approved — not sent yet",
   queued: "Queued for delivery",
   sending: "Sending",

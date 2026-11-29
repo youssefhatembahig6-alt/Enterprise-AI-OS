@@ -1,0 +1,5 @@
+offline_badge: PASS
+send_blocked: PASS
+history_available: PASS
+UI check PASSED -> <colab-run>/offline/20261129T000649970265Z-8d979416/m8-chat-ui-check.json
+

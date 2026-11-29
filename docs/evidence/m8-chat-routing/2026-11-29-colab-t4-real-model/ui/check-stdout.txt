@@ -1,0 +1,12 @@
+status_badge: PASS
+no_source_picker: PASS
+hello: PASS
+general: PASS
+documents_leave: PASS
+sales_report: PASS
+clarify: PASS
+revalidation: PASS
+history: PASS
+sales_refusal: PASS
+UI check PASSED -> <colab-run>/ui/20261129T000224296723Z-efc40d2d/m8-chat-ui-check.json
+
