@@ -67,6 +67,8 @@ Then sign in at http://localhost:3000 as `finance.reader@niletech.example` (tena
 | Labelled fake (development only) | `MODEL_MODE=fake docker compose up -d --wait api worker` | Deterministic double; the UI, every event and the run record say **FAKE INFERENCE**. Not model evidence |
 | Real model | Start the Colab gateway ([ml/model-gateway/README.md](../ml/model-gateway/README.md)); set `MODEL_MODE=gateway`, `LLM_BASE_URL=https://<tunnel-host>` (root, no `/v1`), `MODEL_GATEWAY_TOKEN`; `docker compose up -d --wait api worker` | Pinned Qwen3-8B-AWQ at utilization 0.75 / context 4096; the backend refuses other revisions |
 
+Planned: the Colab L4 with Qwen3.5-9B as the candidate chat model and a reranker ([ADR 0901](adr/0901-colab-l4-and-qwen35-candidate.md)). The pins above stay until its L4 test passes.
+
 Capture a run (raw SSE frames with arrival times, run diagnostics, evidence) to `var/m2-demo-<timestamp>.json`:
 
 ```bash

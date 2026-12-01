@@ -15,6 +15,8 @@ Every route except `/health` requires `Authorization: Bearer $GATEWAY_TOKEN`. Cl
 
 ## Measured configuration
 
+> **Planned change ([ADR 0901](../../docs/adr/0901-colab-l4-and-qwen35-candidate.md)):** the team budgets 200 compute units and moves to the Colab L4, with Qwen3.5-9B (FP8, context 8192, utilization 0.6) as the candidate chat model and bge-reranker-v2-m3 added. Nothing below changes until the L4 test in that ADR passes.
+
 Pinned in [`gateway.py`](gateway.py) and in the backend settings (`MODEL_*_REVISION`), from the [M1 T4 report](../gpu-feasibility/reports/2026-11-20-target-t4.md):
 
 | Setting | Value |
