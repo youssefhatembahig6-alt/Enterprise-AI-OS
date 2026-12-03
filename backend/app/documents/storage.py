@@ -1,5 +1,7 @@
 """Raw upload storage. Keys start with the tenant (specification section 7):
-``<tenant_id>/<source>/<document_id>/<version>/<safe filename>``. The SHA-256 of the
+``<tenant_id>/<source>/<document_id>/<version>/<safe filename>``, or for a manually
+uploaded new version ``.../attempt-<uuid>/<safe filename>``. Readers use the key recorded
+on the version row and never rebuild it, so both forms stay valid. The SHA-256 of the
 bytes is stored in PostgreSQL and checked on every read. Buckets are never public;
 files are read only by the backend.
 """
@@ -25,9 +27,24 @@ class ObjectStore(Protocol):
     def delete(self, key: str) -> None: ...
 
 
+def _safe(filename: str) -> str:
+    return (re.sub(r"[^A-Za-z0-9._-]+", "_", filename).strip("._") or "file")[:120]
+
+
 def object_key(tenant_id: UUID, source: str, document_id: UUID, version: int, filename: str) -> str:
-    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", filename).strip("._") or "file"
-    return f"{tenant_id}/{source}/{document_id}/{version}/{safe[:120]}"
+    """Key for a version number the caller has serialized (a new document, or a connector
+    holding its source fence)."""
+
+    return f"{tenant_id}/{source}/{document_id}/{version}/{_safe(filename)}"
+
+
+def attempt_key(
+    tenant_id: UUID, source: str, document_id: UUID, attempt: UUID, filename: str
+) -> str:
+    """Key owned by one upload attempt, for bytes stored before a version is allocated.
+    ``attempt-`` keeps it apart from every version-numbered key."""
+
+    return f"{tenant_id}/{source}/{document_id}/attempt-{attempt}/{_safe(filename)}"
 
 
 def read_verified(store: ObjectStore, key: str, sha256: str) -> bytes:

@@ -10,11 +10,15 @@ import threading
 import time
 import uuid
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 
+from app.documents.storage import StorageError
 from app.main import create_app
 from tests.integration.conftest import (
     DbHarness,
@@ -602,6 +606,287 @@ def test_job_outcome_stays_pending_while_a_delayed_worker_leaves_the_old_index_a
     # Only administrators of the document can read job outcomes.
     reader = login(app_client, ingest_db, "niletech/finance-reader")
     assert app_client.get(job_url, headers=auth(reader)).status_code in (403, 404)
+
+
+# -- concurrent version uploads: one object per attempt ----------------------------------------
+
+VERSION_FILE = "finance-q1-commentary.md"
+
+
+class GatedStore:
+    """The app's object store, with chosen payloads held just after their bytes are written
+    (``written``) until the test sets ``release``. ``fail`` payloads then raise, like a PUT
+    that reached the store but timed out for the client. No sleeps: every step is an event."""
+
+    def __init__(self, inner: Any, *payloads: bytes) -> None:
+        self.inner = inner
+        self.written = {p: threading.Event() for p in payloads}
+        self.release = {p: threading.Event() for p in payloads}
+        self.keys: dict[bytes, str] = {}
+        self.fail: set[bytes] = set()
+
+    def put(self, key: str, data: bytes) -> None:
+        self.inner.put(key, data)
+        self.keys[data] = key
+        if data in self.written:
+            self.written[data].set()
+            assert self.release[data].wait(20), "the test never released this upload"
+        if data in self.fail:
+            raise StorageError("injected: the write was not acknowledged")
+
+    def get(self, key: str) -> bytes:
+        return bytes(self.inner.get(key))
+
+    def delete(self, key: str) -> None:
+        self.inner.delete(key)
+
+    def exists(self, key: str) -> bool:
+        try:
+            self.inner.get(key)
+        except StorageError:
+            return False
+        return True
+
+
+def revision(label: str) -> bytes:
+    original = (FIXTURES / "files" / VERSION_FILE).read_bytes()
+    return original + f"\n\nRevision {label}.\n".encode()
+
+
+def post_version(client: TestClient, token: str, document_id: str, data: bytes) -> Any:
+    return client.post(
+        f"/api/v1/documents/{document_id}/versions",
+        json={"filename": VERSION_FILE, "content_base64": base64.b64encode(data).decode()},
+        headers=auth(token),
+    )
+
+
+def stored_versions(db: DbHarness, document_id: str) -> dict[int, Any]:
+    rows = owner_exec(
+        db,
+        "SELECT version, storage_key, byte_sha256, byte_size FROM document_versions"
+        " WHERE document_id = :d ORDER BY version",
+        {"d": document_id},
+    ).all()
+    return {r.version: r for r in rows}
+
+
+def assert_stored(objects: Any, row: Any, payload: bytes) -> None:
+    stored = objects.get(row.storage_key)
+    assert row.byte_sha256 == hashlib.sha256(payload).hexdigest()
+    assert hashlib.sha256(stored).hexdigest() == row.byte_sha256, (
+        f"version {row.version} reads another upload's bytes"
+    )
+    assert stored == payload and row.byte_size == len(payload)
+
+
+@contextmanager
+def overlapped(
+    client: TestClient, token: str, document_id: str, first: bytes, second: bytes
+) -> Iterator[tuple[GatedStore, dict[bytes, Any]]]:
+    """Two requests for one document, stopped when ``first`` and then ``second`` are in the
+    object store and neither has allocated its version."""
+
+    service = client.app.state.documents  # type: ignore[attr-defined]
+    real = service._objects
+    gate = GatedStore(real, first, second)
+    service._objects = gate
+    try:
+        with ThreadPoolExecutor(2) as pool:
+            try:
+                calls = {}
+                for payload in (first, second):
+                    calls[payload] = pool.submit(post_version, client, token, document_id, payload)
+                    assert gate.written[payload].wait(20), "the upload never reached the store"
+                yield gate, calls
+            finally:  # never leave a request thread blocked if an assertion failed
+                for event in gate.release.values():
+                    event.set()
+    finally:
+        service._objects = real
+
+
+@pytest.mark.parametrize("commits_first", ["first_writer", "second_writer"])
+def test_overlapping_version_uploads_keep_their_own_bytes(
+    app_client: TestClient, ingest_db: DbHarness, commits_first: str
+) -> None:
+    """Both requests store their bytes while version 1 is current, then commit in a forced
+    order. With a key derived from the unlocked ``current_version + 1`` both wrote to
+    ``.../2/<filename>``: versions 2 and 3 shared one object holding the second writer's
+    bytes, so the first writer's version no longer matched its recorded SHA-256."""
+
+    document_id = finance(ingest_db, app_client)
+    wait_status(ingest_db, document_id, {"ready"})
+    admin = login(app_client, ingest_db, "niletech/access-admin")
+    a, b = revision("A"), revision("B")
+    order = [a, b] if commits_first == "first_writer" else [b, a]
+    with overlapped(app_client, admin, document_id, a, b) as (gate, calls):
+        assert set(stored_versions(ingest_db, document_id)) == {1}  # nothing allocated yet
+        for expected, payload in enumerate(order, start=2):
+            gate.release[payload].set()
+            response = calls[payload].result(20)
+            assert response.status_code == 202, response.text
+            assert response.json()["version"] == expected
+    rows = stored_versions(ingest_db, document_id)
+    assert set(rows) == {1, 2, 3}
+    for version, payload in enumerate(order, start=2):
+        assert_stored(gate.inner, rows[version], payload)
+    assert len({r.storage_key for r in rows.values()}) == 3
+    # The first version keeps the original version-numbered key format and stays readable.
+    assert rows[1].storage_key.endswith(f"/{document_id}/1/{VERSION_FILE}")
+    assert_stored(gate.inner, rows[1], (FIXTURES / "files" / VERSION_FILE).read_bytes())
+    # One job per version, and the current version is indexed from its own bytes.
+    assert jobs_of(ingest_db, document_id) == 3
+    assert wait_status(ingest_db, document_id, {"ready", "failed"}) == "ready"
+    assert f"Revision {'B' if order[1] == b else 'A'}." in (
+        version_row(ingest_db, document_id).canonical_text
+    )
+
+
+@pytest.mark.parametrize("failure", ["storage_write", "transaction"])
+def test_a_failed_version_upload_leaves_the_committed_version_intact(
+    app_client: TestClient, ingest_db: DbHarness, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """The failing upload writes after the good one, which then commits as version 2; only
+    then does the failure fire (an unacknowledged write, or an error after the version row
+    was inserted). Its cleanup removes its own object and nothing else."""
+
+    from app.documents import ingest
+
+    document_id = finance(ingest_db, app_client)
+    wait_status(ingest_db, document_id, {"ready"})
+    admin = login(app_client, ingest_db, "niletech/access-admin")
+    good, bad = revision("good"), revision("bad")
+    with overlapped(app_client, admin, document_id, good, bad) as (gate, calls):
+        gate.release[good].set()
+        assert calls[good].result(20).json()["version"] == 2
+        if failure == "storage_write":
+            gate.fail.add(bad)
+            expected: type[Exception] = StorageError
+        else:  # the version row and job are already inserted when the audit write fails
+            expected = Crash
+
+            def failing_audit(conn: Any, **_: Any) -> None:
+                assert (
+                    conn.execute(
+                        text("SELECT current_version FROM documents WHERE id = :d"),
+                        {"d": document_id},
+                    ).scalar_one()
+                    == 3
+                )
+                raise Crash("audit")
+
+            monkeypatch.setattr(ingest, "record_audit_event", failing_audit)
+        gate.release[bad].set()
+        with pytest.raises(expected):
+            calls[bad].result(20)
+        monkeypatch.undo()
+    rows = stored_versions(ingest_db, document_id)
+    assert set(rows) == {1, 2} and jobs_of(ingest_db, document_id) == 2
+    assert_stored(gate.inner, rows[2], good)
+    assert not gate.exists(gate.keys[bad]), "the failed attempt left its object behind"
+    # Retrying the failed upload is an ordinary new version.
+    retried = post_version(app_client, admin, document_id, bad)
+    assert retried.status_code == 202 and retried.json()["version"] == 3
+    rows = stored_versions(ingest_db, document_id)
+    assert_stored(gate.inner, rows[2], good)
+    assert_stored(gate.inner, rows[3], bad)
+
+
+@pytest.mark.parametrize("outcome_check", ["answers", "unavailable"])
+def test_cleanup_keeps_the_object_when_the_commit_succeeded_but_was_not_acknowledged(
+    app_client: TestClient,
+    ingest_db: DbHarness,
+    monkeypatch: pytest.MonkeyPatch,
+    outcome_check: str,
+) -> None:
+    """The connection can drop after PostgreSQL committed. The request fails, but the
+    version exists, so its object must stay. If the database cannot say what happened the
+    object is kept too: an orphan is recoverable, a deleted committed object is not."""
+
+    from app.db.engine import tenant_transaction as real_transaction
+    from app.documents import ingest, store
+    from app.repositories.audit import record_audit_event as real_audit
+
+    document_id = finance(ingest_db, app_client)
+    wait_status(ingest_db, document_id, {"ready"})
+    admin = login(app_client, ingest_db, "niletech/access-admin")
+    payload = revision("lost acknowledgement")
+    uploading: set[int] = set()  # id of the connection that recorded this version
+
+    def audit(conn: Any, **kw: Any) -> None:
+        real_audit(conn, **kw)
+        if kw["event_type"] == "document.version":
+            uploading.add(id(conn))
+
+    @contextmanager
+    def lost_ack(*args: Any, **kw: Any) -> Iterator[Any]:
+        with real_transaction(*args, **kw) as conn:
+            yield conn
+            lost = id(conn) in uploading
+        if lost:  # the real transaction has committed
+            uploading.clear()
+            raise Crash("commit acknowledgement lost")
+
+    monkeypatch.setattr(ingest, "record_audit_event", audit)
+    monkeypatch.setattr(ingest, "tenant_transaction", lost_ack)
+    checks: list[bool] = []
+    real_check = store.storage_key_committed
+
+    def check(*args: Any) -> bool:
+        if outcome_check == "unavailable":
+            checks.append(False)
+            raise Crash("database unavailable")
+        checks.append(real_check(*args))
+        return checks[-1]
+
+    monkeypatch.setattr(store, "storage_key_committed", check)
+    with pytest.raises(Crash, match="commit acknowledgement lost"):
+        post_version(app_client, admin, document_id, payload)
+    assert checks == [outcome_check == "answers"]
+    objects = app_client.app.state.documents._objects  # type: ignore[attr-defined]
+    rows = stored_versions(ingest_db, document_id)
+    assert set(rows) == {1, 2}
+    assert_stored(objects, rows[2], payload)
+
+
+def test_cleanup_waits_for_an_unsettled_commit_before_deciding(
+    app_client: TestClient, ingest_db: DbHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A transaction whose client gave up may still be open on the server. It holds the
+    document row lock, so the check cannot answer "not committed" while it is unsettled:
+    it gives up instead and the caller keeps the object."""
+
+    from sqlalchemy.exc import OperationalError
+
+    from app.db.engine import tenant_transaction
+    from app.documents import store
+
+    document_id = uuid.UUID(finance(ingest_db, app_client))
+    wait_status(ingest_db, str(document_id), {"ready"})
+    _, tenant_id = job_for(ingest_db, str(document_id))
+    engine = app_client.app.state.documents._engine  # type: ignore[attr-defined]
+    monkeypatch.setattr(store, "OUTCOME_LOCK_TIMEOUT", "100ms")
+    with tenant_transaction(engine, tenant_id) as unsettled:
+        store.add_version(
+            unsettled,
+            tenant_id=tenant_id,
+            document_id=document_id,
+            filename=VERSION_FILE,
+            media_type="text/markdown",
+            byte_size=1,
+            byte_sha256="0" * 64,
+            storage_key_for=lambda d, v: "unsettled-key",
+            created_by=None,
+        )
+        with (
+            pytest.raises(OperationalError, match="lock timeout"),
+            tenant_transaction(engine, tenant_id) as conn,
+        ):
+            store.storage_key_committed(conn, document_id, "unsettled-key")
+    with tenant_transaction(engine, tenant_id) as conn:
+        assert store.storage_key_committed(conn, document_id, "unsettled-key") is True
+        assert store.storage_key_committed(conn, document_id, "never-committed") is False
 
 
 # -- deletion tombstones -------------------------------------------------------------------

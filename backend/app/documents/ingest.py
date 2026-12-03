@@ -5,7 +5,8 @@ Ordering guarantees:
 1. **Permissions first.** ``upload`` stores the bytes, then in one transaction creates
    the protected resource with its permissions (or ``permission_state = 'unknown'``),
    the document, version and the ingestion job. Only after that commit is the job
-   dispatched.
+   dispatched. ``new_version`` stores its bytes under a key owned by that one attempt,
+   because the version number is only known once ``store.add_version`` holds the row lock.
 2. **Deterministic identity.** A job owns one generation number (recorded on first
    claim). Point ids are ``uuid5(tenant | source | document | version | generation |
    ordinal)``, so a retry rewrites the same chunk rows and upserts the same Qdrant
@@ -40,7 +41,13 @@ from app.documents.canonical import CanonicalDocument, elements_to_json, from_st
 from app.documents.chunker import CHUNKER_VERSION, ChunkSpec, chunk_document, chunker_version
 from app.documents.parsers import DoclingUnavailable, ParseFailed, detect, parse
 from app.documents.qdrant import QdrantClient, QdrantError, SparseVector
-from app.documents.storage import ObjectStore, StorageError, object_key, read_verified
+from app.documents.storage import (
+    ObjectStore,
+    StorageError,
+    attempt_key,
+    object_key,
+    read_verified,
+)
 from app.reporting.model_client import (
     GatewayNotConfigured,
     GatewayTimeout,
@@ -230,47 +237,64 @@ class DocumentService:
         self, ctx: AccessContext, document_id: UUID, *, filename: str, data: bytes
     ) -> int:
         with tenant_transaction(self._engine, ctx.tenant_id, ctx.user_id) as conn:
-            self._require_admin(conn, ctx, document_id, manual=True)
+            source = self._require_admin(conn, ctx, document_id, manual=True).source
             require_connector(conn, "upload")
         try:
             detected = detect(filename, data)
         except ParseFailed as exc:
             raise InvalidRequest(exc.code, exc.message) from exc
         digest = hashlib.sha256(data).hexdigest()
-        with tenant_transaction(self._engine, ctx.tenant_id, ctx.user_id) as conn:
-            doc = store.load_document(conn, document_id)
-            if doc is None or doc.deleted_at is not None:
-                raise DocumentNotFound
-            key = object_key(
-                ctx.tenant_id, doc.source, document_id, doc.current_version + 1, filename
-            )
-            self._objects.put(key, data)
-            version, job_id, _ = store.add_version(
-                conn,
-                tenant_id=ctx.tenant_id,
-                document_id=document_id,
-                filename=filename[:255],
-                media_type=detected.media_type,
-                byte_size=len(data),
-                byte_sha256=digest,
-                storage_key_for=lambda d, v: key,
-                created_by=ctx.user_id,
-            )
-            record_audit_event(
-                conn,
-                request_id=ctx.request_id,
-                tenant_id=ctx.tenant_id,
-                user_id=ctx.user_id,
-                event_type="document.version",
-                action="resource.admin",
-                resource_id=document_id,
-                decision="allow",
-                reason="version_uploaded",
-                details={"version": version},
-            )
+        # A fresh key per attempt: overlapping requests and retries can never write to, or
+        # clean up, an object that belongs to another attempt's committed version.
+        key = attempt_key(ctx.tenant_id, source, document_id, uuid.uuid4(), filename)
+        try:
+            self._objects.put(key, data)  # before the transaction: no row lock during the PUT
+            with tenant_transaction(self._engine, ctx.tenant_id, ctx.user_id) as conn:
+                doc = store.load_document(conn, document_id)
+                if doc is None or doc.deleted_at is not None:
+                    raise DocumentNotFound
+                version, job_id, _ = store.add_version(
+                    conn,
+                    tenant_id=ctx.tenant_id,
+                    document_id=document_id,
+                    filename=filename[:255],
+                    media_type=detected.media_type,
+                    byte_size=len(data),
+                    byte_sha256=digest,
+                    storage_key_for=lambda d, v: key,
+                    created_by=ctx.user_id,
+                )
+                record_audit_event(
+                    conn,
+                    request_id=ctx.request_id,
+                    tenant_id=ctx.tenant_id,
+                    user_id=ctx.user_id,
+                    event_type="document.version",
+                    action="resource.admin",
+                    resource_id=document_id,
+                    decision="allow",
+                    reason="version_uploaded",
+                    details={"version": version},
+                )
+        except Exception:
+            self._discard_attempt(ctx, document_id, key)
+            raise
         if self._dispatch is not None:
             self._dispatch(job_id, ctx.tenant_id)
         return version
+
+    def _discard_attempt(self, ctx: AccessContext, document_id: UUID, key: str) -> None:
+        """Delete a failed attempt's object, unless its version did commit (the COMMIT reply
+        was lost) or the database cannot say. Keeping an orphan is safe; deleting a committed
+        object is not. Never raises, so the caller reports the original failure."""
+
+        try:
+            with tenant_transaction(self._engine, ctx.tenant_id, ctx.user_id) as conn:
+                committed = store.storage_key_committed(conn, document_id, key)
+            if not committed:
+                self._objects.delete(key)
+        except Exception:
+            logger.warning("orphan_upload_cleanup_failed", extra={"document_id": str(document_id)})
 
     def _require_admin(
         self, conn: Any, ctx: AccessContext, document_id: UUID, *, manual: bool = False
