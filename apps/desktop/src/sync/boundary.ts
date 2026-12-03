@@ -31,6 +31,11 @@ export interface RootIdentity {
   ino: string;
 }
 
+export function isRootIdentity(value: unknown): value is RootIdentity {
+  const v = value as Partial<Record<keyof RootIdentity, unknown>> | null | undefined;
+  return typeof v?.real === "string" && v.real !== "" && typeof v.dev === "string" && typeof v.ino === "string";
+}
+
 export class ApprovedRootError extends Error {
   constructor(readonly reason: "folder_changed" | "folder_unavailable" | "folder_unreadable") {
     super(reason);

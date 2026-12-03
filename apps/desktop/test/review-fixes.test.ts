@@ -19,7 +19,8 @@ import { FolderManager, FolderNotFound } from "../src/folders";
 import { ApprovedRootError, OutsideFolder, readInside, rootIdentity, type RootIdentity } from "../src/sync/boundary";
 import { FolderSync } from "../src/sync/engine";
 import { scanFolder, type ScanResult } from "../src/sync/scan";
-import type { DeleteOutcome, Owner, SendOutcome, Transport, WireEvent } from "../src/sync/transport";
+import { emptyState, saveState } from "../src/sync/state";
+import type { DeleteOutcome, InventoryOutcome, Owner, SendOutcome, Transport, WireEvent } from "../src/sync/transport";
 
 const posixNonRoot = process.platform !== "win32" && process.getuid?.() !== 0;
 
@@ -27,7 +28,8 @@ const posixNonRoot = process.platform !== "win32" && process.getuid?.() !== 0;
 
 class Server {
   accounts = new Map<string, Owner>(); // token -> owner
-  folders = new Map<string, { owner: string; files: Map<string, string> }>();
+  folders = new Map<string, { owner: string; files: Map<string, string>; seqs: Map<string, number> }>();
+  inventories: { token: string | null; sourceId: string }[] = [];
   sends: { token: string | null; sourceId: string; events: WireEvent[] }[] = [];
   down = false;
   deleteFails = 0;
@@ -53,17 +55,33 @@ class Server {
         if (this.down) return { kind: "retry", reason: "down" };
         const folder = this.folders.get(sourceId);
         if (!folder || folder.owner !== who.userId) return { kind: "gone" };
-        for (const e of events) {
+        const results = events.map((e) => {
+          if (e.seq <= (folder.seqs.get(e.path) ?? -1)) return { event_id: e.event_id, path: e.path, result: "stale" };
+          folder.seqs.set(e.path, e.seq);
           if (e.op === "delete") folder.files.delete(e.path);
           else folder.files.set(e.path, e.sha256 ?? "");
-        }
-        return { kind: "ok", results: events.map((e) => ({ event_id: e.event_id, path: e.path, result: "applied" })) };
+          return { event_id: e.event_id, path: e.path, result: "applied" };
+        });
+        return { kind: "ok", results };
+      },
+      inventory: async (sourceId: string): Promise<InventoryOutcome> => {
+        this.inventories.push({ token: token(), sourceId });
+        const who = owner();
+        if (!who) return { kind: "auth" };
+        if (this.down) return { kind: "retry", reason: "down" };
+        const folder = this.folders.get(sourceId);
+        if (!folder || folder.owner !== who.userId) return { kind: "gone" };
+        const items = [...folder.seqs].map(([p, last_seq]) => {
+          const sha256 = folder.files.get(p) ?? null;
+          return { path: p, state: sha256 ? "active" : "removed", sha256, last_seq };
+        });
+        return { kind: "ok", items };
       },
       register: async (folderId: string, name: string) => {
         const who = owner();
         if (!who) throw new Error("auth");
         const source_id = randomUUID();
-        this.folders.set(source_id, { owner: who.userId, files: new Map() });
+        this.folders.set(source_id, { owner: who.userId, files: new Map(), seqs: new Map() });
         return { source_id, folder_id: folderId, name, shared_groups: [] };
       },
       identity: async () => {
@@ -127,7 +145,8 @@ async function readyEngine(extra: Partial<ConstructorParameters<typeof FolderSyn
   const transport = server.transport(() => token);
   const { source_id } = await transport.register("f1", "approved", "test");
   const engine = engineFor(token, extra);
-  await engine.load();
+  await saveState(path.join(work, "state", "f1.json"), emptyState("f1")); // as FolderManager.add does
+  await engine.load({ registered: true });
   await engine.setSource(source_id);
   return { engine, token, sourceId: source_id };
 }
@@ -426,6 +445,99 @@ describe("P1 account isolation", () => {
     const saved = JSON.parse(await readFile(path.join(work, "app-data", "folders.json"), "utf8"));
     assert.equal(saved[0].owner.userId, "user-a");
     await m.stopAll();
+  });
+});
+
+describe("state loss keeps the account and folder boundary", () => {
+  const stateFile = (folderId: string) => path.join(work, "app-data", "sync", `${folderId}.json`);
+
+  /** One synced folder of account A, then signed out with its state file deleted. */
+  async function lose(): Promise<{ tA: string; folderId: string; sourceId: string }> {
+    const tA = server.account("a");
+    await writeFile(path.join(root, "keep.md"), "K");
+    await writeFile(path.join(root, "old.md"), "O");
+    const m = manager();
+    await m.signIn(tA);
+    const folder = await m.add(root);
+    const sourceId = folder.sourceId as string;
+    assert.ok(await waitFor(() => server.folders.get(sourceId)?.files.size === 2));
+    const held = server.folders.get(sourceId);
+    for (const p of ["keep.md", "old.md"]) held?.seqs.set(p, 500); // a long history
+    await m.signOut();
+    await rm(stateFile(folder.folderId));
+    return { tA, folderId: folder.folderId, sourceId };
+  }
+
+  it("recovers only with the owner's session, after an app restart", async () => {
+    const { tA, sourceId } = await lose();
+    const tB = server.account("b");
+    await rm(path.join(root, "old.md"));
+    const m = manager();
+    await m.signIn(tB);
+    assert.deepEqual(m.list(), []);
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(server.inventories.filter((i) => i.sourceId === sourceId).length, 0, "nothing read for B");
+    await m.signIn(tA);
+    assert.ok(await waitFor(() => !server.folders.get(sourceId)?.files.has("old.md")));
+    assert.deepEqual([...(server.folders.get(sourceId)?.files.keys() ?? [])], ["keep.md"]);
+    assert.ok(server.inventories.every((i) => i.token === tA));
+    assert.ok(server.sends.every((s) => s.token === tA));
+  });
+
+  it("does not approve a different folder put at the same path while the state was lost", async () => {
+    const { tA, folderId, sourceId } = await lose();
+    await rename(root, path.join(work, "approved-moved"));
+    await mkdir(root); // an ordinary directory, not a link: only the recorded identity differs
+    await writeFile(path.join(root, "foreign.md"), "F");
+    const before = server.sends.length;
+    const m = manager();
+    await m.signIn(tA);
+    await m.syncNow(folderId);
+    assert.equal(m.list()[0]?.status?.detail, "folder_changed");
+    assert.equal(server.sends.length, before);
+    assert.deepEqual([...(server.folders.get(sourceId)?.files.keys() ?? [])].sort(), ["keep.md", "old.md"]);
+  });
+
+  it("refuses a link at the approved path when no identity was ever recorded", async () => {
+    const { tA, folderId, sourceId } = await lose();
+    const listFile = path.join(work, "app-data", "folders.json");
+    const saved = JSON.parse(await readFile(listFile, "utf8")) as { approvedRoot?: unknown }[];
+    for (const entry of saved) delete entry.approvedRoot; // saved by an older version
+    await writeFile(listFile, JSON.stringify(saved));
+    const outside = path.join(work, "outside");
+    await mkdir(outside);
+    await writeFile(path.join(outside, "secret.md"), "S");
+    await rename(root, path.join(work, "approved-moved"));
+    await symlink(outside, root, "junction");
+    const before = server.sends.length;
+    const m = manager();
+    await m.signIn(tA);
+    await m.syncNow(folderId);
+    assert.equal(m.list()[0]?.status?.detail, "folder_changed");
+    assert.equal(server.sends.length, before);
+    assert.equal(server.folders.get(sourceId)?.files.size, 2);
+  });
+
+  it("records the identity of folders saved by an older version from their valid state", async () => {
+    const tA = server.account("a");
+    const m = manager();
+    await m.signIn(tA);
+    const { folderId } = await m.add(root);
+    await m.signOut();
+    const listFile = path.join(work, "app-data", "folders.json");
+    const saved = JSON.parse(await readFile(listFile, "utf8")) as { approvedRoot?: unknown }[];
+    const original = saved[0]?.approvedRoot;
+    assert.ok(original);
+    // The first sync may not have queued anything (empty folder): give it a sequence.
+    const file = stateFile(folderId);
+    const state = JSON.parse(await readFile(file, "utf8")) as Record<string, unknown>;
+    await writeFile(file, JSON.stringify({ ...state, seq: 1, recovery: undefined }));
+    for (const entry of saved) delete entry.approvedRoot;
+    await writeFile(listFile, JSON.stringify(saved));
+    const upgraded = manager();
+    await upgraded.signIn(tA);
+    const after = JSON.parse(await readFile(listFile, "utf8")) as { approvedRoot?: unknown }[];
+    assert.deepEqual(after[0]?.approvedRoot, original);
   });
 });
 

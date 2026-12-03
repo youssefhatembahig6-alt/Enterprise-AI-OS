@@ -1,7 +1,8 @@
 /**
  * Local-folder sync engine on the real filesystem (and the real recursive watcher),
  * against an in-process HTTP double of the backend's event route that applies the
- * same idempotency rules (event ids once, stale sequences ignored). The backend's own
+ * same idempotency rules (event ids once, stale sequences ignored) and serves the same
+ * inventory, tombstones included. The backend's own
  * implementation is tested in backend/tests/integration/test_m5_local_folder.py.
  *
  * Runs on Debian and Windows in CI (``desktop`` job).
@@ -9,7 +10,7 @@
 
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
@@ -17,9 +18,9 @@ import path from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { FolderSync, backoff } from "../src/sync/engine";
 import { excludedFile, validRelative } from "../src/sync/rules";
-import { scanFolder } from "../src/sync/scan";
-import { rootIdentity } from "../src/sync/boundary";
-import { loadState } from "../src/sync/state";
+import { scanFolder, type ScanResult } from "../src/sync/scan";
+import { rootIdentity, type RootIdentity } from "../src/sync/boundary";
+import { emptyState, loadState, saveState, type FolderState } from "../src/sync/state";
 import { HttpTransport, type WireEvent } from "../src/sync/transport";
 
 interface Applied {
@@ -35,7 +36,10 @@ class FakeBackend {
   token = "test-session";
   down = false; // refuse with 503
   dropResponse = 0; // apply the batch, then fail the response (lost reply)
-  seen = new Set<string>();
+  inventoryReply: { status: number; body: string } | null = null; // replaces the real inventory
+  inventoryReads = 0;
+  alwaysStale = false;
+  seen = new Map<string, string>(); // event id -> first result
   lastSeq = new Map<string, number>();
   files = new Map<string, string>(); // path -> sha256 currently on the server
   batches: WireEvent[][] = [];
@@ -54,11 +58,28 @@ class FakeBackend {
   reset(): void {
     this.down = false;
     this.dropResponse = 0;
+    this.inventoryReply = null;
+    this.inventoryReads = 0;
+    this.alwaysStale = false;
     this.seen.clear();
     this.lastSeq.clear();
     this.files.clear();
     this.batches = [];
     this.applied = [];
+  }
+
+  /** Server-held history from before the state was lost. */
+  hold(rel: string, content: string | null, seq: number): void {
+    this.lastSeq.set(rel, seq);
+    if (content === null) this.files.delete(rel);
+    else this.files.set(rel, sha(content));
+  }
+
+  private items() {
+    return [...this.lastSeq].map(([p, last_seq]) => {
+      const sha256 = this.files.get(p) ?? null;
+      return { path: p, state: sha256 ? "active" : "removed", reason: null, sha256, last_seq, document_id: null };
+    });
   }
 
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -72,27 +93,20 @@ class FakeBackend {
       res.writeHead(503).end("{}");
       return;
     }
+    if (req.method === "GET" && req.url === "/api/v1/local-folders/source-1/items") {
+      this.inventoryReads += 1;
+      const reply = this.inventoryReply ?? { status: 200, body: JSON.stringify(this.items()) };
+      res.writeHead(reply.status, { "Content-Type": "application/json" }).end(reply.body);
+      return;
+    }
     const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { events: WireEvent[] };
     this.batches.push(body.events);
     const results = body.events.map((e) => {
-      if (this.seen.has(e.event_id)) return { event_id: e.event_id, path: e.path, result: "duplicate" };
-      this.seen.add(e.event_id);
-      const last = this.lastSeq.get(e.path);
-      if (last !== undefined && e.seq <= last) return { event_id: e.event_id, path: e.path, result: "stale" };
-      this.lastSeq.set(e.path, e.seq);
-      if (e.op === "delete") {
-        const had = this.files.delete(e.path);
-        this.applied.push({ path: e.path, op: e.op, seq: e.seq });
-        return { event_id: e.event_id, path: e.path, result: had ? "removed" : "noop" };
-      }
-      const data = Buffer.from(e.content_base64 ?? "", "base64");
-      const sha = createHash("sha256").update(data).digest("hex");
-      assert.equal(sha, e.sha256, "content matches the declared hash");
-      assert.equal(data.length, e.size);
-      const result = this.files.get(e.path) === sha ? "unchanged" : this.files.has(e.path) ? "updated" : "created";
-      this.files.set(e.path, sha);
-      this.applied.push({ path: e.path, op: e.op, sha256: sha, seq: e.seq });
-      return { event_id: e.event_id, path: e.path, result };
+      const first = this.seen.get(e.event_id);
+      if (first) return { event_id: e.event_id, path: e.path, result: "duplicate", first_result: first };
+      const out = this.apply({ ...e, path: e.path.normalize("NFC") });
+      this.seen.set(e.event_id, out.result);
+      return { ...out, path: e.path };
     });
     if (this.dropResponse > 0) {
       this.dropResponse -= 1;
@@ -101,7 +115,30 @@ class FakeBackend {
     }
     res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ results }));
   }
+
+  private apply(e: WireEvent): { event_id: string; path: string; result: string } {
+    const last = this.lastSeq.get(e.path);
+    if (this.alwaysStale || (last !== undefined && e.seq <= last)) {
+      return { event_id: e.event_id, path: e.path, result: "stale" };
+    }
+    this.lastSeq.set(e.path, e.seq);
+    if (e.op === "delete") {
+      const had = this.files.delete(e.path);
+      this.applied.push({ path: e.path, op: e.op, seq: e.seq });
+      return { event_id: e.event_id, path: e.path, result: had ? "removed" : "noop" };
+    }
+    const data = Buffer.from(e.content_base64 ?? "", "base64");
+    const sha = createHash("sha256").update(data).digest("hex");
+    assert.equal(sha, e.sha256, "content matches the declared hash");
+    assert.equal(data.length, e.size);
+    const result = this.files.get(e.path) === sha ? "unchanged" : this.files.has(e.path) ? "updated" : "created";
+    this.files.set(e.path, sha);
+    this.applied.push({ path: e.path, op: e.op, sha256: sha, seq: e.seq });
+    return { event_id: e.event_id, path: e.path, result };
+  }
 }
+
+const sha = (content: string) => createHash("sha256").update(content).digest("hex");
 
 const backend = new FakeBackend();
 let work: string;
@@ -121,7 +158,20 @@ function engine(extra: Partial<ConstructorParameters<typeof FolderSync>[0]> = {}
   });
 }
 
+const stateFile = () => path.join(work, "state", "f1.json");
+
+/** A folder registered by the app: ``FolderManager.add`` writes its first, empty state. */
 async function ready(sync: FolderSync): Promise<FolderSync> {
+  const existing = await readFile(stateFile()).catch(() => null);
+  if (!existing) await saveState(stateFile(), emptyState("f1"));
+  await sync.load({ registered: !existing });
+  await sync.setSource("source-1");
+  return sync;
+}
+
+/** An existing folder whose state file is whatever is on disk now (possibly nothing). */
+async function reopened(extra: Partial<ConstructorParameters<typeof FolderSync>[0]> = {}): Promise<FolderSync> {
+  const sync = engine(extra);
   await sync.load();
   await sync.setSource("source-1");
   return sync;
@@ -293,6 +343,301 @@ describe("reconcile and flush", () => {
     await sync.flush();
     assert.ok((backend.lastSeq.get("a.md") ?? 0) > upsertSeq);
     assert.equal(backend.files.has("a.md"), false);
+  });
+});
+
+describe("recovery after state loss", () => {
+  const posixNonRoot = process.platform !== "win32" && process.getuid?.() !== 0;
+
+  /** The server holds three files and one tombstone at sequences far above a fresh state's. */
+  async function history(): Promise<void> {
+    backend.hold("changed.md", "old bytes", 900);
+    backend.hold("same.md", "same", 901);
+    backend.hold("sub/gone.md", "was here", 950);
+    backend.hold("returned.md", null, 990);
+    await writeFile(path.join(root, "changed.md"), "current bytes");
+    await writeFile(path.join(root, "same.md"), "same");
+  }
+
+  const converged = () => {
+    assert.deepEqual(Object.fromEntries(backend.files), { "changed.md": sha("current bytes"), "same.md": sha("same") });
+  };
+
+  it("converges changed, unchanged, deleted and re-created files above the server's sequence", async () => {
+    await history();
+    await writeFile(path.join(root, "returned.md"), "back again");
+    const sync = await reopened();
+    await sync.sync();
+    assert.deepEqual(Object.fromEntries(backend.files), {
+      "changed.md": sha("current bytes"),
+      "same.md": sha("same"),
+      "returned.md": sha("back again"),
+    });
+    assert.deepEqual(
+      backend.applied.map((e) => `${e.op} ${e.path}`).sort(),
+      ["delete sub/gone.md", "upsert changed.md", "upsert returned.md"],
+      "the unchanged file is not sent again",
+    );
+    assert.ok(backend.applied.every((e) => e.seq > 990));
+    assert.equal(sync.snapshot.recovery, undefined);
+    assert.equal(sync.snapshot.outbox.length, 0);
+
+    const again = await reopened(); // the rebuilt state is an ordinary one
+    assert.deepEqual(await again.reconcile(), { upserts: 0, deletes: 0 });
+    assert.equal(backend.inventoryReads, 1);
+  });
+
+  const valid = (): FolderState => ({
+    ...emptyState("f1"),
+    sourceId: "source-1",
+    seq: 3,
+    files: { "same.md": { sha256: sha("same"), size: 4, mtime: "" } },
+  });
+  const event = { event_id: randomUUID(), seq: 3, op: "upsert", path: "a.md", sha256: sha("a"), size: 1, attempts: 0, next_at: 0 };
+  const malformed: Record<string, () => unknown> = {
+    "not JSON": () => "{\"version\":1,",
+    "null": () => null,
+    "an array": () => [],
+    "an empty object": () => ({}),
+    "another folder's state": () => ({ ...valid(), folderId: "f2" }),
+    "an unknown version": () => ({ ...valid(), version: 2 }),
+    "a never-used sequence": () => emptyState("f1"),
+    "a text sequence": () => ({ ...valid(), seq: "3" }),
+    "a negative sequence": () => ({ ...valid(), seq: -1 }),
+    "no files": () => ({ ...valid(), files: null }),
+    "a file list": () => ({ ...valid(), files: [] }),
+    "a null record": () => ({ ...valid(), files: { "same.md": null } }),
+    "a record with a bad hash": () => ({ ...valid(), files: { "same.md": { sha256: "x", size: 4, mtime: "" } } }),
+    "a path outside the folder": () => ({ ...valid(), files: { "../x.md": { sha256: sha("x"), size: 1, mtime: "" } } }),
+    "no outbox": () => ({ ...valid(), outbox: undefined }),
+    "an unknown operation": () => ({ ...valid(), outbox: [{ ...event, op: "move" }] }),
+    "an upsert without a hash": () => ({ ...valid(), outbox: [{ ...event, sha256: undefined }] }),
+    "an event id that is no UUID": () => ({ ...valid(), outbox: [{ ...event, event_id: "1" }] }),
+    "an event beyond the sequence": () => ({ ...valid(), outbox: [{ ...event, seq: 4 }] }),
+    "two events for one path": () => ({ ...valid(), outbox: [event, { ...event, event_id: randomUUID() }] }),
+    "rejections that are no list": () => ({ ...valid(), rejected: {} }),
+    "a malformed recovery marker": () => ({ ...valid(), recovery: true }),
+    "a malformed root": () => ({ ...valid(), root: { real: 5 } }),
+    "another source's state": () => ({ ...valid(), sourceId: "source-0" }),
+  };
+  for (const [name, make] of Object.entries(malformed)) {
+    it(`recovers from ${name}`, async () => {
+      await history();
+      const value = make();
+      await mkdir(path.dirname(stateFile()), { recursive: true });
+      await writeFile(stateFile(), typeof value === "string" ? value : JSON.stringify(value));
+      await (await reopened()).sync();
+      converged();
+    });
+  }
+
+  it("loads state files written before this version without reading the inventory", async () => {
+    await writeFile(path.join(root, "same.md"), "same");
+    const old: Partial<FolderState> = { ...valid(), outbox: [{ ...event, op: "delete", path: "b.md" }] };
+    delete old.rejected; // the oldest files had neither of these
+    delete old.root;
+    await mkdir(path.dirname(stateFile()), { recursive: true });
+    await writeFile(stateFile(), JSON.stringify(old));
+    const sync = await reopened();
+    assert.equal(sync.snapshot.outbox[0]?.event_id, event.event_id);
+    assert.deepEqual(await sync.reconcile(), { upserts: 0, deletes: 0 });
+    assert.equal(backend.inventoryReads, 0);
+  });
+
+  const item = { path: "changed.md", state: "active", reason: null, sha256: sha("old bytes"), last_seq: 900, document_id: null };
+  const failures: Record<string, { status: number; body: string }> = {
+    "unavailable": { status: 503, body: "{}" },
+    "not JSON": { status: 200, body: "<html>" },
+    "an object": { status: 200, body: "{}" },
+    "cut short": { status: 200, body: JSON.stringify([item]).slice(0, -2) },
+    "missing a hash": { status: 200, body: JSON.stringify([{ ...item, sha256: null }]) },
+    "missing a sequence": { status: 200, body: JSON.stringify([{ ...item, last_seq: undefined }]) },
+    "in an unknown state": { status: 200, body: JSON.stringify([{ ...item, state: "archived" }]) },
+    "listing a path twice": { status: 200, body: JSON.stringify([item, item]) },
+    "listing an outside path": { status: 200, body: JSON.stringify([item, { ...item, path: "../x.md" }]) },
+    "not found": { status: 404, body: "{}" },
+  };
+  for (const [name, reply] of Object.entries(failures)) {
+    it(`sends nothing while the inventory is ${name}, stays pending over a restart, then converges`, async () => {
+      await history();
+      backend.inventoryReply = reply;
+      const sync = await reopened();
+      await sync.sync();
+      await sync.sync(); // within the backoff: no second request
+      assert.equal(backend.inventoryReads, 1);
+      assert.equal(backend.batches.length, 0);
+      assert.equal(sync.snapshot.outbox.length, 0);
+
+      const restarted = await reopened();
+      assert.equal(restarted.snapshot.recovery?.attempts, 1, "pending on disk");
+      clock += backoff(1);
+      await restarted.sync();
+      assert.equal(restarted.snapshot.recovery?.attempts, 2);
+      assert.equal(backend.batches.length, 0);
+
+      backend.inventoryReply = null;
+      await restarted.sync();
+      assert.equal(backend.batches.length, 0, "still backing off");
+      clock += backoff(2);
+      await restarted.sync();
+      converged();
+    });
+  }
+
+  it("waits for sign-in without backing off", async () => {
+    await history();
+    let token: string | null = null;
+    const sync = await reopened({ transport: new HttpTransport(backend.url, () => token, 2000) });
+    await sync.sync();
+    assert.ok(sync.snapshot.recovery);
+    token = backend.token;
+    await sync.sync();
+    converged();
+  });
+
+  it("deletes nothing under an unreadable subtree or root, then converges once it is readable", async () => {
+    await history();
+    await mkdir(path.join(root, "sub"));
+    await writeFile(path.join(root, "sub", "gone.md"), "was here");
+    let hidden: string | null = "";
+    const scan = async (approved: RootIdentity): Promise<ScanResult> => {
+      const real = await scanFolder(approved);
+      if (hidden === null) return real;
+      const prefix = hidden;
+      const files = new Map([...real.files].filter(([rel]) => prefix !== "" && !rel.startsWith(`${prefix}/`)));
+      return { ...real, files, unreadable: [prefix] };
+    };
+    const sync = await reopened({ scan });
+    await sync.sync(); // the root itself cannot be listed
+    assert.equal(backend.batches.length, 0);
+    hidden = "sub";
+    await sync.sync();
+    assert.deepEqual(backend.applied.map((e) => `${e.op} ${e.path}`), ["upsert changed.md"]);
+    const restarted = await reopened({ scan }); // the server-held path is remembered
+    await restarted.sync();
+    assert.ok(backend.files.has("sub/gone.md"));
+    await rm(path.join(root, "sub"), { recursive: true });
+    hidden = null;
+    await restarted.sync();
+    converged();
+  });
+
+  it("deletes nothing under a directory without read permission (POSIX)", { skip: !posixNonRoot }, async () => {
+    await history();
+    await mkdir(path.join(root, "sub"));
+    await writeFile(path.join(root, "sub", "gone.md"), "was here");
+    await chmod(path.join(root, "sub"), 0o000);
+    try {
+      await (await reopened()).sync();
+    } finally {
+      await chmod(path.join(root, "sub"), 0o755);
+    }
+    assert.deepEqual(backend.applied.map((e) => e.op), ["upsert"]);
+    assert.ok(backend.files.has("sub/gone.md"));
+  });
+
+  it("deletes nothing while the approved folder is missing", async () => {
+    await history();
+    await rename(root, `${root}-unplugged`);
+    const sync = await reopened();
+    await sync.sync();
+    assert.equal(backend.batches.length, 0);
+    await rename(`${root}-unplugged`, root);
+    await sync.sync();
+    converged();
+  });
+
+  it("matches a decomposed file name on disk with the server's composed one", async () => {
+    const onDisk = "résumé.md";
+    backend.hold(onDisk.normalize("NFC"), "cv", 900);
+    await writeFile(path.join(root, onDisk), "cv");
+    const sync = await reopened();
+    await sync.sync();
+    assert.equal(backend.batches.length, 0, "neither deleted nor uploaded again");
+    await writeFile(path.join(root, onDisk), "cv, edited");
+    await sync.sync();
+    assert.deepEqual(Object.fromEntries(backend.files), { [onDisk.normalize("NFC")]: sha("cv, edited") });
+  });
+});
+
+describe("stale results", () => {
+  /** A synced file, after which the server's sequence is ahead of the local one. */
+  async function behind(): Promise<FolderSync> {
+    const sync = await ready(engine());
+    await writeFile(path.join(root, "a.md"), "v1");
+    await writeFile(path.join(root, "b.md"), "b");
+    await sync.sync();
+    backend.hold("a.md", "v1", 70);
+    backend.hold("b.md", "b", 71);
+    return sync;
+  }
+
+  it("re-sends a needed update and delete with a fresh sequence and event id", async () => {
+    const sync = await behind();
+    await writeFile(path.join(root, "a.md"), "v2, edited");
+    await unlink(path.join(root, "b.md"));
+    await sync.sync();
+    assert.deepEqual(Object.fromEntries(backend.files), { "a.md": sha("v2, edited") });
+    const [stale, fresh] = backend.batches.slice(-2);
+    assert.ok(stale?.every((e) => e.seq <= 71) && fresh?.every((e) => e.seq > 71));
+    assert.ok(fresh?.every((e) => !stale?.some((s) => s.event_id === e.event_id)));
+    assert.equal(sync.snapshot.outbox.length, 0);
+    assert.equal(sync.snapshot.recovery, undefined);
+  });
+
+  it("recovers when a replayed event id was stale the first time", async () => {
+    const sync = await behind();
+    await writeFile(path.join(root, "a.md"), "v2, edited");
+    await sync.reconcile();
+    backend.dropResponse = 1; // judged stale, but the reply is lost
+    assert.equal(await sync.flush(), "retry");
+    clock += backoff(1);
+    await sync.sync(); // the replay answers duplicate, first_result stale
+    assert.equal(backend.files.get("a.md"), sha("v2, edited"));
+    assert.equal(sync.snapshot.outbox.length, 0);
+  });
+
+  it("sends nothing more when the server already holds the current bytes", async () => {
+    const sync = await behind();
+    await writeFile(path.join(root, "a.md"), "v2, edited");
+    backend.hold("a.md", "v2, edited", 80);
+    const before = backend.batches.length;
+    await sync.sync();
+    assert.equal(backend.batches.length, before + 1, "only the stale attempt");
+    assert.equal(sync.snapshot.recovery, undefined);
+  });
+
+  it("keeps a stale recovery pending across a restart", async () => {
+    const sync = await behind();
+    await writeFile(path.join(root, "a.md"), "v2, edited");
+    await sync.reconcile();
+    await sync.flush();
+    const restarted = await reopened();
+    assert.ok(restarted.snapshot.recovery);
+    await restarted.sync();
+    assert.equal(backend.files.get("a.md"), sha("v2, edited"));
+  });
+
+  it("backs off when the server keeps answering stale", async () => {
+    const sync = await behind();
+    await writeFile(path.join(root, "a.md"), "v2, edited");
+    backend.alwaysStale = true;
+    const before = backend.batches.length;
+    for (let i = 0; i < 10; i += 1) await sync.sync();
+    assert.equal(backend.batches.length - before, 2, "one immediate retry, then waiting");
+    for (let round = 1; round <= 12; round += 1) {
+      clock += backoff(round) - 1;
+      await sync.sync();
+      assert.equal(backend.batches.length - before, 1 + round, "not before the backoff");
+      clock += 1;
+      await sync.sync();
+      assert.equal(backend.batches.length - before, 2 + round);
+    }
+    backend.alwaysStale = false;
+    clock += backoff(99);
+    await sync.sync();
+    assert.equal(backend.files.get("a.md"), sha("v2, edited"));
+    assert.equal(sync.snapshot.recovery, undefined);
   });
 });
 

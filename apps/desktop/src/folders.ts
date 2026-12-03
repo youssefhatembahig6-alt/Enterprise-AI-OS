@@ -15,6 +15,9 @@
  *   disk), its watcher stops, and the entry stays listed until the server confirms the
  *   deletion. Failures keep it retryable, also after an app restart.
  *
+ * - The identity of the approved root is kept here as well as in the folder's state file,
+ *   so a lost state file cannot turn a swapped folder into an approved one.
+ *
  * The list and per-folder state live in the user's application-data directory. Neither
  * contains a session token.
  */
@@ -24,6 +27,7 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { FolderSync, type SyncStatus } from "./sync/engine";
+import { isRootIdentity, rootIdentity, type RootIdentity } from "./sync/boundary";
 import { emptyState, saveState } from "./sync/state";
 import type { Owner, Transport } from "./sync/transport";
 
@@ -33,11 +37,12 @@ export interface FolderEntry {
   name: string;
   root: string;
   owner?: Owner; // absent only for entries saved before M5 review fixes (claimed on sign-in)
+  approvedRoot?: RootIdentity; // absent for entries saved before it was recorded (copied from their state)
   pendingRemoval?: boolean;
   removalError?: string | null;
 }
 
-export type ListedFolder = Omit<FolderEntry, "owner"> & { status: SyncStatus | null };
+export type ListedFolder = Omit<FolderEntry, "owner" | "approvedRoot"> & { status: SyncStatus | null };
 
 export class FolderNotFound extends Error {
   constructor() {
@@ -172,11 +177,12 @@ export class FolderManager {
     if (changed) await this.save();
   }
 
-  private async startEngine(entry: FolderEntry, revision: number): Promise<void> {
+  private async startEngine(entry: FolderEntry, revision: number, registered = false): Promise<void> {
     const owner = entry.owner;
     const engine = new FolderSync({
       folderId: entry.folderId,
       root: entry.root,
+      approvedRoot: isRootIdentity(entry.approvedRoot) ? entry.approvedRoot : undefined,
       stateFile: this.stateFile(entry.folderId),
       transport: this.opts.makeTransport(() => this.tokenFor(owner)),
       onStatus: (s) => {
@@ -185,9 +191,13 @@ export class FolderManager {
       },
       ...this.opts.engineOptions,
     });
-    await engine.load();
+    await engine.load({ registered });
     if (entry.sourceId && engine.snapshot.sourceId !== entry.sourceId) {
       await engine.setSource(entry.sourceId);
+    }
+    if (!isRootIdentity(entry.approvedRoot) && engine.snapshot.root && !engine.snapshot.recovery) {
+      entry.approvedRoot = engine.snapshot.root;
+      await this.save();
     }
     if (revision !== this.sessionRevision || !this.mine(entry)) return;
     engine.start({ retryNow: true }); // the owner is signed in: resume its queue at once
@@ -229,12 +239,14 @@ export class FolderManager {
     if (existing) return this.list().find((e) => e.folderId === existing.folderId) as ListedFolder;
     const folderId = randomUUID();
     const name = path.basename(resolved) || resolved;
+    // Pinned as approved by the user; if it cannot be read yet, the first sync pins it.
+    const approvedRoot = await rootIdentity(resolved).catch(() => undefined);
     const info = await this.opts.makeTransport(() => this.tokenFor(owner)).register(folderId, name, os.hostname());
-    const entry: FolderEntry = { folderId, sourceId: info.source_id, name, root: resolved, owner: { ...owner } };
+    const entry: FolderEntry = { folderId, sourceId: info.source_id, name, root: resolved, owner: { ...owner }, approvedRoot };
     await saveState(this.stateFile(folderId), { ...emptyState(folderId), sourceId: info.source_id });
     this.entries.push(entry);
     await this.save();
-    await this.startEngine(entry, revision);
+    await this.startEngine(entry, revision, true);
     const listed = this.list().find((e) => e.folderId === folderId);
     if (!listed) throw new FolderNotFound();
     return listed;
