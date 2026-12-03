@@ -20,6 +20,7 @@
     "src/emailDraft.ts",
     "src/actions.ts",
     "src/admin.ts",
+    "src/auditPager.ts",
     "src/fetchPolicy.ts",
     "src/api.ts",
     "test"
