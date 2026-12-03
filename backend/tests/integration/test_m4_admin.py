@@ -312,6 +312,10 @@ def test_removal_hides_published_answers_on_reopen_and_replay(
     run = get(m4, token, f"/runs/{stream.run_id}").json()
     assert run["result"] is None
     assert "itemised receipt" not in again.raw + str(run)
+    denied = get(m4, m4.token(ADMIN), "/admin/audit?event_type=report.replay&limit=200").json()
+    (event,) = [e for e in denied["events"] if e["details"]["run_id"] == str(stream.run_id)]
+    assert event["decision"] == "deny" and event["action"] == "resource.read"
+    assert event["actor"] == m4.user_email(FINANCE)
 
 
 # -- audit activity --------------------------------------------------------------------
@@ -348,6 +352,150 @@ def test_audit_activity_is_scoped(m4: M4, expense_doc: str) -> None:
     assert following.status_code == 200
     assert following.json()["events"][0]["occurred_at"] < page["events"][0]["occurred_at"]
     assert "itemised receipt" not in str(tenant_wide)  # audit never carries content
+
+
+TIED = "test.audit_paging"
+TIMES = (  # one page boundary (limit 3) falls inside every group of equal timestamps
+    ("2026-01-05 10:00:00.123456+00", 5),
+    ("2026-01-05 10:00:00.123455+00", 4),  # one microsecond older
+    ("2026-01-04 09:00:00+00", 4),
+)
+
+
+@pytest.fixture(scope="module")
+def tied_events(m4: M4, expense_doc: str) -> dict[str, list[str]]:
+    """Events with equal timestamps; ids per reader, in the expected page order."""
+
+    tenants = m4.db.foundation.tenants
+    niletech, isolation = tenants["niletech"], tenants["isolation-test"]
+    finance, sales = niletech.users["finance-reader"].id, niletech.users["sales-reader"].id
+    expected: dict[str, list[str]] = {"all": [], "finance": [], "document": [], "other_tenant": []}
+
+    def insert(tenant: Any, user: Any, at: str, kind: str, resource: str | None) -> str:
+        return str(
+            owner_exec(
+                m4.db,
+                "INSERT INTO audit_events (tenant_id, user_id, occurred_at, event_type, action,"
+                " resource_id, decision, reason) VALUES (:t, :u, CAST(:at AS timestamptz), :k,"
+                " 'test', CAST(:r AS uuid), 'info', 'paging') RETURNING id",
+                {"t": tenant, "u": user, "at": at, "k": kind, "r": resource},
+            ).scalar_one()
+        )
+
+    for at, count in TIMES:
+        rows = []
+        for n in range(count):
+            owner = finance if n % 2 == 0 else sales
+            doc = expense_doc if n % 2 == 0 else None
+            rows.append((insert(niletech.id, owner, at, TIED, doc), owner == finance))
+        insert(niletech.id, finance, at, "test.other_type", expense_doc)
+        rows.sort(reverse=True)  # lowercase hex sorts as PostgreSQL sorts uuid
+        expected["all"] += [event for event, _ in rows]
+        expected["finance"] += [event for event, mine in rows if mine]
+        expected["document"] += [event for event, mine in rows if mine]
+        user = isolation.users["finance-admin"].id
+        expected["other_tenant"] += [insert(isolation.id, user, at, TIED, None)]
+    return expected
+
+
+def audit_page(m4: M4, ref: str, **params: Any) -> Any:
+    return m4.client.get(
+        "/api/v1/admin/audit", params={"event_type": TIED, **params}, headers=auth(m4.token(ref))
+    )
+
+
+def walk(m4: M4, ref: str, send: str, limit: int, **filters: Any) -> list[str]:
+    """All event ids a client collects by following ``next_<send>`` to the end."""
+
+    seen: list[str] = []
+    position: dict[str, str] = {}
+    for _ in range(30):
+        response = audit_page(m4, ref, limit=limit, **filters, **position)
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert len(body["events"]) <= limit
+        seen += [e["event_id"] for e in body["events"]]
+        assert (body["next_cursor"] is None) == (body["next_before"] is None)
+        if body[f"next_{send}"] is None:
+            return seen
+        position = {send: body[f"next_{send}"]}
+    raise AssertionError("paging did not end")
+
+
+@pytest.mark.parametrize("limit", [1, 2, 3, 4, 13, 200])
+def test_audit_cursor_returns_every_tied_event_exactly_once(
+    m4: M4, tied_events: dict[str, list[str]], limit: int
+) -> None:
+    assert walk(m4, ADMIN, "cursor", limit) == tied_events["all"]
+
+
+def test_audit_cursor_keeps_tenant_scope_and_filters(
+    m4: M4, tied_events: dict[str, list[str]], expense_doc: str
+) -> None:
+    assert walk(m4, DEPT_ADMIN, "cursor", 2) == tied_events["finance"]
+    by_document = walk(m4, ADMIN, "cursor", 2, resource_id=expense_doc)
+    assert by_document == tied_events["document"]
+    other = "isolation-test/finance-admin"
+    assert walk(m4, other, "cursor", 2) == tied_events["other_tenant"]
+
+    # A cursor is only a position: another reader's cursor never widens what is returned.
+    cursor = audit_page(m4, ADMIN, limit=1).json()["next_cursor"]
+    scoped = audit_page(m4, DEPT_ADMIN, limit=200, cursor=cursor).json()["events"]
+    assert {e["event_id"] for e in scoped} <= set(tied_events["finance"])
+    foreign = audit_page(m4, other, limit=200, cursor=cursor).json()["events"]
+    assert {e["event_id"] for e in foreign} <= set(tied_events["other_tenant"])
+    for params in ({}, {"cursor": cursor}, {"cursor": "junk"}):
+        assert audit_page(m4, FINANCE, **params).status_code == 403
+        assert m4.client.get("/api/v1/admin/audit", params=params).status_code == 401
+
+
+def test_timestamp_only_audit_clients_keep_working(
+    m4: M4, tied_events: dict[str, list[str]]
+) -> None:
+    every = tied_events["all"]
+    # Pages that end between timestamps lose nothing (5 + 4 + 4 events).
+    first = audit_page(m4, ADMIN, limit=5).json()
+    assert first["next_before"] == first["events"][-1]["occurred_at"]
+    rest = audit_page(m4, ADMIN, limit=200, before=first["next_before"]).json()
+    assert [e["event_id"] for e in first["events"] + rest["events"]] == every
+    assert rest["next_before"] is None
+
+    # Documented limit: a boundary inside a group skips the rest of that group only.
+    assert walk(m4, ADMIN, "before", 3) == every[0:3] + every[5:8] + every[9:12]
+
+    # A client can switch in the middle of a legacy walk and loses nothing from there.
+    legacy = audit_page(m4, ADMIN, limit=3).json()
+    tail = audit_page(m4, ADMIN, limit=200, cursor=legacy["next_cursor"]).json()["events"]
+    assert [e["event_id"] for e in tail] == every[3:]
+
+
+def b64(raw: str) -> str:
+    return base64.urlsafe_b64encode(raw.encode()).decode().rstrip("=")
+
+
+ZERO = "00000000-0000-0000-0000-000000000000"
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"cursor": ""},
+        {"cursor": "not a cursor"},
+        {"cursor": "é"},
+        {"cursor": b64("2026-01-05T10:00:00+00:00")},  # no event id
+        {"cursor": b64("2026-01-05T10:00:00+00:00|not-a-uuid")},
+        {"cursor": b64(f"yesterday|{ZERO}")},
+        {"cursor": b64(f"2026-01-05T10:00:00|{ZERO}")},  # no time zone
+        {"cursor": b64(f"0001-01-01T00:00:00+14:00|{ZERO}")},  # not representable in UTC
+        {"cursor": b64(f"2026-01-05T10:00:00+00:00|{ZERO}") + "=="},
+        {"cursor": b64(f"2026-01-05T10:00:00+00:00|{ZERO}"), "before": "2026-01-05"},
+        {"before": "not-a-time"},
+    ],
+)
+def test_malformed_audit_positions_are_refused(m4: M4, params: dict[str, str]) -> None:
+    response = audit_page(m4, ADMIN, **params)
+    assert response.status_code == 422, response.text
+    assert response.json()["error"]["code"] == "invalid_cursor"
 
 
 def test_admin_changes_are_audited(m4: M4, restore_finance_reader: None) -> None:

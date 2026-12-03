@@ -525,11 +525,11 @@ function AuditTab({ token }: { token: string }) {
   const [next, setNext] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const page = useCallback(
-    async (before?: string) => {
+    async (cursor?: string) => {
       try {
-        const result = await admin.audit(token, before);
-        setEvents((prev) => (before ? [...prev, ...result.events] : result.events));
-        setNext(result.next_before);
+        const result = await admin.audit(token, cursor);
+        setEvents((prev) => (cursor ? [...prev, ...result.events] : result.events));
+        setNext(result.next_cursor);
       } catch (err) {
         setError(message(err));
       }

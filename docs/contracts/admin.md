@@ -22,11 +22,20 @@ Errors use the usual `{"error": {code, message, request_id}}`: missing admin cap
 | `PATCH /api/v1/admin/sources/{id}` | as above | Rename, change attributes (denied until resynced), `status`: `active`/`paused`/`deleted` |
 | `POST /api/v1/admin/sources/{id}/sync` | as above | Sync now. Always returns the `run_id` of the run this request created. Inline dispatch also returns its outcome; Celery returns `status: "queued"` |
 | `GET /api/v1/admin/sources/{id}/runs/{run_id}` | as above | That run: `status` (`queued`, `running`, `succeeded`, `failed`, `skipped`, `superseded`), `terminal`, times, `error_code`, `stats` |
-| `GET /api/v1/admin/audit?limit&before&event_type&resource_id` | `audit.read` | Newest first, scoped; `next_before` pages. URL-encode `before` (it contains `+`) |
+| `GET /api/v1/admin/audit?limit&cursor&before&event_type&resource_id` | `audit.read` | `{events, next_cursor, next_before}`, newest first, scoped. See [Audit paging](#audit-paging) |
 
 `access` on a source: `current` (content served), `stale` (last verified sync older than the bound), `last_sync_failed` (including `root_not_allowed`), `resync_required` (an admin changed the source's policy and any running sync was fenced out, or the database was upgraded to 0009), `never_verified`, `paused`, `connector_disabled`. Content is served only while `access = current` and the item's own permissions were readable.
 
 Existing M3 routes are unchanged, except: `PUT …/permissions`, `POST …/versions` and `DELETE` on a Drive-synced document return `422 managed_by_connector`; upload and new versions need the `upload` connector; `POST /api/v1/chat` returns `403 capability_disabled` for an explicit disabled pack. Runs that hit a disabled pack at start or at publication end with an `error` event `capability_disabled` and no content.
+
+## Audit paging
+
+Events are ordered by `(occurred_at, id)`, both descending. `next_cursor` and `next_before` are both set when older events remain and both `null` on the last page.
+
+- **`cursor` (use this).** Send `next_cursor` back unchanged, with the same filters. It names the last event of the page, not only its time, so events that share a timestamp are neither skipped nor repeated. It is opaque and URL-safe and carries no authorization: tenant, `audit.read` scope, `event_type` and `resource_id` are applied to every page. Anything the server would not have issued is `422 invalid_cursor`, including an empty value. Sending `cursor` together with `before` is also `422 invalid_cursor`. A value over 200 characters is `422 invalid_request`.
+- **`before` (existing clients).** Unchanged: only events strictly older than the timestamp. `next_before` is the `occurred_at` of the last event of the page. If a page ends inside a group of events with the same timestamp, the rest of that group is skipped. Nothing is repeated, and paging always ends. URL-encode it (it contains `+`). An unreadable timestamp is `422 invalid_cursor`; an empty value means no bound. A client can switch at any page by sending that page's `next_cursor` instead.
+
+Paging is not a snapshot. An event committed after the client has passed its position appears when the client reads from the first page again.
 
 ## Drive connector configuration (operator)
 

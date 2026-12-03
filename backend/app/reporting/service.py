@@ -465,12 +465,17 @@ class ReportService:
     # -- streaming -----------------------------------------------------------------
 
     def _check_access(self, token: str, run_id: UUID, content: bool) -> AccessContext:
-        """Fresh authentication and, for content, fresh dataset authorization."""
+        """Fresh authentication and, for content, fresh authorization of the content.
+
+        A refusal raises only after its transaction has committed, so the denial audit
+        row survives the exception and is stored before the stream ends.
+        """
 
         try:
             ctx = self._reauthenticate(token)
         except Exception as exc:
             raise AccessLost("session") from exc
+        decision = Decision.allow()
         with tenant_transaction(self._engine, ctx.tenant_id, ctx.user_id) as conn:
             run = store.load_run(conn, run_id, ctx.user_id)
             if run is None:
@@ -484,13 +489,16 @@ class ReportService:
                         tenant_id=ctx.tenant_id,
                         user_id=ctx.user_id,
                         event_type="report.replay",
-                        action="dataset.query",
+                        action=(
+                            "resource.read" if run.kind in DOCUMENT_RUN_KINDS else "dataset.query"
+                        ),
                         resource_id=run.resource_id,
                         decision="deny",
                         reason=decision.reason.value,
                         details={"run_id": str(run_id)},
                     )
-                    raise AccessLost(decision.reason.value)
+        if not decision.allowed:
+            raise AccessLost(decision.reason.value)
         return ctx
 
     def open_stream(self, token: str, run_id: UUID) -> AccessContext:
