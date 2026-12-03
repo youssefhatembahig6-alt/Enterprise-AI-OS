@@ -9,6 +9,7 @@ import logging
 import time
 from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Protocol
 from uuid import UUID
@@ -35,7 +36,7 @@ from app.reporting.workflow import ReportWorkflow
 from app.repositories.audit import record_audit_event
 from app.security.context import AccessContext
 from app.security.policy import Decision, Reason
-from app.tenancy.config import DOCUMENT_RUN_KINDS, RUN_KIND_PACK, load_settings, require_pack
+from app.tenancy.config import DOCUMENT_RUN_KINDS, RUN_KIND_PACK, require_pack
 
 logger = logging.getLogger("eaios.reports")
 
@@ -48,8 +49,15 @@ class AccessLost(Exception):
     """Authentication or authorization failed during a stream."""
 
 
-# Called in the run's own transaction with (connection, run, created); see create_run_for.
-RunRecorder = Callable[[Connection, store.RunRow, bool], None]
+@dataclass
+class Submission:
+    """One chat request inside its transaction (``ReportService.submission``)."""
+
+    conn: Connection
+    existing: store.RunRow | None
+    """The run an earlier request with the same key created; nothing may be added then."""
+    create: Callable[[str, str, str | None], tuple[store.RunRow, bool]]
+    """(question, kind, route_reason) -> (run, created). Refuses a disabled pack."""
 
 
 class Dispatcher(Protocol):
@@ -261,9 +269,43 @@ class ReportService:
     def inference_mode(self) -> str:
         return self._settings.model_mode.value
 
-    def enabled_packs(self, ctx: AccessContext) -> frozenset[str]:
+    @contextmanager
+    def submission(self, ctx: AccessContext, client_request_id: str) -> Iterator[Submission]:
+        """One transaction for a whole chat request: find the run of an earlier request
+        with this key, or else route the question and save the outcome (run and turn, or a
+        clarification). A created run is dispatched after the commit.
+
+        Requests with the same owner and key take turns, from before the lookup until the
+        commit. A retry therefore sees the first request's run even when the two overlap,
+        and is never routed again by settings that have changed since."""
+
+        created_run: store.RunRow | None = None
         with tenant_transaction(self._engine, ctx.tenant_id, ctx.user_id) as conn:
-            return load_settings(conn).enabled_packs
+            store.lock_request_key(conn, ctx.tenant_id, ctx.user_id, client_request_id)
+
+            def create(
+                question: str, kind: str, route_reason: str | None
+            ) -> tuple[store.RunRow, bool]:
+                nonlocal created_run
+                run, created = self._insert_run(
+                    conn,
+                    ctx.tenant_id,
+                    ctx.user_id,
+                    ctx.policy_epoch,
+                    question,
+                    client_request_id,
+                    kind,
+                    request_id=ctx.request_id,
+                    route_reason=route_reason,
+                )
+                if created:
+                    created_run = run
+                return run, created
+
+            existing = store.load_run_by_key(conn, ctx.tenant_id, ctx.user_id, client_request_id)
+            yield Submission(conn, existing, create)
+        if created_run is not None and self._dispatcher is not None:
+            self._dispatcher.dispatch(created_run.id, ctx.tenant_id)
 
     def create_run(
         self,
@@ -273,7 +315,6 @@ class ReportService:
         kind: str = "report",
         *,
         route_reason: str | None = None,
-        record: RunRecorder | None = None,
     ) -> store.RunRow:
         return self.create_run_for(
             ctx.tenant_id,
@@ -284,7 +325,6 @@ class ReportService:
             kind,
             request_id=ctx.request_id,
             route_reason=route_reason,
-            record=record,
         )
 
     def create_run_for(
@@ -298,69 +338,88 @@ class ReportService:
         *,
         request_id: str | None = None,
         route_reason: str | None = None,
-        record: RunRecorder | None = None,
     ) -> store.RunRow:
         """Create (idempotently, by ``client_request_id``) and dispatch a run owned by a
         trusted, server-identified user. Request handlers pass the session's identity;
         scheduled briefings (M6) pass the schedule owner after reloading them.
 
         The first event names the handler (M8), so the chat can label the answer, also
-        when it is replayed; ``route_reason`` is the chat orchestrator's rule, if any.
-
-        ``record`` saves the caller's own rows about the run (the chat turn) in the same
-        transaction: both are committed or neither is, and the run is dispatched only
-        afterwards. A concurrent request with the same key waits on the run's unique key
-        until that commit, so its ``record`` (``created`` False) sees the saved rows."""
+        when it is replayed; ``route_reason`` is the chat orchestrator's rule, if any."""
 
         with tenant_transaction(self._engine, tenant_id, user_id) as conn:
-            require_pack(conn, RUN_KIND_PACK[kind])  # M4: backend-enforced tenant packs
-            run, created = store.create_run(
+            run, created = self._insert_run(
                 conn,
-                tenant_id=tenant_id,
-                owner_user_id=user_id,
-                question=question,
-                client_request_id=client_request_id,
-                inference_mode=self.inference_mode,
-                policy_epoch=policy_epoch,
-                kind=kind,
+                tenant_id,
+                user_id,
+                policy_epoch,
+                question,
+                client_request_id,
+                kind,
+                request_id=request_id,
+                route_reason=route_reason,
             )
-            if created:
-                payload: dict[str, Any] = {
-                    "step": Step.ACCEPTED.value,
-                    "state": "completed",
-                    "label": STEP_LABELS[Step.ACCEPTED],
-                    "run_id": str(run.id),
-                    "inference": self.inference_mode,
-                    "handler": kind,
-                    "handler_label": HANDLER_LABELS[kind],
-                }
-                if route_reason is not None:
-                    payload["route_reason"] = route_reason
-                if self.inference_mode == ModelMode.FAKE.value:
-                    payload["inference_label"] = FAKE_LABEL
-                store.append_event(conn, run.id, tenant_id, EventType.STATUS, payload)
-            if record is not None:
-                record(conn, run, created)
-            if created:
-                record_audit_event(
-                    conn,
-                    request_id=request_id,
-                    tenant_id=tenant_id,
-                    user_id=user_id,
-                    event_type="report.run",
-                    action="report.create",
-                    decision="info",
-                    reason="run_created",
-                    details={
-                        "run_id": str(run.id),
-                        "inference": self.inference_mode,
-                        "kind": kind,
-                        **({"route_reason": route_reason} if route_reason else {}),
-                    },
-                )
         if created and self._dispatcher is not None:
             self._dispatcher.dispatch(run.id, tenant_id)
         return run
+
+    def _insert_run(
+        self,
+        conn: Connection,
+        tenant_id: UUID,
+        user_id: UUID,
+        policy_epoch: int,
+        question: str,
+        client_request_id: str,
+        kind: str,
+        *,
+        request_id: str | None,
+        route_reason: str | None,
+    ) -> tuple[store.RunRow, bool]:
+        """Insert the run, its job, first event and audit row in the caller's transaction."""
+
+        require_pack(conn, RUN_KIND_PACK[kind])  # M4: backend-enforced tenant packs
+        run, created = store.create_run(
+            conn,
+            tenant_id=tenant_id,
+            owner_user_id=user_id,
+            question=question,
+            client_request_id=client_request_id,
+            inference_mode=self.inference_mode,
+            policy_epoch=policy_epoch,
+            kind=kind,
+        )
+        if created:
+            payload: dict[str, Any] = {
+                "step": Step.ACCEPTED.value,
+                "state": "completed",
+                "label": STEP_LABELS[Step.ACCEPTED],
+                "run_id": str(run.id),
+                "inference": self.inference_mode,
+                "handler": kind,
+                "handler_label": HANDLER_LABELS[kind],
+            }
+            if route_reason is not None:
+                payload["route_reason"] = route_reason
+            if self.inference_mode == ModelMode.FAKE.value:
+                payload["inference_label"] = FAKE_LABEL
+            store.append_event(conn, run.id, tenant_id, EventType.STATUS, payload)
+            record_audit_event(
+                conn,
+                request_id=request_id,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                event_type="report.run",
+                action="report.create",
+                decision="info",
+                reason="run_created",
+                details={
+                    "run_id": str(run.id),
+                    "inference": self.inference_mode,
+                    "kind": kind,
+                    **({"route_reason": route_reason} if route_reason else {}),
+                },
+            )
+        return run, created
 
     def get_run(self, ctx: AccessContext, run_id: UUID) -> tuple[store.RunRow, bool]:
         """Return the owner's run and whether its published content may be shown now."""

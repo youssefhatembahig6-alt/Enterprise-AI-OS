@@ -22,12 +22,19 @@ from sqlalchemy import event, text
 
 from app.db.engine import tenant_transaction
 from app.main import create_app
-from tests.integration.conftest import DbHarness, login, owner_exec, report_settings
+from tests.integration.conftest import (
+    DbHarness,
+    login,
+    owner_exec,
+    report_settings,
+    tenant_packs,
+)
 from tests.integration.document_support import auth
 from tests.integration.report_support import Frame, parse_sse, replay
 
 FINANCE = "niletech/finance-reader"
 SALES = "niletech/sales-reader"
+ADMIN = "niletech/access-admin"
 OTHER_ORG = "isolation-test/finance-reader"
 SALES_Q = "What were fulfilled sales in Q1 2026?"
 
@@ -183,6 +190,15 @@ def added(db: DbHarness, before: dict[str, int]) -> dict[str, int]:
     return {table: count - before[table] for table, count in rows(db).items()}
 
 
+def lock_waiters(db: DbHarness) -> int:
+    waiting: int = owner_exec(
+        db,
+        "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a USING (pid)"
+        " WHERE NOT l.granted AND a.datname = current_database()",
+    ).scalar_one()
+    return waiting
+
+
 @pytest.mark.parametrize("supplied", [False, True], ids=["new_conversation", "own_conversation"])
 def test_concurrent_requests_with_one_key_share_one_run_turn_and_conversation(
     client: TestClient, token: Callable[[str], str], report_db: DbHarness, supplied: bool
@@ -199,14 +215,6 @@ def test_concurrent_requests_with_one_key_share_one_run_turn_and_conversation(
     engine = client.app.state.engine  # type: ignore[attr-defined]
     first_holds, second_arrived = threading.Event(), threading.Event()
 
-    def second_waits() -> bool:
-        waiting: int = owner_exec(
-            report_db,
-            "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a USING (pid)"
-            " WHERE NOT l.granted AND a.datname = current_database()",
-        ).scalar_one()
-        return waiting > 0
-
     def hold(_conn: Any, _cur: Any, statement: str, *_: Any) -> None:
         if not statement.startswith("INSERT INTO chat_turns"):
             return
@@ -215,7 +223,7 @@ def test_concurrent_requests_with_one_key_share_one_run_turn_and_conversation(
             return
         first_holds.set()
         deadline = time.monotonic() + 20
-        while not second_arrived.is_set() and not second_waits():
+        while not second_arrived.is_set() and not lock_waiters(report_db):
             assert time.monotonic() < deadline, "the second request never overlapped"
             time.sleep(0.01)
 
@@ -269,6 +277,140 @@ def test_a_retry_returns_the_first_requests_conversation_and_handler(
     assert created != first.headers["x-conversation-id"]
     # Later tests expect this employee to have no history.
     assert client.delete(f"/api/v1/conversations/{created}", headers=auth(sales)).is_success
+
+
+@pytest.fixture
+def set_packs(
+    client: TestClient, token: Callable[[str], str], report_db: DbHarness
+) -> Iterator[Callable[[list[str]], None]]:
+    """Change NileTech's packs through the settings API; restored after the test."""
+
+    admin = token(ADMIN)
+
+    def put(packs: list[str]) -> None:
+        response = client.put(
+            "/api/v1/admin/tenant/settings", json={"enabled_packs": packs}, headers=auth(admin)
+        )
+        assert response.status_code == 200, response.text
+
+    with tenant_packs(report_db, "niletech", [*WITHOUT_GENERAL, "general"]):
+        yield put
+
+
+WITHOUT_GENERAL = ["documents", "sales_reports", "legal", "code", "actions"]
+
+
+@pytest.mark.parametrize("mode", ["auto", "general"])
+def test_a_retry_after_general_was_disabled_returns_the_original_run(
+    client: TestClient,
+    token: Callable[[str], str],
+    report_db: DbHarness,
+    set_packs: Callable[[list[str]], None],
+    mode: str,
+) -> None:
+    owner = token(FINANCE)
+    body = {"client_request_id": "packs-" + uuid.uuid4().hex[:12], "mode": mode}
+    first = chat(client, owner, "hello", **body)
+    assert first.headers["x-handler"] == "general"
+    set_packs(WITHOUT_GENERAL)
+    before = rows(report_db)
+
+    again = chat(client, owner, "hello", **body)
+    assert again.status == 200
+    for header in ("x-run-id", "x-conversation-id", "x-handler"):
+        assert again.headers[header] == first.headers[header]
+    assert again.frames == first.frames
+    assert again.frames == replay(client, owner, first.headers["x-run-id"]).frames
+    assert set(added(report_db, before).values()) == {0}
+
+    # New work still follows the current packs: another key, and the same key used by
+    # another employee, who must not reach this run.
+    sales = token(SALES)
+    for who, key in ((owner, "packs-" + uuid.uuid4().hex[:12]), (sales, body["client_request_id"])):
+        new = chat(client, who, "hello", client_request_id=key, mode=mode)
+        assert "x-run-id" not in new.headers
+        if mode == "auto":
+            assert new.headers["x-handler"] == "clarify"
+            created = new.headers["x-conversation-id"]
+            client.delete(f"/api/v1/conversations/{created}", headers=auth(who))
+        else:
+            assert new.status == 403
+    assert set(added(report_db, before).values()) == {0}
+
+    # A signed-out session cannot use the key either.
+    assert client.post("/api/v1/auth/logout", headers=auth(owner)).is_success
+    assert chat(client, owner, "hello", **body).status == 401
+
+
+def test_a_retry_rechecks_access_to_the_original_answer(
+    client: TestClient,
+    token: Callable[[str], str],
+    report_db: DbHarness,
+    set_packs: Callable[[list[str]], None],
+    revoke_finance_team: Callable[[], None],
+) -> None:
+    key = "access-" + uuid.uuid4().hex[:12]
+    first = chat(client, token(FINANCE), SALES_Q, client_request_id=key)
+    assert first.of("token") and first.done["outcome"] == "published"
+    set_packs(["documents"])
+    revoke_finance_team()
+    before = rows(report_db)
+    again = chat(client, token(FINANCE), SALES_Q, client_request_id=key)
+    assert again.headers["x-run-id"] == first.headers["x-run-id"]
+    assert [f.data["code"] for f in again.of("error")] == ["access_revoked"]
+    assert not again.of("token") and not again.of("citation") and not again.of("done")
+    assert set(added(report_db, before).values()) == {0}
+
+
+def test_a_retry_overlapping_the_first_request_is_not_routed_by_new_packs(
+    client: TestClient,
+    token: Callable[[str], str],
+    report_db: DbHarness,
+    set_packs: Callable[[list[str]], None],
+) -> None:
+    """The first request is held after it was routed to General and before its run exists.
+    General is disabled, and the retry is sent. It must wait for the first request."""
+
+    owner = token(FINANCE)
+    body = {"client_request_id": "overlap-" + uuid.uuid4().hex[:12]}
+    before = rows(report_db)
+    engine = client.app.state.engine  # type: ignore[attr-defined]
+    holding, release = threading.Event(), threading.Event()
+
+    def hold(_conn: Any, _cur: Any, statement: str, *_: Any) -> None:
+        if "INSERT INTO report_runs" in statement and not holding.is_set():
+            holding.set()
+            assert release.wait(30)
+
+    racer = TestClient(client.app, raise_server_exceptions=False)
+    event.listen(engine, "before_cursor_execute", hold)
+    try:
+        with ThreadPoolExecutor(2) as pool:
+            try:
+                first = pool.submit(chat, racer, owner, "hello", **body)
+                assert holding.wait(20)
+                set_packs(WITHOUT_GENERAL)
+                second = pool.submit(chat, racer, owner, "hello", **body)
+                deadline = time.monotonic() + 20
+                while not second.done() and not lock_waiters(report_db):
+                    assert time.monotonic() < deadline
+                    time.sleep(0.01)
+            finally:
+                release.set()
+            replies = [first.result(60), second.result(60)]
+    finally:
+        event.remove(engine, "before_cursor_execute", hold)
+
+    assert [r.status for r in replies] == [200, 200]
+    for header in ("x-run-id", "x-conversation-id", "x-handler"):
+        assert replies[0].headers[header] == replies[1].headers[header]
+    assert replies[0].frames == replies[1].frames
+    assert added(report_db, before) == {
+        "report_runs": 1,
+        "report_jobs": 1,
+        "chat_conversations": 1,
+        "chat_turns": 1,
+    }
 
 
 def test_a_retry_does_not_bring_back_a_deleted_conversation(

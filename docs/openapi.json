@@ -4883,7 +4883,7 @@
     },
     "/api/v1/chat": {
       "post": {
-        "description": "Route the question, create the handler's run and stream its events. Only status\nevents are sent before the result passes verification. The exchange is saved to the\ncaller's own conversation (X-Conversation-ID) in the transaction that creates the run;\na retry with the same ``client_request_id`` gets the first request's run, handler and\nconversation and saves nothing.",
+        "description": "Route the question, create the handler's run and stream its events. Only status\nevents are sent before the result passes verification. The exchange is saved to the\ncaller's own conversation (X-Conversation-ID) in the transaction that creates the run;\na retry with the same ``client_request_id`` gets the first request's run, handler and\nconversation and saves nothing, also when the enabled packs have changed since.",
         "operationId": "chat_api_v1_chat_post",
         "requestBody": {
           "content": {

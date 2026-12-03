@@ -167,24 +167,22 @@ class ChatHistory:
         with tenant_transaction(self._engine, ctx.tenant_id, ctx.user_id) as conn:
             _owned(conn, ctx, conversation_id)
 
-    def record_turn(
-        self,
+    @staticmethod
+    def record_clarification(
+        conn: Connection,
         ctx: AccessContext,
         conversation_id: UUID | None,
         question: str,
-        handler: str,
-        *,
         reply: str,
     ) -> UUID | None:
-        """Append one exchange that has no run (a clarifying question). Returns the
-        conversation id, or None when the given conversation is no longer the employee's
-        (deleted meanwhile): the turn is then not stored."""
+        """Append an exchange that has no run. Returns the conversation id, or None when the
+        given conversation is no longer the employee's (deleted meanwhile): the turn is then
+        not stored."""
 
-        with tenant_transaction(self._engine, ctx.tenant_id, ctx.user_id) as conn:
-            try:
-                return _append(conn, ctx, conversation_id, question, handler, reply=reply)
-            except ConversationNotFound:
-                return None
+        try:
+            return _append(conn, ctx, conversation_id, question, "clarify", reply=reply)
+        except ConversationNotFound:
+            return None
 
     @staticmethod
     def record_run(

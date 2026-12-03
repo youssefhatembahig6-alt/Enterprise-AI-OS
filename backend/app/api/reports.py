@@ -15,7 +15,6 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Header, Query, Request, status
 from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import Connection
 
 from app.api.admin import capability_disabled
 from app.api.deps import CurrentContext
@@ -25,10 +24,9 @@ from app.chat.routing import ChatRoute, clarifying_question, route_chat
 from app.reporting.contracts import EventType
 from app.reporting.router import _TOPIC, _YEAR_ONLY, extract_periods
 from app.reporting.service import ReportService, RunNotFound, sse_frame
-from app.reporting.store import RunRow
 from app.schemas.auth import ErrorResponse
 from app.schemas.reports import ChatRequest, EvidenceOut, RunOut
-from app.tenancy.config import RUN_KIND_PACK, CapabilityDisabled
+from app.tenancy.config import RUN_KIND_PACK, CapabilityDisabled, load_settings
 
 router = APIRouter(prefix="/api/v1", tags=["reports"])
 _bearer = HTTPBearer(auto_error=False)
@@ -152,6 +150,20 @@ def _clarify_stream(route: ChatRoute, message: str) -> Iterator[str]:
     )
 
 
+def _clarify_response(
+    route: ChatRoute, message: str, conversation: UUID | None
+) -> StreamingResponse:
+    return StreamingResponse(
+        _clarify_stream(route, message),
+        media_type="text/event-stream",
+        headers={
+            **SSE_HEADERS,
+            "X-Handler": "clarify",
+            **({"X-Conversation-ID": str(conversation)} if conversation else {}),
+        },
+    )
+
+
 @router.post("/chat", response_class=StreamingResponse, responses=_SSE_DOC)
 def chat(
     body: ChatRequest,
@@ -164,7 +176,7 @@ def chat(
     events are sent before the result passes verification. The exchange is saved to the
     caller's own conversation (X-Conversation-ID) in the transaction that creates the run;
     a retry with the same ``client_request_id`` gets the first request's run, handler and
-    conversation and saves nothing."""
+    conversation and saves nothing, also when the enabled packs have changed since."""
 
     _require_available(service)
     token = _token(credentials)
@@ -174,46 +186,28 @@ def chat(
             history.require_owned(ctx, body.conversation_id)
         except ConversationNotFound as exc:
             raise _not_found() from exc
-    enabled = service.enabled_packs(ctx)
-    route_reason: str | None = None
-    kind: str
-    if body.mode == "auto":
-        route = route_chat(question, enabled)
-        if route.route == "clarify":
-            message = clarifying_question(enabled)
-            conversation = history.record_turn(
-                ctx, body.conversation_id, question, "clarify", reply=message
-            )
-            return StreamingResponse(
-                _clarify_stream(route, message),
-                media_type="text/event-stream",
-                headers={
-                    **SSE_HEADERS,
-                    "X-Handler": "clarify",
-                    **({"X-Conversation-ID": str(conversation)} if conversation else {}),
-                },
-            )
-        kind, route_reason = route.route, route.reason
-    else:
-        try:
-            kind = choose_kind(question, body.mode, enabled)
-        except CapabilityDisabled as exc:
-            raise capability_disabled(exc) from exc
-    conversation = None
-
-    def save_turn(conn: Connection, run: RunRow, created: bool) -> None:
-        nonlocal conversation
-        conversation = history.record_run(conn, ctx, body.conversation_id, run, created=created)
-
+    key = body.client_request_id or secrets.token_urlsafe(16)
     try:
-        run = service.create_run(
-            ctx,
-            question,
-            body.client_request_id or secrets.token_urlsafe(16),
-            kind,
-            route_reason=route_reason,
-            record=save_turn,
-        )
+        with service.submission(ctx, key) as submission:
+            conn = submission.conn
+            run, created = submission.existing, False
+            if run is None:
+                enabled = load_settings(conn).enabled_packs
+                route_reason: str | None = None
+                kind: str
+                if body.mode == "auto":
+                    route = route_chat(question, enabled)
+                    if route.route == "clarify":
+                        message = clarifying_question(enabled)
+                        conversation = history.record_clarification(
+                            conn, ctx, body.conversation_id, question, message
+                        )
+                        return _clarify_response(route, message, conversation)
+                    kind, route_reason = route.route, route.reason
+                else:
+                    kind = choose_kind(question, body.mode, enabled)
+                run, created = submission.create(question, kind, route_reason)
+            conversation = history.record_run(conn, ctx, body.conversation_id, run, created=created)
     except CapabilityDisabled as exc:
         raise capability_disabled(exc) from exc
     except ConversationNotFound as exc:  # deleted since the check above: no run either
