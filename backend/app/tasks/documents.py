@@ -1,6 +1,10 @@
 """Celery tasks for document ingestion. The ``ingestion_jobs`` row is the source of
 truth: duplicate deliveries are no-ops (job claim with lease), and the beat task
-re-dispatches pending jobs whose message was lost and claims whose lease expired."""
+re-dispatches pending jobs whose message was lost and claims whose lease expired.
+
+The lease (``INGESTION_JOB_LEASE_SECONDS``) may expire while a task is still running, so
+it is not what keeps two workers apart: the runner fences every claim, and a worker that
+was taken over ends with ``claim_lost``."""
 
 from __future__ import annotations
 

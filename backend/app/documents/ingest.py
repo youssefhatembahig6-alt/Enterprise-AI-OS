@@ -7,11 +7,13 @@ Ordering guarantees:
    the document, version and the ingestion job. Only after that commit is the job
    dispatched. ``new_version`` stores its bytes under a key owned by that one attempt,
    because the version number is only known once ``store.add_version`` holds the row lock.
-2. **Deterministic identity.** A job owns one generation number (recorded on first
-   claim). Point ids are ``uuid5(tenant | source | document | version | generation |
-   ordinal)``, so a retry rewrites the same chunk rows and upserts the same Qdrant
-   points: no duplicates. Identical bytes under another tenant or another document
-   get different ids.
+2. **Fenced claims.** Each claim of a job increments ``attempts``, and every transaction
+   that changes shared rows first checks and locks that claim (``store.hold_claim``). Each
+   claim also gets its own generation number, and point ids are ``uuid5(tenant | source |
+   document | version | generation | ordinal)``. A worker that lost its lease while still
+   running therefore cannot change the job, the version or the index, and whatever it
+   still sends to Qdrant lands in its own closed generation. Identical bytes under another
+   tenant or another document get different ids.
 3. **No partial index.** Chunks and points are written under a *staging* generation,
    counted in PostgreSQL and Qdrant, and only then activated in one transaction that
    also refuses deleted or superseded documents. Search only ever uses the active
@@ -28,7 +30,7 @@ import logging
 import re
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 from uuid import UUID
 
@@ -554,23 +556,27 @@ class IngestionRunner:
         if self.fault is not None:
             self.fault(stage)
 
+    def _hold(self, conn: Any, job: store.JobRow) -> None:
+        store.hold_claim(conn, job, self._settings.ingestion_job_lease_seconds)
+
     def run_job(self, job_id: UUID, tenant_id: UUID) -> str:
         space = self._model.embedding_space()
         collection = collection_name(self._settings, self._model)
+        closed = None
         with tenant_transaction(self._engine, tenant_id) as conn:
             job = store.claim_job(conn, job_id, self._settings.ingestion_job_lease_seconds)
             if job is None:
                 return "not_claimed"
-            doc = store.load_document(conn, job.document_id)
+            doc = store.lock_document(conn, job.document_id)
+            if job.generation is not None:
+                # The previous attempt's. Its worker may still be alive, so never reuse it.
+                store.fail_generation(conn, job.document_id, job.generation)
             if doc is None or doc.deleted_at is not None:
-                store.finish_job(conn, job.id)
-                self._audit(conn, job, "info", "document_deleted")
-                return "deleted"
-            if job.version != doc.current_version:
-                store.finish_job(conn, job.id)
-                self._audit(conn, job, "info", "superseded")
-                return "superseded"
-            if job.attempts > self._settings.ingestion_job_max_attempts:
+                closed, reason = "deleted", "document_deleted"
+            elif job.version != doc.current_version:
+                closed, reason = "superseded", "superseded"
+            elif job.attempts > self._settings.ingestion_job_max_attempts:
+                closed, reason = "attempts_exhausted", "attempts_exhausted"
                 store.set_version_status(
                     conn,
                     job.document_id,
@@ -579,51 +585,80 @@ class IngestionRunner:
                     "ingestion_failed",
                     "Indexing failed after several attempts.",
                 )
-                if job.generation:
-                    store.fail_generation(conn, job.document_id, job.generation)
-                store.finish_job(conn, job.id)
-                self._audit(conn, job, "info", "attempts_exhausted")
-                return "attempts_exhausted"
-            generation = job.generation or store.next_generation(conn, job.document_id)
-            store.set_job_generation(conn, job.id, generation)
-            store.stage_generation(
-                conn,
-                tenant_id,
-                job.document_id,
-                generation,
-                job.version,
-                CHUNKER_VERSION,
-                f"{space.model}@{space.revision}",
-                collection,
-            )
-            store.set_version_status(conn, job.document_id, job.version, "parsing")
-            version = store.load_version(conn, job.document_id, job.version)
-        assert version is not None  # noqa: S101 - FK guarantees it
-        job = store.JobRow(
-            job.id,
-            job.tenant_id,
-            job.document_id,
-            job.version,
-            generation,
-            job.kind,
-            job.status,
-            job.attempts,
-        )
-        try:
-            return self._index(job, doc, version, collection, space.dense_size)
-        except (StorageError, ModelError, QdrantError) as exc:
-            # Transient: leave the staging generation inactive and retry later, with a
-            # status that says what it is waiting for.
-            code, message = _transient(exc)
-            with tenant_transaction(self._engine, tenant_id) as conn:
-                store.set_version_status(
-                    conn, job.document_id, job.version, "queued", code, message
+            if closed is not None:
+                store.finish_job(conn, job)
+                self._audit(conn, job, "info", reason)
+            else:
+                generation = store.next_generation(conn, job.document_id)
+                store.set_job_generation(conn, job, generation)
+                store.stage_generation(
+                    conn,
+                    tenant_id,
+                    job.document_id,
+                    generation,
+                    job.version,
+                    CHUNKER_VERSION,
+                    f"{space.model}@{space.revision}",
+                    collection,
                 )
-                store.release_job(conn, job.id)
-                self._audit(conn, job, "info", "retry_scheduled", error=type(exc).__name__)
-            return "retry"
+                store.set_version_status(conn, job.document_id, job.version, "parsing")
+                version = store.load_version(conn, job.document_id, job.version)
+        if closed is not None:
+            self._drop_closed_points(job)
+            return closed
+        assert doc is not None and version is not None  # noqa: S101 - FK guarantees it
+        job = replace(job, generation=generation)
+        try:
+            try:
+                return self._index(job, doc, version, collection, space.dense_size)
+            except (StorageError, ModelError, QdrantError) as exc:
+                return self._retry_later(job, exc)
+        except store.ClaimLost:
+            return self._stand_down(job)
 
-    def _index(  # noqa: PLR0915 - one linear, documented pipeline
+    def _retry_later(self, job: store.JobRow, exc: Exception) -> str:
+        """Transient failure: leave the staging generation inactive and let a later claim
+        start over, with a status that says what it is waiting for."""
+
+        code, message = _transient(exc)
+        with tenant_transaction(self._engine, job.tenant_id) as conn:
+            self._hold(conn, job)
+            store.set_version_status(conn, job.document_id, job.version, "queued", code, message)
+            store.release_job(conn, job)
+            self._audit(conn, job, "info", "retry_scheduled", error=type(exc).__name__)
+        return "retry"
+
+    def _stand_down(self, job: store.JobRow) -> str:
+        """Another worker owns the job now. Record that, and remove points this worker
+        may have written after the takeover cleaned up."""
+
+        with tenant_transaction(self._engine, job.tenant_id) as conn:
+            self._audit(conn, job, "info", "claim_lost", attempt=job.attempts)
+        self._drop_closed_points(job)
+        return "claim_lost"
+
+    def _drop_closed_points(self, job: store.JobRow) -> None:
+        """Delete the points of the document's retired and failed generations, except one a
+        live document still serves from. Best effort: search never uses the others. Safe
+        without a claim, because a listed generation can never start to serve."""
+
+        with tenant_transaction(self._engine, job.tenant_id) as conn:
+            closed = store.retired_generations(conn, job.document_id)
+        for generation, collection in closed:
+            try:
+                self._qdrant.delete_points(
+                    collection,
+                    {
+                        "must": [
+                            {"key": "document_id", "match": {"value": str(job.document_id)}},
+                            {"key": "generation", "match": {"value": generation}},
+                        ]
+                    },
+                )
+            except QdrantError:
+                logger.warning("closed_generation_cleanup_failed")
+
+    def _index(
         self,
         job: store.JobRow,
         doc: store.DocumentRow,
@@ -637,15 +672,17 @@ class IngestionRunner:
         except ParseFailed as exc:
             status = "needs_ocr" if exc.code == "needs_ocr" else "failed"
             with tenant_transaction(self._engine, job.tenant_id) as conn:
+                self._hold(conn, job)
                 store.set_version_status(
                     conn, job.document_id, job.version, status, exc.code, exc.message
                 )
                 store.fail_generation(conn, job.document_id, job.generation)
-                store.finish_job(conn, job.id)
+                store.finish_job(conn, job)
                 self._audit(conn, job, "info", f"parse_{exc.code}")
             return status
         if version.text_sha256 is not None and version.text_sha256 != canonical.text_sha256:
             with tenant_transaction(self._engine, job.tenant_id) as conn:
+                self._hold(conn, job)
                 store.set_version_status(
                     conn,
                     job.document_id,
@@ -655,11 +692,12 @@ class IngestionRunner:
                     "Re-parsing produced different text; upload a new version instead.",
                 )
                 store.fail_generation(conn, job.document_id, job.generation)
-                store.finish_job(conn, job.id)
+                store.finish_job(conn, job)
             return "failed"
         chunks = chunk_document(canonical)
         rows = self._chunk_rows(job, doc, canonical, chunks)
         with tenant_transaction(self._engine, job.tenant_id) as conn:
+            self._hold(conn, job)
             store.set_canonical(
                 conn,
                 job.document_id,
@@ -685,6 +723,8 @@ class IngestionRunner:
         self._fault("after_chunks")
 
         vectors = self._model.embed_text([c.text for c in chunks])
+        with tenant_transaction(self._engine, job.tenant_id) as conn:
+            self._hold(conn, job)  # embedding can take long: renew, or stop before writing points
         self._qdrant.ensure_collection(collection, dense_size)
         points = [
             {
@@ -717,6 +757,7 @@ class IngestionRunner:
         stored = self._qdrant.count(collection, generation_filter)
         self._fault("before_activate")
         with tenant_transaction(self._engine, job.tenant_id) as conn:
+            self._hold(conn, job)
             in_db = store.count_chunks(conn, job.document_id, job.generation)
             if stored != len(rows) or in_db != len(rows):
                 raise QdrantError(f"validation failed: qdrant={stored} db={in_db} want={len(rows)}")
@@ -727,27 +768,9 @@ class IngestionRunner:
                 store.set_version_status(conn, job.document_id, job.version, "ready")
             else:
                 store.fail_generation(conn, job.document_id, job.generation)
-            store.finish_job(conn, job.id)
+            store.finish_job(conn, job)
             self._audit(conn, job, "info", reason, chunks=len(rows), parser=canonical.parser)
-            retired = store.retired_generations(conn, job.document_id)
-        for generation, coll in retired:
-            try:
-                self._qdrant.delete_points(
-                    coll,
-                    {
-                        "must": [
-                            {"key": "document_id", "match": {"value": str(job.document_id)}},
-                            {"key": "generation", "match": {"value": generation}},
-                        ]
-                    },
-                )
-            except QdrantError:
-                logger.warning("retired_generation_cleanup_failed")
-        if not ok:
-            try:
-                self._qdrant.delete_points(collection, generation_filter)
-            except QdrantError:
-                logger.warning("refused_generation_cleanup_failed")
+        self._drop_closed_points(job)
         return "ready" if ok else reason
 
     def _docling(self, filename: str, data: bytes) -> dict[str, Any]:

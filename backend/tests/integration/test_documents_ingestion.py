@@ -6,6 +6,10 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import os
+import signal
+import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -18,9 +22,18 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
+from app.db.engine import tenant_transaction
+from app.documents import store
+from app.documents.ingest import IngestionRunner
+from app.documents.parsers import ParseFailed
+from app.documents.qdrant import QdrantClient, QdrantError
 from app.documents.storage import StorageError
 from app.main import create_app
+from app.reporting.model_client import FakeModelClient, GatewayUnavailable
+from app.tasks import documents as document_tasks
+from app.tasks.worker import celery_app
 from tests.integration.conftest import (
+    JWT_SECRET,
     DbHarness,
     disposable_database,
     document_settings,
@@ -390,9 +403,10 @@ def test_crash_then_retry_publishes_once_without_duplicates(
     assert runner(app_client).run_job(job_id, tenant_id) == "not_claimed"
     expire_lease(ingest_db, job_id)
     assert runner(app_client).run_job(job_id, tenant_id) == "ready"
+    # The retry used its own generation; the crashed attempt's is closed and empty.
     gens = generations(ingest_db, document_id)
-    assert len(gens) == 1 and gens[0][1] == "active"
-    chunks = gens[0][2]
+    assert [(g[0], g[1]) for g in gens] == [(1, "failed"), (2, "active")]
+    chunks = gens[1][2]
     in_db = owner_exec(
         ingest_db,
         "SELECT count(*), count(DISTINCT point_id) FROM document_chunks WHERE document_id = :d",
@@ -407,8 +421,6 @@ def test_crash_then_retry_publishes_once_without_duplicates(
 def test_transient_embedding_failure_is_retried(
     app_client: TestClient, ingest_db: DbHarness
 ) -> None:
-    from app.reporting.model_client import FakeModelClient, GatewayUnavailable
-
     ingestion = runner(app_client)
     real = ingestion._model
     ingestion._model = FakeModelClient(embed_error=GatewayUnavailable("gateway down"))
@@ -439,7 +451,7 @@ def test_transient_embedding_failure_is_retried(
         ingestion._model = real
     expire_lease(ingest_db, job_id)
     assert ingestion.run_job(job_id, tenant_id) == "ready"
-    assert [g[1] for g in generations(ingest_db, document_id)] == ["active"]
+    assert [g[1] for g in generations(ingest_db, document_id)] == ["failed", "active"]
     assert (
         owner_exec(
             ingest_db,
@@ -476,9 +488,10 @@ def test_reindex_keeps_the_old_generation_searchable_until_the_new_one_is_comple
     expire_lease(ingest_db, job_id)
     runner(app_client).fault = None
     assert runner(app_client).run_job(job_id, tenant_id) == "ready"
-    assert [g[1] for g in generations(ingest_db, document_id)] == ["retired", "active"]
+    assert [g[1] for g in generations(ingest_db, document_id)] == ["retired", "failed", "active"]
     assert qdrant_count(app_client, document_id, 1) == 0  # retired points cleaned up
-    assert qdrant_count(app_client, document_id, 2) == first_points
+    assert qdrant_count(app_client, document_id, 2) == 0  # and the crashed attempt's
+    assert qdrant_count(app_client, document_id, 3) == first_points
 
 
 def test_new_version_activates_and_old_citations_open_the_cited_version(
@@ -600,7 +613,7 @@ def test_job_outcome_stays_pending_while_a_delayed_worker_leaves_the_old_index_a
     assert runner(app_client).run_job(db_job, tenant_id) == "ready"
     done = app_client.get(job_url, headers=auth(admin)).json()
     assert (done["status"], done["outcome"], done["in_current_space"]) == ("done", "active", True)
-    assert done["active_generation"] == 2 and done["chunk_count"] > 0
+    assert done["active_generation"] == 3 and done["chunk_count"] > 0
     after = app_client.get(f"/api/v1/documents/{document_id}", headers=auth(admin)).json()
     assert (after["status"], after["searchable"]) == ("ready", True)
     # Only administrators of the document can read job outcomes.
@@ -859,9 +872,6 @@ def test_cleanup_waits_for_an_unsettled_commit_before_deciding(
 
     from sqlalchemy.exc import OperationalError
 
-    from app.db.engine import tenant_transaction
-    from app.documents import store
-
     document_id = uuid.UUID(finance(ingest_db, app_client))
     wait_status(ingest_db, str(document_id), {"ready"})
     _, tenant_id = job_for(ingest_db, str(document_id))
@@ -887,6 +897,434 @@ def test_cleanup_waits_for_an_unsettled_commit_before_deciding(
     with tenant_transaction(engine, tenant_id) as conn:
         assert store.storage_key_committed(conn, document_id, "unsettled-key") is True
         assert store.storage_key_committed(conn, document_id, "never-committed") is False
+
+
+# -- lease takeover: a fenced worker cannot touch its replacement ---------------------------
+
+
+class Gate:
+    """Holds one worker at a chosen point: the test waits for ``reached``, and the worker
+    for ``go``. No sleeps."""
+
+    def __init__(self) -> None:
+        self.reached = threading.Event()
+        self.go = threading.Event()
+
+    def hold(self) -> None:
+        self.reached.set()
+        assert self.go.wait(60), "the test never released the worker"
+
+
+def worker(client: TestClient, at: str | None, gate: Gate) -> IngestionRunner:
+    """An independent ingestion worker with its own Qdrant connection, held once at ``at``.
+    Names ending in ``_fails`` raise there after the gate opens: the late failure path.
+    ``upsert`` and ``cleanup`` hold the request just before it is sent to Qdrant."""
+
+    base = runner(client)
+    once = threading.Event()
+
+    def hold(error: Exception | None = None) -> None:
+        if not once.is_set():
+            once.set()
+            gate.hold()
+            if error is not None:
+                raise error
+
+    class Model(FakeModelClient):
+        def embed_text(self, texts: list[str], **kw: Any) -> Any:
+            if at == "embed":
+                hold()
+            elif at == "embed_fails":
+                hold(GatewayUnavailable("late"))
+            return super().embed_text(texts, **kw)
+
+    def on_request(method: str, path: str, body: dict[str, Any] | None) -> None:
+        if method == "PUT" and "/points" in path:
+            if at == "upsert":
+                hold()
+            elif at == "upsert_fails":
+                hold(QdrantError("late"))
+        elif path.endswith("/points/delete?wait=true") and at == "cleanup":
+            hold()
+
+    out = IngestionRunner(
+        base._engine,
+        base._settings,
+        base._objects,
+        QdrantClient(base._settings.qdrant_url, on_request=on_request),
+        Model(),
+        fault=lambda stage: hold() if stage == at else None,
+    )
+    if at == "parse_fails":
+
+        def late_parse_failure(*_: Any, **__: Any) -> Any:
+            hold(ParseFailed("malformed_file", "late"))
+
+        out._canonical = late_parse_failure  # type: ignore[method-assign]
+    return out
+
+
+@contextmanager
+def undispatched(client: TestClient) -> Iterator[None]:
+    """Jobs are committed but not run: the test delivers them to its own workers."""
+
+    service = client.app.state.documents  # type: ignore[attr-defined]
+    original, service._dispatch = service._dispatch, lambda job_id, tenant_id: None
+    try:
+        yield
+    finally:
+        service._dispatch = original
+
+
+def queue_reindex(
+    client: TestClient, db: DbHarness, document_id: str
+) -> tuple[uuid.UUID, uuid.UUID]:
+    admin = login(client, db, "niletech/access-admin")
+    with undispatched(client):
+        response = client.post(f"/api/v1/documents/{document_id}/reindex", headers=auth(admin))
+    assert response.status_code == 202, response.text
+    return job_for(db, document_id)
+
+
+def shared_state(client: TestClient, db: DbHarness, document_id: str, job_id: uuid.UUID) -> Any:
+    """Everything a stale worker could damage, except points of its own generation."""
+
+    row = owner_exec(
+        db,
+        "SELECT j.status, j.attempts, j.generation, j.claimed_until, j.last_dispatched_at,"
+        " v.status AS version_status, v.error_code, v.canonical_text, v.text_sha256, v.updated_at,"
+        " d.active_generation"
+        " FROM ingestion_jobs j JOIN documents d ON d.id = j.document_id"
+        " JOIN document_versions v ON v.document_id = d.id AND v.version = d.current_version"
+        " WHERE j.id = :j",
+        {"j": job_id},
+    ).one()
+    points = {g: qdrant_count(client, document_id, g) for g in (row.active_generation, 3)}
+    return tuple(row), generations(db, document_id), points
+
+
+def assert_searchable(client: TestClient, db: DbHarness) -> None:
+    reader = login(client, db, "niletech/finance-reader")
+    assert ask(client, reader, QUESTION, mode="documents").done["outcome"] == "published"
+
+
+def assert_one_searchable_generation(
+    client: TestClient, db: DbHarness, document_id: str, active: int
+) -> None:
+    gens = generations(db, document_id)
+    assert [g[0] for g in gens if g[1] == "active"] == [active]
+    assert not [g for g in gens if g[1] == "staging"]
+    chunks = next(g[2] for g in gens if g[0] == active)
+    assert chunks > 0 and qdrant_count(client, document_id, active) == chunks
+    assert qdrant_count(client, document_id) == chunks  # no points of any other generation
+    assert_searchable(client, db)
+
+
+@pytest.mark.parametrize("replacement", ["finished", "still_staging"])
+@pytest.mark.parametrize(
+    "held_at",
+    ["parse_fails", "embed", "embed_fails", "upsert", "upsert_fails", "before_activate"],
+)
+def test_worker_that_lost_its_lease_cannot_touch_the_replacement(
+    app_client: TestClient, ingest_db: DbHarness, held_at: str, replacement: str
+) -> None:
+    """The first worker is alive but held past its lease. A second one takes the job over
+    and either finishes or is itself held with a complete staging generation. Then the
+    first one continues, into success or into its failure path."""
+
+    document_id = finance(ingest_db, app_client)
+    wait_status(ingest_db, document_id, {"ready"})
+    job_id, tenant_id = queue_reindex(app_client, ingest_db, document_id)
+    old_gate, new_gate = Gate(), Gate()
+    old = worker(app_client, held_at, old_gate)
+    new = worker(
+        app_client, "before_activate" if replacement == "still_staging" else None, new_gate
+    )
+    with ThreadPoolExecutor(2) as pool:
+        try:
+            old_run = pool.submit(old.run_job, job_id, tenant_id)
+            assert old_gate.reached.wait(30)
+            expire_lease(ingest_db, job_id)
+            new_run = pool.submit(new.run_job, job_id, tenant_id)
+            if replacement == "finished":
+                assert new_run.result(30) == "ready"
+            else:
+                assert new_gate.reached.wait(30)
+            assert_searchable(app_client, ingest_db)
+            before = shared_state(app_client, ingest_db, document_id, job_id)
+            assert before[0][1:3] == (2, 3)  # second attempt, third generation
+
+            old_gate.go.set()
+            assert old_run.result(30) == "claim_lost"
+            assert shared_state(app_client, ingest_db, document_id, job_id) == before
+            assert qdrant_count(app_client, document_id, 2) == 0  # only its own points went
+            assert_searchable(app_client, ingest_db)
+
+            new_gate.go.set()
+            assert new_run.result(30) == "ready"
+        finally:
+            old_gate.go.set()
+            new_gate.go.set()
+    assert [g[:2] for g in generations(ingest_db, document_id)] == [
+        (1, "retired"),
+        (2, "failed"),
+        (3, "active"),
+    ]
+    assert_one_searchable_generation(app_client, ingest_db, document_id, 3)
+
+
+def test_late_cleanup_request_of_a_stale_worker_misses_the_replacement(
+    app_client: TestClient, ingest_db: DbHarness
+) -> None:
+    """The stale worker has already chosen what to delete and its Qdrant request is still
+    on the way while the replacement activates."""
+
+    document_id = finance(ingest_db, app_client)
+    wait_status(ingest_db, document_id, {"ready"})
+    job_id, tenant_id = queue_reindex(app_client, ingest_db, document_id)
+    old_gate, cleanup_gate, new_gate = Gate(), Gate(), Gate()
+    old = worker(app_client, "cleanup", cleanup_gate)
+    old.fault = lambda stage: old_gate.hold() if stage == "before_activate" else None
+    new = worker(app_client, "before_activate", new_gate)
+    with ThreadPoolExecutor(2) as pool:
+        try:
+            old_run = pool.submit(old.run_job, job_id, tenant_id)
+            assert old_gate.reached.wait(30)
+            expire_lease(ingest_db, job_id)
+            new_run = pool.submit(new.run_job, job_id, tenant_id)
+            assert new_gate.reached.wait(30)
+            old_gate.go.set()
+            assert cleanup_gate.reached.wait(30)
+            new_gate.go.set()
+            assert new_run.result(30) == "ready"
+            cleanup_gate.go.set()
+            assert old_run.result(30) == "claim_lost"
+        finally:
+            for gate in (old_gate, cleanup_gate, new_gate):
+                gate.go.set()
+    assert_one_searchable_generation(app_client, ingest_db, document_id, 3)
+
+
+def point_at_retired_generation(db: DbHarness, document_id: str) -> None:
+    """The state the unfenced code could commit: a duplicate activation retired generation
+    1 (its own, already active) and left the document pointing to it. The process ended
+    before its Qdrant cleanup, so the points are still there."""
+
+    owner_exec(
+        db,
+        "UPDATE document_generations SET status = 'retired' WHERE document_id = :d",
+        {"d": document_id},
+    )
+    row = owner_exec(
+        db,
+        "SELECT d.active_generation, g.status FROM documents d JOIN document_generations g"
+        " ON g.document_id = d.id AND g.generation = d.active_generation WHERE d.id = :d",
+        {"d": document_id},
+    ).one()
+    assert tuple(row) == (1, "retired")
+
+
+def test_cleanup_keeps_a_retired_generation_the_live_document_still_points_to(
+    app_client: TestClient, ingest_db: DbHarness
+) -> None:
+    document_id = finance(ingest_db, app_client)
+    wait_status(ingest_db, document_id, {"ready"})
+    point_at_retired_generation(ingest_db, document_id)
+    served = qdrant_count(app_client, document_id, 1)
+    assert served > 0
+    assert_searchable(app_client, ingest_db)
+    job_id, tenant_id = queue_reindex(app_client, ingest_db, document_id)
+    old_gate, new_gate = Gate(), Gate()
+    old = worker(app_client, "before_activate", old_gate)
+    new = worker(app_client, "before_activate", new_gate)
+    with ThreadPoolExecutor(2) as pool:
+        try:
+            old_run = pool.submit(old.run_job, job_id, tenant_id)
+            assert old_gate.reached.wait(30)
+            expire_lease(ingest_db, job_id)
+            new_run = pool.submit(new.run_job, job_id, tenant_id)
+            assert new_gate.reached.wait(30)
+
+            old_gate.go.set()
+            assert old_run.result(30) == "claim_lost"
+            # Its cleanup ran (its own points are gone) and spared what search still uses.
+            assert qdrant_count(app_client, document_id, 2) == 0
+            assert qdrant_count(app_client, document_id, 1) == served
+            assert qdrant_count(app_client, document_id, 3) == served
+            assert_searchable(app_client, ingest_db)
+
+            new_gate.go.set()
+            assert new_run.result(30) == "ready"
+        finally:
+            old_gate.go.set()
+            new_gate.go.set()
+    # The pointer moved, so generation 1 is ordinary garbage now.
+    assert qdrant_count(app_client, document_id, 1) == 0
+    assert_one_searchable_generation(app_client, ingest_db, document_id, 3)
+
+
+def test_cleanup_of_a_deleted_document_ignores_its_old_pointer(
+    app_client: TestClient, ingest_db: DbHarness
+) -> None:
+    """Only the worker cleans up here: the tombstone is committed without the API's own
+    best-effort Qdrant deletion."""
+
+    document_id = finance(ingest_db, app_client)
+    wait_status(ingest_db, document_id, {"ready"})
+    point_at_retired_generation(ingest_db, document_id)
+    job_id, tenant_id = queue_reindex(app_client, ingest_db, document_id)
+    with tenant_transaction(runner(app_client)._engine, tenant_id) as conn:
+        store.delete_document(conn, uuid.UUID(document_id))
+    assert qdrant_count(app_client, document_id, 1) > 0
+    assert runner(app_client).run_job(job_id, tenant_id) == "deleted"
+    assert qdrant_count(app_client, document_id) == 0
+
+
+def test_expired_lease_without_a_takeover_does_not_stop_the_worker(
+    app_client: TestClient, ingest_db: DbHarness
+) -> None:
+    with undispatched(app_client):
+        document_id = finance(ingest_db, app_client)
+    job_id, tenant_id = job_for(ingest_db, document_id)
+    gate = Gate()
+    with ThreadPoolExecutor(1) as pool:
+        try:
+            run = pool.submit(
+                worker(app_client, "before_activate", gate).run_job, job_id, tenant_id
+            )
+            assert gate.reached.wait(30)
+            expire_lease(ingest_db, job_id)
+        finally:
+            gate.go.set()
+        assert run.result(30) == "ready"
+    assert_one_searchable_generation(app_client, ingest_db, document_id, 1)
+
+
+def test_takeover_waits_for_a_fenced_transaction_already_in_progress(
+    app_client: TestClient, ingest_db: DbHarness
+) -> None:
+    """The claim check and the changes it protects commit together: a claim arriving in
+    between waits for the row lock and then finds the job done."""
+
+    with undispatched(app_client):
+        document_id = finance(ingest_db, app_client)
+    job_id, tenant_id = job_for(ingest_db, document_id)
+    engine = runner(app_client)._engine
+    with tenant_transaction(engine, tenant_id) as conn:
+        job = store.claim_job(conn, job_id, 600)
+    assert job is not None
+    expire_lease(ingest_db, job_id)
+
+    def take_over() -> store.JobRow | None:
+        with tenant_transaction(engine, tenant_id) as conn:
+            return store.claim_job(conn, job_id, 600)
+
+    with ThreadPoolExecutor(1) as pool:
+        with tenant_transaction(engine, tenant_id) as conn:
+            store.finish_job(conn, job)
+            claim = pool.submit(take_over)
+            deadline = time.monotonic() + 30
+            while not owner_exec(
+                ingest_db,
+                "SELECT count(*) FROM pg_locks WHERE NOT granted AND locktype = 'transactionid'",
+            ).scalar_one():
+                assert time.monotonic() < deadline and not claim.done()
+                time.sleep(0.01)
+        assert claim.result(30) is None
+    with pytest.raises(store.ClaimLost), tenant_transaction(engine, tenant_id) as conn:
+        store.release_job(conn, job)
+
+
+# -- worker death: no release, no exception handler -------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("stage", "indexed_before"),
+    [
+        ("after_chunks", True),
+        ("after_upsert", True),
+        ("before_activate", True),
+        ("after_upsert", False),
+    ],
+)
+def test_killed_worker_process_is_recovered_by_redispatch(
+    app_client: TestClient,
+    ingest_db: DbHarness,
+    monkeypatch: pytest.MonkeyPatch,
+    stage: str,
+    indexed_before: bool,
+) -> None:
+    if indexed_before:
+        document_id = finance(ingest_db, app_client)
+        wait_status(ingest_db, document_id, {"ready"})
+        job_id, tenant_id = queue_reindex(app_client, ingest_db, document_id)
+    else:
+        with undispatched(app_client):
+            document_id = finance(ingest_db, app_client)
+        job_id, tenant_id = job_for(ingest_db, document_id)
+    settings = runner(app_client)._settings
+    env = {
+        **os.environ,
+        "EAIOS_ENV": "test",
+        "DATABASE_URL": ingest_db.app_url,
+        "REDIS_URL": settings.redis_url.get_secret_value(),
+        "QDRANT_URL": settings.qdrant_url,
+        "S3_ENDPOINT_URL": settings.s3_endpoint_url,
+        "JWT_SECRET": JWT_SECRET,
+        "DOCUMENT_STORE": "filesystem",
+        "DOCUMENT_FS_ROOT": settings.document_fs_root,
+        "QDRANT_COLLECTION_PREFIX": settings.qdrant_collection_prefix,
+        "MODEL_MODE": "fake",
+    }
+    child = subprocess.Popen(  # noqa: S603 - this interpreter, our own module
+        [
+            sys.executable,
+            "-m",
+            "tests.integration.ingestion_child",
+            str(job_id),
+            str(tenant_id),
+            stage,
+        ],
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert child.stdout is not None
+        # The app logs JSON lines to stdout too; EOF means the child died on its own.
+        assert any(line.strip() == "blocked" for line in child.stdout)
+    finally:
+        child.kill()
+        child.communicate()
+    assert child.returncode == -signal.SIGKILL
+
+    def job() -> tuple[str, int]:
+        row = owner_exec(
+            ingest_db, "SELECT status, attempts FROM ingestion_jobs WHERE id = :j", {"j": job_id}
+        ).one()
+        return row.status, row.attempts
+
+    assert job() == ("claimed", 1)
+    dead = 2 if indexed_before else 1
+    assert generations(ingest_db, document_id)[-1][:2] == (dead, "staging")
+    if indexed_before:
+        assert_searchable(app_client, ingest_db)
+
+    # The real beat task finds the job once its lease has expired, and not before.
+    sent: list[list[str]] = []
+    monkeypatch.setenv("DATABASE_URL", ingest_db.app_url)
+    monkeypatch.setattr(celery_app, "send_task", lambda name, args, queue: sent.append(args))
+    document_tasks.dispatch_due_ingestion_jobs()
+    assert sent == []
+    expire_lease(ingest_db, job_id)
+    document_tasks.dispatch_due_ingestion_jobs()
+    assert sent == [[str(job_id), str(tenant_id)]]
+    monkeypatch.setattr(document_tasks, "_runner", runner(app_client))
+    assert document_tasks.ingest_document(*sent[0]) == "ready"
+    assert document_tasks.ingest_document(*sent[0]) == "not_claimed"  # duplicate delivery
+    assert job() == ("done", 2)
+    assert_one_searchable_generation(app_client, ingest_db, document_id, dead + 1)
 
 
 # -- deletion tombstones -------------------------------------------------------------------
@@ -1048,8 +1486,6 @@ def version_row(db: DbHarness, document_id: str) -> Any:
 def test_docling_elements_are_stored_and_reindex_never_reparses(
     app_client: TestClient, ingest_db: DbHarness
 ) -> None:
-    from app.reporting.model_client import FakeModelClient, GatewayUnavailable
-
     ingestion = runner(app_client)
     real = ingestion._model
     ingestion._model = FakeModelClient(parse_result=DOCLING_SCAN)
