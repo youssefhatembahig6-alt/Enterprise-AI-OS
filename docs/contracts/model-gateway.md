@@ -34,7 +34,7 @@ The gateway checks the token first, then whether the capability is loaded (503),
 | 400 | `invalid_messages` | chat | `messages` is not a non-empty list of objects with a string `role` |
 | 400 | `invalid_input` | embed | `input` is not a string or a list of 1 to 64 strings, or `return_sparse` is not a boolean |
 | 400 | `invalid_pairs` | check | `pairs` is not a list of 1 to 16 objects, each with a string `premise` and `hypothesis`. All pairs are checked before any is scored |
-| 400 | `invalid_content`, `invalid_filename` | parse | `content_base64` is missing, not base64, empty or over 10 MB; `filename` is not a string |
+| 400 | `invalid_content`, `invalid_filename` | parse | `content_base64` is missing, not base64, empty or over 10 MB; `filename` is not a string or contains a NUL |
 | 401 | `unauthorized` | all but `/health` | Missing or wrong token |
 | 413 | `body_too_large` | all `POST` | Over 256 KB (`/parse`: 14 MB) |
 | 422 | `over_token_limit` and other checker statuses | check | The checker refused the pair |
