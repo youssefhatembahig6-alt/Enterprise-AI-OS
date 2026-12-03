@@ -1,7 +1,8 @@
 """Celery tasks for connector sync (M4). The beat task asks PostgreSQL which sources
 are due (``connector_sources_due``: 15 minutes in demo mode, nightly after 02:00 UTC
 otherwise) and dispatches one sync per source; the sync claim (lease on the source
-row) makes duplicate deliveries no-ops."""
+row) makes duplicate deliveries no-ops. ``recover_manual_syncs`` publishes manual runs
+that are still queued in PostgreSQL (``app.connectors.dispatch``)."""
 
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ from uuid import UUID
 from sqlalchemy import text
 
 from app.config import get_settings
+from app.connectors.dispatch import ManualSyncDispatcher
 from app.connectors.router import ConnectorSyncRouter
 from app.db.engine import contextless_transaction, create_app_engine
 from app.documents import store as doc_store
@@ -85,5 +87,19 @@ def dispatch_due_syncs() -> int:
                 queue="default",
             )
         return len(due)
+    finally:
+        engine.dispose()
+
+
+@celery_app.task(name="app.tasks.connectors.recover_manual_syncs")  # type: ignore[misc]
+def recover_manual_syncs() -> int:
+    configure_logging()
+    engine = create_app_engine(os.environ["DATABASE_URL"], pool_size=1)
+
+    def send(name: str, args: list[str | None]) -> None:
+        celery_app.send_task(name, args=args, queue="default")
+
+    try:
+        return ManualSyncDispatcher(engine, send).recover()
     finally:
         engine.dispose()

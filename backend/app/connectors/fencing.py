@@ -225,6 +225,8 @@ class FencedSyncBase:
             skip: str | None = None
             if source is None or source.status != "active":
                 skip = "source_inactive"
+            elif conn.execute(text("SELECT status FROM tenants")).scalar_one() != "active":
+                skip = "tenant_inactive"  # queued before the organization was deactivated
             else:
                 try:
                     require_connector(conn, source.kind)

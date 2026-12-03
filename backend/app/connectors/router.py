@@ -1,7 +1,8 @@
 """Routes a sync request to the service for the source's connector kind (M5).
 
 Drive and GitHub are pull connectors with fenced sync runs. A local folder is pushed by
-the desktop app, so it has nothing to pull: a sync request for it is ``skipped``.
+the desktop app, so it has nothing to pull: a sync request for it is ``skipped``, and a
+queued run row is closed with that status so it cannot wait (and be re-sent) forever.
 """
 
 from __future__ import annotations
@@ -31,6 +32,15 @@ class ConnectorSyncRouter:
         kind = self.kind(tenant_id, source_id)
         service = self._services.get(kind or "")
         if service is None:
+            with tenant_transaction(self._engine, tenant_id) as conn:
+                conn.execute(
+                    text(
+                        "UPDATE connector_sync_runs SET status = 'skipped',"
+                        " error_code = 'not_pull_connector', finished_at = clock_timestamp()"
+                        " WHERE id = :r AND source_id = :s AND status = 'queued'"
+                    ),
+                    {"r": kw.get("run_id"), "s": source_id},
+                )
             return SyncOutcome("skipped", run_id=kw.get("run_id"), error_code="not_pull_connector")
         outcome: SyncOutcome = service.sync(tenant_id, source_id, **kw)
         return outcome

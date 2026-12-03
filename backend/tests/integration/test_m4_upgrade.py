@@ -18,6 +18,7 @@ from alembic.config import Config
 from alembic.script import ScriptDirectory
 from sqlalchemy import text
 
+from app.connectors.dispatch import ManualSyncDispatcher
 from app.db.engine import create_app_engine, tenant_transaction
 from app.documents import access
 from tests.integration.conftest import DbHarness, disposable_database, migrate, owner_exec
@@ -163,3 +164,42 @@ def test_upgrade_from_0009_keys_group_grants_by_google_email() -> None:
             .all()
         )
         assert emails == ["a@drive.example", "b@drive.example"]
+
+
+def test_upgrade_from_0017_makes_stranded_manual_runs_recoverable() -> None:
+    """Runs left ``queued`` by a failed publish before 0018 are found after the upgrade,
+    with the privileges of the application role."""
+
+    with disposable_database(seed=True, revision="0017_chat_history") as db:
+        tenant = db.foundation.tenants["niletech"]
+        source_id = current_source(db)
+        runs = {}
+        for trigger, status in (
+            ("manual", "queued"),
+            ("manual", "succeeded"),
+            ("scheduled", "queued"),
+        ):
+            runs[trigger, status] = run_id = uuid.uuid4()
+            owner_exec(
+                db,
+                "INSERT INTO connector_sync_runs (id, tenant_id, source_id, trigger, status)"
+                " VALUES (:id, :t, :s, :tr, :st)",
+                {"id": run_id, "t": tenant.id, "s": source_id, "tr": trigger, "st": status},
+            )
+
+        migrate(db, "0018_manual_sync_recovery")
+
+        sent: list[list[str | None]] = []
+        engine = create_app_engine(db.app_url, pool_size=1)
+        try:
+            dispatcher = ManualSyncDispatcher(engine, lambda _, args: sent.append(args))
+            assert dispatcher.recover() == 1
+            assert dispatcher.recover() == 0  # marked as published
+        finally:
+            engine.dispose()
+        stranded = runs["manual", "queued"]
+        assert sent == [[str(source_id), str(tenant.id), "manual", None, str(stranded)]]
+        rows = owner_exec(
+            db, "SELECT id FROM connector_sync_runs WHERE last_dispatched_at IS NOT NULL"
+        )
+        assert rows.scalars().all() == [stranded]

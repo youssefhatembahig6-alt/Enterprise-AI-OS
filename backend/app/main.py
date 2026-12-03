@@ -21,6 +21,7 @@ from app.api import model as model_api
 from app.api.errors import install_error_handlers
 from app.chat.history import ChatHistory
 from app.config import Settings, get_settings
+from app.connectors.dispatch import ManualSyncDispatcher
 from app.connectors.drive import ConnectorConfig, DriveClientFactory, http_client_factory
 from app.connectors.github import GitHubClientFactory, GitHubConnectorConfig
 from app.connectors.github import http_client_factory as github_http_factory
@@ -217,6 +218,24 @@ def create_app(  # noqa: PLR0915
     )
     app.state.local_folders = local
 
+    def send_sync(name: str, args: list[str | None]) -> None:
+        from app.tasks.worker import celery_app  # noqa: PLC0415
+
+        celery_app.send_task(name, args=args, queue="default")
+
+    if settings.report_dispatch.value != "inline":
+        from app.tasks.worker import celery_app  # noqa: PLC0415
+
+        celery_app.conf.broker_url = settings.redis_url.get_secret_value()
+        # The API only publishes. An unresponsive broker must not hold a request open:
+        # the row is committed, so the publish fails and the worker scan recovers it.
+        # Set before the first publish; the producer pool keeps the options it starts with.
+        celery_app.conf.broker_transport_options = {
+            "socket_connect_timeout": settings.readiness_timeout_seconds,
+            "socket_timeout": settings.readiness_timeout_seconds,
+        }
+    manual_syncs = ManualSyncDispatcher(engine, send_sync)
+
     def run_sync(
         tenant_id: uuid.UUID, source_id: uuid.UUID, user_id: uuid.UUID, run_id: uuid.UUID
     ) -> SyncOutcome | None:
@@ -224,14 +243,8 @@ def create_app(  # noqa: PLR0915
             return sync_router.sync(
                 tenant_id, source_id, trigger="manual", requested_by=user_id, run_id=run_id
             )
-        from app.tasks.worker import celery_app  # noqa: PLC0415
-
-        celery_app.conf.broker_url = settings.redis_url.get_secret_value()
-        celery_app.send_task(
-            "app.tasks.connectors.sync_source",
-            args=[str(source_id), str(tenant_id), "manual", str(user_id), str(run_id)],
-            queue="default",
-        )
+        # On failure the run stays queued and beat publishes it (recover_manual_syncs).
+        manual_syncs.dispatch(run_id, tenant_id, source_id, user_id)
         return None
 
     app.state.admin = AdminService(
