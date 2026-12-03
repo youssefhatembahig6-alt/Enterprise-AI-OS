@@ -3258,7 +3258,7 @@
     },
     "/api/v1/admin/audit": {
       "get": {
-        "description": "Audit activity in the caller's ``audit.read`` scope, newest first.",
+        "description": "Audit activity in the caller's ``audit.read`` scope, newest first.\n\nReturns ``events``, ``next_cursor`` and ``next_before``; both are null on the last page.\nPass ``next_cursor`` back as ``cursor``, with the same filters, to read every event\nexactly once. A malformed cursor is 422 ``invalid_cursor``.",
         "operationId": "audit_api_v1_admin_audit_get",
         "parameters": [
           {
@@ -3274,6 +3274,26 @@
             }
           },
           {
+            "description": "`next_cursor` of the previous page, unchanged. Not with `before`.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`next_cursor` of the previous page, unchanged. Not with `before`.",
+              "title": "Cursor"
+            }
+          },
+          {
+            "description": "Only events strictly older than this timestamp (`next_before`). Kept for existing clients: it can skip events that share the boundary timestamp. Prefer `cursor`.",
             "in": "query",
             "name": "before",
             "required": false,
@@ -3287,6 +3307,7 @@
                   "type": "null"
                 }
               ],
+              "description": "Only events strictly older than this timestamp (`next_before`). Kept for existing clients: it can skip events that share the boundary timestamp. Prefer `cursor`.",
               "title": "Before"
             }
           },

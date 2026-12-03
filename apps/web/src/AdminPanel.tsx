@@ -1,5 +1,13 @@
 import { Alert, Button, Card, Field, StatusPill, type StatusTone } from "@eaios/ui";
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 import { ApiError, type Identity } from "./api";
 import {
   canAssign,
@@ -15,10 +23,10 @@ import {
   type AdminRole,
   type AdminSource,
   type AdminUser,
-  type AuditEvent,
   type SourceAccess,
   type TenantSettings,
 } from "./admin";
+import { createAuditPager } from "./auditPager";
 
 type Tab = "sources" | "documents" | "users" | "roles" | "audit" | "organization";
 
@@ -521,24 +529,15 @@ function RolesTab({ token }: { token: string }) {
 // -- audit and organization ----------------------------------------------------------------
 
 function AuditTab({ token }: { token: string }) {
-  const [events, setEvents] = useState<AuditEvent[]>([]);
-  const [next, setNext] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const page = useCallback(
-    async (before?: string) => {
-      try {
-        const result = await admin.audit(token, before);
-        setEvents((prev) => (before ? [...prev, ...result.events] : result.events));
-        setNext(result.next_before);
-      } catch (err) {
-        setError(message(err));
-      }
-    },
+  const pager = useMemo(
+    () => createAuditPager((cursor) => admin.audit(token, cursor), message),
     [token],
   );
+  const { events, loading, error, more } = useSyncExternalStore(pager.subscribe, pager.getState);
   useEffect(() => {
-    void page();
-  }, [page]);
+    // Only the first page: a remount of the same pager must not load an older one.
+    if (pager.getState().events.length === 0) void pager.load();
+  }, [pager]);
   return (
     <div className="flex flex-col gap-3">
       {error ? <Alert>{error}</Alert> : null}
@@ -553,7 +552,13 @@ function AuditTab({ token }: { token: string }) {
           </tr>
         ))}
       </Table>
-      {next ? <div><Button variant="secondary" onClick={() => void page(next)}>Older events</Button></div> : null}
+      {more && (events.length > 0 || error) ? (
+        <div>
+          <Button variant="secondary" disabled={loading} onClick={() => void pager.load()}>
+            {loading ? "Loading…" : error ? "Try again" : "Older events"}
+          </Button>
+        </div>
+      ) : null}
     </div>
   );
 }
