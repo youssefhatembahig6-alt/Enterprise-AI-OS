@@ -96,6 +96,17 @@ export function LocalFoldersPanel({ token, groups }: { token: string; groups: st
     }
   };
 
+  const reapprove = async (folder: DesktopFolder) => {
+    setError(null);
+    try {
+      await bridge.reapproveFolder(folder.folderId);
+    } catch {
+      setError("The folder could not be approved. Check that it is connected and try again.");
+    } finally {
+      await refresh();
+    }
+  };
+
   return (
     <Card title="Local folders">
       <div className="flex flex-col gap-4 text-sm">
@@ -114,6 +125,7 @@ export function LocalFoldersPanel({ token, groups }: { token: string; groups: st
               : s
                 ? PHASE[s.phase]
                 : { tone: "unknown" as StatusTone, label: "Starting" };
+            const unconfirmed = !f.pendingRemoval && s?.detail === "folder_unconfirmed";
             return (
               <li key={f.folderId} className="flex flex-col gap-2 py-3">
                 <div className="flex flex-wrap items-center gap-2">
@@ -129,8 +141,14 @@ export function LocalFoldersPanel({ token, groups }: { token: string; groups: st
                     ? ` · removal from the organization pending${f.removalError ? ` (${f.removalError.replace(/_/g, " ")})` : ""}`
                     : ""}
                   {s?.lastSyncAt ? ` · last sync ${new Date(s.lastSyncAt).toLocaleTimeString()}` : ""}
-                  {s?.detail ? ` · ${s.detail}` : ""}
+                  {s?.detail && !unconfirmed ? ` · ${s.detail}` : ""}
                 </div>
+                {unconfirmed ? (
+                  <p>
+                    Syncing is paused. This computer has no reliable record of which folder you approved, so it cannot tell whether
+                    this is still the same one. Nothing is uploaded or removed until you approve it again.
+                  </p>
+                ) : null}
                 {remote ? (
                   <div className="flex flex-wrap items-center gap-3 text-xs">
                     <span className="text-muted-fg">Shared with:</span>
@@ -155,9 +173,13 @@ export function LocalFoldersPanel({ token, groups }: { token: string; groups: st
                   </div>
                 ) : (
                   <div className="flex flex-wrap gap-2">
-                    <Button variant="secondary" onClick={() => void bridge.syncNow(f.folderId)}>
-                      Sync now
-                    </Button>
+                    {unconfirmed ? (
+                      <Button onClick={() => void reapprove(f)}>Approve folder again</Button>
+                    ) : (
+                      <Button variant="secondary" onClick={() => void bridge.syncNow(f.folderId)}>
+                        Sync now
+                      </Button>
+                    )}
                     <Button variant="secondary" onClick={() => void remove(f, false)}>
                       Stop syncing
                     </Button>

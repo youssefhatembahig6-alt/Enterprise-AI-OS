@@ -154,6 +154,78 @@ def test_a_late_retry_cannot_resurrect_a_deleted_file(m5: M5, folder: dict[str, 
     assert deleted is not None
 
 
+def test_inventory_restores_ordering_after_the_desktop_lost_its_state(m5: M5) -> None:
+    """The contract the desktop recovery uses (apps/desktop/src/sync/engine.ts): the
+    inventory lists every path with its hash, state and last sequence, tombstones included;
+    a restarted low sequence is stale, also when replayed; and a new event id with a
+    sequence above the inventory's highest is applied."""
+
+    sid = register(m5, FINANCE, name="Recovered").json()["source_id"]
+    old, new = b"# Plan\n\nOld wording.\n", b"# Plan\n\nCurrent wording.\n"
+    made = results(
+        m5,
+        FINANCE,
+        sid,
+        upsert("plan.md", old, seq=900),
+        upsert("gone.md", old, seq=901),
+        upsert("r\u00e9sum\u00e9.md", old, seq=902),
+        upsert("back.md", old, seq=903),
+        delete("back.md", seq=950),
+    )
+    assert [r["result"] for r in made] == ["created"] * 4 + ["removed"]
+
+    def inventory() -> dict[str, dict[str, Any]]:
+        response = m5.client.get(
+            f"/api/v1/local-folders/{sid}/items", headers=auth(m5.token(FINANCE))
+        )
+        assert response.status_code == 200, response.text
+        return {i["path"]: i for i in response.json()}
+
+    held = inventory()
+    old_sha = hashlib.sha256(old).hexdigest()
+    assert {p: (i["state"], i["sha256"], i["last_seq"]) for p, i in held.items()} == {
+        "plan.md": ("active", old_sha, 900),
+        "gone.md": ("active", old_sha, 901),
+        "r\u00e9sum\u00e9.md": ("active", old_sha, 902),
+        "back.md": ("removed", None, 950),
+    }
+
+    # A desktop that restarted its sequence at 1: nothing changes, not even on a replay.
+    restarted = [upsert("plan.md", new, seq=1), delete("gone.md", seq=2)]
+    assert [r["result"] for r in results(m5, FINANCE, sid, *restarted)] == ["stale", "stale"]
+    replayed = results(m5, FINANCE, sid, *restarted)
+    assert [(r["result"], r["first_result"]) for r in replayed] == [("duplicate", "stale")] * 2
+    # A first result sticks to its event id, so a higher sequence alone is not enough.
+    (reused,) = results(m5, FINANCE, sid, {**restarted[0], "seq": 2000})
+    assert (reused["result"], reused["first_result"]) == ("duplicate", "stale")
+    assert inventory() == held
+
+    # Above the highest sequence, with fresh event ids, the same changes are applied, and a
+    # tombstoned path can return. A decomposed name addresses the composed path.
+    top = max(i["last_seq"] for i in held.values())
+    applied = results(
+        m5,
+        FINANCE,
+        sid,
+        upsert("plan.md", new, seq=top + 1),
+        delete("gone.md", seq=top + 2),
+        upsert("back.md", new, seq=top + 3),
+        upsert("re\u0301sume\u0301.md", old, seq=top + 4),
+    )
+    assert [r["result"] for r in applied] == ["updated", "removed", "created", "unchanged"]
+    new_sha = hashlib.sha256(new).hexdigest()
+    after = {p: (i["state"], i["sha256"], i["last_seq"]) for p, i in inventory().items()}
+    assert after == {
+        "plan.md": ("active", new_sha, top + 1),
+        "gone.md": ("removed", None, top + 2),
+        "back.md": ("active", new_sha, top + 3),
+        "r\u00e9sum\u00e9.md": ("active", old_sha, top + 4),
+    }
+    # The inventory is the owner's alone.
+    foreign = m5.client.get(f"/api/v1/local-folders/{sid}/items", headers=auth(m5.token(SALES)))
+    assert foreign.status_code == 404
+
+
 def test_rules_are_reapplied_on_the_server(m5: M5, folder: dict[str, Any]) -> None:
     sid = folder["source_id"]
     big = upsert("big.md", b"x")

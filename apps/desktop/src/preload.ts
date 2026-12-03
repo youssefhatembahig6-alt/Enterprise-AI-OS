@@ -23,6 +23,8 @@ const bridge = {
   addFolder: (root: string): Promise<DesktopFolder> => ipcRenderer.invoke("eaios:add-folder", root),
   removeFolder: (folderId: string, fromServer = false): Promise<DesktopFolder | null> =>
     ipcRenderer.invoke("eaios:remove-folder", folderId, fromServer),
+  /** Asks the owner in a native dialog; false if they decline. */
+  reapproveFolder: (folderId: string): Promise<boolean> => ipcRenderer.invoke("eaios:reapprove-folder", folderId),
   listFolders: (): Promise<DesktopFolder[]> => ipcRenderer.invoke("eaios:list-folders"),
   syncNow: (folderId: string): Promise<void> => ipcRenderer.invoke("eaios:sync-now", folderId),
   onStatus: (listener: (status: unknown) => void): (() => void) => {
