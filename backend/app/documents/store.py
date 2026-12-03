@@ -723,13 +723,21 @@ def fail_generation(conn: Connection, document_id: UUID, generation: int) -> Non
 
 
 def retired_generations(conn: Connection, document_id: UUID) -> list[tuple[int, str]]:
-    """Generations whose Qdrant points may be deleted. Both statuses are final, so a
-    generation listed here can never become active, however late the deletion runs."""
+    """Generations whose Qdrant points may be deleted. Both statuses are final and only a
+    staging generation can be activated, so a generation listed here can never start to
+    serve, however late the deletion runs.
+
+    Search follows ``documents.active_generation``, not the status. Before claims were
+    fenced, a duplicate activation could leave that pointer on a generation it had just
+    marked retired, so a live document's pointed-to generation is never listed."""
 
     rows = conn.execute(
         text(
-            "SELECT generation, collection FROM document_generations"
-            " WHERE document_id = :d AND status IN ('retired', 'failed')"
+            "SELECT g.generation, g.collection FROM document_generations g"
+            " JOIN documents d ON d.tenant_id = g.tenant_id AND d.id = g.document_id"
+            " WHERE g.document_id = :d AND g.status IN ('retired', 'failed')"
+            " AND (d.deleted_at IS NOT NULL"
+            "      OR g.generation IS DISTINCT FROM d.active_generation)"
         ),
         {"d": document_id},
     ).all()

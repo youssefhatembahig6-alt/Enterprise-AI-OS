@@ -1105,6 +1105,81 @@ def test_late_cleanup_request_of_a_stale_worker_misses_the_replacement(
     assert_one_searchable_generation(app_client, ingest_db, document_id, 3)
 
 
+def point_at_retired_generation(db: DbHarness, document_id: str) -> None:
+    """The state the unfenced code could commit: a duplicate activation retired generation
+    1 (its own, already active) and left the document pointing to it. The process ended
+    before its Qdrant cleanup, so the points are still there."""
+
+    owner_exec(
+        db,
+        "UPDATE document_generations SET status = 'retired' WHERE document_id = :d",
+        {"d": document_id},
+    )
+    row = owner_exec(
+        db,
+        "SELECT d.active_generation, g.status FROM documents d JOIN document_generations g"
+        " ON g.document_id = d.id AND g.generation = d.active_generation WHERE d.id = :d",
+        {"d": document_id},
+    ).one()
+    assert tuple(row) == (1, "retired")
+
+
+def test_cleanup_keeps_a_retired_generation_the_live_document_still_points_to(
+    app_client: TestClient, ingest_db: DbHarness
+) -> None:
+    document_id = finance(ingest_db, app_client)
+    wait_status(ingest_db, document_id, {"ready"})
+    point_at_retired_generation(ingest_db, document_id)
+    served = qdrant_count(app_client, document_id, 1)
+    assert served > 0
+    assert_searchable(app_client, ingest_db)
+    job_id, tenant_id = queue_reindex(app_client, ingest_db, document_id)
+    old_gate, new_gate = Gate(), Gate()
+    old = worker(app_client, "before_activate", old_gate)
+    new = worker(app_client, "before_activate", new_gate)
+    with ThreadPoolExecutor(2) as pool:
+        try:
+            old_run = pool.submit(old.run_job, job_id, tenant_id)
+            assert old_gate.reached.wait(30)
+            expire_lease(ingest_db, job_id)
+            new_run = pool.submit(new.run_job, job_id, tenant_id)
+            assert new_gate.reached.wait(30)
+
+            old_gate.go.set()
+            assert old_run.result(30) == "claim_lost"
+            # Its cleanup ran (its own points are gone) and spared what search still uses.
+            assert qdrant_count(app_client, document_id, 2) == 0
+            assert qdrant_count(app_client, document_id, 1) == served
+            assert qdrant_count(app_client, document_id, 3) == served
+            assert_searchable(app_client, ingest_db)
+
+            new_gate.go.set()
+            assert new_run.result(30) == "ready"
+        finally:
+            old_gate.go.set()
+            new_gate.go.set()
+    # The pointer moved, so generation 1 is ordinary garbage now.
+    assert qdrant_count(app_client, document_id, 1) == 0
+    assert_one_searchable_generation(app_client, ingest_db, document_id, 3)
+
+
+def test_cleanup_of_a_deleted_document_ignores_its_old_pointer(
+    app_client: TestClient, ingest_db: DbHarness
+) -> None:
+    """Only the worker cleans up here: the tombstone is committed without the API's own
+    best-effort Qdrant deletion."""
+
+    document_id = finance(ingest_db, app_client)
+    wait_status(ingest_db, document_id, {"ready"})
+    point_at_retired_generation(ingest_db, document_id)
+    job_id, tenant_id = queue_reindex(app_client, ingest_db, document_id)
+    with tenant_transaction(runner(app_client)._engine, tenant_id) as conn:
+        store.delete_document(conn, uuid.UUID(document_id))
+    assert qdrant_count(app_client, document_id, 1) > 0
+    assert runner(app_client).run_job(job_id, tenant_id) == "deleted"
+    assert qdrant_count(app_client, document_id) == 0
+
+
 def test_expired_lease_without_a_takeover_does_not_stop_the_worker(
     app_client: TestClient, ingest_db: DbHarness
 ) -> None:

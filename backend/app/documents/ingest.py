@@ -638,9 +638,9 @@ class IngestionRunner:
         return "claim_lost"
 
     def _drop_closed_points(self, job: store.JobRow) -> None:
-        """Delete the points of the document's retired and failed generations. Best effort:
-        search never uses them. Safe without a claim, because a staging or active generation
-        is never listed and a listed one never changes status again."""
+        """Delete the points of the document's retired and failed generations, except one a
+        live document still serves from. Best effort: search never uses the others. Safe
+        without a claim, because a listed generation can never start to serve."""
 
         with tenant_transaction(self._engine, job.tenant_id) as conn:
             closed = store.retired_generations(conn, job.document_id)

@@ -13,7 +13,7 @@ Status: accepted for M3, pending planning-agent review. Source: specification §
 7. **Distinct identities.** Identical bytes uploaded under another tenant or as another document (different permissions) get different resource ids, chunk rows and point ids. No embedding cache is shared across documents.
 8. **Fenced claims.** A lease can expire while its worker is still running, so expiry alone does not keep two workers apart. Every claim increments `ingestion_jobs.attempts`, and `(job id, attempts)` identifies the claim. Every transaction that changes shared rows (canonical text, chunks, version status, activation, finish, release) starts by updating the job row on the condition that this claim is still current. That check takes the row lock, so a takeover waits for the transaction or the transaction changes nothing.
    - A takeover marks the previous attempt's staging generation `failed`, drops its chunk rows and stages a new generation. Generation numbers are never reused, so a late Qdrant upsert from the old worker lands in a closed generation that search never reads.
-   - Qdrant cleanup deletes only `retired` and `failed` generations. Both statuses are final, so a late delete cannot reach a staging or active generation.
+   - Qdrant cleanup deletes only `retired` and `failed` generations. Both statuses are final, so a late delete cannot reach a staging or active generation. It also keeps the generation that a live document's `active_generation` points to, whatever its status: before claims were fenced, a duplicate activation could leave the pointer on a generation it had just marked `retired`. The next activation moves the pointer, and normal cleanup then removes it.
    - A worker that finds its claim gone records `claim_lost` in the audit log, removes points of closed generations and stops. Its late failure path is fenced the same way.
    - An expired lease that nobody took over is still the current claim, and the fenced steps renew it, so a slow worker that keeps progressing can finish.
    - Lock order is job, then document.
@@ -30,6 +30,7 @@ Status: accepted for M3, pending planning-agent review. Source: specification §
 - new version, with old citations still opening version 1;
 - deletion during ingestion and of an active document;
 - lease takeover while the first worker is held, still alive, at six points including its failure paths, with the replacement finished or still staging: the old worker changes nothing and the document stays searchable;
+- a live pointer on a `retired` generation, left by the old race: it stays searchable until the replacement activates, and a deleted document's is cleaned up;
 - a late cleanup request, and a takeover that arrives during a fenced transaction;
 - a worker process killed with SIGKILL at three stages, recovered by the real beat task;
 - identical bytes across tenants and permissions.
