@@ -132,14 +132,20 @@ class _DeadlinePool(QueuePool):
         return record
 
 
-def _limit_connect(_dialect: Any, _record: Any, _cargs: Any, cparams: dict[str, Any]) -> None:
+def _limit_connect(dialect: Any, _record: Any, cargs: Any, cparams: dict[str, Any]) -> Any:
+    """Open a deadline's connection with its own timeout. None means the normal connect.
+
+    ``cparams`` is one dict shared by every connect of the engine, so it is never changed.
+    """
+
     deadline = _active.deadline
     if deadline is None:
-        return
+        return None
     remaining = deadline.remaining()
     if remaining <= 0:  # for example the reconnect after a failed pre-ping
         raise TimeoutError("connection deadline passed")
-    cparams["connect_timeout"] = math.ceil(remaining)  # whole seconds; the driver's minimum is 2
+    timeout = math.ceil(remaining)  # whole seconds; the driver's minimum is 2
+    return dialect.connect(*cargs, **{**cparams, "connect_timeout": timeout})
 
 
 def _attach_on_connect(dbapi_connection: Any, _record: Any) -> None:

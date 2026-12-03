@@ -13,12 +13,13 @@ from typing import Any
 
 import anyio.to_thread
 import httpx
+import psycopg
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, text
 from sqlalchemy.engine import make_url
 
-from app.db.engine import create_app_engine
+from app.db.engine import create_app_engine, deadline_connection
 from app.main import create_app
 from app.services.health import ReadinessChecker
 from tests.integration.conftest import DbHarness, make_settings
@@ -437,3 +438,40 @@ def test_connection_that_cannot_be_cleaned_frees_its_pool_slot(test_db: DbHarnes
             assert conn.execute(text("SELECT pg_backend_pid()")).scalar_one() != pid
     finally:
         engine.dispose()
+
+
+def test_readiness_connect_timeout_stays_with_its_own_connection(
+    test_db: DbHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SQLAlchemy passes the same argument dict to every connect of an engine, so changing
+    it for a readiness probe would change all later connections."""
+
+    timeouts: list[Any] = []
+    connect = psycopg.connect
+
+    def recording(*args: Any, **kwargs: Any) -> Any:
+        timeouts.append(kwargs.get("connect_timeout"))
+        return connect(*args, **kwargs)
+
+    monkeypatch.setattr(psycopg, "connect", recording)
+    engine = create_app_engine(test_db.app_url, pool_size=1)
+
+    def ordinary() -> None:
+        with engine.connect() as conn:
+            assert conn.execute(text("SELECT 1")).scalar_one() == 1
+            conn.invalidate()  # the next borrower opens a new physical connection
+
+    def readiness(budget: float) -> None:
+        with deadline_connection(engine, budget) as conn:
+            assert conn.execute(text("SELECT 1")).scalar_one() == 1
+            conn.invalidate()
+
+    try:
+        ordinary()
+        readiness(1.5)  # shorter than the default
+        ordinary()
+        readiness(8.0)  # longer than the default
+        ordinary()
+    finally:
+        engine.dispose()
+    assert timeouts == [3, 2, 3, 8, 3]
