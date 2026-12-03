@@ -14,7 +14,7 @@
  * JSON report (see ``smoke.ts``).
  */
 
-import { app, BrowserWindow, dialog, ipcMain, net, protocol, session } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, net, protocol, session, type MessageBoxOptions } from "electron";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -110,6 +110,31 @@ function registerIpc(folders: FolderManager): void {
   ipcMain.handle("eaios:remove-folder", async (_e, folderId: unknown, fromServer: unknown) => {
     if (typeof folderId !== "string") throw new Error("invalid_folder");
     return folders.remove(folderId, fromServer === true);
+  });
+  // The question is asked here, not in the renderer: approving decides what is uploaded and
+  // which files the organization loses.
+  ipcMain.handle("eaios:reapprove-folder", async (_e, folderId: unknown) => {
+    if (typeof folderId !== "string") throw new Error("invalid_folder");
+    return folders.reapprove(folderId, async ({ name, root, real, empty }) => {
+      const options: MessageBoxOptions = {
+        type: "warning",
+        buttons: ["Cancel", "Approve and sync"],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+        title: "Approve folder again",
+        message: `Is this still the folder you want to sync as "${name}"?`,
+        detail: [
+          real === root ? root : `${root}\n(leads to ${real})`,
+          empty ? "This folder is empty now. If it is on a drive that is not connected, cancel and connect it first." : "",
+          "Its files will be uploaded. Files that are not in it will be removed from the organization.",
+        ]
+          .filter(Boolean)
+          .join("\n\n"),
+      };
+      const answer = await (window ? dialog.showMessageBox(window, options) : dialog.showMessageBox(options));
+      return answer.response === 1;
+    });
   });
   ipcMain.handle("eaios:list-folders", async () => folders.list());
   ipcMain.handle("eaios:sync-now", async (_e, folderId: unknown) => {

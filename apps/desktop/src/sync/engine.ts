@@ -16,17 +16,18 @@
  *   the sequence continues above its highest. Uploads, deletes and the unreadable rule
  *   are the ordinary ones above. Old queued events are discarded, so whatever is still
  *   needed goes out with a fresh sequence and event id.
+ *   Without a trusted root identity the folder stays paused (``folder_unconfirmed``) until
+ *   its owner approves it again: an empty mount point would otherwise read as deletions.
  * start(): recursive fs.watch where the platform supports it, debounced, plus a
  *   periodic full rescan (watchers can drop events, and deletes made while the app
  *   was closed are found by the first rescan).
  */
 
 import { createHash, randomUUID } from "node:crypto";
-import { lstat } from "node:fs/promises";
 import { watch, type FSWatcher } from "node:fs";
-import { MAX_FILE_BYTES } from "./rules";
+import { canonicalPath, MAX_FILE_BYTES, validRelative } from "./rules";
 import { ApprovedRootError, assertApprovedRoot, OutsideFolder, readInside, rootIdentity, sameRoot, type RootIdentity } from "./boundary";
-import { isGone, scanFolder, under, type ScanResult } from "./scan";
+import { isGone, scanFolder, under, type FileStat, type ScanResult } from "./scan";
 import { loadState, lostState, saveState, type FileRecord, type FolderState, type OutboxEvent } from "./state";
 import type { EventResult, InventoryItem, SendOutcome, Transport, WireEvent } from "./transport";
 
@@ -73,8 +74,16 @@ export function backoff(attempts: number): number {
   return Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** Math.max(0, attempts - 1));
 }
 
-/** The server normalises paths to NFC; macOS and some tools write NFD names to disk. */
-const nfc = (rel: string) => rel.normalize("NFC");
+/** One file per server path, read by its spelling on disk. If a folder holds both spellings
+ * of a name, the canonical one is used, so the two never compete for the server's item. */
+function byServerPath(scan: ScanResult): Map<string, { rel: string; stat: FileStat }> {
+  const present = new Map<string, { rel: string; stat: FileStat }>();
+  for (const [rel, stat] of scan.files) {
+    const name = canonicalPath(rel);
+    if (validRelative(name) && (rel === name || !present.has(name))) present.set(name, { rel, stat });
+  }
+  return present;
+}
 
 function isStale(r: EventResult): boolean {
   return r.result === "stale" || (r.result === "duplicate" && r.first_result === "stale");
@@ -109,15 +118,25 @@ export class FolderSync {
    * Otherwise a state that never issued a sequence is no evidence of that. */
   async load(options: { registered?: boolean } = {}): Promise<void> {
     this.state = await loadState(this.opts.stateFile, this.opts.folderId);
+    if (this.state.seq === 0 && !options.registered) {
+      this.state.recovery ??= { attempts: 0, next_at: 0 };
+      // Older versions replaced a lost state by an empty one and pinned whatever was there.
+      delete this.state.root;
+    }
     if (this.opts.approvedRoot) this.state.root = this.opts.approvedRoot;
-    if (this.state.seq === 0 && !options.registered) this.state.recovery ??= { attempts: 0, next_at: 0 };
+  }
+
+  /** The folder's history and its root identity are both lost; only its owner can tell
+   * whether the directory there now is the approved one (``FolderManager.reapprove``). */
+  get needsApproval(): boolean {
+    return Boolean(this.state.recovery && !this.state.root);
   }
 
   setSource(sourceId: string): Promise<void> {
     return this.serial(async () => {
       // Records made for another source say nothing about this one.
       if (this.state.sourceId !== null && this.state.sourceId !== sourceId) {
-        this.state = lostState(this.opts.folderId, this.state.root);
+        this.state = { ...lostState(this.opts.folderId), root: this.opts.approvedRoot };
       }
       this.state.sourceId = sourceId;
       await this.persist();
@@ -173,13 +192,12 @@ export class FolderSync {
       this.detail = err instanceof OutsideFolder ? "folder_changed" : isGone(err) ? "folder_unavailable" : "folder_unreadable";
       return null;
     }
+    if (this.needsApproval) {
+      this.phase = "error";
+      this.detail = "folder_unconfirmed";
+      return null;
+    }
     if (!this.state.root) {
-      // The pin was lost with the state: a link here may be a swap, so it is not trusted.
-      if (this.state.recovery && (await this.isLink(this.opts.root))) {
-        this.phase = "error";
-        this.detail = "folder_changed";
-        return null;
-      }
       this.state.root = current;
       await this.persist();
     } else if (!sameRoot(this.state.root, current)) {
@@ -188,10 +206,6 @@ export class FolderSync {
       return null;
     }
     return current;
-  }
-
-  private async isLink(root: string): Promise<boolean> {
-    return lstat(root).then((info) => info.isSymbolicLink(), () => true);
   }
 
   /** Resolve a pending recovery from the server's inventory. Returns false, changing no
@@ -236,17 +250,18 @@ export class FolderSync {
   /** Make the server's inventory the records the next scan is compared with. Tombstones
    * only raise the sequence; every other path the server holds gets a record. */
   private adopt(items: InventoryItem[]): void {
-    const local = new Map(Object.entries(this.state.files).map(([rel, record]) => [nfc(rel), { rel, record }]));
+    const local = new Map(Object.entries(this.state.files));
     let seq = this.state.seq;
     const files: [string, FileRecord][] = [];
     for (const item of items) {
       seq = Math.max(seq, item.last_seq ?? 0);
       if (item.state === "removed") continue;
       const sha256 = item.state === "active" ? (item.sha256 ?? "") : "";
-      const known = local.get(nfc(item.path));
+      const name = canonicalPath(item.path);
+      const known = local.get(name);
       // An empty mtime forces a re-hash; a record the server confirms needs none.
-      const record = known && sha256 && known.record.sha256 === sha256 ? known.record : { sha256, size: 0, mtime: "" };
-      files.push([known?.rel ?? item.path, record]);
+      const record = known && sha256 && known.sha256 === sha256 ? known : { sha256, size: 0, mtime: "" };
+      files.push([name, record]);
     }
     this.state.files = Object.fromEntries(files);
     this.state.seq = seq;
@@ -284,6 +299,7 @@ export class FolderSync {
         return { upserts: 0, deletes: 0 };
       }
       let scan: ScanResult;
+      let present: ReturnType<typeof byServerPath>;
       const updates = new Map<string, { record: FileRecord; changed: boolean }>();
       const missing = new Set<string>();
       const unreadable: string[] = [];
@@ -291,21 +307,24 @@ export class FolderSync {
       try {
         scan = await (this.opts.scan ?? scanFolder)(root);
         unreadable.push(...scan.unreadable);
-        this.alignNames(scan);
-        for (const [rel, stat] of scan.files) {
-          const known = this.state.files[rel];
+        present = byServerPath(scan);
+        for (const [name, { rel, stat }] of present) {
+          const known = this.state.files[name];
           const racy = stat.mtimeMs > wall - RACY_WINDOW_MS;
           if (known && !racy && known.size === stat.size && known.mtime === stat.mtime) continue;
           try {
             const data = await readInside(root, rel, MAX_FILE_BYTES);
             const sha = createHash("sha256").update(data).digest("hex");
-            updates.set(rel, {
+            updates.set(name, {
               record: { sha256: sha, size: data.length, mtime: racy ? "" : stat.mtime },
               changed: known?.sha256 !== sha,
             });
           } catch (err) {
             if (err instanceof ApprovedRootError) throw err;
-            if (err instanceof OutsideFolder || isGone(err)) missing.add(rel);
+            // A name with two spellings may have been renamed from one to the other since it
+            // was listed: only the next scan can tell whether it is gone.
+            const respelled = isGone(err) && name.normalize("NFD") !== name;
+            if ((err instanceof OutsideFolder || isGone(err)) && !respelled) missing.add(name);
             else unreadable.push(rel);
           }
         }
@@ -318,17 +337,30 @@ export class FolderSync {
       }
       this.skipped = scan.skipped.length;
       let upserts = 0;
-      for (const [rel, { record, changed }] of updates) {
-        this.state.files[rel] = record;
+      const onDisk = (name: string) => {
+        const rel = present.get(name)?.rel ?? name;
+        return rel === name ? undefined : rel;
+      };
+      for (const [name, { record, changed }] of updates) {
+        this.state.files[name] = record;
         if (changed) {
-          this.enqueue({ op: "upsert", path: rel, sha256: record.sha256, size: record.size });
+          this.enqueue({ op: "upsert", path: name, disk: onDisk(name), sha256: record.sha256, size: record.size });
           upserts += 1;
         }
       }
-      // A file is deleted only when the scan confirmed it is gone (or is no longer
-      // inside the folder); anything under an unreadable directory keeps its record.
-      const kept = (rel: string) =>
-        (scan.files.has(rel) && !missing.has(rel)) || unreadable.some((u) => under(nfc(rel), nfc(u)));
+      // An upload queued earlier is read by the spelling the file has now.
+      for (const event of this.state.outbox) {
+        if (event.op === "upsert" && present.has(event.path)) event.disk = onDisk(event.path);
+      }
+      // A file is deleted only when the scan confirmed it is gone (or is no longer inside the
+      // folder). Anything under an unreadable directory keeps its record, and so does a file
+      // that is there but was left out because the folder holds too many.
+      const overCap = new Set(
+        scan.skipped.filter((s) => s.reason === "too_many_files").map((s) => canonicalPath(s.path)),
+      );
+      const blocked = unreadable.map(canonicalPath);
+      const kept = (name: string) =>
+        (present.has(name) && !missing.has(name)) || overCap.has(name) || blocked.some((u) => under(name, u));
       const gone = Object.keys(this.state.files).filter((rel) => !kept(rel));
       this.state.files = Object.fromEntries(Object.entries(this.state.files).filter(([rel]) => kept(rel)));
       for (const rel of gone) {
@@ -347,20 +379,6 @@ export class FolderSync {
       this.emit();
       return { upserts, deletes: gone.length };
     });
-  }
-
-  /** A record adopted from the server carries the NFC name; use the name on disk, or the
-   * same file would be uploaded under one spelling and deleted under the other. */
-  private alignNames(scan: ScanResult): void {
-    const records = new Map(Object.entries(this.state.files));
-    for (const rel of scan.files.keys()) {
-      const name = nfc(rel);
-      const record = records.get(name);
-      if (name === rel || !record || records.has(rel) || scan.files.has(name)) continue;
-      records.delete(name);
-      records.set(rel, record);
-    }
-    this.state.files = Object.fromEntries(records);
   }
 
   flush(): Promise<SendOutcome["kind"] | "nothing" | "waiting"> {
@@ -492,7 +510,7 @@ export class FolderSync {
       }
       let data: Buffer;
       try {
-        data = await readInside(root, event.path, MAX_FILE_BYTES);
+        data = await readInside(root, event.disk ?? event.path, MAX_FILE_BYTES);
       } catch (err) {
         if (err instanceof ApprovedRootError) throw err;
         if (err instanceof OutsideFolder || isGone(err)) dropped.push(event);

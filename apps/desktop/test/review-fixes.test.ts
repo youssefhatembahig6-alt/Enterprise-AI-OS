@@ -15,7 +15,7 @@ import { chmod, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { FolderManager, FolderNotFound } from "../src/folders";
+import { FolderManager, FolderNotFound, type FolderToConfirm } from "../src/folders";
 import { ApprovedRootError, OutsideFolder, readInside, rootIdentity, type RootIdentity } from "../src/sync/boundary";
 import { FolderSync } from "../src/sync/engine";
 import { scanFolder, type ScanResult } from "../src/sync/scan";
@@ -498,12 +498,83 @@ describe("state loss keeps the account and folder boundary", () => {
     assert.deepEqual([...(server.folders.get(sourceId)?.files.keys() ?? [])].sort(), ["keep.md", "old.md"]);
   });
 
-  it("refuses a link at the approved path when no identity was ever recorded", async () => {
-    const { tA, folderId, sourceId } = await lose();
+  /** As ``lose``, for a folder list saved by a version that recorded no identity. */
+  async function loseLegacy() {
+    const lost = await lose();
     const listFile = path.join(work, "app-data", "folders.json");
     const saved = JSON.parse(await readFile(listFile, "utf8")) as { approvedRoot?: unknown }[];
-    for (const entry of saved) delete entry.approvedRoot; // saved by an older version
+    for (const entry of saved) delete entry.approvedRoot;
     await writeFile(listFile, JSON.stringify(saved));
+    return lost;
+  }
+
+  it("pauses a legacy folder without any identity until its owner approves it again", async () => {
+    const { tA, folderId, sourceId } = await loseLegacy();
+    const tB = server.account("b");
+    await rename(root, path.join(work, "unplugged"));
+    await mkdir(root); // the empty mount point
+    const before = server.sends.length;
+    const held = () => [...(server.folders.get(sourceId)?.files.keys() ?? [])].sort();
+    let m = manager();
+    await m.signIn(tA);
+    await m.syncNow(folderId);
+    assert.equal(m.list()[0]?.status?.detail, "folder_unconfirmed");
+
+    const asked: FolderToConfirm[] = [];
+    const answer = (value: boolean) => async (f: FolderToConfirm) => {
+      asked.push(f);
+      return value;
+    };
+    assert.equal(await m.reapprove(folderId, answer(false)), false);
+    assert.equal(asked[0]?.empty, true, "the owner is told it is empty");
+    await m.syncNow(folderId);
+    await m.signIn(tB);
+    await assert.rejects(m.reapprove(folderId, answer(true)), FolderNotFound);
+    assert.equal(asked.length, 1, "another account is not even asked");
+
+    m = manager(); // still paused after a restart
+    await m.signIn(tA);
+    await m.syncNow(folderId);
+    // The directory is exchanged while the question is open: the answer was about another one.
+    await assert.rejects(
+      m.reapprove(folderId, async () => {
+        await rename(root, path.join(work, "mount-point"));
+        await rename(path.join(work, "unplugged"), root);
+        return true;
+      }),
+      /folder_changed/,
+    );
+    await m.syncNow(folderId);
+    assert.equal(server.sends.length, before, "nothing was uploaded or deleted so far");
+    assert.deepEqual(held(), ["keep.md", "old.md"]);
+
+    await rm(path.join(root, "old.md"));
+    assert.equal(await m.reapprove(folderId, answer(true)), true);
+    assert.equal(asked.at(-1)?.empty, false);
+    assert.ok(await waitFor(() => held().length === 1));
+    assert.deepEqual(held(), ["keep.md"]);
+    await assert.rejects(m.reapprove(folderId, answer(true)), /folder_not_awaiting_approval/);
+    const list = JSON.parse(await readFile(path.join(work, "app-data", "folders.json"), "utf8"));
+    assert.deepEqual(list[0].approvedRoot, await rootIdentity(root));
+  });
+
+  it("does not hold up a sign-out, or approve after it, while the question is open", async () => {
+    const { tA, folderId } = await loseLegacy();
+    const m = manager();
+    await m.signIn(tA);
+    await assert.rejects(
+      m.reapprove(folderId, async () => {
+        await m.signOut();
+        return true;
+      }),
+      FolderNotFound,
+    );
+    const list = JSON.parse(await readFile(path.join(work, "app-data", "folders.json"), "utf8"));
+    assert.equal(list[0].approvedRoot, undefined);
+  });
+
+  it("refuses a link at the approved path when no identity was ever recorded", async () => {
+    const { tA, folderId, sourceId } = await loseLegacy();
     const outside = path.join(work, "outside");
     await mkdir(outside);
     await writeFile(path.join(outside, "secret.md"), "S");
@@ -513,7 +584,7 @@ describe("state loss keeps the account and folder boundary", () => {
     const m = manager();
     await m.signIn(tA);
     await m.syncNow(folderId);
-    assert.equal(m.list()[0]?.status?.detail, "folder_changed");
+    assert.equal(m.list()[0]?.status?.detail, "folder_unconfirmed");
     assert.equal(server.sends.length, before);
     assert.equal(server.folders.get(sourceId)?.files.size, 2);
   });

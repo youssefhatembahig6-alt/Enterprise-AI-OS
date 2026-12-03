@@ -13,7 +13,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { isRootIdentity, type RootIdentity } from "./boundary";
-import { validRelative } from "./rules";
+import { canonicalPath, validRelative } from "./rules";
 
 export interface FileRecord {
   sha256: string;
@@ -25,7 +25,9 @@ export interface OutboxEvent {
   event_id: string;
   seq: number;
   op: "upsert" | "delete";
-  path: string;
+  path: string; // canonical, as the server stores it
+  /** The spelling on disk, when it differs from ``path``. Used only to read the file. */
+  disk?: string;
   sha256?: string;
   size?: number;
   attempts: number;
@@ -39,7 +41,7 @@ export interface FolderState {
   root?: RootIdentity;
   sourceId: string | null;
   seq: number;
-  files: Record<string, FileRecord>;
+  files: Record<string, FileRecord>; // by canonical path
   outbox: OutboxEvent[];
   rejected: { path: string; reason: string; at: number }[];
   /** Set while sequence numbers and records cannot be trusted (state lost, or the server
@@ -51,10 +53,10 @@ export function emptyState(folderId: string): FolderState {
   return { version: 1, folderId, sourceId: null, seq: 0, files: {}, outbox: [], rejected: [] };
 }
 
-/** An empty state that must be rebuilt from the server's inventory. The pinned root is the
- * only thing carried over: it limits what may be read, so losing it would widen access. */
-export function lostState(folderId: string, root?: RootIdentity): FolderState {
-  return { ...emptyState(folderId), ...(root ? { root } : {}), recovery: { attempts: 0, next_at: 0 } };
+/** An empty state that must be rebuilt from the server's inventory. It has no root: an
+ * identity found in a file that is otherwise invalid is not evidence of an approval. */
+export function lostState(folderId: string): FolderState {
+  return { ...emptyState(folderId), recovery: { attempts: 0, next_at: 0 } };
 }
 
 const SHA256 = /^[0-9a-f]{64}$/;
@@ -91,6 +93,7 @@ function validEvent(value: unknown, seq: number): value is OutboxEvent {
     value.seq <= seq &&
     typeof value.path === "string" &&
     validRelative(value.path) &&
+    (value.disk === undefined || (typeof value.disk === "string" && canonicalPath(value.disk) === canonicalPath(value.path))) &&
     (value.op === "delete" || (value.op === "upsert" && isSha256(value.sha256) && isCount(value.size))) &&
     isCount(value.attempts) &&
     Number.isFinite(value.next_at)
@@ -122,14 +125,35 @@ export async function loadState(file: string, folderId: string): Promise<FolderS
   } catch {
     return lostState(folderId);
   }
-  if (!isObject(raw)) return lostState(folderId);
-  if (!validState(raw, folderId)) {
-    const root = raw.folderId === folderId && isRootIdentity(raw.root) ? raw.root : undefined;
-    return lostState(folderId, root);
-  }
+  if (!isObject(raw) || !validState(raw, folderId)) return lostState(folderId);
   const state = raw as unknown as FolderState;
   state.rejected ??= [];
-  return state;
+  return canonicalState(state);
+}
+
+/** Older files keyed records and events by the spelling on disk, so one server path could
+ * have two records, or a record and a queued delete. Such a path is re-hashed and sent again. */
+function canonicalState(state: FolderState): FolderState {
+  const files = new Map<string, FileRecord>();
+  const forget = (name: string, record: FileRecord) => files.set(name, { ...record, sha256: "", mtime: "" });
+  for (const [rel, record] of Object.entries(state.files)) {
+    const name = canonicalPath(rel);
+    if (files.has(name)) forget(name, record);
+    else files.set(name, record);
+  }
+  const outbox = new Map<string, OutboxEvent>();
+  for (const event of [...state.outbox].sort((a, b) => a.seq - b.seq)) {
+    const name = canonicalPath(event.path);
+    const record = files.get(name);
+    if (record && (event.op === "delete" || outbox.has(name))) {
+      forget(name, record);
+      outbox.delete(name);
+      continue;
+    }
+    const disk = event.disk ?? event.path;
+    outbox.set(name, { ...event, path: name, ...(disk === name ? {} : { disk }) });
+  }
+  return { ...state, files: Object.fromEntries(files), outbox: [...outbox.values()] };
 }
 
 export async function saveState(file: string, state: FolderState): Promise<void> {

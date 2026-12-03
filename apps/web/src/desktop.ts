@@ -36,6 +36,9 @@ export interface DesktopBridge {
   /** Stop syncing; with ``fromServer`` also remove it from the organization (durable,
    * retried until the server confirms; returns the still-pending folder or null). */
   removeFolder(folderId: string, fromServer?: boolean): Promise<DesktopFolder | null>;
+  /** Resume a folder paused with ``folder_unconfirmed``. The desktop asks the owner in a
+   * native dialog; resolves to false if they decline. */
+  reapproveFolder(folderId: string): Promise<boolean>;
   listFolders(): Promise<DesktopFolder[]>;
   syncNow(folderId: string): Promise<void>;
   onStatus(listener: (status: DesktopSyncStatus) => void): () => void;

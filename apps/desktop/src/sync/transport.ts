@@ -3,7 +3,7 @@
  * by the signed-in renderer and kept in memory only (ADR 0101).
  */
 
-import { validRelative } from "./rules";
+import { canonicalPath, validRelative } from "./rules";
 import { isCount, isObject, isSha256 } from "./state";
 
 export interface WireEvent {
@@ -83,12 +83,12 @@ export function parseInventory(body: unknown): InventoryItem[] | null {
   for (const raw of body as unknown[]) {
     if (!isObject(raw)) return null;
     const { path, state, sha256, last_seq } = raw;
-    if (typeof path !== "string" || !validRelative(path) || seen.has(path)) return null;
+    if (typeof path !== "string" || !validRelative(path) || seen.has(canonicalPath(path))) return null;
     if (typeof state !== "string" || !ITEM_STATES.has(state)) return null;
     if (sha256 !== null && !isSha256(sha256)) return null;
     if (state === "active" && sha256 === null) return null;
     if (last_seq !== null && (!isCount(last_seq) || last_seq === Number.MAX_SAFE_INTEGER)) return null;
-    seen.add(path);
+    seen.add(canonicalPath(path));
     items.push({ path, state, sha256, last_seq });
   }
   return items;

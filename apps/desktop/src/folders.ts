@@ -16,18 +16,19 @@
  *   deletion. Failures keep it retryable, also after an app restart.
  *
  * - The identity of the approved root is kept here as well as in the folder's state file,
- *   so a lost state file cannot turn a swapped folder into an approved one.
+ *   so a lost state file cannot turn a swapped folder into an approved one. An entry with
+ *   neither stays paused until its owner approves the folder again (``reapprove``).
  *
  * The list and per-folder state live in the user's application-data directory. Neither
  * contains a session token.
  */
 
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { FolderSync, type SyncStatus } from "./sync/engine";
-import { isRootIdentity, rootIdentity, type RootIdentity } from "./sync/boundary";
+import { isRootIdentity, rootIdentity, sameRoot, type RootIdentity } from "./sync/boundary";
 import { emptyState, saveState } from "./sync/state";
 import type { Owner, Transport } from "./sync/transport";
 
@@ -43,6 +44,14 @@ export interface FolderEntry {
 }
 
 export type ListedFolder = Omit<FolderEntry, "owner" | "approvedRoot"> & { status: SyncStatus | null };
+
+export interface FolderToConfirm {
+  name: string;
+  root: string;
+  /** Where ``root`` leads now (differs if it is a link). */
+  real: string;
+  empty: boolean;
+}
 
 export class FolderNotFound extends Error {
   constructor() {
@@ -301,6 +310,37 @@ export class FolderManager {
     this.status.delete(entry.folderId);
     await this.save();
     await rm(this.stateFile(entry.folderId), { force: true });
+  }
+
+  /**
+   * Approve the directory now at a paused folder's path, after its identity was lost.
+   * ``confirm`` asks the owner about exactly the directory that is then pinned. Returns
+   * false if they decline.
+   */
+  async reapprove(folderId: string, confirm: (folder: FolderToConfirm) => Promise<boolean>): Promise<boolean> {
+    const revision = this.sessionRevision;
+    const entry = this.find(folderId);
+    const identity = await this.serial(async () => {
+      if (revision !== this.sessionRevision) throw new FolderNotFound();
+      if (!this.engines.get(folderId)?.needsApproval) throw new Error("folder_not_awaiting_approval");
+      return rootIdentity(entry.root);
+    });
+    const empty = (await readdir(identity.real)).length === 0;
+    // Outside the queue: an open question must not hold up a sign-out.
+    if (!(await confirm({ name: entry.name, root: entry.root, real: identity.real, empty }))) return false;
+    return this.serial(async () => {
+      if (revision !== this.sessionRevision) throw new FolderNotFound();
+      this.find(folderId);
+      if (!this.engines.get(folderId)?.needsApproval) throw new Error("folder_not_awaiting_approval");
+      if (!sameRoot(identity, await rootIdentity(entry.root))) throw new Error("folder_changed");
+      entry.approvedRoot = identity;
+      await this.save();
+      await this.engines.get(folderId)?.stop();
+      this.engines.delete(folderId);
+      this.status.delete(folderId);
+      await this.startEngine(entry, revision);
+      return true;
+    });
   }
 
   syncNow(folderId: string): Promise<void> {

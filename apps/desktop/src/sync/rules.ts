@@ -67,6 +67,11 @@ export function excludedFile(relPath: string): SkipReason | null {
   return null;
 }
 
+/** The server's spelling of a path (NFC). Disks may hold a decomposed spelling of it. */
+export function canonicalPath(relPath: string): string {
+  return relPath.normalize("NFC");
+}
+
 export function extension(name: string): string {
   const match = /(\.[A-Za-z0-9]+)$/.exec(name);
   return match?.[1]?.toLowerCase() ?? "";

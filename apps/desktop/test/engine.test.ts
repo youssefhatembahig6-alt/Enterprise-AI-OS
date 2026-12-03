@@ -143,6 +143,7 @@ const sha = (content: string) => createHash("sha256").update(content).digest("he
 const backend = new FakeBackend();
 let work: string;
 let root: string;
+let approved: RootIdentity;
 let clock = 1_000_000;
 
 function engine(extra: Partial<ConstructorParameters<typeof FolderSync>[0]> = {}): FolderSync {
@@ -169,9 +170,9 @@ async function ready(sync: FolderSync): Promise<FolderSync> {
   return sync;
 }
 
-/** An existing folder whose state file is whatever is on disk now (possibly nothing). */
+/** An existing folder, approved earlier, whose state file is whatever is on disk now. */
 async function reopened(extra: Partial<ConstructorParameters<typeof FolderSync>[0]> = {}): Promise<FolderSync> {
-  const sync = engine(extra);
+  const sync = engine({ approvedRoot: approved, ...extra });
   await sync.load();
   await sync.setSource("source-1");
   return sync;
@@ -186,6 +187,7 @@ beforeEach(async () => {
   work = await mkdtemp(path.join(os.tmpdir(), "eaios-desktop-test-"));
   root = path.join(work, "folder");
   await mkdir(root, { recursive: true });
+  approved = await rootIdentity(root);
 });
 
 describe("rules and scan", () => {
@@ -545,6 +547,142 @@ describe("recovery after state loss", () => {
     await rename(`${root}-unplugged`, root);
     await sync.sync();
     converged();
+  });
+
+  for (const [name, replace] of Object.entries({
+    "an empty mount point": async (): Promise<void> => undefined,
+    "a plain replacement directory": async (): Promise<void> => {
+      await writeFile(path.join(root, "foreign.md"), "someone else's");
+      await writeFile(path.join(root, "changed.md"), "unrelated bytes");
+    },
+  })) {
+    for (const [state, prepare] of Object.entries({
+      "no state file": async (): Promise<void> => undefined,
+      "a malformed state file": async (): Promise<void> => saveState(stateFile(), { ...valid(), seq: -1, root: await rootIdentity(root) }),
+      "the empty state an older version wrote after losing it": async (): Promise<void> =>
+        saveState(stateFile(), { ...emptyState("f1"), sourceId: "source-1", root: await rootIdentity(root) }),
+    })) {
+      it(`stays paused on ${name} with ${state} and no recorded root identity`, async () => {
+        await history();
+        const held = new Map(backend.files);
+        await rename(root, `${root}-unplugged`);
+        await mkdir(root);
+        await replace();
+        await prepare();
+        for (let start = 0; start < 2; start += 1) {
+          let detail: string | null = null;
+          const sync = await reopened({ approvedRoot: undefined, onStatus: (s) => (detail = s.detail) });
+          await sync.sync();
+          await sync.retryNow();
+          await sync.sync();
+          assert.equal(detail, "folder_unconfirmed");
+          assert.equal(sync.snapshot.outbox.length, 0);
+        }
+        assert.equal(backend.batches.length, 0, "no uploads and no deletes");
+        assert.deepEqual(backend.files, held);
+      });
+    }
+  }
+
+  it("keeps a server-held file that exists but is beyond the file cap, and deletes one that is gone", async () => {
+    await history();
+    backend.hold("z-last.md", "beyond the cap", 960);
+    await writeFile(path.join(root, "z-last.md"), "beyond the cap");
+    let cap = 2;
+    const scan = async (r: RootIdentity): Promise<ScanResult> => {
+      const real = await scanFolder(r); // the same outcome as MAX_FILES, without 5,000 files
+      const all = [...real.files];
+      const over = all.slice(cap).map(([p]) => ({ path: p, reason: "too_many_files" as const }));
+      return { ...real, files: new Map(all.slice(0, cap)), skipped: [...real.skipped, ...over] };
+    };
+    const sync = await reopened({ scan });
+    await sync.sync();
+    await sync.sync(); // and in an ordinary scan afterwards
+    assert.deepEqual(
+      backend.applied.map((e) => `${e.op} ${e.path}`).sort(),
+      ["delete sub/gone.md", "upsert changed.md"],
+    );
+    assert.equal(backend.files.get("z-last.md"), sha("beyond the cap"));
+    await writeFile(path.join(root, "z-last.md"), "edited, and within the cap again");
+    cap = 10;
+    await sync.sync();
+    assert.equal(backend.files.get("z-last.md"), sha("edited, and within the cap again"));
+    await unlink(path.join(root, "z-last.md"));
+    cap = 2;
+    await sync.sync();
+    assert.equal(backend.files.has("z-last.md"), false, "a confirmed deletion still converges");
+  });
+
+  const composed = "r\u00e9sum\u00e9.md";
+  const decomposed = composed.normalize("NFD");
+  for (const [direction, from, to] of [
+    ["decomposed to composed", decomposed, composed],
+    ["composed to decomposed", composed, decomposed],
+  ] as const) {
+    const current = () => assert.deepEqual(Object.fromEntries(backend.files), { [composed]: sha("cv, edited") });
+
+    it(`keeps the current bytes when a name goes from ${direction} with its upload still queued`, async () => {
+      backend.hold(composed, "cv", 900);
+      await writeFile(path.join(root, from), "cv, edited");
+      const sync = await reopened();
+      await sync.reconcile(); // recovered; the upload is queued under the old spelling
+      await rename(path.join(root, from), path.join(root, to));
+      await sync.sync();
+      await sync.sync();
+      current();
+      assert.deepEqual(backend.applied.map((e) => e.op), ["upsert"]);
+    });
+
+    it(`keeps the current bytes when a name goes from ${direction} and is edited between scans`, async () => {
+      backend.hold(composed, "cv", 900);
+      await writeFile(path.join(root, from), "cv");
+      const sync = await reopened();
+      await sync.sync();
+      await rename(path.join(root, from), path.join(root, to));
+      await writeFile(path.join(root, to), "cv, edited");
+      await sync.sync();
+      await sync.sync();
+      current();
+      assert.deepEqual(backend.applied.map((e) => e.op), ["upsert"], "one event for the one server path");
+    });
+
+    it(`deletes nothing when a name goes from ${direction} while it is being scanned`, async () => {
+      backend.hold(composed, "cv", 900);
+      await writeFile(path.join(root, from), "cv, edited");
+      let renamed = false;
+      const scan = async (r: RootIdentity) => {
+        const result = await scanFolder(r);
+        if (!renamed) await rename(path.join(root, from), path.join(root, to));
+        renamed = true;
+        return result;
+      };
+      const sync = await reopened({ scan });
+      await sync.sync();
+      await sync.sync();
+      current();
+      assert.ok(backend.applied.every((e) => e.op === "upsert"));
+      await unlink(path.join(root, to));
+      await sync.sync();
+      assert.equal(backend.files.size, 0, "a real deletion still converges");
+    });
+  }
+
+  it("repairs a state file whose records and queue hold both spellings of one name", async () => {
+    backend.hold(composed, "cv", 2);
+    await writeFile(path.join(root, decomposed), "cv");
+    await mkdir(path.dirname(stateFile()), { recursive: true });
+    await writeFile(
+      stateFile(),
+      JSON.stringify({
+        ...valid(),
+        files: { [decomposed]: { sha256: sha("cv"), size: 2, mtime: "" } },
+        outbox: [{ event_id: randomUUID(), seq: 3, op: "delete", path: composed, attempts: 0, next_at: 0 }],
+      }),
+    );
+    const sync = await reopened();
+    await sync.sync();
+    assert.deepEqual(Object.fromEntries(backend.files), { [composed]: sha("cv") });
+    assert.ok(backend.applied.every((e) => e.op === "upsert"));
   });
 
   it("matches a decomposed file name on disk with the server's composed one", async () => {
