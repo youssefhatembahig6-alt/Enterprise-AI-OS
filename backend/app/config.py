@@ -242,6 +242,8 @@ class Settings(BaseSettings):
     )
     rate_limit_key_prefix: str = Field(default="eaios:ratelimit", alias="RATE_LIMIT_KEY_PREFIX")
 
+    # The whole GET /ready answer, all components together (app/services/health.py). Also
+    # the socket timeout of the API's Redis client and of its Celery publishes.
     readiness_timeout_seconds: float = Field(
         default=2.0, alias="READINESS_TIMEOUT_SECONDS", gt=0, le=10
     )

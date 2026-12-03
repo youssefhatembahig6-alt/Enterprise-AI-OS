@@ -91,6 +91,7 @@ def create_app(  # noqa: PLR0915
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         yield
+        readiness.close()  # before the engine and Redis client its probes use
         for pool in (dispatcher, ingest_dispatcher, email_dispatcher):
             if isinstance(pool, InlineDispatcher):
                 pool.shutdown()
@@ -254,13 +255,14 @@ def create_app(  # noqa: PLR0915
         github_config,
         local.drop_points,
     )
-    app.state.readiness = ReadinessChecker(
+    readiness = ReadinessChecker(
         engine=engine,
         redis=redis,
         qdrant_url=settings.qdrant_url,
         s3_endpoint_url=settings.s3_endpoint_url,
         timeout=settings.readiness_timeout_seconds,
     )
+    app.state.readiness = readiness
 
     @app.middleware("http")
     async def request_id_middleware(

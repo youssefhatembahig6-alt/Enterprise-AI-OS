@@ -6969,7 +6969,7 @@
     },
     "/ready": {
       "get": {
-        "description": "Required dependencies are reachable and the schema is at the expected head.\n\nModel inference is external, so it is reported as not configured, unchecked or\n(development/test only) fake, and never as an available capability here.",
+        "description": "Required dependencies are reachable and the schema is at the expected head.\n\nModel inference is external, so it is reported as not configured, unchecked or\n(development/test only) fake, and never as an available capability here.\n\nThe answer takes at most one readiness budget (``READINESS_TIMEOUT_SECONDS``, 2 seconds\nby default) for all components together. A component that has not answered by then is\n``unavailable`` and the status is 503.",
         "operationId": "readiness_ready_get",
         "responses": {
           "200": {
