@@ -431,6 +431,14 @@ def load_document(conn: Connection, document_id: UUID) -> DocumentRow | None:
     return _doc(row) if row else None
 
 
+def lock_document(conn: Connection, document_id: UUID) -> DocumentRow | None:
+    """Lock the document row, then read it: the result is current for as long as the
+    transaction runs. Ingestion always locks its job row first, then the document."""
+
+    conn.execute(text("SELECT 1 FROM documents WHERE id = :d FOR UPDATE"), {"d": document_id})
+    return load_document(conn, document_id)
+
+
 def lock_documents(conn: Connection, document_ids: list[UUID]) -> dict[UUID, DocumentRow]:
     rows = conn.execute(
         text(_DOC_SELECT + " WHERE d.id = ANY(:ids) ORDER BY d.id FOR SHARE OF d"),
@@ -556,6 +564,9 @@ def set_canonical(
 
 
 def next_generation(conn: Connection, document_id: UUID) -> int:
+    """A number no attempt has used before (generation rows are never deleted). The caller
+    holds the document lock, so concurrent jobs of one document get different numbers."""
+
     value = conn.execute(
         text(
             "SELECT coalesce(max(generation), 0) + 1 FROM document_generations"
@@ -576,8 +587,8 @@ def stage_generation(
     embed_model: str,
     collection: str,
 ) -> None:
-    """Create (or reset, on retry) a staging generation. Chunk rows of the same
-    generation are removed so a retry rewrites them exactly once."""
+    """Create a claim's staging generation, or record its chunker once the content is
+    parsed. Only the claim that created a generation ever stages it."""
 
     status = conn.execute(
         text("SELECT status FROM document_generations WHERE document_id = :d AND generation = :g"),
@@ -656,7 +667,8 @@ def activate_generation(
     conn: Connection, document_id: UUID, generation: int, version: int
 ) -> tuple[bool, str]:
     """Atomically switch the document's active generation. Refuses (returning a
-    reason) if the document was deleted or a newer version superseded this one."""
+    reason) if the document was deleted or a newer version superseded this one. Raises,
+    so the caller's transaction keeps the current index, if ``generation`` is not staging."""
 
     doc = conn.execute(
         text("SELECT current_version, deleted_at FROM documents WHERE id = :d FOR UPDATE"),
@@ -673,13 +685,15 @@ def activate_generation(
         ),
         {"d": document_id},
     )
-    conn.execute(
+    activated = conn.execute(
         text(
             "UPDATE document_generations SET status = 'active', activated_at = clock_timestamp()"
             " WHERE document_id = :d AND generation = :g AND status = 'staging'"
         ),
         {"d": document_id, "g": generation},
     )
+    if activated.rowcount != 1:
+        raise RuntimeError(f"generation {generation} is not staging")
     conn.execute(
         text(
             "UPDATE documents SET active_generation = :g, updated_at = clock_timestamp()"
@@ -691,16 +705,27 @@ def activate_generation(
 
 
 def fail_generation(conn: Connection, document_id: UUID, generation: int) -> None:
-    conn.execute(
+    """Close a staging generation for good and drop its chunk rows, which no answer can
+    have cited. An active or retired generation is left alone."""
+
+    failed = conn.execute(
         text(
             "UPDATE document_generations SET status = 'failed'"
             " WHERE document_id = :d AND generation = :g AND status = 'staging'"
         ),
         {"d": document_id, "g": generation},
     )
+    if failed.rowcount:
+        conn.execute(
+            text("DELETE FROM document_chunks WHERE document_id = :d AND generation = :g"),
+            {"d": document_id, "g": generation},
+        )
 
 
 def retired_generations(conn: Connection, document_id: UUID) -> list[tuple[int, str]]:
+    """Generations whose Qdrant points may be deleted. Both statuses are final, so a
+    generation listed here can never become active, however late the deletion runs."""
+
     rows = conn.execute(
         text(
             "SELECT generation, collection FROM document_generations"
@@ -773,10 +798,18 @@ class JobRow:
     generation: int | None
     kind: str
     status: str
-    attempts: int
+    attempts: int  # the claim's fencing token: each claim increments it
+
+
+class ClaimLost(Exception):
+    """This claim no longer owns its job: the lease expired and another worker took over,
+    or the job was finished. The transaction that raised it must change nothing."""
 
 
 def claim_job(conn: Connection, job_id: UUID, lease_seconds: int) -> JobRow | None:
+    """Claim a pending job, or one whose lease expired. ``(id, attempts)`` identifies the
+    claim from then on, and ``generation`` is still the previous claim's, if any."""
+
     row = conn.execute(
         text(
             """
@@ -806,35 +839,51 @@ def claim_job(conn: Connection, job_id: UUID, lease_seconds: int) -> JobRow | No
     )
 
 
-def set_job_generation(conn: Connection, job_id: UUID, generation: int) -> None:
-    conn.execute(
-        text("UPDATE ingestion_jobs SET generation = :g WHERE id = :id AND generation IS NULL"),
-        {"g": generation, "id": job_id},
-    )
+def _update_claim(conn: Connection, job: JobRow, assignments: str, **params: Any) -> None:
+    """Update the job row only while ``job``'s claim is current. The row lock it takes lasts
+    until the transaction ends, so no takeover can start before the caller's other changes
+    commit. An expired lease nobody took over is still current."""
 
-
-def finish_job(conn: Connection, job_id: UUID) -> None:
-    conn.execute(
+    updated = conn.execute(
         text(
-            "UPDATE ingestion_jobs SET status = 'done', claimed_until = NULL,"
-            " updated_at = clock_timestamp() WHERE id = :id"
+            f"UPDATE ingestion_jobs SET {assignments}, updated_at = clock_timestamp()"  # noqa: S608
+            " WHERE id = :id AND status = 'claimed' AND attempts = :attempt"
         ),
-        {"id": job_id},
+        {"id": job.id, "attempt": job.attempts, **params},
+    )
+    if updated.rowcount != 1:
+        raise ClaimLost(f"job {job.id} attempt {job.attempts}")
+
+
+def hold_claim(conn: Connection, job: JobRow, lease_seconds: int) -> None:
+    """Fence a transaction: call it before changing any shared row. Raises ``ClaimLost``
+    for a stale worker and renews the lease of the current one."""
+
+    _update_claim(
+        conn,
+        job,
+        "claimed_until = clock_timestamp() + make_interval(secs => :lease)",
+        lease=lease_seconds,
     )
 
 
-def release_job(conn: Connection, job_id: UUID) -> None:
+def set_job_generation(conn: Connection, job: JobRow, generation: int) -> None:
+    _update_claim(conn, job, "generation = :g", g=generation)
+
+
+def finish_job(conn: Connection, job: JobRow) -> None:
+    _update_claim(conn, job, "status = 'done', claimed_until = NULL")
+
+
+def release_job(conn: Connection, job: JobRow) -> None:
     """Return a claimed job to pending for a later retry (transient failure). The
     dispatch time is set to now, so the beat re-dispatches it after one interval
     instead of immediately."""
 
-    conn.execute(
-        text(
-            "UPDATE ingestion_jobs SET status = 'pending', claimed_until = NULL,"
-            " last_dispatched_at = clock_timestamp(), updated_at = clock_timestamp()"
-            " WHERE id = :id"
-        ),
-        {"id": job_id},
+    _update_claim(
+        conn,
+        job,
+        "status = 'pending', claimed_until = NULL, last_dispatched_at = clock_timestamp()",
     )
 
 
