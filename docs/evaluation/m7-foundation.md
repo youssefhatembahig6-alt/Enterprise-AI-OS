@@ -47,13 +47,52 @@ Regenerating a lock and the pilot after editing a manifest must not pass. Three 
    - Written by hand, never by a tool. `freeze` only *prints* the entry.
    - Pins every manifest and lock by SHA-256, with status `active` or `superseded`.
    - The check verifies every registered manifest (v1 too) against the snapshot and against its own lock.
-2. **Base branch.** CI runs `check --base origin/main`.
-   - Every manifest, lock and snapshot entry that already exists on `main` must be unchanged. The only allowed transition is `active` → `superseded`.
+2. **Git baseline.** CI runs `check --ci-base`, which picks the baseline commit from the GitHub event (section 3.1).
+   - Every manifest, lock and snapshot entry that already exists on the baseline must be unchanged. The only allowed transition is `active` → `superseded`.
    - Rewriting a manifest, its lock and its snapshot hash together still fails once the snapshot is on `main`.
    - Before merge, the snapshot is what the reviewer checks in this PR.
 3. **Freeze before derive.** CI runs `check --git-history`. The commit that added the active lock must be a strict ancestor of the latest commit that changed `pilot/datasets.json`.
 
-`test_changed_manifest_with_regenerated_lock_and_pilot_still_fails` edits v2, regenerates its lock and the whole pilot consistently, and shows that the check still fails, and only on the freeze. `test_rewriting_manifest_lock_and_snapshot_together_fails_against_base` does the same and also rewrites the snapshot, in a real git repository; the base-branch comparison catches it.
+`test_changed_manifest_with_regenerated_lock_and_pilot_still_fails` edits v2, regenerates its lock and the whole pilot consistently, and shows that the check still fails, and only on the freeze. `test_rewriting_manifest_lock_and_snapshot_together_fails_against_base` does the same and also rewrites the snapshot, in a real git repository; the baseline comparison catches it.
+
+### 3.1 Which commit CI compares with
+
+`freeze.ci_baseline` reads the event file GitHub gives every run. There is no fallback ref: without a baseline the check fails and compares nothing.
+
+| Event | Baseline | Notes |
+| --- | --- | --- |
+| Pull request | `pull_request.base.sha` | The PR's real target, also when it is not `main`. |
+| Push to `main` | `before` | The tip before the push, so every commit of a multi-commit push is covered. `origin/main` cannot be used: it already is the pushed commit. |
+| Force-push to `main` | `before` | The replaced tip. It is in no branch any more, so it is fetched from `origin` by SHA. Dropping or rewriting frozen files fails. |
+| Baseline not in the clone and not served by `origin` | none | **Fails.** |
+| `before` is all zeros (the push created the branch) | none | **Fails.** See below. |
+
+**Initial branch.** An all-zero `before` means that `main` did not exist. In this repository that only happens if `main` is deleted and recreated, so it is not treated as a pass. The owner compares with the last trusted commit by hand:
+
+```bash
+cd backend && .venv/bin/python -m app.evaluation check --base <last trusted commit> --git-history
+```
+
+The same command settles a force-push whose old tip is gone. That CI run stays red; the next push has a normal `before`.
+
+**After a red push to `main`.** Each push is compared only with the one before it. If a push changed frozen files, the next push no longer sees that change, and the push that restores them is red too, because it changes them back. So do not read a later green run as a repair. Restore the files, then run the command above against the last good commit.
+
+Every push to `main` runs in its own concurrency group, so a newer push never cancels it. A cancelled run, or one skipped with `[skip ci]`, leaves that push unchecked.
+
+### 3.2 Adding a new freeze
+
+Frozen files are never edited. A correction or extension is a new version, here v4, in one PR with at least two commits:
+
+1. **Write** `split-manifest-v4.toml` with a new `name` and `version`. Leave all older manifests and locks byte-identical.
+2. **Lock** it: `.venv/bin/python -m app.evaluation freeze split-manifest-v4.toml`. This writes `split-manifest-v4.lock.json` and prints the snapshot entry. It refuses to overwrite a lock.
+3. **Edit `frozen-snapshots.json` by hand:**
+   - add the printed entry with status `active`, and set the top-level `active` to the new name;
+   - in the previous entry, change `status` from `active` to `superseded` and add `superseded_by` and `reason`. Change nothing else in it, and do not touch or remove older entries.
+4. **Commit** the manifest, lock and snapshot on their own. The reviewer checks each SHA-256 against the files in that commit.
+5. **Then derive, in a later commit:** set `manifest` in `pilot/seeds.toml`, run `build-pilot`, and commit the result. `pilot/datasets.json` must change after the lock was added.
+6. **Merge with a merge commit.** A squash merge puts the freeze and the derived data into one commit, and the freeze-order check then fails on `main`.
+
+The freeze commit alone does not pass the full check, because the pilot still names the old manifest. That is why both commits belong in one PR. `test_additive_new_freeze_passes` runs this sequence for a push and for a PR.
 
 ## 4. Evidence and provenance validation
 
@@ -108,7 +147,7 @@ See [m7-labelling.md](m7-labelling.md). In short:
 ```bash
 cd backend
 .venv/bin/python -m app.evaluation check                                   # local
-git fetch origin main && .venv/bin/python -m app.evaluation check --base origin/main --git-history   # as CI
+git fetch origin main && .venv/bin/python -m app.evaluation check --base origin/main --git-history   # a branch, before its PR (CI: --ci-base)
 .venv/bin/python -m app.evaluation build-pilot && git status --short fixtures/evaluation/m7          # must be empty
 .venv/bin/python -m app.evaluation report --json
 .venv/bin/pytest -q tests/unit/test_m7_evaluation.py
@@ -123,5 +162,5 @@ git fetch origin main && .venv/bin/python -m app.evaluation check --base origin/
 5. **Retrieval harness:** read `retrieval-pairs.jsonl`, including negatives, contracts and code.
 6. **Checker token budget:** count pair lengths with the real DeBERTa tokenizer (Colab). Define neutral vs contradicted and a multi-passage evidence policy.
 7. **Arabic scope** decision.
-8. **Branch protection:** the base-branch anchor is only as strong as the rule that `main` changes through reviewed PRs. Enable branch protection and require the `backend` check.
+8. **Branch protection:** the baseline anchor is only as strong as the rule that `main` changes through reviewed PRs. Enable branch protection and require the `backend` check.
 9. **Out of scope by instruction:** human labelling itself, fine-tuning, calibration, dev-only thresholds, false-support rate, latency, baselines.
