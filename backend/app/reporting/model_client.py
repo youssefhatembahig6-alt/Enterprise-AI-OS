@@ -66,6 +66,9 @@ class GatewayProtocolError(ModelError):
 
 
 class GatewayRevisionMismatch(ModelError):
+    """The gateway serves another model or revision than the pinned one, or does not say
+    which. Never used for a malformed response (``GatewayProtocolError``)."""
+
     code = "revision_mismatch"
 
 
@@ -186,6 +189,16 @@ def _json_body(response: httpx.Response) -> Any:
         raise GatewayProtocolError("response is not JSON") from exc
 
 
+def _error_code(response: httpx.Response) -> str | None:
+    """The gateway's ``{"error": {"code"}}``, if the body has one; also reads a stream's."""
+
+    try:
+        code = json.loads(response.read())["error"]["code"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    return code if isinstance(code, str) and re.fullmatch(r"[a-z_]{1,40}", code) else None
+
+
 class GatewayModelClient:
     mode = ModelMode.GATEWAY
 
@@ -250,7 +263,10 @@ class GatewayModelClient:
         if response.status_code >= 500 or response.status_code in (404, 429):
             raise GatewayUnavailable(str(response.status_code))
         if response.status_code >= 400:
-            raise GatewayProtocolError(str(response.status_code))
+            code = _error_code(response)
+            if code == "model_mismatch":
+                raise GatewayRevisionMismatch("the gateway does not serve the requested model")
+            raise GatewayProtocolError(f"{response.status_code} {code or ''}".rstrip())
 
     def _post(self, path: str, body: dict[str, Any], cancel: CancelToken | None) -> Any:
         if cancel:
@@ -392,14 +408,45 @@ class GatewayModelClient:
             total_seconds=time.monotonic() - started,
         )
 
+    def _embedding_items(
+        self, texts: list[str], options: dict[str, Any], cancel: CancelToken | None
+    ) -> Iterator[tuple[dict[str, Any], list[float]]]:
+        """Response items and their dense vectors, batch by batch. Every response must state
+        the pinned embedding model and revision: the vectors are stored and searched under
+        that identity, and another model's can have the same size. Identity is checked
+        first, so a wrong model is never reported as a malformed response."""
+
+        name, revision = self._s.model_embed_name, self._s.model_embed_revision
+        for start in range(0, len(texts), EMBED_BATCH):
+            batch = texts[start : start + EMBED_BATCH]
+            body = self._post(
+                self._s.model_embed_path, {"model": name, "input": batch, **options}, cancel
+            )
+            if not isinstance(body, dict):
+                raise GatewayProtocolError("malformed embeddings")
+            if body.get("model") is None or body.get("revision") is None:
+                raise GatewayRevisionMismatch(
+                    "the embedding response does not state its model and revision"
+                    " (update the gateway)"
+                )
+            if (body["model"], body["revision"]) != (name, revision):
+                raise GatewayRevisionMismatch(f"embed response is not {name}@{revision[:12]}")
+            items = body.get("data")
+            if not isinstance(items, list):
+                raise GatewayProtocolError("malformed embeddings")
+            if len(items) != len(batch):
+                raise GatewayProtocolError("embedding count mismatch")
+            for item in items:
+                try:
+                    dense = [float(v) for v in item["embedding"]]
+                except (KeyError, TypeError, ValueError) as exc:
+                    raise GatewayProtocolError("malformed embeddings") from exc
+                if len(dense) != BGE_M3_DENSE_SIZE:
+                    raise GatewayProtocolError("unexpected embedding size")
+                yield item, dense
+
     def embed(self, texts: list[str], *, cancel: CancelToken | None = None) -> list[list[float]]:
-        body = self._post(
-            self._s.model_embed_path, {"model": self._s.model_embed_name, "input": texts}, cancel
-        )
-        try:
-            return [list(map(float, item["embedding"])) for item in body["data"]]
-        except (KeyError, TypeError, ValueError) as exc:
-            raise GatewayProtocolError("malformed embeddings") from exc
+        return [dense for _, dense in self._embedding_items(texts, {}, cancel)]
 
     def embedding_space(self) -> EmbeddingSpace:
         return EmbeddingSpace(
@@ -412,29 +459,15 @@ class GatewayModelClient:
         """BGE-M3 dense and sparse vectors in one call (``return_sparse``)."""
 
         out: list[TextEmbedding] = []
-        for start in range(0, len(texts), EMBED_BATCH):
-            batch = texts[start : start + EMBED_BATCH]
-            body = self._post(
-                self._s.model_embed_path,
-                {"model": self._s.model_embed_name, "input": batch, "return_sparse": True},
-                cancel,
-            )
+        for item, dense in self._embedding_items(texts, {"return_sparse": True}, cancel):
             try:
-                items = body["data"]
-                for item in items:
-                    dense = [float(v) for v in item["embedding"]]
-                    sparse_raw = item["sparse"]
-                    sparse = {
-                        int(i): float(w)
-                        for i, w in zip(sparse_raw["indices"], sparse_raw["values"], strict=True)
-                    }
-                    if len(dense) != BGE_M3_DENSE_SIZE:
-                        raise GatewayProtocolError("unexpected embedding size")
-                    out.append(TextEmbedding(dense, sparse))
+                raw = item["sparse"]
+                sparse = {
+                    int(i): float(w) for i, w in zip(raw["indices"], raw["values"], strict=True)
+                }
             except (KeyError, TypeError, ValueError) as exc:
                 raise GatewayProtocolError("malformed embeddings") from exc
-            if len(items) != len(batch):
-                raise GatewayProtocolError("embedding count mismatch")
+            out.append(TextEmbedding(dense, sparse))
         return out
 
     def check(

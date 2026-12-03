@@ -72,6 +72,9 @@ HEALTH = {
 }
 
 
+EMBED = {"model": "BAAI/bge-m3", "revision": "5617a9f61b028005a4858fdac845db406aefb181"}
+
+
 def client_with(
     handler: Callable[[httpx.Request], httpx.Response], **kw: Any
 ) -> GatewayModelClient:
@@ -87,7 +90,7 @@ def test_routes_are_composed_from_root_and_explicit_paths() -> None:
         if path.endswith("/chat/completions"):
             return httpx.Response(200, content=sse([chunk("hi"), chunk(finish="stop")]))
         if path.endswith("/embeddings"):
-            return httpx.Response(200, json={"data": [{"embedding": [0.1, 0.2]}]})
+            return httpx.Response(200, json={**EMBED, "data": [{"embedding": [0.5] * 1024}]})
         if path.endswith("/check"):
             body = json.loads(request.content)
             assert body["pairs"] == [{"premise": "p", "hypothesis": "h"}]
@@ -98,7 +101,7 @@ def test_routes_are_composed_from_root_and_explicit_paths() -> None:
 
     client = client_with(handler)
     assert client.chat([{"role": "user", "content": "x"}], purpose="sql", max_tokens=5).text == "hi"
-    assert client.embed(["q"]) == [[0.1, 0.2]]
+    assert client.embed(["q"]) == [[0.5] * 1024]
     assert client.check([("p", "h")])[0].entailment == 0.9
     client.served_models()
     assert [u for _, u, _ in seen] == [
@@ -298,3 +301,141 @@ def test_external_gateway_urls_must_use_https(url: str, ok: bool) -> None:
     else:
         with pytest.raises(ValueError):
             settings(LLM_BASE_URL=url)
+
+
+# -- embedding identity (remediation PR 8) ----------------------------------------------
+
+
+class EmbeddingGateway:
+    """Answers like the gateway; ``change`` edits the response body of batch ``at``."""
+
+    def __init__(self, change: Callable[[dict[str, Any]], Any] | None = None, at: int = 0) -> None:
+        self.change = change
+        self.at = at
+        self.batches: list[int] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        sent = json.loads(request.content)
+        data: list[dict[str, Any]] = []
+        for i, text in enumerate(sent["input"]):
+            item: dict[str, Any] = {"index": i, "embedding": [float(len(text))] * 1024}
+            if sent.get("return_sparse"):
+                item["sparse"] = {"indices": [len(text)], "values": [0.5]}
+            data.append(item)
+        body: Any = {"object": "list", **EMBED, "data": data}
+        if self.change is not None and len(self.batches) == self.at:
+            body = self.change(body)
+        self.batches.append(len(sent["input"]))
+        return httpx.Response(200, json=body)
+
+
+TEXTS = ["x" * (i + 1) for i in range(70)]  # three batches of at most 32
+
+
+def _without(*keys: str) -> Callable[[dict[str, Any]], Any]:
+    return lambda body: {k: v for k, v in body.items() if k not in keys}
+
+
+def _with(**values: Any) -> Callable[[dict[str, Any]], Any]:
+    return lambda body: {**body, **values}
+
+
+@pytest.mark.parametrize("method", ["embed", "embed_text"])
+def test_matching_embeddings_are_returned_in_order_across_batches(method: str) -> None:
+    gateway = EmbeddingGateway()
+    vectors = getattr(client_with(gateway), method)(TEXTS)
+    dense = [v.dense if method == "embed_text" else v for v in vectors]
+    assert [d[0] for d in dense] == [float(len(t)) for t in TEXTS]
+    assert gateway.batches == [32, 32, 6]
+
+
+@pytest.mark.parametrize("method", ["embed", "embed_text"])
+@pytest.mark.parametrize("at", [0, 2])
+@pytest.mark.parametrize(
+    "change",
+    [
+        _with(model="other/embedder"),
+        _with(revision="0" * 40),
+        _with(revision="5617a9f"),  # an abbreviation is not the pinned revision
+        _with(revision="main"),
+        _with(revision=["5617a9f61b028005a4858fdac845db406aefb181"]),
+        _without("model"),
+        _without("revision"),  # a gateway from before this contract
+        _without("model", "revision"),
+        _with(revision=None),
+        # Wrong identity and wrong shape: the identity is the diagnosis.
+        _with(revision="0" * 40, data=[{"embedding": [0.1]}]),
+    ],
+)
+def test_vectors_of_another_embedder_are_never_returned(
+    method: str, at: int, change: Callable[[dict[str, Any]], Any]
+) -> None:
+    """The vectors have the right size, so only the stated identity tells them apart. A
+    mismatch in the last batch discards the earlier ones too."""
+
+    gateway = EmbeddingGateway(change, at)
+    with pytest.raises(GatewayRevisionMismatch) as caught:
+        getattr(client_with(gateway), method)(TEXTS)
+    assert caught.value.code == "revision_mismatch"
+    assert len(gateway.batches) == at + 1  # nothing more is sent
+
+
+def test_absent_and_different_identity_are_told_apart() -> None:
+    with pytest.raises(GatewayRevisionMismatch, match="does not state its model and revision"):
+        client_with(EmbeddingGateway(_without("revision"))).embed_text(["a"])
+    with pytest.raises(GatewayRevisionMismatch, match="is not BAAI/bge-m3@5617a9f61b02"):
+        client_with(EmbeddingGateway(_with(revision="0" * 40))).embed_text(["a"])
+
+
+@pytest.mark.parametrize("method", ["embed", "embed_text"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda body: [body],
+        lambda body: None,
+        _without("data"),
+        _with(data={"0": {}}),
+        _with(data=[]),
+        _with(data=["vector"]),
+        _with(data=[{"index": 0}]),
+        _with(data=[{"embedding": ["x"] * 1024, "sparse": {"indices": [], "values": []}}]),
+        _with(data=[{"embedding": [0.5] * 256, "sparse": {"indices": [], "values": []}}]),
+    ],
+)
+def test_malformed_embeddings_are_protocol_errors(
+    method: str, change: Callable[[dict[str, Any]], Any]
+) -> None:
+    with pytest.raises(GatewayProtocolError) as caught:
+        getattr(client_with(EmbeddingGateway(change)), method)(["a"])
+    assert caught.value.code == "protocol_error"
+
+
+@pytest.mark.parametrize("sparse", [None, {"indices": [1]}, {"indices": [1], "values": []}])
+def test_malformed_sparse_weights_are_protocol_errors(sparse: Any) -> None:
+    gateway = EmbeddingGateway(_with(data=[{"embedding": [0.5] * 1024, "sparse": sparse}]))
+    with pytest.raises(GatewayProtocolError):
+        client_with(gateway).embed_text(["a"])
+
+
+def test_refused_requests_keep_the_gateway_error_code() -> None:
+    def refuse(code: Any) -> GatewayModelClient:
+        return client_with(lambda _: httpx.Response(400, json={"error": {"code": code}}))
+
+    def chat(client: GatewayModelClient) -> Any:
+        return client.chat([{"role": "user", "content": "x"}], purpose="sql", max_tokens=1)
+
+    calls: list[Callable[[GatewayModelClient], Any]] = [
+        chat,
+        lambda c: c.check([("a", "b")]),
+        lambda c: c.embed(["a"]),
+        lambda c: c.embed_text(["a"]),
+    ]
+    for call in calls:
+        with pytest.raises(GatewayRevisionMismatch):
+            call(refuse("model_mismatch"))
+        with pytest.raises(GatewayProtocolError) as caught:
+            call(refuse("invalid_json"))
+        assert caught.value.detail == "400 invalid_json"
+        with pytest.raises(GatewayProtocolError) as caught:
+            call(refuse("<b>free text</b>"))  # only plain codes are repeated
+        assert caught.value.detail == "400"

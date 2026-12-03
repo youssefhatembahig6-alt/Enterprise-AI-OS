@@ -21,7 +21,12 @@ from app.config import RetrievalMode
 from app.main import create_app
 from app.reporting.model_client import CheckResult, FakeModelClient, GatewayUnavailable
 from tests.integration.conftest import DbHarness, document_settings, login, owner_exec
-from tests.integration.document_support import NILETECH_MARKERS, auth, seed_corpus
+from tests.integration.document_support import (
+    NILETECH_MARKERS,
+    EmbeddingGateway,
+    auth,
+    seed_corpus,
+)
 from tests.integration.report_support import Stream, ask
 
 FINANCE_Q = "How many invoices were overdue at the reference date?"
@@ -667,6 +672,25 @@ def test_embedding_unavailable_fails_clearly(
     model(FakeModelClient(embed_error=GatewayUnavailable("down")))
     stream = ask_docs(client, documents_db, "niletech/finance-reader", FINANCE_Q)
     assert stream.of("error")[0].data["code"] == "model_unavailable"
+    assert_no_markers(stream.raw)
+
+
+@pytest.mark.parametrize("mode", [RetrievalMode.DENSE, RetrievalMode.HYBRID])
+def test_question_vector_of_another_embedder_is_never_searched(
+    corpus: Any, documents_db: DbHarness, model: Any, monkeypatch: pytest.MonkeyPatch, mode: Any
+) -> None:
+    client, _, settings = corpus
+    wf = workflow(client)
+    gateway = EmbeddingGateway(settings)
+    gateway.wrong = {"revision": "0" * 40}
+    model(gateway.client)
+    monkeypatch.setattr(wf.deps, "settings", settings.model_copy(update={"retrieval_mode": mode}))
+    searches: list[str] = []
+    monkeypatch.setattr(wf.qdrant, "on_request", lambda _, path, __: searches.append(path))
+    stream = ask_docs(client, documents_db, "niletech/finance-reader", FINANCE_Q)
+    (error,) = [f.data for f in stream.of("error")]
+    assert (error["code"], error["detail"]) == ("model_unavailable", "revision_mismatch")
+    assert gateway.batches == 1 and searches == []
     assert_no_markers(stream.raw)
 
 

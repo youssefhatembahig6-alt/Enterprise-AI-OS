@@ -95,7 +95,14 @@ class Gateway:
                 return httpx.Response(401, json={"error": "unauthorized"})
             body = json.loads(request.content)
             return httpx.Response(
-                200, json={"data": [{"embedding": [0.0] * 1024} for _ in body["input"]]}
+                200,
+                json={
+                    **health()["models"]["embed"],
+                    "data": [
+                        {"embedding": [0.0] * 1024, "sparse": {"indices": [], "values": []}}
+                        for _ in body["input"]
+                    ],
+                },
             )
         if request.url.path.endswith("/chat/completions"):
             with self.lock:
