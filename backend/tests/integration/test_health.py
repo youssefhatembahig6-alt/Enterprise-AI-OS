@@ -12,7 +12,7 @@ from functools import partial
 from typing import Any
 
 import anyio.to_thread
-import httpx
+import httpx2
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
@@ -100,7 +100,7 @@ def test_external_model_gateway_is_not_claimed_as_capability(
 # --- One response budget (remediation PR 10) -----------------------------------------------
 
 
-def _timed_ready(client: TestClient) -> tuple[httpx.Response, float]:
+def _timed_ready(client: TestClient) -> tuple[httpx2.Response, float]:
     started = time.monotonic()
     response = client.get("/ready")
     return response, time.monotonic() - started

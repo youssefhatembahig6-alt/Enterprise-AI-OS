@@ -15,12 +15,12 @@ Recorded 2026-11-20. Image digests are the ones pulled for the local acceptance 
 | Backend base | `python:3.13.7-slim-bookworm` | Python 3.13 also matches Debian 13 hosts |
 | Frontend build | `node:22.19.0-alpine3.22` | local development also verified on Node 20.19.2 |
 | Frontend serve | `nginx:1.28.0-alpine` | |
-| FastAPI / Starlette | 0.116.1 / 0.47.3 | full hashed set in `backend/requirements.lock` |
+| FastAPI / Starlette | 0.141.1 / 1.3.1 | full hashed set in `backend/requirements.lock`. Starlette is a direct pin because FastAPI sets only a lower bound. A JSON body now needs a JSON `Content-Type`; without one the API answers `422 invalid_request` |
 | SQLAlchemy / Alembic | 2.0.43 / 1.16.5 | |
 | psycopg (binary) | 3.2.10 | |
 | Pydantic / pydantic-settings | 2.11.9 / 2.10.1 | |
 | Celery / kombu / redis-py | 5.5.3 / 5.5.4 / 5.2.1 | |
-| PyJWT / argon2-cffi | 2.10.1 / 25.1.0 | |
+| PyJWT / argon2-cffi | 2.15.1 / 25.1.0 | |
 | pytest / Ruff / Mypy | 8.4.2 / 0.13.0 / 1.18.1 | `backend/requirements-dev.lock` |
 | React / React DOM | 19.1.1 | `package-lock.json` |
 | Vite / plugin-react | 7.1.5 / 5.0.2 | Vite 7 requires Node ≥ 20.19 |
