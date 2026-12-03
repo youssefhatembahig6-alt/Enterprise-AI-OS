@@ -102,6 +102,23 @@ def gateway_client() -> Any:
         yield gateway, client
 
 
+def asgi_transport(test_client: TestClient) -> httpx.MockTransport:
+    """Send the backend's httpx requests to the gateway app. TestClient's own transport
+    speaks httpx2 (Starlette 1.x), which an httpx client cannot use."""
+
+    def forward(request: httpx.Request) -> httpx.Response:
+        reply = test_client.request(
+            request.method,
+            str(request.url),
+            content=request.content,
+            headers=dict(request.headers),
+            follow_redirects=False,
+        )
+        return httpx.Response(reply.status_code, headers=dict(reply.headers), content=reply.content)
+
+    return httpx.MockTransport(forward)
+
+
 def backend_client(test_client: TestClient, token: str = TOKEN) -> GatewayModelClient:
     settings = Settings(
         DATABASE_URL="postgresql+psycopg://x@localhost/none",
@@ -112,7 +129,7 @@ def backend_client(test_client: TestClient, token: str = TOKEN) -> GatewayModelC
         LLM_BASE_URL=ROOT,
         MODEL_GATEWAY_TOKEN=token,
     )
-    return GatewayModelClient(settings, transport=test_client._transport)
+    return GatewayModelClient(settings, transport=asgi_transport(test_client))
 
 
 def test_backend_and_gateway_agree_on_every_route(gateway_client: Any) -> None:

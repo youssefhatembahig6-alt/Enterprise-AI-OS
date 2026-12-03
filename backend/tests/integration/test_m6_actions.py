@@ -23,6 +23,7 @@ from email.message import EmailMessage
 from typing import Any
 
 import httpx
+import httpx2
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text
@@ -204,7 +205,7 @@ def approve(client: TestClient, token: str, draft: dict[str, Any]) -> dict[str, 
 
 def send(
     client: TestClient, token: str, draft: dict[str, Any], approval_token: str, **over: Any
-) -> httpx.Response:
+) -> httpx2.Response:
     body = {
         "version": draft["version"],
         "draft_sha256": draft["draft_sha256"],

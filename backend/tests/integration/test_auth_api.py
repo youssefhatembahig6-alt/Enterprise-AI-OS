@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import io
 import logging
 import uuid
@@ -194,6 +195,11 @@ def _forge(
     return jwt.encode(claims, secret, algorithm=alg)
 
 
+def _nested_header_token() -> str:
+    nested = b'{"alg":"HS256","x":' + b"[" * 100_000 + b"]" * 100_000 + b"}"
+    return base64.urlsafe_b64encode(nested).rstrip(b"=").decode() + ".e30.AAAA"
+
+
 def _decoded(token: str) -> dict[str, object]:
     return dict(jwt.decode(token, options={"verify_signature": False}))
 
@@ -212,6 +218,7 @@ def _decoded(token: str) -> dict[str, object]:
         "missing_tenant",
         "missing_jti",
         "unknown_session",
+        "nested_header",
     ],
 )
 def test_invalid_tokens_rejected(client: TestClient, test_db: DbHarness, variant: str) -> None:
@@ -232,6 +239,8 @@ def test_invalid_tokens_rejected(client: TestClient, test_db: DbHarness, variant
         "missing_jti": lambda: _forge(test_db, ref, jti=None),
         # Correctly signed but not backed by a server-side session.
         "unknown_session": lambda: _forge(test_db, ref),
+        # Needs no key: the header is parsed before the signature check.
+        "nested_header": _nested_header_token,
     }
     response = client.get("/api/v1/me", headers=auth(tokens[variant]()))
     assert response.status_code == 401
