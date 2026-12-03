@@ -23,15 +23,19 @@ def liveness() -> LivenessResponse:
     response_model=ReadinessResponse,
     responses={503: {"model": ReadinessResponse}},
 )
-def readiness(request: Request) -> JSONResponse:
+async def readiness(request: Request) -> JSONResponse:
     """Required dependencies are reachable and the schema is at the expected head.
 
     Model inference is external, so it is reported as not configured, unchecked or
     (development/test only) fake, and never as an available capability here.
+
+    The answer takes at most one readiness budget (``READINESS_TIMEOUT_SECONDS``, 2 seconds
+    by default) for all components together. A component that has not answered by then is
+    ``unavailable`` and the status is 503.
     """
 
     checker: ReadinessChecker = request.app.state.readiness
-    report = checker.check()
+    report = await checker.check()
     body = ReadinessResponse(
         status="ready" if report.ready else "not_ready",
         checks=report.checks,

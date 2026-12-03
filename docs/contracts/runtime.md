@@ -54,6 +54,27 @@ The steady total is about 2.4 GB, or 2.6 GB while `migrate` runs. The optional `
 
 No model service runs in this stack, and no GPU or paid API key is needed to start it. M2 reports call the external gateway (`LLM_BASE_URL` root + explicit paths, bearer `MODEL_GATEWAY_TOKEN`; [model-gateway.md](model-gateway.md), `ml/model-gateway/`). Without it, runs end with `model_unavailable`. `MODEL_MODE=fake` selects a labelled deterministic double for development and tests. `/ready` reports `model_inference` as `not_configured`, `external_unchecked` or `fake`, never as available.
 
+## Readiness budget
+
+`GET /ready` answers `200` or `503` within `READINESS_TIMEOUT_SECONDS` (default 2, above 0 and at most 10), measured from the start of the request handler. Network transfer and event-loop scheduling come on top. The budget covers all four components together, not each one. The setting is also the socket timeout of the API's Redis client and Celery publishes. Compose does not pass it through, so the stack uses the default.
+
+The response never waits for a probe beyond the budget. A probe that is still running then ends at its own limits:
+
+| Probe step | Limit |
+| --- | --- |
+| PostgreSQL: wait for a free pool connection | one budget from the start of the probe |
+| PostgreSQL: connect | the time left, in whole seconds and at least 2 (driver minimum), per address |
+| PostgreSQL: schema query | cancelled by the server after one budget (`statement_timeout`) |
+| PostgreSQL: pre-ping, query and cleanup if the server does not answer | socket closed 0.5 s after the budget; the pool slot is freed |
+| Redis | one budget per socket operation (connect, handshake, PING) |
+| Qdrant, S3 | one budget per HTTP phase (connect, write, each read); the body is not read |
+| Name resolution | the system resolver's own limits |
+
+- **Concurrency.** At most one probe per component runs at a time, in a daemon thread. Requests that arrive meanwhile share it. So at most four checks run and at most one connection of the application pool is used, whatever the number of requests. `/ready` waits on the event loop and does not need a slot in the request thread pool.
+- **Recovery.** A probe that outlives its budget is not used as a verdict. A request waiting for it starts a new probe with the rest of its own budget.
+- **Exhausted pool.** If every application connection stays in use for a whole budget, `postgres` is `unavailable`.
+- **Shutdown.** The API waits up to one budget plus 0.5 s for running probes, then closes the engine. A probe that is still stuck does not keep the process alive.
+
 ## Report query role (M2)
 
 `eaios_report` (password `EAIOS_REPORT_DB_PASSWORD`) is created by `infra/postgres/init-roles.sh` on a new volume, or by `python3 scripts/dev.py add-report-role` on an existing one, from `infra/postgres/report-role.sql`. The API and worker connect with it through `REPORT_DATABASE_URL`; migrations grant it only the `reporting` views ([ADR 0201](../adr/0201-restricted-report-sql.md)). Celery runs report jobs (`app.tasks.reports.run_report`, 1200 s hard limit) and beat re-dispatches pending jobs every 30 s.
