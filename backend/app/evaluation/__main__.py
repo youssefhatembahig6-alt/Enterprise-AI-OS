@@ -2,7 +2,8 @@
 
 python -m app.evaluation freeze split-manifest-vN.toml   lock a NEW manifest; prints the
                                                          snapshot entry for review
-python -m app.evaluation check [--base REF] [--git-history]   deterministic CI smoke check
+python -m app.evaluation check [--base REF | --ci-base] [--git-history]
+                                                         deterministic CI smoke check
 python -m app.evaluation build-pilot         regenerate the pilot datasets
 python -m app.evaluation build-corpus-v3     regenerate the v3 fresh corpus (deterministic)
 python -m app.evaluation overlap             fresh-vs-dev and cross-family overlap report
@@ -57,7 +58,17 @@ def cmd_freeze(args: argparse.Namespace) -> int:
 
 
 def cmd_check(args: argparse.Namespace) -> int:
-    problems, summary = run_checks(base=args.base, git_history=args.git_history)
+    base = args.base
+    if args.ci_base:
+        event_name = os.environ.get("GITHUB_EVENT_NAME", "")
+        try:
+            event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text("utf-8"))
+            base = freeze.ci_baseline(event_name, event)
+        except (KeyError, OSError, ValueError, freeze.BaselineError) as exc:
+            print(f"M7 check FAILED: no CI baseline: {exc}", file=sys.stderr)
+            return 1
+        print(f"CI baseline: {base} ({event_name} event)")
+    problems, summary = run_checks(base=base, git_history=args.git_history)
     print(summary)
     if problems:
         print(f"\nM7 check FAILED ({len(problems)} problem(s)):", file=sys.stderr)
@@ -217,8 +228,12 @@ def main(argv: list[str] | None = None) -> int:
     frz.add_argument("manifest", help="new manifest file name, e.g. split-manifest-v3.toml")
     frz.set_defaults(func=cmd_freeze)
     chk = sub.add_parser("check")
-    chk.add_argument(
-        "--base", help="git ref whose frozen manifests must be unchanged (CI: origin/main)"
+    baseline = chk.add_mutually_exclusive_group()
+    baseline.add_argument("--base", help="git ref whose frozen manifests must be unchanged")
+    baseline.add_argument(
+        "--ci-base",
+        action="store_true",
+        help="take the base from the GitHub event (push: before; pull_request: base.sha)",
     )
     chk.add_argument("--git-history", action="store_true", help="require freeze-before-pilot order")
     chk.set_defaults(func=cmd_check)

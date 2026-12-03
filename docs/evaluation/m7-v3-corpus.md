@@ -62,7 +62,7 @@ Regression tests show that the check catches dev text copied into a fresh family
 | **`497632c`** | **Standalone freeze:** `split-manifest-v3.toml`, its lock, and the hand-written snapshot entry (v2 `active` → `superseded`, v3 `active`). No code, no derived data. |
 | later commits | CI wiring, tests, docs, the generator lint fix, and the pilot **re-index** under v3 (`datasets.json` manifest hash, `seeds.toml` manifest name). Pilot records are byte-identical, and no claim or question was added. |
 
-CI enforces the order: `check --git-history` requires the active lock's commit to precede the pilot-index commit. `check --base origin/main` requires v1, v2 and their snapshot entries to be unchanged from `main`; only v2's `active` → `superseded` is allowed.
+CI enforces the order: `check --git-history` requires the active lock's commit to precede the pilot-index commit. `check --ci-base` requires v1, v2 and their snapshot entries to be unchanged from the event's baseline commit ([m7-foundation.md](m7-foundation.md), section 3.1); only v2's `active` → `superseded` is allowed.
 
 ## 6. Keeping held-out material out of training, tuning and model selection
 

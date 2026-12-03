@@ -8,8 +8,11 @@ on:
 permissions:
   contents: read
 
+# Only a newer commit of the same PR cancels a run. Every push to main gets its own group:
+# each run compares with its own `before` SHA, so a cancelled run would leave that push's
+# frozen evaluation data unchecked (the next push starts from the unchecked commit).
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'push' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -62,7 +65,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0  # M7: freeze-before-pilot order and base-branch freeze comparison
+          fetch-depth: 0  # M7: freeze-before-pilot order and event-baseline comparison
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13.7"
@@ -77,11 +80,11 @@ jobs:
       - name: M7 evaluation smoke (reviewed freeze, provenance, leakage, determinism)
         # Deterministic: no database or model. Fails on any family, evidence source or
         # derived example crossing splits; a manifest, lock or snapshot that differs from
-        # the reviewed snapshot or from main; a pilot not derived after the freeze; or a
-        # non-reproducible build.
-        run: |
-          git fetch --no-tags origin main
-          .venv/bin/python -m app.evaluation check --base origin/main --git-history
+        # the reviewed snapshot or from the event's baseline; a pilot not derived after the
+        # freeze; or a non-reproducible build. --ci-base reads the GitHub event: a push is
+        # compared with its `before` SHA, a pull request with its target's base SHA. It
+        # fetches a missing SHA and fails if there is none (docs/evaluation/m7-foundation.md).
+        run: .venv/bin/python -m app.evaluation check --ci-base --git-history
       - name: Pytest (unit + real PostgreSQL/Redis/Mailpit integration)
         # The receipt-persistence test restarts the Mailpit service container (the
         # job context is only available at step level).

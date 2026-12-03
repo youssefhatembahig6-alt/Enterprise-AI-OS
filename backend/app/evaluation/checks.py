@@ -3,7 +3,8 @@
 Fails when:
   * a manifest or lock differs from the reviewed snapshot, a registered (also superseded)
     manifest no longer verifies against its lock, or a member source changed;
-  * with ``--base``, a manifest, lock or snapshot entry frozen on the base branch changed;
+  * with ``--base`` or ``--ci-base``, a manifest, lock or snapshot entry frozen on the
+    baseline commit changed;
     with ``--git-history``, the active freeze was not committed before the pilot;
   * the active manifest is malformed, a source is unassigned or in two families, or a
     development-exposed family is outside dev (automatic scan of tests, scripts, ML runs
@@ -30,6 +31,7 @@ from typing import Any
 
 from app.evaluation import checker_pairs, corpus_v3, freeze, overlap
 from app.evaluation import labels as lab
+from app.evaluation.loader import LoaderError
 from app.evaluation.manifest import Manifest
 from app.evaluation.pilot import (
     DATASETS,
@@ -333,7 +335,10 @@ def run_checks(
     problems += [f"corpus-v3: {p}" for p in corpus_assignment_problems(manifest)]
     report = overlap.overlap_report(manifest)
     problems += [f"overlap: {p}" for p in overlap.overlap_problems(report)]
-    problems += [f"checker {checker_pairs.BATCH}: {p}" for p in checker_pairs.check()]
+    try:
+        problems += [f"checker {checker_pairs.BATCH}: {p}" for p in checker_pairs.check()]
+    except LoaderError as exc:  # v3 differs from the batch's pin: keep the freeze problems above
+        problems.append(f"checker {checker_pairs.BATCH}: {exc}")
     problems += [
         f"checker {checker_pairs.BATCH}: {p}" for p in checker_pairs.token_report_problems()
     ]

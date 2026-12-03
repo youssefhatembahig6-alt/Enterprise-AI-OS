@@ -13,6 +13,7 @@ import datetime as dt
 import hashlib
 import json
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -22,7 +23,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml  # type: ignore[import-untyped]
 
+from app.evaluation import __main__ as evaluation_cli
 from app.evaluation import freeze
 from app.evaluation import labels as lab
 from app.evaluation import manifest as mf
@@ -265,6 +268,270 @@ def test_freeze_must_be_committed_before_the_pilot(tmp_path: Path) -> None:
     (m7 / "pilot" / "datasets.json").write_text('{"regenerated": true}')
     _git(repo, "commit", "-q", "-am", "regenerate pilot after the freeze")
     assert freeze.check_freeze_order("lock.json", "pilot/datasets.json", repo) == []
+
+
+# ------------------------------------------------- CI baseline (remediation PR 11)
+CI_ARGS = ["check", "--ci-base", "--git-history"]  # what ci.yml runs, asserted below
+
+
+def _tip(repo: Path, ref: str = "HEAD") -> str:
+    return _git(repo, "rev-parse", ref).strip()
+
+
+def _commit(repo: Path, message: str) -> str:
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", message)
+    return _tip(repo)
+
+
+def _rewrite_freeze(m7: Path) -> None:
+    """Change the v3 manifest, its lock and its snapshot entry consistently."""
+
+    text = V3_TEXT.replace(BOARD_DEV, 'id = "board-governance"\nsplit = "heldout"')
+    assert text != V3_TEXT
+    lock = mf.lock_text(mf.build_lock(_parse(text), "split-manifest-v3.toml"))
+    (m7 / "split-manifest-v3.toml").write_text(text)
+    (m7 / "split-manifest-v3.lock.json").write_text(lock)
+    snaps = json.loads((m7 / "frozen-snapshots.json").read_text())
+    snaps["manifests"]["m7-split-v3"].update(
+        manifest_sha256=freeze._sha(text), lock_sha256=freeze._sha(lock)
+    )
+    (m7 / "frozen-snapshots.json").write_text(json.dumps(snaps))
+
+
+@pytest.fixture
+def origin_repo(frozen_repo: tuple[Path, Path], tmp_path: Path) -> tuple[Path, Path]:
+    """``frozen_repo`` on ``main``, with a bare ``origin`` that serves any SHA, as GitHub does."""
+
+    repo, m7 = frozen_repo
+    origin = tmp_path / "origin.git"
+    _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
+    _git(origin, "config", "uploadpack.allowAnySHA1InWant", "true")
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "remote", "add", "origin", str(origin))
+    _git(repo, "push", "-q", "origin", "main")
+    return repo, m7
+
+
+def _ci_check(
+    event_name: str,
+    event: dict[str, Any],
+    repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[int, str | None]:
+    """Run CI's command (``CI_ARGS``) on ``event``; return its exit code and selected base.
+
+    Arguments, event parsing and baseline selection are the real ones. Only the repository
+    is replaced, and the checks are limited to the baseline comparison.
+    """
+
+    selected: list[str | None] = []
+    select = freeze.ci_baseline
+
+    def checks(base: str | None, git_history: bool) -> tuple[list[str], str]:
+        assert git_history
+        selected.append(base)
+        return (freeze.check_against_base(base, repo) if base else []), "summary"
+
+    event_file = tmp_path / "event.json"
+    event_file.write_text(json.dumps(event))
+    monkeypatch.setenv("GITHUB_EVENT_NAME", event_name)
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event_file))
+    with monkeypatch.context() as patch:
+        patch.setattr(freeze, "ci_baseline", lambda name, ev: select(name, ev, repo))
+        patch.setattr(evaluation_cli, "run_checks", checks)
+        code = evaluation_cli.main(CI_ARGS)
+    return code, selected[0] if selected else None
+
+
+def test_multi_commit_main_push_that_rewrites_the_freeze_is_detected(
+    origin_repo: tuple[Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    repo, m7 = origin_repo
+    before = _tip(repo)
+    _commit(repo, "unrelated")
+    _rewrite_freeze(m7)
+    _commit(repo, "rewrite manifest, lock and snapshot together")
+    after = _commit(repo, "unrelated again")
+    _git(repo, "push", "-q", "origin", "main")
+
+    # Why the event is needed: after the push both of these already hold the rewrite.
+    assert _tip(repo, "origin/main") == after
+    assert freeze.check_against_base("origin/main", repo) == []
+    assert freeze.check_against_base("HEAD^", repo) == []
+
+    event = {"ref": "refs/heads/main", "before": before, "after": after, "forced": False}
+    assert _ci_check("push", event, repo, tmp_path, monkeypatch) == (1, before)
+    err = capsys.readouterr().err
+    assert f"split-manifest-v3.toml is frozen on {before} and was changed" in err
+    assert f"split-manifest-v3.lock.json is frozen on {before} and was changed" in err
+    assert f"m7-split-v3.manifest_sha256 on {before} was changed" in err
+    assert f"m7-split-v3.lock_sha256 on {before} was changed" in err
+
+
+def test_main_push_without_frozen_changes_passes(
+    origin_repo: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, _ = origin_repo
+    before = _tip(repo)
+    _commit(repo, "one")
+    after = _commit(repo, "two")
+    event = {"before": before, "after": after}
+    assert _ci_check("push", event, repo, tmp_path, monkeypatch) == (0, before)
+
+
+def test_pull_request_is_compared_with_its_own_target_base(
+    origin_repo: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The PR targets ``release``, where v3 is frozen. ``main`` never had v3, so a check
+    against ``main`` would let the PR rewrite it."""
+
+    repo, m7 = origin_repo
+    _git(repo, "checkout", "-q", "-b", "release")
+    target = _commit(repo, "release tip")
+    _git(repo, "checkout", "-q", "main")
+    (m7 / "split-manifest-v3.toml").unlink()
+    (m7 / "split-manifest-v3.lock.json").unlink()
+    snaps = json.loads((m7 / "frozen-snapshots.json").read_text())
+    del snaps["manifests"]["m7-split-v3"]
+    (m7 / "frozen-snapshots.json").write_text(json.dumps(snaps))
+    main = _commit(repo, "main without v3")
+
+    _git(repo, "checkout", "-q", "-b", "pr", "release")
+    event: dict[str, Any] = {
+        "pull_request": {
+            "base": {"ref": "release", "sha": target},
+            "head": {"ref": "pr", "sha": _commit(repo, "harmless")},
+        },
+        "before": main,  # `synchronize` events carry the PR branch's old tip here: not a base
+    }
+    assert _ci_check("pull_request", event, repo, tmp_path, monkeypatch) == (0, target)
+    _rewrite_freeze(m7)
+    _commit(repo, "rewrite")
+    assert freeze.check_against_base(main, repo) == []
+    assert _ci_check("pull_request", event, repo, tmp_path, monkeypatch) == (1, target)
+
+
+@pytest.mark.parametrize("event_name", ["push", "pull_request"])
+def test_additive_new_freeze_passes(
+    origin_repo: tuple[Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    event_name: str,
+) -> None:
+    """The documented procedure: v4 manifest, lock and snapshot entry in one commit (v3
+    becomes superseded, its files untouched), derived artifacts in a later commit."""
+
+    repo, m7 = origin_repo
+    index = m7 / "pilot" / "datasets.json"
+    index.parent.mkdir()
+    index.write_text('{"manifest": "m7-split-v3"}')
+    before = _commit(repo, "pilot under v3")
+    newer = _activate_newer_manifest(tmp_path)
+    for name in ("split-manifest-v4.toml", "split-manifest-v4.lock.json", "frozen-snapshots.json"):
+        shutil.copy(newer / name, m7 / name)
+    _commit(repo, "freeze v4")
+    v4_order = ("split-manifest-v4.lock.json", "pilot/datasets.json", repo)
+    assert freeze.check_freeze_order(*v4_order), "a freeze without its re-index is incomplete"
+    index.write_text('{"manifest": "m7-split-v4"}')
+    after = _commit(repo, "re-index the pilot under v4")
+
+    event: dict[str, Any] = (
+        {"before": before, "after": after}
+        if event_name == "push"
+        else {"pull_request": {"base": {"ref": "main", "sha": before}}}
+    )
+    assert _ci_check(event_name, event, repo, tmp_path, monkeypatch) == (0, before)
+    assert freeze.check_freeze_order(*v4_order) == []
+    active, problems = freeze.check_snapshot(
+        lambda rel: (m7 / rel).read_text("utf-8") if (m7 / rel).is_file() else None
+    )
+    assert active is not None and active.name == "m7-split-v4"
+    # v4 here moves a train family without regenerating it; only the freeze matters.
+    assert [p for p in problems if "exposure" not in p] == []
+
+
+def test_force_push_is_compared_with_the_replaced_tip(
+    origin_repo: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The replaced tip is in no branch, so the CI clone has to fetch it by SHA."""
+
+    repo, _ = origin_repo
+    root = _tip(repo)
+    before = _commit(repo, "replaced later")
+    _git(repo, "push", "-q", "origin", "main")
+    _git(repo, "reset", "-q", "--hard", root)
+    _rewrite_freeze(repo / freeze.M7_REL)
+    after = _commit(repo, "forced rewrite")
+    _git(repo, "push", "-q", "--force", "origin", "main")
+
+    clone = tmp_path / "clone"
+    origin_url = (tmp_path / "origin.git").as_uri()  # file:// transfers only reachable objects
+    _git(tmp_path, "clone", "-q", origin_url, str(clone))
+    assert freeze._git(clone, "cat-file", "-e", before).returncode != 0
+    event = {"before": before, "after": after, "forced": True}
+    assert _ci_check("push", event, clone, tmp_path, monkeypatch) == (1, before)
+    assert _git(clone, "rev-parse", "--is-shallow-repository").strip() == "false"
+
+
+@pytest.mark.parametrize(
+    ("event_name", "event", "message"),
+    [
+        ("push", {"before": "0" * 40}, "all-zero before"),
+        ("push", {"before": "1" * 40, "forced": True}, "cannot be fetched from origin"),
+        ("push", {}, "no valid before SHA"),
+        ("push", {"before": "--upload-pack=x"}, "no valid before SHA"),
+        ("pull_request", {"pull_request": {"base": {"ref": "main"}}}, "no valid pull_request.base"),
+        ("pull_request", {"pull_request": {"base": {"sha": "1" * 40}}}, "cannot be fetched"),
+        ("workflow_dispatch", {}, "no baseline rule"),
+    ],
+)
+def test_without_a_baseline_the_ci_check_fails_and_compares_nothing(
+    origin_repo: tuple[Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    event_name: str,
+    event: dict[str, Any],
+    message: str,
+) -> None:
+    repo, _ = origin_repo
+    assert _ci_check(event_name, event, repo, tmp_path, monkeypatch) == (1, None)
+    assert message in capsys.readouterr().err
+
+
+def test_a_failed_batch_pin_does_not_hide_the_freeze_problems(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Rewriting v3 also breaks batch 001's pin; that must be listed, not raised."""
+
+    def refuse() -> list[str]:
+        raise loader.LoaderError("differs from the pin")
+
+    monkeypatch.setattr(cp, "check", refuse)
+    problems, _ = run_checks(overlay={"split-manifest-v1.toml": V1_TEXT + "\n# edit\n"})
+    assert any("split-manifest-v1.toml does not match" in p for p in problems)
+    assert any("differs from the pin" in p for p in problems)
+
+
+def test_workflow_runs_the_tested_command_on_every_main_push_with_full_history() -> None:
+    path = mf.REPO / ".github/workflows/ci.yml"
+    if not path.is_file() and (mf.REPO / ".eaios-test-context").is_file():
+        pytest.skip("the Compose test image does not contain .github")
+    workflow = yaml.safe_load(path.read_text("utf-8"))
+    steps = workflow["jobs"]["backend"]["steps"]
+    assert steps[0]["uses"].startswith("actions/checkout@")
+    assert steps[0]["with"]["fetch-depth"] == 0
+    (command,) = [s["run"] for s in steps if "app.evaluation check" in s.get("run", "")]
+    assert shlex.split(command) == [".venv/bin/python", "-m", "app.evaluation", *CI_ARGS]
+    # A cancelled push run would leave its commits outside every later comparison.
+    assert workflow["concurrency"]["group"] == (
+        "ci-${{ github.event_name == 'push' && github.run_id || github.ref }}"
+    )
 
 
 # ------------------------------------------------- finding 2: evidence and provenance
