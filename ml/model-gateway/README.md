@@ -7,11 +7,13 @@ The backend talks to models through one gateway root URL (`LLM_BASE_URL`). This 
 | `GET /health` | served models, pinned revisions, engine settings | yes: the backend refuses to run unless the chat model and revision match, and refuses a different checker |
 | `GET /ready` | M8, token required: asks the chat server itself (vLLM `/health` and `/v1/models`) whether it is up and serving the pinned Qwen; 503 `chat_server_unreachable`, `chat_server_unhealthy`, `chat_server_error` or `chat_model_not_served` otherwise | the backend's model status ("Connected" in the chat header) requires it |
 | `POST /v1/chat/completions` | local vLLM, streamed relay | yes: router fallback, SQL drafts, report sentences |
-| `POST /v1/embeddings` | BGE-M3 dense | no (M3); separate route so it is never conflated with chat |
+| `POST /v1/embeddings` | BGE-M3; the response states the served `model` and `revision`, and the backend refuses vectors without the pinned ones | no (M3); separate route so it is never conflated with chat |
 | `POST /check` | DeBERTa-v3-base-mnli-fever-anli | yes: narrative claim scores (development baseline, not the M7 checker) |
 | `POST /parse` | Docling 2.151.1 (M1 pins) in its own venv, `docling_worker.py` per document | M3: PDF ingestion (layout, tables, OCR); enabled when `DOCLING_PYTHON` is set |
 
-Every route except `/health` requires `Authorization: Bearer $GATEWAY_TOKEN`. Closing a chat stream closes the upstream vLLM stream, which aborts the request (measured in M1). The checker refuses inputs longer than 512 tokens instead of truncating them; the backend then withholds the narrative and publishes only the deterministically verified table.
+Every route except `/health` requires `Authorization: Bearer $GATEWAY_TOKEN`. Closing a chat stream closes the upstream vLLM stream, which aborts the request (measured in M1). The checker refuses inputs longer than 512 tokens instead of truncating them; the backend then withholds the narrative and publishes only the deterministically verified table. Malformed requests and requests for another model get a 400 with an error code before any model runs ([codes](../../docs/contracts/model-gateway.md#request-errors)).
+
+**Update order:** restart the gateway from the new commit before deploying a backend that requires the embedding identity ([rollout](../../docs/contracts/model-gateway.md#rollout-of-the-embedding-identity)).
 
 ## Measured configuration
 
@@ -65,4 +67,4 @@ These Colab steps have not been exercised yet; Colab's Python version may need t
 
 ## Tests
 
-`backend/tests/unit/test_model_gateway_contract.py` loads this exact file with stub models on CPU and drives it with the backend's `GatewayModelClient`: route composition, auth, streaming relay, checker refusal of over-long input, the vLLM command flags, the `/parse` contract into the backend parser, the fallback signal when Docling is not loaded, and the Docling subprocess runner.
+`backend/tests/unit/test_model_gateway_contract.py` loads this exact file with stub models on CPU and drives it with the backend's `GatewayModelClient`: route composition, auth, streaming relay, checker refusal of over-long input, the vLLM command flags, request validation on every `POST` route, the embedding identity, the `/parse` contract into the backend parser, the fallback signal when Docling is not loaded, and the Docling subprocess runner.

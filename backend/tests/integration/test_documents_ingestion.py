@@ -24,7 +24,7 @@ from sqlalchemy import text
 
 from app.db.engine import tenant_transaction
 from app.documents import store
-from app.documents.ingest import IngestionRunner
+from app.documents.ingest import IngestionRunner, collection_name
 from app.documents.parsers import ParseFailed
 from app.documents.qdrant import QdrantClient, QdrantError
 from app.documents.storage import StorageError
@@ -42,6 +42,7 @@ from tests.integration.conftest import (
 )
 from tests.integration.document_support import (
     FIXTURES,
+    EmbeddingGateway,
     auth,
     corpus_doc,
     upload,
@@ -460,6 +461,96 @@ def test_transient_embedding_failure_is_retried(
         ).scalar_one()
         is None
     )
+
+
+@pytest.mark.parametrize(
+    ("wrong", "wrong_from", "damage", "error"),
+    [
+        ({"revision": "0" * 40}, 0, {}, "GatewayRevisionMismatch"),
+        ({"model": "other/embedder"}, 0, {}, "GatewayRevisionMismatch"),
+        ({"revision": None}, 0, {}, "GatewayRevisionMismatch"),  # an older gateway
+        ({"revision": "0" * 40}, 1, {}, "GatewayRevisionMismatch"),  # only a later batch
+        # The right identity with a malformed vector, only in a later batch.
+        ({}, 1, {"embedding": [0.5] * 256}, "GatewayProtocolError"),
+        ({}, 1, {"embedding": "1" * 1024}, "GatewayProtocolError"),
+        ({}, 1, {"embedding": [True] * 1024}, "GatewayProtocolError"),
+        ({}, 1, {"embedding": [float("nan")] * 1024}, "GatewayProtocolError"),
+        ({}, 1, {"sparse": {"indices": "12", "values": [1.0, 1.0]}}, "GatewayProtocolError"),
+        ({}, 1, {"sparse": {"indices": [1], "values": ["1.0"]}}, "GatewayProtocolError"),
+    ],
+)
+def test_incompatible_vectors_are_never_written(
+    app_client: TestClient,
+    ingest_db: DbHarness,
+    monkeypatch: pytest.MonkeyPatch,
+    wrong: dict[str, Any],
+    wrong_from: int,
+    damage: dict[str, Any],
+    error: str,
+) -> None:
+    """Remediation PR 8. The real gateway client ingests a document, then the gateway serves
+    another embedder with the same vector size, or malformed vectors, during a reindex. Qdrant gets no write, the
+    active generation keeps its points, and the job is retried with a telling reason."""
+
+    monkeypatch.setattr("app.reporting.model_client.EMBED_BATCH", 2)
+    base = runner(app_client)
+    settings = base._settings.model_copy(
+        update={"qdrant_collection_prefix": "tid" + uuid.uuid4().hex[:8]}
+    )
+    gateway = EmbeddingGateway(settings)
+    writes: list[str] = []
+
+    def record(method: str, path: str, _: dict[str, Any] | None) -> None:
+        if method in ("PUT", "DELETE") or "/points/delete" in path:
+            writes.append(f"{method} {path}")
+
+    qdrant = QdrantClient(settings.qdrant_url, on_request=record)
+    ingestion = IngestionRunner(base._engine, settings, base._objects, qdrant, gateway.client)
+    collection = collection_name(settings, gateway.client)
+    assert collection.endswith("__baai_bge_m3_5617a9f61b02_1024")
+
+    with undispatched(app_client):
+        document_id = finance(ingest_db, app_client)
+    everything = {"must": [{"key": "document_id", "match": {"value": document_id}}]}
+    try:
+        assert ingestion.run_job(*job_for(ingest_db, document_id)) == "ready"
+        assert gateway.batches > 1, "the document must need more than one batch"
+        points = qdrant.count(collection, everything)
+        assert points == generations(ingest_db, document_id)[0][2] > 0
+
+        job_id, tenant_id = queue_reindex(app_client, ingest_db, document_id)
+        writes.clear()
+        gateway.batches, gateway.wrong, gateway.wrong_from = 0, wrong, wrong_from
+        gateway.damage = damage
+        assert ingestion.run_job(job_id, tenant_id) == "retry"
+        assert gateway.batches == wrong_from + 1
+        assert writes == []
+        assert qdrant.count(collection, everything) == points
+        assert [g[:2] for g in generations(ingest_db, document_id)] == [
+            (1, "active"),
+            (2, "staging"),
+        ]
+        row = owner_exec(
+            ingest_db,
+            "SELECT v.error_code, (SELECT e.details->>'error' FROM audit_events e"
+            " WHERE e.resource_id = v.document_id AND e.reason = 'retry_scheduled'"
+            " ORDER BY e.occurred_at DESC LIMIT 1) AS error"
+            " FROM document_versions v WHERE v.document_id = :d",
+            {"d": document_id},
+        ).one()
+        assert tuple(row) == ("embedding_unavailable", error)
+
+        gateway.wrong, gateway.damage = {}, {}  # the pinned embedder is back
+        assert ingestion.run_job(job_id, tenant_id) == "ready"
+        assert [g[1] for g in generations(ingest_db, document_id)] == [
+            "retired",
+            "failed",
+            "active",
+        ]
+        assert qdrant.count(collection, everything) == points
+    finally:
+        qdrant.delete_collection(collection)
+        qdrant.close()
 
 
 def test_reindex_keeps_the_old_generation_searchable_until_the_new_one_is_complete(
