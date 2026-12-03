@@ -6,6 +6,11 @@ manual runs that are still ``queued`` and were not published recently. The worke
 has no tenant context, so the function is SECURITY DEFINER, like the other ``*_due``
 functions; the table itself stays behind Row-Level Security.
 
+Due runs are listed by when they became due: the request time of a run that was never
+published, the last publish plus the retry delay otherwise. That time is fixed until the
+run is published, and later arrivals sort behind it, so neither new runs nor retries can
+starve the other.
+
 Runs already stranded as ``queued`` before this upgrade are due at the first scan.
 
 Revision ID: 0018_manual_sync_recovery
@@ -25,7 +30,7 @@ depends_on = None
 SCHEMA = r"""
 ALTER TABLE connector_sync_runs ADD COLUMN last_dispatched_at timestamptz;
 CREATE INDEX connector_sync_runs_manual_queue_idx
-    ON connector_sync_runs (last_dispatched_at NULLS FIRST, requested_at)
+    ON connector_sync_runs (last_dispatched_at, requested_at)
     WHERE status = 'queued' AND trigger = 'manual';
 
 CREATE FUNCTION connector_manual_runs_due(p_limit integer, p_redispatch_after interval)
@@ -38,7 +43,7 @@ CREATE FUNCTION connector_manual_runs_due(p_limit integer, p_redispatch_after in
      WHERE r.status = 'queued' AND r.trigger = 'manual'
        AND (r.last_dispatched_at IS NULL
             OR r.last_dispatched_at < clock_timestamp() - p_redispatch_after)
-     ORDER BY r.last_dispatched_at NULLS FIRST, r.requested_at
+     ORDER BY coalesce(r.last_dispatched_at + p_redispatch_after, r.requested_at), r.id
      LIMIT least(greatest(p_limit, 0), 50)
 $$;
 REVOKE ALL ON FUNCTION connector_manual_runs_due(integer, interval) FROM PUBLIC;

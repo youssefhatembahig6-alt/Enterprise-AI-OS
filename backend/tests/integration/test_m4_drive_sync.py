@@ -1151,6 +1151,40 @@ def test_recovery_scan_is_bounded_and_stops_when_the_broker_fails(recovery: Reco
     assert r.versions() == 1  # repeated runs import nothing new
 
 
+def test_overdue_retry_is_not_starved_by_new_runs(recovery: Recovery) -> None:
+    """A lost message is published again although every scan finds a full batch of newer
+    unpublished runs; runs that were due before it are not pushed back either."""
+
+    r = recovery
+    lost = r.request()
+    original = r.broker.messages.pop()  # accepted by the broker, then lost
+    owner_exec(
+        r.db,
+        "UPDATE connector_sync_runs SET requested_at = requested_at - interval '6 minutes',"
+        " last_dispatched_at = last_dispatched_at - interval '6 minutes' WHERE id = :r",
+        {"r": lost},
+    )  # its retry has been due for one minute
+    earlier = [insert_run(r, age=3) for _ in range(RECOVERY_BATCH)]
+    newer: list[str] = []
+    scans: list[list[str]] = []
+    for _ in range(3):
+        newer += [insert_run(r) for _ in range(RECOVERY_BATCH)]
+        seen = len(r.broker.messages)
+        assert r.recover() == RECOVERY_BATCH  # the scan stays bounded
+        scans.append([m[-1] for m in r.broker.messages[seen:]])
+    assert set(scans[0]) == set(earlier)
+    assert scans[1] == [lost, *newer[: RECOVERY_BATCH - 1]]
+    assert scans[2] == newer[RECOVERY_BATCH - 1 : 2 * RECOVERY_BATCH - 1]
+
+    again = r.broker.messages[RECOVERY_BATCH]
+    assert again == original  # the same run id and arguments
+    assert r.deliver(again) == "succeeded"
+    done = r.effects()
+    assert r.deliver(original) == "succeeded"  # the lost message turns up after all
+    assert r.effects() == done
+    owner_exec(r.db, "DELETE FROM connector_sync_runs WHERE source_id = :s", {"s": r.source_id})
+
+
 def test_a_queued_run_of_a_push_connector_is_closed(recovery: Recovery) -> None:
     r = recovery
     folder = uuid.uuid4()
