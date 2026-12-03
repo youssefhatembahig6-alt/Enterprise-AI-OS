@@ -358,6 +358,112 @@ def test_admin_changes_are_audited(m4: M4, restore_finance_reader: None) -> None
     assert latest["details"]["removed"] == ["finance-team"]
 
 
+# -- browser edits from the configured web origin (CORS) -------------------------------------
+
+WEB_ORIGIN = "http://localhost:3000"  # CORS_ALLOWED_ORIGINS of the integration settings
+OTHER_ORIGIN = "http://evil.example"
+
+
+def preflight(
+    m4: M4,
+    path: str,
+    *,
+    origin: str = WEB_ORIGIN,
+    method: str = "PATCH",
+    headers: str = "authorization,content-type",
+) -> Any:
+    """The OPTIONS request a browser sends before a cross-origin admin edit."""
+
+    return m4.client.options(
+        path,
+        headers={
+            "Origin": origin,
+            "Access-Control-Request-Method": method,
+            "Access-Control-Request-Headers": headers,
+        },
+    )
+
+
+def browser_patch(
+    m4: M4, token: str, path: str, body: dict[str, Any], origin: str = WEB_ORIGIN
+) -> Any:
+    return m4.client.patch(path, json=body, headers={**auth(token), "Origin": origin})
+
+
+@pytest.fixture
+def finance_source(m4: M4) -> Iterator[str]:
+    admin = m4.token(ADMIN)
+    source_id = str(m4.create_source(admin, m4.new_drive().root_id)["source_id"])
+    yield source_id
+    m4.client.patch(
+        f"/api/v1/admin/sources/{source_id}", json={"status": "deleted"}, headers=auth(admin)
+    )
+
+
+def test_browser_can_edit_a_user(m4: M4, restore_finance_reader: None) -> None:
+    path = f"/api/v1/admin/users/{uid(m4, FINANCE)}"
+
+    def stored() -> str:
+        return str(
+            owner_exec(
+                m4.db, "SELECT status FROM users WHERE id = :u", {"u": uid(m4, FINANCE)}
+            ).scalar_one()
+        )
+
+    allowed = preflight(m4, path)
+    assert allowed.status_code == 200, allowed.text
+    assert allowed.headers["access-control-allow-origin"] == WEB_ORIGIN
+    assert "access-control-allow-credentials" not in allowed.headers
+
+    # An allowed origin grants nothing: the caller still needs identity.admin.
+    denied = browser_patch(m4, m4.token(FINANCE), path, {"status": "inactive"})
+    assert denied.status_code == 403
+    assert denied.json()["error"]["code"] == "forbidden"
+    assert stored() == "active"
+
+    edited = browser_patch(m4, m4.token(ADMIN), path, {"status": "inactive"})
+    assert edited.status_code == 200, edited.text
+    assert edited.headers["access-control-allow-origin"] == WEB_ORIGIN
+    assert edited.json()["status"] == "inactive"
+    assert stored() == "inactive"
+
+
+def test_browser_can_edit_a_source(m4: M4, finance_source: str) -> None:
+    path = f"/api/v1/admin/sources/{finance_source}"
+    admin = m4.token(ADMIN)
+
+    allowed = preflight(m4, path)
+    assert allowed.status_code == 200, allowed.text
+    assert allowed.headers["access-control-allow-origin"] == WEB_ORIGIN
+
+    denied = browser_patch(m4, m4.token(FINANCE), path, {"status": "paused"})
+    assert denied.status_code == 403
+    assert denied.json()["error"]["code"] == "forbidden"
+    assert m4.source(admin, finance_source)["status"] == "active"
+
+    edited = browser_patch(m4, admin, path, {"status": "paused"})
+    assert edited.status_code == 200, edited.text
+    assert edited.headers["access-control-allow-origin"] == WEB_ORIGIN
+    assert edited.json()["status"] == "paused"
+    assert m4.source(admin, finance_source)["status"] == "paused"
+
+
+@pytest.mark.parametrize("kind", ["users", "sources"])
+def test_preflight_policy_stays_narrow(m4: M4, kind: str) -> None:
+    path = f"/api/v1/admin/{kind}/{uid(m4, FINANCE)}"  # a preflight never resolves the id
+    other = preflight(m4, path, origin=OTHER_ORIGIN)
+    assert other.status_code == 400
+    assert "access-control-allow-origin" not in other.headers
+    assert preflight(m4, path, headers="authorization,x-unlisted").status_code == 400
+    assert preflight(m4, path, method="TRACE").status_code == 400
+    methods = preflight(m4, path).headers["access-control-allow-methods"]
+    assert {m.strip() for m in methods.split(",")} == {"GET", "POST", "PUT", "PATCH", "DELETE"}
+    # Without a preflight a browser could still not read the answer from another origin.
+    unreadable = browser_patch(m4, m4.token(FINANCE), path, {"status": "active"}, OTHER_ORIGIN)
+    assert unreadable.status_code == 403
+    assert "access-control-allow-origin" not in unreadable.headers
+
+
 # -- role definitions cannot lock the editor out -------------------------------------------
 
 

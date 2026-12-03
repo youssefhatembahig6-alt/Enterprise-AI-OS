@@ -99,7 +99,8 @@ def make_handler(dist: Path, api_host: str, api_port: int) -> type[BaseHTTPReque
             else:
                 self.send_error(405)
 
-        do_GET = do_POST = do_PUT = do_DELETE = do_HEAD = _route  # noqa: N815 - BaseHTTPRequestHandler names
+        # BaseHTTPRequestHandler dispatches on these names.
+        do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = _route  # noqa: N815
 
     return Handler
 
