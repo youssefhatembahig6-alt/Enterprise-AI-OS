@@ -291,6 +291,35 @@ def add_version(
     return version, _insert_job(conn, tenant_id, document_id, version, "ingest"), key
 
 
+# How long failed-upload cleanup waits for an unsettled transaction on the same document.
+OUTCOME_LOCK_TIMEOUT = "5s"
+
+
+def storage_key_committed(conn: Connection, document_id: UUID, key: str) -> bool:
+    """Whether a committed version uses ``key``, for an upload attempt that failed and
+    cannot tell if its ``add_version`` transaction committed (a lost COMMIT reply).
+
+    ``add_version`` holds the document row lock until its transaction ends, so once this
+    function has that lock the attempt is settled and the answer is final. Needs READ
+    COMMITTED: the second statement must see what the lock waited for. Raises on a lock
+    timeout; the caller must then assume the key is in use."""
+
+    conn.execute(
+        text("SELECT set_config('lock_timeout', :timeout, true)"),
+        {"timeout": OUTCOME_LOCK_TIMEOUT},
+    )
+    conn.execute(text("SELECT 1 FROM documents WHERE id = :d FOR UPDATE"), {"d": document_id})
+    return bool(
+        conn.execute(
+            text(
+                "SELECT EXISTS (SELECT 1 FROM document_versions"
+                " WHERE document_id = :d AND storage_key = :k)"
+            ),
+            {"d": document_id, "k": key},
+        ).scalar_one()
+    )
+
+
 def job_state(conn: Connection, document_id: UUID, job_id: UUID) -> dict[str, Any] | None:
     """M8: one ingestion job of a document with its generation, the version's status and
     the document's active generation (and that generation's collection)."""
