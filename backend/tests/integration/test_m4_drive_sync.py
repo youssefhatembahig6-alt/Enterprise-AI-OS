@@ -4,6 +4,7 @@ evidence for the sync logic and the fail-closed rules, not live Drive evidence."
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import uuid
@@ -13,13 +14,23 @@ from typing import Any
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import ProgrammingError
 
+from app.connectors.dispatch import RECOVERY_BATCH
 from app.connectors.drive import DrivePermission
-from app.db.engine import tenant_transaction
+from app.db.engine import contextless_transaction, create_app_engine, tenant_transaction
+from app.tasks.worker import celery_app
 from tests.integration.conftest import owner_exec
 from tests.integration.document_support import auth
 from tests.integration.m4_support import FINANCE_GROUP_EMAIL, M4, TRAVEL, TRAVEL_Q, m4
 from tests.integration.report_support import ask, replay
+from tests.integration.sync_recovery_support import (
+    INELIGIBLE,
+    Recovery,
+    celery_mode,
+    check_ineligible_run_is_closed,
+    check_publish_failure_recovery,
+)
 
 __all__ = ["m4"]  # module fixture
 
@@ -1081,3 +1092,159 @@ def test_abandoned_run_is_superseded_when_another_run_takes_over(m4: M4) -> None
     ).scalar_one()
     assert versions == 1
     assert answer(m4, FINANCE).done["outcome"] == "published"
+
+
+# -- manual runs survive a failed publish ------------------------------------------------------
+
+
+@pytest.fixture
+def recovery(m4: M4) -> Iterator[Recovery]:
+    """A Drive source that was never synced, and the API in Celery mode."""
+
+    drive = m4.new_drive()
+    file_id = drive.file("recovery.md", "# Recovery\n\nText 0.\n", users=(m4.user_email(FINANCE),))
+    admin = m4.token(ADMIN)
+    source_id = m4.create_source(admin, drive.root_id)["source_id"]
+    edits = itertools.count(1)
+
+    def edit() -> None:
+        drive.edit(file_id, f"# Recovery\n\nText {next(edits)}.\n")
+
+    router = m4.client.app.state.sync_router  # type: ignore[attr-defined]
+    with celery_mode(m4.db, m4.settings, router, drive_clients=m4.drives) as (api, broker):
+        yield Recovery(api, m4.db, broker, admin, source_id, edit, lambda: len(drive.calls))
+
+
+def test_manual_sync_recovers_after_a_failed_publish(recovery: Recovery) -> None:
+    check_publish_failure_recovery(recovery)
+
+
+@pytest.mark.parametrize("why", list(INELIGIBLE))
+def test_queued_run_of_an_ineligible_source_is_closed(recovery: Recovery, why: str) -> None:
+    check_ineligible_run_is_closed(recovery, why)
+
+
+def insert_run(r: Recovery, **kw: Any) -> str:
+    values = {"trigger": "manual", "status": "queued", "source": r.source_id, "age": 0} | kw
+    run_id = str(uuid.uuid4())
+    owner_exec(
+        r.db,
+        "INSERT INTO connector_sync_runs (id, tenant_id, source_id, trigger, status, requested_at)"
+        " VALUES (:id, :t, :source, :trigger, :status, now() - make_interval(mins => :age))",
+        {"id": run_id, "t": r.tenant, **values},
+    )
+    return run_id
+
+
+def test_recovery_scan_is_bounded_and_stops_when_the_broker_fails(recovery: Recovery) -> None:
+    r = recovery
+    runs = [insert_run(r, age=60 - i) for i in range(RECOVERY_BATCH + 5)]  # oldest first
+    r.broker.fail_after = 3
+    assert r.recover() == 3 and r.broker.attempts == 4  # not one timeout per waiting run
+    r.broker.fail_after = None
+    assert r.recover() == RECOVERY_BATCH
+    assert r.recover() == 2
+    assert r.recover() == 0
+    assert [m[-1] for m in r.broker.messages] == runs  # each once, oldest first
+    statuses = {r.deliver(m) for m in r.broker.messages}
+    assert statuses == {"succeeded"}
+    assert r.versions() == 1  # repeated runs import nothing new
+
+
+def test_overdue_retry_is_not_starved_by_new_runs(recovery: Recovery) -> None:
+    """A lost message is published again although every scan finds a full batch of newer
+    unpublished runs; runs that were due before it are not pushed back either."""
+
+    r = recovery
+    lost = r.request()
+    original = r.broker.messages.pop()  # accepted by the broker, then lost
+    owner_exec(
+        r.db,
+        "UPDATE connector_sync_runs SET requested_at = requested_at - interval '6 minutes',"
+        " last_dispatched_at = last_dispatched_at - interval '6 minutes' WHERE id = :r",
+        {"r": lost},
+    )  # its retry has been due for one minute
+    earlier = [insert_run(r, age=3) for _ in range(RECOVERY_BATCH)]
+    newer: list[str] = []
+    scans: list[list[str]] = []
+    for _ in range(3):
+        newer += [insert_run(r) for _ in range(RECOVERY_BATCH)]
+        seen = len(r.broker.messages)
+        assert r.recover() == RECOVERY_BATCH  # the scan stays bounded
+        scans.append([m[-1] for m in r.broker.messages[seen:]])
+    assert set(scans[0]) == set(earlier)
+    assert scans[1] == [lost, *newer[: RECOVERY_BATCH - 1]]
+    assert scans[2] == newer[RECOVERY_BATCH - 1 : 2 * RECOVERY_BATCH - 1]
+
+    again = r.broker.messages[RECOVERY_BATCH]
+    assert again == original  # the same run id and arguments
+    assert r.deliver(again) == "succeeded"
+    done = r.effects()
+    assert r.deliver(original) == "succeeded"  # the lost message turns up after all
+    assert r.effects() == done
+    owner_exec(r.db, "DELETE FROM connector_sync_runs WHERE source_id = :s", {"s": r.source_id})
+
+
+def test_a_queued_run_of_a_push_connector_is_closed(recovery: Recovery) -> None:
+    r = recovery
+    folder = uuid.uuid4()
+    owner_exec(
+        r.db,
+        "INSERT INTO connector_sources (id, tenant_id, kind, name, external_root, department,"
+        " classification, allowed_countries, owner_user_id) SELECT :id, :t, 'local_folder',"
+        " 'folder', CAST(:id AS text), 'finance', 'internal', ARRAY['*'], id FROM users"
+        " WHERE tenant_id = :t LIMIT 1",
+        {"id": folder, "t": r.tenant},
+    )
+    run_id = insert_run(r, source=folder)
+    assert r.recover() == 1 and r.deliver(r.broker.messages[-1]) == "skipped"
+    row = r.row(run_id)
+    assert (row.status, row.error_code) == ("skipped", "not_pull_connector")
+    assert row.finished_at is not None and r.recover() == 0
+
+
+def test_recovery_discovery_is_narrow_under_the_app_role(recovery: Recovery) -> None:
+    r = recovery
+    queued = insert_run(r)
+    for other in (
+        {"trigger": "scheduled"},
+        {"status": "running"},
+        {"status": "succeeded"},
+        {"status": "superseded"},
+    ):
+        insert_run(r, **other)
+    due = text("SELECT * FROM connector_manual_runs_due(50, interval '5 minutes')")
+    engine = create_app_engine(r.db.app_url, pool_size=1)
+    try:
+        with contextless_transaction(engine) as conn:
+            rows = conn.execute(due)
+            assert list(rows.keys()) == ["run_id", "tenant_id", "source_id", "requested_by"]
+            assert [str(row.run_id) for row in rows] == [queued]
+            # The table itself still needs a tenant context, and the other tenant sees none.
+            count = text("SELECT count(*) FROM connector_sync_runs")
+            assert conn.execute(count).scalar_one() == 0
+        other_tenant = next(t.id for k, t in r.db.foundation.tenants.items() if k != "niletech")
+        with tenant_transaction(engine, other_tenant) as conn:
+            assert conn.execute(count).scalar_one() == 0
+            changed = conn.execute(
+                text("UPDATE connector_sync_runs SET last_dispatched_at = now() WHERE id = :r"),
+                {"r": queued},
+            )
+            assert changed.rowcount == 0
+        with pytest.raises(ProgrammingError), tenant_transaction(engine, r.tenant) as conn:
+            conn.execute(text("UPDATE connector_sync_runs SET requested_by = NULL"))
+    finally:
+        engine.dispose()
+    allowed = owner_exec(
+        r.db,
+        "SELECT has_function_privilege(CAST(:role AS text),"
+        " 'connector_manual_runs_due(integer, interval)', 'EXECUTE')",
+        {"role": r.db.report_role},
+    ).scalar_one()
+    assert allowed is False
+    owner_exec(r.db, "DELETE FROM connector_sync_runs WHERE id = :r", {"r": queued})
+
+
+def test_recovery_task_is_scheduled() -> None:
+    entry = celery_app.conf.beat_schedule["recover-manual-connector-syncs"]
+    assert entry["schedule"] == 30.0 and entry["task"] in celery_app.tasks

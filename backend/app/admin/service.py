@@ -955,7 +955,9 @@ class AdminService:
 
     def sync_source(self, ctx: AccessContext, source_id: UUID) -> dict[str, Any]:
         """Create a queued run row first, so the caller can wait for *this* run (a
-        previous success or an unrelated scheduled run never answers for it)."""
+        previous success or an unrelated scheduled run never answers for it). With Celery
+        the answer is ``queued`` with this run's id even if the broker is down: the
+        committed row is what the worker scan recovers."""
 
         scope = _require(ctx, Capability.RESOURCE_ADMIN)
         if self._run_sync is None:

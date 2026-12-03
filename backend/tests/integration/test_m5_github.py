@@ -5,6 +5,7 @@ deletion and citations, not live GitHub or model-quality evidence."""
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Iterator
 from typing import Any
 
@@ -12,8 +13,15 @@ import pytest
 
 from tests.integration.conftest import owner_exec
 from tests.integration.document_support import auth
-from tests.integration.m5_support import M5, REPO, m5
+from tests.integration.m5_support import ALLOWED_REPOS, M5, REPO, FakeGitHubFactory, m5
 from tests.integration.report_support import Stream, ask
+from tests.integration.sync_recovery_support import (
+    INELIGIBLE,
+    Recovery,
+    celery_mode,
+    check_ineligible_run_is_closed,
+    check_publish_failure_recovery,
+)
 
 __all__ = ["m5"]
 
@@ -366,3 +374,43 @@ def test_linking_needs_tenant_wide_identity_admin(m5: M5) -> None:
     self_link = m5.link(ADMIN, ADMIN, "admin-login")
     assert self_link.status_code == 422
     assert self_link.json()["error"]["code"] == "cannot_link_self"
+
+
+# -- manual runs survive a failed publish ------------------------------------------------------
+
+
+@pytest.fixture
+def recovery(m5: M5) -> Iterator[Recovery]:
+    """A repository source that was never synced, and the API in Celery mode."""
+
+    name = "niletech/acceptance-fixture"
+    m5.set_allowed(ALLOWED_REPOS)  # an earlier test narrows the operator file
+    owner_exec(
+        m5.db,
+        "UPDATE connector_sources SET status = 'deleted' WHERE external_root = :n",
+        {"n": name},
+    )
+    repo = m5.hub.repo(name, collaborators={"finreader": "pull"})
+    repo.files["svc/recovery.py"] = b"VALUE = 0\n"
+    source_id = m5.create_repo_source(ADMIN, name)["source_id"]
+    edits = itertools.count(1)
+
+    def edit() -> None:
+        repo.files["svc/recovery.py"] = f"VALUE = {next(edits)}\n".encode()
+
+    router = m5.client.app.state.sync_router  # type: ignore[attr-defined]
+    factory = FakeGitHubFactory()
+    factory.hubs["niletech"] = m5.hub
+    with celery_mode(m5.db, m5.settings, router, github_clients=factory) as (api, broker):
+        yield Recovery(
+            api, m5.db, broker, m5.token(ADMIN), source_id, edit, lambda: len(m5.hub.calls)
+        )
+
+
+def test_manual_sync_recovers_after_a_failed_publish(recovery: Recovery) -> None:
+    check_publish_failure_recovery(recovery)
+
+
+@pytest.mark.parametrize("why", list(INELIGIBLE))
+def test_queued_run_of_an_ineligible_source_is_closed(recovery: Recovery, why: str) -> None:
+    check_ineligible_run_is_closed(recovery, why)
