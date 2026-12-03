@@ -1870,6 +1870,69 @@ def test_overlapping_reconciliation_passes_do_not_repeat_each_others_lookups(
         assert lookup.take()[:5] == [*ids[SCAN_LIMIT + 1 :], ids[0]]
 
 
+def test_a_pass_overtaken_after_its_claim_does_not_look_the_receipt_up(
+    make_client: Callable[..., TestClient],
+    actions_db: DbHarness,
+    recipient: str,
+    mailpit: tuple[str, int, str],
+) -> None:
+    """Scan A commits its claim and pauses. Scan B, started later, claims the same row and
+    finds no receipt. A then resumes: its claim is stale, so only B reaches Mailpit."""
+
+    host, port, api = mailpit
+    mailer = CountingMailer(SmtpMailer(host, port, 5))
+    client = make_client(mailer=mailer)
+    worker = app_state(client).action_worker
+    template = template_send(client, actions_db, recipient)
+
+    def row() -> Any:
+        return owner_exec(
+            actions_db, "SELECT * FROM email_outbox WHERE message_id = :m", {"m": message_id}
+        ).one()
+
+    with resolved_afterwards(actions_db):
+        (message_id,) = add_uncertain(actions_db, template, 1)
+        running = "A"
+        looked_up_by: list[str] = []
+        scan_b: list[dict[str, list[str]]] = []
+
+        def record(_: str) -> bool:
+            looked_up_by.append(running)
+            return True
+
+        def pause_a(_: Any) -> None:
+            nonlocal running
+            worker.delivery.hooks.clear()  # B itself is not paused
+            assert row().reconcile_checks == 1  # A's claim is committed
+            running = "B"
+            scan_b.append(worker.tick())
+            assert row().reconcile_checks == 2
+            running = "A"
+
+        worker.delivery.lookup = RecordingLookup(MailpitLookup(api), record)
+        worker.delivery.hooks["reconcile_claimed"] = pause_a
+        scan_a = worker.tick()
+
+        assert scan_b == [{"reconcile": ["receipt_missing"]}]
+        assert scan_a == {"reconcile": ["superseded"]}
+        assert looked_up_by == ["B"]
+        final = row()
+        assert (final.status, final.reconcile_checks) == ("uncertain", 2)
+        assert final.status_reason == "receipt_missing_after_smtp"
+
+        # A worker that dies right after its claim does not block the next pass.
+        worker.delivery.hooks["reconcile_claimed"] = _crash
+        with pytest.raises(SimulatedCrash):
+            worker.tick()
+        worker.delivery.hooks.clear()
+        assert looked_up_by == ["B"]
+        assert worker.tick() == {"reconcile": ["receipt_missing"]}
+        assert looked_up_by == ["B", "A"]
+
+        assert mailer.calls == 0 and row().attempts == 1
+        assert smtp_attempts(actions_db, final.execution_key) == [1]
+
+
 def due_function(db: DbHarness) -> dict[str, Any]:
     """Definition and privileges of ``action_work_due``, without database-specific names."""
 

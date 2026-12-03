@@ -67,8 +67,9 @@ class EmailDelivery:
     lookup: MailLookup
     # Test-only fault injection points: "claim_locked" (claim holds the action and
     # outbox locks), "before_smtp" (after the claim committed, before the handoff
-    # recheck), "smtp_started" (SMTP-start record committed, nothing sent yet) and
-    # "after_accept" (Mailpit returned 250, confirmation not committed).
+    # recheck), "smtp_started" (SMTP-start record committed, nothing sent yet),
+    # "after_accept" (Mailpit returned 250, confirmation not committed) and
+    # "reconcile_claimed" (reconciliation claim committed, nothing looked up yet).
     hooks: dict[str, Hook] = field(default_factory=dict)
     # SMTP-start records are written while the handoff holds a pooled connection and
     # row locks. A separate small engine keeps that insert (which never waits on row
@@ -396,7 +397,9 @@ class EmailDelivery:
         The attempt is first recorded in its own transaction, so the row goes to the back
         of the scan whatever happens next: receipt still missing, Mailpit unreachable, an
         error, or a worker that dies during the lookup. Beat passes can overlap, so a row
-        that another pass started on after this pass's scan (``scanned_at``) is skipped.
+        that another pass started on after this pass's scan (``scanned_at``) is skipped,
+        and a pass whose claim was overtaken before it got the row lock back stops there:
+        only the latest claim (its ``reconcile_checks`` value) may act on the row.
         This only schedules lookups; it never decides whether an email may be sent.
 
         * No SMTP-start record for the current attempt: the attempt provably never
@@ -417,8 +420,11 @@ class EmailDelivery:
                 return "missing"
             if locked[1].status != "uncertain":
                 return "not_uncertain"
-            if not store.claim_reconcile(conn, execution_key, scanned_at):
+            claim = store.claim_reconcile(conn, execution_key, scanned_at)
+            if claim is None:
                 return "already_attempted"
+        if hook := self.hooks.get("reconcile_claimed"):
+            hook(locked[1])
 
         with tenant_transaction(self.engine, tenant_id) as conn:
             locked = store.lock_action_then_outbox(conn, execution_key, skip_locked=True)
@@ -429,6 +435,8 @@ class EmailDelivery:
             action, row = locked
             if row.status != "uncertain":
                 return "not_uncertain"
+            if row.reconcile_checks != claim:
+                return "superseded"
             if not store.smtp_attempted(conn, execution_key, row.attempts):
                 store.update_outbox(
                     conn,
