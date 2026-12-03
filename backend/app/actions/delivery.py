@@ -33,6 +33,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
@@ -387,8 +388,16 @@ class EmailDelivery:
             self._audit(conn, row, action.owner_user_id, "info", "dispatch_lease_expired")
         return "uncertain"
 
-    def reconcile(self, execution_key: UUID, tenant_id: UUID) -> str:
+    def reconcile(
+        self, execution_key: UUID, tenant_id: UUID, scanned_at: datetime | None = None
+    ) -> str:
         """Resolve an uncertain send.
+
+        The attempt is first recorded in its own transaction, so the row goes to the back
+        of the scan whatever happens next: receipt still missing, Mailpit unreachable, an
+        error, or a worker that dies during the lookup. Beat passes can overlap, so a row
+        that another pass started on after this pass's scan (``scanned_at``) is skipped.
+        This only schedules lookups; it never decides whether an email may be sent.
 
         * No SMTP-start record for the current attempt: the attempt provably never
           reached SMTP (it died between the claim and the handoff), so it is re-queued
@@ -399,6 +408,17 @@ class EmailDelivery:
           never accepted it (it may have been deleted or pruned), so it is never re-sent
           automatically. Mailpit unreachable -> stays uncertain.
         """
+
+        with tenant_transaction(self.engine, tenant_id) as conn:
+            locked = store.lock_action_then_outbox(conn, execution_key, skip_locked=True)
+            if locked == "busy":
+                return "handoff_in_progress"
+            if locked is None or isinstance(locked, str):
+                return "missing"
+            if locked[1].status != "uncertain":
+                return "not_uncertain"
+            if not store.claim_reconcile(conn, execution_key, scanned_at):
+                return "already_attempted"
 
         with tenant_transaction(self.engine, tenant_id) as conn:
             locked = store.lock_action_then_outbox(conn, execution_key, skip_locked=True)
@@ -458,12 +478,16 @@ class DueWork:
     tenant_id: UUID
     id: UUID
     kind: str
+    scanned_at: datetime  # database clock, taken before the scan read any row
 
 
 def due_work(engine: Engine, settings: Settings, redispatch_seconds: int = 30) -> list[DueWork]:
     with contextless_transaction(engine) as conn:
         rows = conn.execute(
-            text("SELECT tenant_id, id, kind FROM action_work_due(:lease, :redispatch)"),
+            text(
+                "SELECT tenant_id, id, kind, statement_timestamp() AS scanned_at"
+                " FROM action_work_due(:lease, :redispatch)"
+            ),
             {"lease": settings.email_dispatch_lease_seconds, "redispatch": redispatch_seconds},
         ).all()
-    return [DueWork(r.tenant_id, r.id, r.kind) for r in rows]
+    return [DueWork(r.tenant_id, r.id, r.kind, r.scanned_at) for r in rows]

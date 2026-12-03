@@ -298,7 +298,7 @@ class ActionWorker:
         if work.kind == "stale":
             return self.delivery.expire_lease(work.id, work.tenant_id)
         if work.kind == "reconcile":
-            return self.delivery.reconcile(work.id, work.tenant_id)
+            return self.delivery.reconcile(work.id, work.tenant_id, work.scanned_at)
         if self.briefings is None:
             return "briefings_unavailable"
         if work.kind == "schedule":

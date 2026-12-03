@@ -432,6 +432,28 @@ def update_outbox(conn: Connection, execution_key: UUID, **values: Any) -> None:
     )
 
 
+def claim_reconcile(
+    conn: Connection, execution_key: UUID, scanned_at: datetime | None = None
+) -> bool:
+    """Record the start of a reconciliation attempt, which moves the row to the back of
+    the scan (``action_work_due``). False if the row is no longer uncertain, or if another
+    worker started an attempt after ``scanned_at``, the time of the caller's scan."""
+
+    return (
+        conn.execute(
+            text(
+                "UPDATE email_outbox SET reconcile_attempted_at = clock_timestamp(),"
+                " reconcile_checks = reconcile_checks + 1"
+                " WHERE execution_key = :k AND status = 'uncertain'"
+                " AND (CAST(:s AS timestamptz) IS NULL OR reconcile_attempted_at IS NULL"
+                "      OR reconcile_attempted_at < :s)"
+            ),
+            {"k": execution_key, "s": scanned_at},
+        ).rowcount
+        == 1
+    )
+
+
 def mark_outbox_dispatched(conn: Connection, execution_key: UUID) -> None:
     update_outbox(conn, execution_key, dispatched_at="now")
 
