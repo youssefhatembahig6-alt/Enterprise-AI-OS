@@ -6,13 +6,18 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from app.schemas.auth import StrictModel
 
 
 class ChatRequest(StrictModel):
-    question: str = Field(min_length=1, max_length=1000)
+    question: str = Field(
+        min_length=1,
+        max_length=1000,
+        description="Must contain more than whitespace; a blank question is refused with 422 "
+        "and creates nothing.",
+    )
     mode: Literal["auto", "report", "documents", "legal", "code", "general"] = Field(
         default="auto",
         description="auto (the chat, M8): the server's orchestrator picks one handler: "
@@ -26,7 +31,8 @@ class ChatRequest(StrictModel):
     client_request_id: str | None = Field(
         default=None,
         pattern=r"^[A-Za-z0-9_-]{8,64}$",
-        description="Idempotency key: retrying with the same key returns the same run.",
+        description="Idempotency key: retrying with the same key returns the same run and "
+        "the conversation the first request was saved to, and saves no second exchange.",
     )
     conversation_id: UUID | None = Field(
         default=None,
@@ -34,6 +40,13 @@ class ChatRequest(StrictModel):
         "to start a new one. The conversation id is returned in X-Conversation-ID. A "
         "conversation that is not the caller's returns 404 and creates no run.",
     )
+
+    @field_validator("question")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("question must not be blank")
+        return value
 
 
 class ConversationOut(StrictModel):

@@ -8,7 +8,7 @@ All routes need `Authorization: Bearer <session token>`. Unknown, foreign and no
 
 | Route | Purpose |
 | --- | --- |
-| `POST /api/v1/chat` `{question, client_request_id?}` | Create a run (idempotent on `client_request_id`, 8–64 of `[A-Za-z0-9_-]`) and stream its events (`text/event-stream`). Response header `X-Run-ID`. `503 reports_unavailable` when `REPORT_DATABASE_URL` is unset |
+| `POST /api/v1/chat` `{question, client_request_id?, conversation_id?}` | Create a run (idempotent on `client_request_id`, 8–64 of `[A-Za-z0-9_-]`) and stream its events (`text/event-stream`). Response headers `X-Run-ID`, `X-Conversation-ID`, `X-Handler`. The run and its chat turn are committed together; a retry, also a concurrent one, returns the first request's run and conversation and saves nothing. A whitespace-only question returns `422 invalid_request` and creates nothing. `503 reports_unavailable` when `REPORT_DATABASE_URL` is unset |
 | `GET /api/v1/runs/{id}/events?after=N` | Replay events with id > N (or `Last-Event-ID`), then follow live ones. Re-authenticates and re-authorizes; see "Replay" |
 | `GET /api/v1/runs/{id}` | Status, outcome, `last_event_id`, sanitized `diagnostics`, and the published `result` while the caller is still authorized |
 | `POST /api/v1/runs/{id}/cancel` | `202`; sets `cancel_requested`; the worker stops before the next step and closes any model stream |
@@ -68,6 +68,8 @@ Six SSE events from the primary specification, section "Streaming", persisted pe
 Heartbeats are SSE comments (`: heartbeat`) every 15 s and are not persisted. Before verification only `status` (and heartbeats) are sent. A refused stream ends with an unpersisted `error` (`access_revoked`, no `id`). Denied users and users whose tenant has no data receive the same `no_accessible_data` abstention.
 
 **Replay and live streams.** `GET /runs/{id}/events` re-authenticates the session and checks ownership (else 404). Each `token`, `citation` and published `done` is re-authorized individually against current PostgreSQL state immediately before it is yielded, including events from the same fetched batch. After a revocation, no further content is sent; the stream ends with one unpersisted `error: access_revoked`. Live streams also re-check the session every 5 s.
+
+**Resuming.** A client that knows the run id and loses the connection, including a read error in the middle of the body, reads `GET /runs/{id}/events?after=<id of the last event it applied>` and never repeats the POST. The web client ignores any event id it has already applied, makes at most 5 attempts, and stops on a user abort, on any HTTP error response and on a stream-level `error` (no event id).
 
 ## Evidence
 

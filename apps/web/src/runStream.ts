@@ -1,6 +1,7 @@
 /**
  * Runs one question against POST /api/v1/chat and keeps folding its events into a
- * RunView, replaying from GET /api/v1/runs/{id}/events after a dropped stream.
+ * RunView. After a dropped connection it resumes from GET /api/v1/runs/{id}/events, after
+ * the last event it applied; the question is never posted twice.
  * Returns a user-facing failure message, or null when the stream ended normally.
  */
 
@@ -9,6 +10,25 @@ import { resumeReport, startReport, type AskMode, type ChatStart, type ReportEve
 import { applyEvent, EMPTY_RUN, newRequestId, type RunView } from "./runView.js";
 
 const MAX_RECONNECTS = 5;
+
+/** The wait before reconnect ``attempt`` (1, 2, ...); a user abort ends it at once. */
+function backoff(attempt: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve();
+    const finish = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, Math.min(1000 * attempt, 4000));
+    signal.addEventListener("abort", finish);
+  });
+}
+
+/** An event the view already contains (a replay may overlap what was shown). */
+function alreadyApplied(view: RunView, event: ReportEvent): boolean {
+  return event.id !== null && event.id <= view.lastId;
+}
 
 export async function executeRun(
   token: string,
@@ -21,6 +41,7 @@ export async function executeRun(
 ): Promise<string | null> {
   let view: RunView = EMPTY_RUN;
   const onEvent = (event: ReportEvent) => {
+    if (alreadyApplied(view, event)) return;
     view = applyEvent(view, event);
     onView(view);
   };
@@ -45,13 +66,9 @@ export async function executeRun(
       if (!id || signal.aborted) break;
       view = { ...view, reconnecting: true };
       onView(view);
-      await new Promise((r) => setTimeout(r, Math.min(1000 * attempt, 4000)));
-      try {
-        state = await resumeReport(token, id, view.lastId, onEvent, signal);
-      } catch (err) {
-        if (err instanceof ApiError) throw err;
-        state = "dropped";
-      }
+      await backoff(attempt, signal);
+      if (signal.aborted) break;
+      state = await resumeReport(token, id, view.lastId, onEvent, signal);
     }
     if (state === "dropped" && !signal.aborted) {
       return "Lost the connection to the server. The run may still finish; try again later.";
@@ -117,20 +134,16 @@ export async function replayRun(
 ): Promise<string | null> {
   let view: RunView = { ...EMPTY_RUN, runId };
   const onEvent = (event: ReportEvent) => {
+    if (alreadyApplied(view, event)) return;
     view = applyEvent(view, event);
     onView(view);
   };
   try {
     let state: "done" | "dropped" = "dropped";
     for (let attempt = 0; state === "dropped" && attempt <= MAX_RECONNECTS; attempt++) {
+      if (attempt > 0) await backoff(attempt, signal);
       if (signal.aborted) return null;
-      if (attempt > 0) await new Promise((r) => setTimeout(r, Math.min(1000 * attempt, 4000)));
-      try {
-        state = await resumeReport(token, runId, view.lastId, onEvent, signal);
-      } catch (err) {
-        if (err instanceof ApiError) throw err;
-        state = "dropped";
-      }
+      state = await resumeReport(token, runId, view.lastId, onEvent, signal);
     }
     return state === "dropped" && !signal.aborted ? "Could not load this answer. Try again later." : null;
   } catch (err) {

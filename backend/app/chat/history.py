@@ -22,6 +22,7 @@ from sqlalchemy import Engine, text
 from sqlalchemy.engine import Connection
 
 from app.db.engine import tenant_transaction
+from app.reporting.store import RunRow
 from app.repositories.audit import record_audit_event
 from app.security.context import AccessContext
 
@@ -67,6 +68,63 @@ def _owned(conn: Connection, ctx: AccessContext, conversation_id: UUID) -> Conve
     if row is None:
         raise ConversationNotFound
     return ConversationRow(row.id, row.title, row.created_at, row.updated_at)
+
+
+def _append(
+    conn: Connection,
+    ctx: AccessContext,
+    conversation_id: UUID | None,
+    question: str,
+    handler: str,
+    *,
+    run_id: UUID | None = None,
+    reply: str | None = None,
+) -> UUID:
+    """Insert one turn in the caller's transaction, creating the conversation first when
+    ``conversation_id`` is None."""
+
+    if conversation_id is None:
+        conversation_id = uuid.uuid4()
+        conn.execute(
+            text(
+                "INSERT INTO chat_conversations (id, tenant_id, owner_user_id, title)"
+                " VALUES (:id, :t, :u, :title)"
+            ),
+            {
+                "id": conversation_id,
+                "t": ctx.tenant_id,
+                "u": ctx.user_id,
+                "title": title_for(question),
+            },
+        )
+    else:
+        touched = conn.execute(
+            text(
+                "UPDATE chat_conversations SET updated_at = clock_timestamp()"
+                " WHERE id = :id AND tenant_id = :t AND owner_user_id = :u"
+            ),
+            {"id": conversation_id, "t": ctx.tenant_id, "u": ctx.user_id},
+        ).rowcount
+        if touched != 1:
+            raise ConversationNotFound
+    conn.execute(
+        text(
+            "INSERT INTO chat_turns (id, tenant_id, owner_user_id, conversation_id,"
+            " question, handler, run_id, reply)"
+            " VALUES (:id, :t, :u, :c, :q, :h, :r, :reply)"
+        ),
+        {
+            "id": uuid.uuid4(),
+            "t": ctx.tenant_id,
+            "u": ctx.user_id,
+            "c": conversation_id,
+            "q": question,
+            "h": handler,
+            "r": run_id,
+            "reply": reply,
+        },
+    )
+    return conversation_id
 
 
 class ChatHistory:
@@ -116,69 +174,46 @@ class ChatHistory:
         question: str,
         handler: str,
         *,
-        run_id: UUID | None = None,
-        reply: str | None = None,
+        reply: str,
     ) -> UUID | None:
-        """Append one exchange; create the conversation first when ``conversation_id`` is
-        None. Returns the conversation id, or None when the given conversation is no longer
-        the employee's (deleted meanwhile): the turn is then not stored.
-
-        Idempotent per run: retrying a request that returned the same run adds nothing.
-        """
+        """Append one exchange that has no run (a clarifying question). Returns the
+        conversation id, or None when the given conversation is no longer the employee's
+        (deleted meanwhile): the turn is then not stored."""
 
         with tenant_transaction(self._engine, ctx.tenant_id, ctx.user_id) as conn:
-            if run_id is not None:
-                existing = conn.execute(
-                    text(
-                        "SELECT conversation_id FROM chat_turns"
-                        " WHERE tenant_id = :t AND owner_user_id = :u AND run_id = :r"
-                    ),
-                    {"t": ctx.tenant_id, "u": ctx.user_id, "r": run_id},
-                ).scalar_one_or_none()
-                if existing is not None:
-                    return UUID(str(existing))
-            if conversation_id is None:
-                conversation_id = uuid.uuid4()
-                conn.execute(
-                    text(
-                        "INSERT INTO chat_conversations (id, tenant_id, owner_user_id, title)"
-                        " VALUES (:id, :t, :u, :title)"
-                    ),
-                    {
-                        "id": conversation_id,
-                        "t": ctx.tenant_id,
-                        "u": ctx.user_id,
-                        "title": title_for(question),
-                    },
-                )
-            else:
-                touched = conn.execute(
-                    text(
-                        "UPDATE chat_conversations SET updated_at = clock_timestamp()"
-                        " WHERE id = :id AND tenant_id = :t AND owner_user_id = :u"
-                    ),
-                    {"id": conversation_id, "t": ctx.tenant_id, "u": ctx.user_id},
-                ).rowcount
-                if touched != 1:
-                    return None
-            conn.execute(
-                text(
-                    "INSERT INTO chat_turns (id, tenant_id, owner_user_id, conversation_id,"
-                    " question, handler, run_id, reply)"
-                    " VALUES (:id, :t, :u, :c, :q, :h, :r, :reply)"
-                ),
-                {
-                    "id": uuid.uuid4(),
-                    "t": ctx.tenant_id,
-                    "u": ctx.user_id,
-                    "c": conversation_id,
-                    "q": question,
-                    "h": handler,
-                    "r": run_id,
-                    "reply": reply,
-                },
-            )
-        return conversation_id
+            try:
+                return _append(conn, ctx, conversation_id, question, handler, reply=reply)
+            except ConversationNotFound:
+                return None
+
+    @staticmethod
+    def record_run(
+        conn: Connection,
+        ctx: AccessContext,
+        conversation_id: UUID | None,
+        run: RunRow,
+        *,
+        created: bool,
+    ) -> UUID | None:
+        """Save a run's turn in the transaction that creates the run (``created``), or find
+        the conversation a retried request was saved to. Returns the conversation id.
+
+        The run's unique request key decides which request is the first one, so only that
+        request writes a conversation and a turn. A retry writes nothing, whatever
+        conversation it names; it returns None when the owner has deleted the conversation
+        since, and does not bring it back. When the first request's conversation is gone by
+        now, ``ConversationNotFound`` rolls the run back with the turn.
+        """
+
+        if created:
+            return _append(conn, ctx, conversation_id, run.question, run.kind, run_id=run.id)
+        return conn.execute(
+            text(
+                "SELECT conversation_id FROM chat_turns"
+                " WHERE tenant_id = :t AND owner_user_id = :u AND run_id = :r"
+            ),
+            {"t": ctx.tenant_id, "u": ctx.user_id, "r": run.id},
+        ).scalar_one_or_none()
 
     def delete(self, ctx: AccessContext, conversation_id: UUID) -> None:
         with tenant_transaction(self._engine, ctx.tenant_id, ctx.user_id) as conn:

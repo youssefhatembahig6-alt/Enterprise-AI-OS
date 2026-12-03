@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 from uuid import UUID
 
-from sqlalchemy import Engine, text
+from sqlalchemy import Connection, Engine, text
 
 from app.chat.routing import HANDLER_LABELS
 from app.config import ModelMode, ReportDispatch, Settings
@@ -46,6 +46,10 @@ class RunNotFound(Exception):
 
 class AccessLost(Exception):
     """Authentication or authorization failed during a stream."""
+
+
+# Called in the run's own transaction with (connection, run, created); see create_run_for.
+RunRecorder = Callable[[Connection, store.RunRow, bool], None]
 
 
 class Dispatcher(Protocol):
@@ -269,6 +273,7 @@ class ReportService:
         kind: str = "report",
         *,
         route_reason: str | None = None,
+        record: RunRecorder | None = None,
     ) -> store.RunRow:
         return self.create_run_for(
             ctx.tenant_id,
@@ -279,6 +284,7 @@ class ReportService:
             kind,
             request_id=ctx.request_id,
             route_reason=route_reason,
+            record=record,
         )
 
     def create_run_for(
@@ -292,13 +298,19 @@ class ReportService:
         *,
         request_id: str | None = None,
         route_reason: str | None = None,
+        record: RunRecorder | None = None,
     ) -> store.RunRow:
         """Create (idempotently, by ``client_request_id``) and dispatch a run owned by a
         trusted, server-identified user. Request handlers pass the session's identity;
         scheduled briefings (M6) pass the schedule owner after reloading them.
 
         The first event names the handler (M8), so the chat can label the answer, also
-        when it is replayed; ``route_reason`` is the chat orchestrator's rule, if any."""
+        when it is replayed; ``route_reason`` is the chat orchestrator's rule, if any.
+
+        ``record`` saves the caller's own rows about the run (the chat turn) in the same
+        transaction: both are committed or neither is, and the run is dispatched only
+        afterwards. A concurrent request with the same key waits on the run's unique key
+        until that commit, so its ``record`` (``created`` False) sees the saved rows."""
 
         with tenant_transaction(self._engine, tenant_id, user_id) as conn:
             require_pack(conn, RUN_KIND_PACK[kind])  # M4: backend-enforced tenant packs
@@ -327,6 +339,9 @@ class ReportService:
                 if self.inference_mode == ModelMode.FAKE.value:
                     payload["inference_label"] = FAKE_LABEL
                 store.append_event(conn, run.id, tenant_id, EventType.STATUS, payload)
+            if record is not None:
+                record(conn, run, created)
+            if created:
                 record_audit_event(
                     conn,
                     request_id=request_id,

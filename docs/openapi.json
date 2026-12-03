@@ -120,7 +120,7 @@
                 "type": "null"
               }
             ],
-            "description": "Idempotency key: retrying with the same key returns the same run.",
+            "description": "Idempotency key: retrying with the same key returns the same run and the conversation the first request was saved to, and saves no second exchange.",
             "title": "Client Request Id"
           },
           "conversation_id": {
@@ -151,6 +151,7 @@
             "type": "string"
           },
           "question": {
+            "description": "Must contain more than whitespace; a blank question is refused with 422 and creates nothing.",
             "maxLength": 1000,
             "minLength": 1,
             "title": "Question",
@@ -4882,7 +4883,7 @@
     },
     "/api/v1/chat": {
       "post": {
-        "description": "Route the question, create the handler's run and stream its events. Only status\nevents are sent before the result passes verification. The exchange is saved to the\ncaller's own conversation (X-Conversation-ID).",
+        "description": "Route the question, create the handler's run and stream its events. Only status\nevents are sent before the result passes verification. The exchange is saved to the\ncaller's own conversation (X-Conversation-ID) in the transaction that creates the run;\na retry with the same ``client_request_id`` gets the first request's run, handler and\nconversation and saves nothing.",
         "operationId": "chat_api_v1_chat_post",
         "requestBody": {
           "content": {

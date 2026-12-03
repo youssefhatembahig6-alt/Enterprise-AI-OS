@@ -8,14 +8,17 @@ unit-tested in tests/unit/test_chat_routing.py.
 
 from __future__ import annotations
 
+import threading
+import time
 import uuid
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import text
+from sqlalchemy import event, text
 
 from app.db.engine import tenant_transaction
 from app.main import create_app
@@ -167,6 +170,167 @@ def test_retrying_a_request_adds_no_second_turn(
     assert again.headers["x-run-id"] == first.headers["x-run-id"]
     detail = client.get(f"/api/v1/conversations/{conversation}", headers=auth(token(FINANCE)))
     assert len(detail.json()["turns"]) == 1
+
+
+def rows(db: DbHarness) -> dict[str, int]:
+    return {
+        table: owner_exec(db, f"SELECT count(*) FROM {table}").scalar_one()  # noqa: S608
+        for table in ("report_runs", "report_jobs", "chat_conversations", "chat_turns")
+    }
+
+
+def added(db: DbHarness, before: dict[str, int]) -> dict[str, int]:
+    return {table: count - before[table] for table, count in rows(db).items()}
+
+
+@pytest.mark.parametrize("supplied", [False, True], ids=["new_conversation", "own_conversation"])
+def test_concurrent_requests_with_one_key_share_one_run_turn_and_conversation(
+    client: TestClient, token: Callable[[str], str], report_db: DbHarness, supplied: bool
+) -> None:
+    """The first request is held just before it inserts its turn. The second one is sent
+    then, and the first continues only once the second waits for it on a database lock (or
+    has reached the same insert, which is the race this guards against)."""
+
+    owner = token(FINANCE)
+    body: dict[str, Any] = {"client_request_id": "race-" + uuid.uuid4().hex[:12]}
+    if supplied:
+        body["conversation_id"] = chat(client, owner, "hello").headers["x-conversation-id"]
+    before = rows(report_db)
+    engine = client.app.state.engine  # type: ignore[attr-defined]
+    first_holds, second_arrived = threading.Event(), threading.Event()
+
+    def second_waits() -> bool:
+        waiting: int = owner_exec(
+            report_db,
+            "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a USING (pid)"
+            " WHERE NOT l.granted AND a.datname = current_database()",
+        ).scalar_one()
+        return waiting > 0
+
+    def hold(_conn: Any, _cur: Any, statement: str, *_: Any) -> None:
+        if not statement.startswith("INSERT INTO chat_turns"):
+            return
+        if first_holds.is_set():
+            second_arrived.set()
+            return
+        first_holds.set()
+        deadline = time.monotonic() + 20
+        while not second_arrived.is_set() and not second_waits():
+            assert time.monotonic() < deadline, "the second request never overlapped"
+            time.sleep(0.01)
+
+    # No lifespan: the module's client already runs the app. A server error is a status here.
+    racer = TestClient(client.app, raise_server_exceptions=False)
+    event.listen(engine, "before_cursor_execute", hold)
+    try:
+        with ThreadPoolExecutor(2) as pool:
+            first = pool.submit(chat, racer, owner, "hello", **body)
+            assert first_holds.wait(20)
+            second = pool.submit(chat, racer, owner, "hello", **body)
+            replies = [first.result(60), second.result(60)]
+    finally:
+        event.remove(engine, "before_cursor_execute", hold)
+
+    assert [r.status for r in replies] == [200, 200]
+    assert [r.done["outcome"] for r in replies] == ["published", "published"]
+    assert replies[0].frames == replies[1].frames
+    [run_id] = {r.headers["x-run-id"] for r in replies}
+    [conversation] = {r.headers["x-conversation-id"] for r in replies}
+    if supplied:
+        assert conversation == body["conversation_id"]
+    assert added(report_db, before) == {
+        "report_runs": 1,
+        "report_jobs": 1,
+        "chat_conversations": 0 if supplied else 1,
+        "chat_turns": 1,
+    }
+    detail = client.get(f"/api/v1/conversations/{conversation}", headers=auth(owner)).json()
+    assert [t["run_id"] for t in detail["turns"]].count(run_id) == 1
+
+
+def test_a_retry_returns_the_first_requests_conversation_and_handler(
+    client: TestClient, token: Callable[[str], str], report_db: DbHarness
+) -> None:
+    owner = token(FINANCE)
+    other = chat(client, owner, "hello").headers["x-conversation-id"]
+    key = "retry-" + uuid.uuid4().hex[:12]
+    first = chat(client, owner, "hello", client_request_id=key)
+    before = rows(report_db)
+    for body in ({}, {"conversation_id": other}, {"mode": "report"}):
+        again = chat(client, owner, "hello", client_request_id=key, **body)
+        for header in ("x-run-id", "x-conversation-id", "x-handler"):
+            assert again.headers[header] == first.headers[header]
+    assert set(added(report_db, before).values()) == {0}
+    # The key belongs to its owner: another employee's request with it is a new one.
+    sales = token(SALES)
+    theirs = chat(client, sales, "hello", client_request_id=key)
+    assert theirs.headers["x-run-id"] != first.headers["x-run-id"]
+    created = theirs.headers["x-conversation-id"]
+    assert created != first.headers["x-conversation-id"]
+    # Later tests expect this employee to have no history.
+    assert client.delete(f"/api/v1/conversations/{created}", headers=auth(sales)).is_success
+
+
+def test_a_retry_does_not_bring_back_a_deleted_conversation(
+    client: TestClient, token: Callable[[str], str], report_db: DbHarness
+) -> None:
+    owner = token(FINANCE)
+    key = "retry-" + uuid.uuid4().hex[:12]
+    first = chat(client, owner, "hello", client_request_id=key)
+    conversation = first.headers["x-conversation-id"]
+    client.delete(f"/api/v1/conversations/{conversation}", headers=auth(owner))
+    before = rows(report_db)
+    again = chat(client, owner, "hello", client_request_id=key)
+    assert again.status == 200
+    assert again.headers["x-run-id"] == first.headers["x-run-id"]
+    assert "x-conversation-id" not in again.headers
+    assert set(added(report_db, before).values()) == {0}
+
+
+def test_a_conversation_deleted_during_the_request_leaves_no_run(
+    client: TestClient,
+    token: Callable[[str], str],
+    report_db: DbHarness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner = token(FINANCE)
+    conversation = chat(client, owner, "hello").headers["x-conversation-id"]
+    history = client.app.state.chat_history  # type: ignore[attr-defined]
+    check = history.require_owned
+
+    def check_then_delete(ctx: Any, conversation_id: uuid.UUID) -> None:
+        check(ctx, conversation_id)
+        history.delete(ctx, conversation_id)
+
+    monkeypatch.setattr(history, "require_owned", check_then_delete)
+    before = rows(report_db)
+    assert chat(client, owner, "hello", conversation_id=conversation).status == 404
+    assert added(report_db, before) == {
+        "report_runs": 0,
+        "report_jobs": 0,
+        "chat_conversations": -1,
+        "chat_turns": -1,
+    }
+
+
+@pytest.mark.parametrize("mode", ["auto", "general", "report"])
+@pytest.mark.parametrize("question", ["", " ", " \t\r\n ", "\u00a0\u2003", "\x1c\x1f"])
+def test_a_blank_question_is_refused_and_creates_nothing(
+    client: TestClient,
+    token: Callable[[str], str],
+    report_db: DbHarness,
+    question: str,
+    mode: str,
+) -> None:
+    owner = token(FINANCE)
+    before = rows(report_db)
+    response = client.post(
+        "/api/v1/chat", json={"question": question, "mode": mode}, headers=auth(owner)
+    )
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "invalid_request"
+    assert "body.question" in response.json()["error"]["message"]
+    assert set(added(report_db, before).values()) == {0}
 
 
 def test_another_employee_cannot_list_open_append_to_or_delete_it(

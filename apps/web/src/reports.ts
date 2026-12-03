@@ -172,18 +172,30 @@ async function errorFrom(response: Response): Promise<ApiError> {
   return new ApiError(response.status, error);
 }
 
+/**
+ * Feeds the events of one response to ``onEvent``. "dropped" means the connection ended
+ * before the run did, cleanly or with a read error, so the caller may resume it. An HTTP
+ * error, a user abort and an error thrown by ``onEvent`` are thrown: they are not retried.
+ */
 async function readStream(
   response: Response,
   onEvent: (event: ReportEvent) => void,
+  signal: AbortSignal,
 ): Promise<"done" | "dropped"> {
   if (!response.ok) throw await errorFrom(response);
   if (!response.body) return "dropped";
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
   const parser = new SseParser();
   for (;;) {
-    const { value, done } = await reader.read();
-    if (done) return "dropped";
-    for (const event of parser.push(value)) {
+    let chunk: ReadableStreamReadResult<string>;
+    try {
+      chunk = await reader.read();
+    } catch (err) {
+      if (signal.aborted) throw err;
+      return "dropped";
+    }
+    if (chunk.done) return "dropped";
+    for (const event of parser.push(chunk.value)) {
       onEvent(event);
       if (event.event === "done") return "done";
       if (event.event === "error" && event.id === null) return "done"; // stream-level refusal
@@ -233,9 +245,10 @@ export async function startReport(
       handler: response.headers.get("X-Handler"),
     });
   }
-  return { runId, ended: await readStream(response, onEvent) };
+  return { runId, ended: await readStream(response, onEvent, signal) };
 }
 
+/** Reads a run's events after id ``after``. A network failure is "dropped", as above. */
 export async function resumeReport(
   token: string,
   runId: string,
@@ -243,11 +256,17 @@ export async function resumeReport(
   onEvent: (event: ReportEvent) => void,
   signal: AbortSignal,
 ): Promise<"done" | "dropped"> {
-  const response = await fetch(
-    `${API_BASE_URL}/api/v1/runs/${encodeURIComponent(runId)}/events?after=${after}`,
-    { headers: headers(token), credentials: FETCH_CREDENTIALS, cache: "no-store", signal },
-  );
-  return readStream(response, onEvent);
+  let response: Response;
+  try {
+    response = await fetch(
+      `${API_BASE_URL}/api/v1/runs/${encodeURIComponent(runId)}/events?after=${after}`,
+      { headers: headers(token), credentials: FETCH_CREDENTIALS, cache: "no-store", signal },
+    );
+  } catch (err) {
+    if (signal.aborted) throw err;
+    return "dropped";
+  }
+  return readStream(response, onEvent, signal);
 }
 
 export async function cancelReport(token: string, runId: string): Promise<void> {
