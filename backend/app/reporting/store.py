@@ -156,6 +156,31 @@ def create_run(
     return _run(row), inserted is not None
 
 
+def lock_request_key(
+    conn: Connection, tenant_id: UUID, owner_user_id: UUID, client_request_id: str
+) -> None:
+    """Make requests with one owner and key take turns until this transaction ends. Needed
+    besides the unique key because a request may end without a run (a clarification)."""
+
+    conn.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+        {"key": f"chat-request:{tenant_id}:{owner_user_id}:{client_request_id}"},
+    )
+
+
+def load_run_by_key(
+    conn: Connection, tenant_id: UUID, owner_user_id: UUID, client_request_id: str
+) -> RunRow | None:
+    row = conn.execute(
+        text(
+            f"SELECT {_RUN_COLUMNS} FROM report_runs"  # noqa: S608 - constant column list
+            " WHERE tenant_id = :t AND owner_user_id = :u AND client_request_id = :crid"
+        ),
+        {"t": tenant_id, "u": owner_user_id, "crid": client_request_id},
+    ).one_or_none()
+    return _run(row) if row is not None else None
+
+
 def load_run(conn: Connection, run_id: UUID, owner_user_id: UUID | None = None) -> RunRow | None:
     sql = f"SELECT {_RUN_COLUMNS} FROM report_runs WHERE id = :id"  # noqa: S608
     params: dict[str, Any] = {"id": run_id}

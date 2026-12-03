@@ -830,7 +830,7 @@ class _NoChatHistory:
     def require_owned(self, ctx: Any, conversation_id: Any) -> None:
         return None
 
-    def record_turn(self, *args: Any, **kwargs: Any) -> None:
+    def record_run(self, *args: Any, **kwargs: Any) -> None:
         return None
 
 
