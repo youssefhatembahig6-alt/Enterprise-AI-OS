@@ -27,7 +27,14 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
-from app.actions.mail import Accepted, Ambiguous, MailpitLookup, SmtpMailer, build_message
+from app.actions.mail import (
+    Accepted,
+    Ambiguous,
+    MailpitLookup,
+    MailpitUnavailable,
+    SmtpMailer,
+    build_message,
+)
 from app.db.engine import create_app_engine, tenant_transaction
 from app.main import create_app
 from tests.integration.conftest import (
@@ -1580,3 +1587,453 @@ def test_upgrade_treats_pre_0014_attempts_as_possibly_sent(
             {"k": rows["requeued"].execution_key},
         ).scalar_one()
         assert actions == "uncertain"
+
+
+# -- reconciliation fairness (migration 0020) ----------------------------------------------
+
+SCAN_LIMIT = 50  # uncertain sends per action_work_due() call
+
+
+class RecordingLookup:
+    """Mailpit lookups in call order. ``on_find`` may hide a receipt or fail."""
+
+    def __init__(self, inner: MailpitLookup, on_find: Callable[[str], bool]) -> None:
+        self.inner, self.on_find, self.seen = inner, on_find, list[str]()
+
+    def find(self, message_id: str, recipient: str) -> str | None:
+        self.seen.append(message_id)
+        return self.inner.find(message_id, recipient) if self.on_find(message_id) else None
+
+    def take(self) -> list[str]:
+        seen, self.seen = self.seen, []
+        return seen
+
+
+@contextmanager
+def resolved_afterwards(db: DbHarness) -> Iterator[None]:
+    """Resolve this test's uncertain sends so later scheduler passes are not affected."""
+
+    clean = "SELECT count(*) FROM email_outbox WHERE status = 'uncertain'"
+    assert owner_exec(db, clean).scalar_one() == 0
+    try:
+        yield
+    finally:
+        owner_exec(
+            db,
+            "UPDATE email_outbox SET status = 'failed', status_reason = 'test_cleanup'"
+            " WHERE status IN ('pending', 'uncertain')",
+        )
+
+
+def add_uncertain(db: DbHarness, template: Any, count: int) -> list[str]:
+    """``count`` sends that reached SMTP and have no receipt, copied from a real queued
+    send, oldest first. All are newer than any uncertain send already there. Returns
+    their Message-IDs in order."""
+
+    message_ids = []
+    with db.owner_engine.begin() as conn:
+        for _ in range(count):
+            p = {
+                "k0": template.execution_key,
+                "k": uuid.uuid4(),
+                "a": uuid.uuid4(),
+                "ap": uuid.uuid4(),
+                "tok": secrets.token_hex(32),
+            }
+            p["m"] = f"<{p['k']}@eaios.local>"
+            for sql in (
+                "INSERT INTO email_actions (id, tenant_id, owner_user_id, source_run_id, version,"
+                " status) SELECT :a, a.tenant_id, a.owner_user_id, a.source_run_id, a.version,"
+                " 'uncertain' FROM email_actions a JOIN email_outbox o ON o.action_id = a.id"
+                " WHERE o.execution_key = :k0",
+                "INSERT INTO email_draft_versions (tenant_id, action_id, version,"
+                " recipient_user_id, recipient_email, subject, body, source_sha256, draft_sha256)"
+                " SELECT v.tenant_id, :a, v.version, v.recipient_user_id, v.recipient_email,"
+                " v.subject, v.body, v.source_sha256, v.draft_sha256 FROM email_draft_versions v"
+                " JOIN email_outbox o ON (o.action_id, o.version) = (v.action_id, v.version)"
+                " WHERE o.execution_key = :k0",
+                "INSERT INTO email_approvals (id, tenant_id, action_id, version, draft_sha256,"
+                " actor_user_id, session_id, token_sha256, status, expires_at)"
+                " SELECT :ap, p.tenant_id, :a, p.version, p.draft_sha256, p.actor_user_id,"
+                " p.session_id, :tok, 'consumed', clock_timestamp() + interval '1 hour'"
+                " FROM email_approvals p JOIN email_outbox o ON o.approval_id = p.id"
+                " WHERE o.execution_key = :k0",
+                "INSERT INTO email_outbox (execution_key, tenant_id, action_id, version,"
+                " approval_id, message_id, status, status_reason, attempts, claimed_at,"
+                " uncertain_since) SELECT :k, tenant_id, :a, version, :ap, :m, 'uncertain',"
+                " 'smtp_ambiguous', 1, clock_timestamp(), clock_timestamp()"
+                " FROM email_outbox WHERE execution_key = :k0",
+                "INSERT INTO email_smtp_attempts (tenant_id, execution_key, attempt)"
+                " SELECT tenant_id, :k, 1 FROM email_outbox WHERE execution_key = :k0",
+            ):
+                assert conn.execute(text(sql), p).rowcount == 1
+            message_ids.append(p["m"])
+    return message_ids
+
+
+def template_send(client: TestClient, db: DbHarness, to: str) -> Any:
+    """A real queued send to copy from, itself closed so no worker picks it up."""
+
+    _, _, row = queued(client, db, to)
+    owner_exec(
+        db,
+        "UPDATE email_outbox SET status = 'failed', status_reason = 'test_template'"
+        " WHERE execution_key = :k",
+        {"k": row.execution_key},
+    )
+    return row
+
+
+def test_uncertain_sends_beyond_the_first_batch_are_reconciled_and_never_resent(
+    make_client: Callable[..., TestClient],
+    actions_db: DbHarness,
+    recipient: str,
+    mailpit: tuple[str, int, str],
+) -> None:
+    """60 emails that Mailpit really accepted but whose outcome the app lost. The receipts
+    of the 50 oldest stay missing, which used to fill every scan for good."""
+
+    host, port, api = mailpit
+    total, tail_size = SCAN_LIMIT + 10, 10
+    mailer = CountingMailer(SmtpMailer(host, port, 5))
+    client = make_client(mailer=AcceptThenTimeout(mailer))  # type: ignore[arg-type]
+    state = app_state(client)
+    state.actions.dispatch = None
+    worker, delivery = state.action_worker, state.email_delivery
+    token = login(client, actions_db, FINANCE)
+    run_id = publish_q1(client, token)
+
+    with resolved_afterwards(actions_db):
+        rows = []
+        for _ in range(total):
+            draft = create_draft(client, token, run_id, recipient)
+            approval = approve(client, token, draft)
+            assert send(client, token, draft, approval["approval_token"]).status_code == 202
+            row = outbox(actions_db, draft["action_id"])
+            assert delivery.deliver(row.execution_key, row.tenant_id) == "ambiguous"
+            rows.append(row)
+        assert mailer.calls == total
+        ids = [row.message_id for row in rows]
+        first, tail = ids[:SCAN_LIMIT], ids[SCAN_LIMIT:]
+        missing = set(first)
+        lookup = RecordingLookup(MailpitLookup(api), lambda m: m not in missing)
+        delivery.lookup = lookup
+
+        # Scan 1: exactly one batch, the oldest sends, all without a receipt.
+        assert worker.tick() == {"reconcile": ["receipt_missing"] * SCAN_LIMIT}
+        assert lookup.take() == first
+        # Scan 2: the tail goes first and is resolved; the rest of the batch is retries.
+        assert worker.tick() == {
+            "reconcile": ["delivered"] * tail_size + ["receipt_missing"] * (SCAN_LIMIT - tail_size)
+        }
+        assert lookup.take() == tail + first[: SCAN_LIMIT - tail_size]
+        # Scan 3: the misses keep rotating, starting with those scan 2 had no room for.
+        worker.tick()
+        assert lookup.take() == first[-tail_size:] + first[:-tail_size]
+
+        finals = [outbox(actions_db, str(row.action_id)) for row in rows]
+        for final in finals[:SCAN_LIMIT]:
+            assert final.status == "uncertain"
+            assert final.status_reason == "receipt_missing_after_smtp"
+        for final in finals[SCAN_LIMIT:]:
+            assert (final.status, final.status_reason) == ("delivered", "reconciled_found")
+            assert final.reconcile_checks == 1
+        # Receipts that turn up later are still found.
+        missing.clear()
+        assert worker.tick() == {"reconcile": ["delivered"] * SCAN_LIMIT}
+        assert worker.tick() == {}
+
+        # No email was handed to SMTP a second time.
+        assert mailer.calls == total
+        for row in rows:
+            assert outbox(actions_db, str(row.action_id)).attempts == 1
+            assert smtp_attempts(actions_db, row.execution_key) == [1]
+            assert len(mailpit_messages(api, row.message_id)) == 1
+
+
+@pytest.mark.parametrize("failure", [RuntimeError("bad row"), MailpitUnavailable("down")])
+def test_failing_lookups_do_not_hold_the_front_of_the_scan(
+    make_client: Callable[..., TestClient],
+    actions_db: DbHarness,
+    recipient: str,
+    mailpit: tuple[str, int, str],
+    failure: Exception,
+) -> None:
+    client = make_client()
+    worker = app_state(client).action_worker
+    template = template_send(client, actions_db, recipient)
+    with resolved_afterwards(actions_db):
+        ids = add_uncertain(actions_db, template, SCAN_LIMIT + 5)
+        failing = set(ids[:SCAN_LIMIT])
+
+        def fail(message_id: str) -> bool:
+            if message_id in failing:
+                raise failure
+            return True
+
+        worker.delivery.lookup = lookup = RecordingLookup(MailpitLookup(mailpit[2]), fail)
+        outcome = "unavailable" if isinstance(failure, MailpitUnavailable) else "error"
+        assert worker.tick() == {"reconcile": [outcome] * SCAN_LIMIT}
+        assert lookup.take() == ids[:SCAN_LIMIT]
+        assert worker.tick()["reconcile"][:5] == ["receipt_missing"] * 5
+        assert lookup.take() == ids[SCAN_LIMIT:] + ids[: SCAN_LIMIT - 5]
+
+
+def test_new_uncertain_sends_do_not_starve_older_ones(
+    make_client: Callable[..., TestClient],
+    actions_db: DbHarness,
+    recipient: str,
+    mailpit: tuple[str, int, str],
+) -> None:
+    """A full batch of new arrivals before every scan: a send already tried once is still
+    tried again, because arrivals queue behind it."""
+
+    client = make_client()
+    worker = app_state(client).action_worker
+    template = template_send(client, actions_db, recipient)
+    with resolved_afterwards(actions_db):
+        worker.delivery.lookup = lookup = RecordingLookup(MailpitLookup(mailpit[2]), lambda _: True)
+        (old,) = add_uncertain(actions_db, template, 1)
+        worker.tick()
+        assert lookup.take() == [old]
+        for _ in range(2):
+            arrivals = add_uncertain(actions_db, template, SCAN_LIMIT)
+            worker.tick()
+            assert lookup.take() == [old, *arrivals[:-1]]
+            owner_exec(
+                actions_db,
+                "UPDATE email_outbox SET status = 'failed' WHERE message_id = ANY(:m)",
+                {"m": arrivals},
+            )
+
+
+def test_interrupted_reconciliation_resumes_after_the_row_it_died_on(
+    make_client: Callable[..., TestClient],
+    actions_db: DbHarness,
+    recipient: str,
+    mailpit: tuple[str, int, str],
+) -> None:
+    client = make_client()
+    worker = app_state(client).action_worker
+    template = template_send(client, actions_db, recipient)
+    with resolved_afterwards(actions_db):
+        ids = add_uncertain(actions_db, template, SCAN_LIMIT + 5)
+        deadly = {ids[2]}
+
+        def die(message_id: str) -> bool:
+            if message_id in deadly:
+                raise SimulatedCrash(message_id)
+            return True
+
+        worker.delivery.lookup = lookup = RecordingLookup(MailpitLookup(mailpit[2]), die)
+        with pytest.raises(SimulatedCrash):
+            worker.tick()
+        assert lookup.take() == ids[:3]
+        # The next pass carries on behind the row that killed the worker.
+        worker.tick()
+        assert lookup.take() == ids[3 : 3 + SCAN_LIMIT]
+        deadly.clear()
+        worker.tick()
+        assert lookup.take()[:5] == ids[3 + SCAN_LIMIT :] + ids[:3]
+
+
+def test_overlapping_reconciliation_passes_do_not_repeat_each_others_lookups(
+    make_client: Callable[..., TestClient],
+    actions_db: DbHarness,
+    recipient: str,
+    mailpit: tuple[str, int, str],
+) -> None:
+    """Beat starts a second pass while the first is still in its first lookup."""
+
+    client = make_client()
+    worker = app_state(client).action_worker
+    template = template_send(client, actions_db, recipient)
+    with resolved_afterwards(actions_db):
+        ids = add_uncertain(actions_db, template, SCAN_LIMIT + 5)
+        second: list[dict[str, list[str]]] = []
+
+        def overlap(_: str) -> bool:
+            if not second:
+                second.append({})  # only once, not for the second pass's own lookups
+                second[0] = worker.tick()
+            return True
+
+        worker.delivery.lookup = lookup = RecordingLookup(MailpitLookup(mailpit[2]), overlap)
+        outcomes = worker.tick()
+        # The second pass took over the 49 rows the first had not reached, plus the next.
+        assert second == [{"reconcile": ["receipt_missing"] * SCAN_LIMIT}]
+        assert outcomes == {
+            "reconcile": ["receipt_missing"] + ["already_attempted"] * (SCAN_LIMIT - 1)
+        }
+        assert lookup.take() == ids[: SCAN_LIMIT + 1]  # each looked up once
+        worker.tick()
+        assert lookup.take()[:5] == [*ids[SCAN_LIMIT + 1 :], ids[0]]
+
+
+def test_a_pass_overtaken_after_its_claim_does_not_look_the_receipt_up(
+    make_client: Callable[..., TestClient],
+    actions_db: DbHarness,
+    recipient: str,
+    mailpit: tuple[str, int, str],
+) -> None:
+    """Scan A commits its claim and pauses. Scan B, started later, claims the same row and
+    finds no receipt. A then resumes: its claim is stale, so only B reaches Mailpit."""
+
+    host, port, api = mailpit
+    mailer = CountingMailer(SmtpMailer(host, port, 5))
+    client = make_client(mailer=mailer)
+    worker = app_state(client).action_worker
+    template = template_send(client, actions_db, recipient)
+
+    def row() -> Any:
+        return owner_exec(
+            actions_db, "SELECT * FROM email_outbox WHERE message_id = :m", {"m": message_id}
+        ).one()
+
+    with resolved_afterwards(actions_db):
+        (message_id,) = add_uncertain(actions_db, template, 1)
+        running = "A"
+        looked_up_by: list[str] = []
+        scan_b: list[dict[str, list[str]]] = []
+
+        def record(_: str) -> bool:
+            looked_up_by.append(running)
+            return True
+
+        def pause_a(_: Any) -> None:
+            nonlocal running
+            worker.delivery.hooks.clear()  # B itself is not paused
+            assert row().reconcile_checks == 1  # A's claim is committed
+            running = "B"
+            scan_b.append(worker.tick())
+            assert row().reconcile_checks == 2
+            running = "A"
+
+        worker.delivery.lookup = RecordingLookup(MailpitLookup(api), record)
+        worker.delivery.hooks["reconcile_claimed"] = pause_a
+        scan_a = worker.tick()
+
+        assert scan_b == [{"reconcile": ["receipt_missing"]}]
+        assert scan_a == {"reconcile": ["superseded"]}
+        assert looked_up_by == ["B"]
+        final = row()
+        assert (final.status, final.reconcile_checks) == ("uncertain", 2)
+        assert final.status_reason == "receipt_missing_after_smtp"
+
+        # A worker that dies right after its claim does not block the next pass.
+        worker.delivery.hooks["reconcile_claimed"] = _crash
+        with pytest.raises(SimulatedCrash):
+            worker.tick()
+        worker.delivery.hooks.clear()
+        assert looked_up_by == ["B"]
+        assert worker.tick() == {"reconcile": ["receipt_missing"]}
+        assert looked_up_by == ["B", "A"]
+
+        assert mailer.calls == 0 and row().attempts == 1
+        assert smtp_attempts(actions_db, final.execution_key) == [1]
+
+
+def due_function(db: DbHarness) -> dict[str, Any]:
+    """Definition and privileges of ``action_work_due``, without database-specific names."""
+
+    row = owner_exec(
+        db,
+        "SELECT pg_get_functiondef(p.oid) AS definition, p.proowner::regrole::text AS owner,"
+        " p.prosecdef, p.provolatile::text AS volatility,"
+        " ARRAY(SELECT CASE WHEN x.grantee = 0 THEN 'PUBLIC' ELSE x.grantee::regrole::text END"
+        "       || ':' || x.privilege_type FROM aclexplode(p.proacl) x ORDER BY 1) AS acl"
+        " FROM pg_proc p WHERE p.proname = 'action_work_due'",
+    ).one()
+    names = {db.owner_role: "owner", db.app_role: "app"}
+    return {
+        "definition": row.definition,
+        "owner": names[row.owner],
+        "security_definer": row.prosecdef,
+        "volatility": row.volatility,
+        "acl": sorted(
+            f"{names.get(role, role)}:{privilege}"
+            for role, privilege in (entry.split(":") for entry in row.acl)
+        ),
+    }
+
+
+def test_migration_0020_from_its_predecessor_keeps_sends_grants_and_function_boundary(
+    actions_db: DbHarness, stub_http_url: str, mailpit: tuple[str, int, str]
+) -> None:
+    from alembic import command
+    from alembic.config import Config
+
+    from app.business_data.loader import import_sales_dataset
+    from app.business_data.model import normalize
+    from app.business_data.source import verify_vendored
+    from tests.integration.conftest import migrate
+
+    host, port, api = mailpit
+    predecessor = "0018_manual_sync_recovery"
+    with disposable_database(seed=True, revision=predecessor) as db:
+        source = verify_vendored()
+        import_sales_dataset(db.owner_engine, source, normalize(source), environment="test")
+        to = user_id(db, RECIPIENT)
+        owner_exec(db, "UPDATE users SET status = 'active' WHERE id = :u", {"u": to})
+        settings = report_settings(
+            db, stub_http_url, SMTP_HOST=host, SMTP_PORT=port, MAILPIT_API_URL=api
+        )
+        with TestClient(create_app(settings)) as old:
+            template = template_send(old, db, to)
+        ids = add_uncertain(db, template, SCAN_LIMIT + 5)
+        before = due_function(db)
+        assert before["acl"] == ["app:EXECUTE", "owner:EXECUTE"]
+        assert before["security_definer"] and before["volatility"] == "s"
+        rows_sql = (
+            "SELECT to_jsonb(o) - 'reconcile_attempted_at' FROM email_outbox o"
+            " ORDER BY execution_key"
+        )
+        rows = owner_exec(db, rows_sql).scalars().all()
+
+        migrate(db, "0020_email_reconcile_fairness")
+
+        after = due_function(db)
+        assert "ORDER BY coalesce" in after["definition"]
+        assert {**after, "definition": ""} == {**before, "definition": ""}
+        # A database created at head (the module's own) ends up the same.
+        assert due_function(actions_db) == after
+        assert owner_exec(db, rows_sql).scalars().all() == rows  # no send state changed
+
+        # As the application role: sends that were uncertain before the upgrade are all
+        # reached within two scans, oldest first, and nothing is sent.
+        migrate(db, "head")
+        mailer = CountingMailer(SmtpMailer(host, port, 5))
+        lookup = RecordingLookup(MailpitLookup(api), lambda _: True)
+        with TestClient(create_app(settings, mailer=mailer, mail_lookup=lookup)) as new:
+            worker = app_state(new).action_worker
+            worker.tick()
+            assert lookup.take() == ids[:SCAN_LIMIT]
+            worker.tick()
+            assert lookup.take()[:5] == ids[SCAN_LIMIT:]
+        assert mailer.calls == 0
+
+        # The app role writes the new column only inside the row's own tenant.
+        engine = create_app_engine(db.app_url, pool_size=1)
+        update = text("UPDATE email_outbox SET reconcile_attempted_at = clock_timestamp()")
+        try:
+            with tenant_transaction(engine, db.foundation.tenants["isolation-test"].id) as conn:
+                assert conn.execute(update).rowcount == 0
+            with tenant_transaction(engine, template.tenant_id) as conn:
+                assert conn.execute(update).rowcount == len(rows)
+        finally:
+            engine.dispose()
+        assert not owner_exec(
+            db,
+            "SELECT has_function_privilege(:r, 'action_work_due(integer, integer)', 'EXECUTE')",
+            {"r": db.report_role},
+        ).scalar_one()
+
+        config = Config("alembic.ini")
+        config.attributes["url"] = db.owner_url
+        with pytest.MonkeyPatch.context() as env:
+            env.setenv("EAIOS_APP_DB_ROLE", db.app_role)
+            env.setenv("EAIOS_REPORT_DB_ROLE", db.report_role)
+            command.downgrade(config, predecessor)
+        assert due_function(db) == before
+        migrate(db, "head")
+        assert due_function(db) == after

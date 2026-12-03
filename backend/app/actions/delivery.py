@@ -33,6 +33,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
@@ -66,8 +67,9 @@ class EmailDelivery:
     lookup: MailLookup
     # Test-only fault injection points: "claim_locked" (claim holds the action and
     # outbox locks), "before_smtp" (after the claim committed, before the handoff
-    # recheck), "smtp_started" (SMTP-start record committed, nothing sent yet) and
-    # "after_accept" (Mailpit returned 250, confirmation not committed).
+    # recheck), "smtp_started" (SMTP-start record committed, nothing sent yet),
+    # "after_accept" (Mailpit returned 250, confirmation not committed) and
+    # "reconcile_claimed" (reconciliation claim committed, nothing looked up yet).
     hooks: dict[str, Hook] = field(default_factory=dict)
     # SMTP-start records are written while the handoff holds a pooled connection and
     # row locks. A separate small engine keeps that insert (which never waits on row
@@ -387,8 +389,18 @@ class EmailDelivery:
             self._audit(conn, row, action.owner_user_id, "info", "dispatch_lease_expired")
         return "uncertain"
 
-    def reconcile(self, execution_key: UUID, tenant_id: UUID) -> str:
+    def reconcile(
+        self, execution_key: UUID, tenant_id: UUID, scanned_at: datetime | None = None
+    ) -> str:
         """Resolve an uncertain send.
+
+        The attempt is first recorded in its own transaction, so the row goes to the back
+        of the scan whatever happens next: receipt still missing, Mailpit unreachable, an
+        error, or a worker that dies during the lookup. Beat passes can overlap, so a row
+        that another pass started on after this pass's scan (``scanned_at``) is skipped,
+        and a pass whose claim was overtaken before it got the row lock back stops there:
+        only the latest claim (its ``reconcile_checks`` value) may act on the row.
+        This only schedules lookups; it never decides whether an email may be sent.
 
         * No SMTP-start record for the current attempt: the attempt provably never
           reached SMTP (it died between the claim and the handoff), so it is re-queued
@@ -406,9 +418,25 @@ class EmailDelivery:
                 return "handoff_in_progress"
             if locked is None or isinstance(locked, str):
                 return "missing"
+            if locked[1].status != "uncertain":
+                return "not_uncertain"
+            claim = store.claim_reconcile(conn, execution_key, scanned_at)
+            if claim is None:
+                return "already_attempted"
+        if hook := self.hooks.get("reconcile_claimed"):
+            hook(locked[1])
+
+        with tenant_transaction(self.engine, tenant_id) as conn:
+            locked = store.lock_action_then_outbox(conn, execution_key, skip_locked=True)
+            if locked == "busy":
+                return "handoff_in_progress"
+            if locked is None or isinstance(locked, str):
+                return "missing"
             action, row = locked
             if row.status != "uncertain":
                 return "not_uncertain"
+            if row.reconcile_checks != claim:
+                return "superseded"
             if not store.smtp_attempted(conn, execution_key, row.attempts):
                 store.update_outbox(
                     conn,
@@ -458,12 +486,16 @@ class DueWork:
     tenant_id: UUID
     id: UUID
     kind: str
+    scanned_at: datetime  # database clock, taken before the scan read any row
 
 
 def due_work(engine: Engine, settings: Settings, redispatch_seconds: int = 30) -> list[DueWork]:
     with contextless_transaction(engine) as conn:
         rows = conn.execute(
-            text("SELECT tenant_id, id, kind FROM action_work_due(:lease, :redispatch)"),
+            text(
+                "SELECT tenant_id, id, kind, statement_timestamp() AS scanned_at"
+                " FROM action_work_due(:lease, :redispatch)"
+            ),
             {"lease": settings.email_dispatch_lease_seconds, "redispatch": redispatch_seconds},
         ).all()
-    return [DueWork(r.tenant_id, r.id, r.kind) for r in rows]
+    return [DueWork(r.tenant_id, r.id, r.kind, r.scanned_at) for r in rows]
