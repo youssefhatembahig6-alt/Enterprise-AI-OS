@@ -31,7 +31,7 @@ The gateway checks the token first, then whether the capability is loaded (503),
 | 400 | `invalid_body` | all `POST` | JSON, but not an object |
 | 400 | `model_mismatch` | chat, embed, check | `model` is not the served model. Chat requires it. Embed and check accept a request without `model`, because their response names what was served |
 | 400 | `unsupported_request` | chat | `stream` is not `true` |
-| 400 | `invalid_messages` | chat | `messages` is not a non-empty list of objects with a string `role` |
+| 400 | `invalid_messages` | chat | `messages` is not a non-empty list of objects with a string `role` and a string `content` (content parts, `null` and tool calls without text are not supported) |
 | 400 | `invalid_input` | embed | `input` is not a string or a list of 1 to 64 strings, or `return_sparse` is not a boolean |
 | 400 | `invalid_pairs` | check | `pairs` is not a list of 1 to 16 objects, each with a string `premise` and `hypothesis`. All pairs are checked before any is scored |
 | 400 | `invalid_content`, `invalid_filename` | parse | `content_base64` is missing, not base64, empty or over 10 MB; `filename` is not a string or contains a NUL |
@@ -50,6 +50,7 @@ Vectors are stored and searched per embedding space (`{prefix}__{model}_{revisio
 - Every embedding response must state `model` and `revision` equal to `MODEL_EMBED_NAME` and `MODEL_EMBED_REVISION`. The comparison is exact: an abbreviated commit or a branch name does not match.
 - `GatewayModelClient` checks this for each batch, dense and hybrid, before it looks at the vectors. One wrong batch fails the whole call, so no vector of that call is returned, and neither an upsert nor a search runs.
 - A different or absent identity is `GatewayRevisionMismatch` (`revision_mismatch`). The right identity with a wrong count, size or structure is `GatewayProtocolError` (`protocol_error`).
+- `embedding`, `sparse.indices` and `sparse.values` must be JSON arrays. Vector values and weights are finite numbers in float32 range. Indices are unique unsigned 32-bit integers, one per weight. Booleans, numeric strings, `null`, `NaN` and infinities are `protocol_error`, never converted.
 - **Ingestion**: the job is retried and the document shows `embedding_unavailable`, as for any model failure. The `retry_scheduled` audit event names the exception class in `details.error`. The active generation stays searchable.
 - **Document answers**: the run fails with `model_unavailable` and detail `revision_mismatch`.
 

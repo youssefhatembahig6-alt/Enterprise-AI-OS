@@ -102,7 +102,8 @@ def seed_corpus(client: TestClient, db: DbHarness) -> dict[str, str]:
 class EmbeddingGateway:
     """An in-process model gateway for embeddings (httpx.MockTransport) behind the real
     ``GatewayModelClient``. Vectors are deterministic and always have BGE-M3's size; tests
-    change the identity (or the size) that responses from batch ``wrong_from`` on state."""
+    change the identity, or fields of the last vector, in responses from batch
+    ``wrong_from`` on."""
 
     def __init__(self, settings: Settings) -> None:
         self.identity: dict[str, str] = {
@@ -111,7 +112,7 @@ class EmbeddingGateway:
         }
         self.wrong: dict[str, Any] = {}  # a None value removes the field
         self.wrong_from = 0
-        self.dense_size = 1024
+        self.damage: dict[str, Any] = {}
         self.batches = 0
         self._health = {
             "models": {
@@ -135,14 +136,15 @@ class EmbeddingGateway:
         if request.url.path == "/health":
             return httpx.Response(200, json=self._health)
         assert request.url.path == "/v1/embeddings", request.url.path
-        data = []
+        data: list[dict[str, Any]] = []
         for i, item in enumerate(json.loads(request.content)["input"]):
             vector = fake_embedding(item)
-            dense = (vector.dense * 4)[: self.dense_size]
             sparse = {"indices": list(vector.sparse), "values": list(vector.sparse.values())}
-            data.append({"index": i, "embedding": dense, "sparse": sparse})
+            data.append({"index": i, "embedding": vector.dense * 4, "sparse": sparse})
         body: dict[str, Any] = {"object": "list", **self.identity, "data": data}
         if self.batches >= self.wrong_from:
             body = {k: v for k, v in {**body, **self.wrong}.items() if v is not None}
+            data[-1].update(self.damage)
         self.batches += 1
-        return httpx.Response(200, json=body)
+        # json.dumps, unlike httpx, also writes NaN, as a faulty server could.
+        return httpx.Response(200, content=json.dumps(body).encode())

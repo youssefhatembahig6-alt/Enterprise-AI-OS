@@ -402,6 +402,26 @@ def test_invalid_checker_pairs_are_refused_before_scoring(strict_gateway: Any, p
             {"model": CHAT_MODEL, "stream": True, "messages": [{"content": "hi"}]},
             "invalid_messages",
         ),
+        *[
+            (
+                "/v1/chat/completions",
+                {
+                    "model": CHAT_MODEL,
+                    "stream": True,
+                    "messages": [{"role": "system", "content": "s"}, {"role": "user", **content}],
+                },
+                "invalid_messages",
+            )
+            for content in (
+                {"content": 42},
+                {"content": True},
+                {"content": None},
+                {"content": {"text": "hi"}},
+                {"content": ["hi"]},
+                {"content": [{"type": "text", "text": "hi"}]},
+                {},
+            )
+        ],
         ("/parse", {}, "invalid_content"),
         ("/parse", {"content_base64": ""}, "invalid_content"),
         ("/parse", {"content_base64": 12}, "invalid_content"),
@@ -498,3 +518,34 @@ def test_backend_refuses_a_gateway_serving_another_embedder(served: dict[str, st
         for call in (backend_client(client).embed, backend_client(client).embed_text):
             with pytest.raises(GatewayRevisionMismatch):
                 call(["abc"])
+
+
+def test_numeric_chat_content_is_refused_without_an_upstream_call() -> None:
+    gateway = load_gateway()
+    upstream: list[str] = []
+
+    def vllm(request: httpx.Request) -> httpx.Response:
+        upstream.append(request.url.path)
+        return vllm_stub(request)
+
+    app = gateway.create_app(
+        gateway.GatewayConfig(token=TOKEN, vllm_api_key="vllm-local-key"),
+        embedder=None,
+        checker=None,
+        transport=httpx.MockTransport(vllm),
+    )
+    VLLM["up"] = True
+    with TestClient(app, base_url=ROOT) as client:
+        body = {
+            "model": CHAT_MODEL,
+            "stream": True,
+            "messages": [{"role": "user", "content": 42}],
+            "chat_template_kwargs": {"enable_thinking": False},
+        }
+        assert refused(client, "/v1/chat/completions", body) == "invalid_messages"
+        assert upstream == []
+        # The same request with text is relayed as before.
+        body["messages"] = [{"role": "user", "content": "42"}]
+        valid = client.post("/v1/chat/completions", json=body, headers=AUTH)
+        assert valid.status_code == 200 and valid.text.endswith("data: [DONE]\n\n")
+        assert upstream == ["/v1/chat/completions"]

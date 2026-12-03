@@ -464,26 +464,32 @@ def test_transient_embedding_failure_is_retried(
 
 
 @pytest.mark.parametrize(
-    ("wrong", "wrong_from", "dense_size", "error"),
+    ("wrong", "wrong_from", "damage", "error"),
     [
-        ({"revision": "0" * 40}, 0, 1024, "GatewayRevisionMismatch"),
-        ({"model": "other/embedder"}, 0, 1024, "GatewayRevisionMismatch"),
-        ({"revision": None}, 0, 1024, "GatewayRevisionMismatch"),  # an older gateway
-        ({"revision": "0" * 40}, 1, 1024, "GatewayRevisionMismatch"),  # only a later batch
-        ({}, 0, 256, "GatewayProtocolError"),  # right identity, wrong shape
+        ({"revision": "0" * 40}, 0, {}, "GatewayRevisionMismatch"),
+        ({"model": "other/embedder"}, 0, {}, "GatewayRevisionMismatch"),
+        ({"revision": None}, 0, {}, "GatewayRevisionMismatch"),  # an older gateway
+        ({"revision": "0" * 40}, 1, {}, "GatewayRevisionMismatch"),  # only a later batch
+        # The right identity with a malformed vector, only in a later batch.
+        ({}, 1, {"embedding": [0.5] * 256}, "GatewayProtocolError"),
+        ({}, 1, {"embedding": "1" * 1024}, "GatewayProtocolError"),
+        ({}, 1, {"embedding": [True] * 1024}, "GatewayProtocolError"),
+        ({}, 1, {"embedding": [float("nan")] * 1024}, "GatewayProtocolError"),
+        ({}, 1, {"sparse": {"indices": "12", "values": [1.0, 1.0]}}, "GatewayProtocolError"),
+        ({}, 1, {"sparse": {"indices": [1], "values": ["1.0"]}}, "GatewayProtocolError"),
     ],
 )
-def test_vectors_of_another_embedder_are_never_written(
+def test_incompatible_vectors_are_never_written(
     app_client: TestClient,
     ingest_db: DbHarness,
     monkeypatch: pytest.MonkeyPatch,
     wrong: dict[str, Any],
     wrong_from: int,
-    dense_size: int,
+    damage: dict[str, Any],
     error: str,
 ) -> None:
     """Remediation PR 8. The real gateway client ingests a document, then the gateway serves
-    another embedder with the same vector size during a reindex. Qdrant gets no write, the
+    another embedder with the same vector size, or malformed vectors, during a reindex. Qdrant gets no write, the
     active generation keeps its points, and the job is retried with a telling reason."""
 
     monkeypatch.setattr("app.reporting.model_client.EMBED_BATCH", 2)
@@ -515,7 +521,7 @@ def test_vectors_of_another_embedder_are_never_written(
         job_id, tenant_id = queue_reindex(app_client, ingest_db, document_id)
         writes.clear()
         gateway.batches, gateway.wrong, gateway.wrong_from = 0, wrong, wrong_from
-        gateway.dense_size = dense_size
+        gateway.damage = damage
         assert ingestion.run_job(job_id, tenant_id) == "retry"
         assert gateway.batches == wrong_from + 1
         assert writes == []
@@ -534,7 +540,7 @@ def test_vectors_of_another_embedder_are_never_written(
         ).one()
         assert tuple(row) == ("embedding_unavailable", error)
 
-        gateway.wrong, gateway.dense_size = {}, 1024  # the pinned embedder is back
+        gateway.wrong, gateway.damage = {}, {}  # the pinned embedder is back
         assert ingestion.run_job(job_id, tenant_id) == "ready"
         assert [g[1] for g in generations(ingest_db, document_id)] == [
             "retired",

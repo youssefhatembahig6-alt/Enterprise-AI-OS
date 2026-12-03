@@ -189,6 +189,37 @@ def _json_body(response: httpx.Response) -> Any:
         raise GatewayProtocolError("response is not JSON") from exc
 
 
+_FLOAT32_MAX = 3.4028234663852886e38  # Qdrant stores float32
+_UINT32_MAX = 2**32 - 1  # Qdrant sparse index
+
+
+def _float_array(value: Any) -> list[float]:
+    """A JSON array of finite numbers. ``float()`` alone would also take booleans, numeric
+    strings and NaN, and iterating would take a string or an object's keys."""
+
+    if not isinstance(value, list) or not all(
+        # The comparison is false for NaN and the infinities, and safe for huge integers.
+        type(v) in (int, float) and abs(v) <= _FLOAT32_MAX
+        for v in value
+    ):
+        raise GatewayProtocolError("malformed embeddings")
+    return [float(v) for v in value]
+
+
+def _sparse_weights(value: Any) -> dict[int, float]:
+    if not isinstance(value, dict):
+        raise GatewayProtocolError("malformed embeddings")
+    indices, weights = value.get("indices"), _float_array(value.get("values"))
+    if (
+        not isinstance(indices, list)
+        or not all(type(i) is int and 0 <= i <= _UINT32_MAX for i in indices)
+        or len(indices) != len(weights)
+        or len(set(indices)) != len(indices)
+    ):
+        raise GatewayProtocolError("malformed embeddings")
+    return dict(zip(indices, weights, strict=True))
+
+
 def _error_code(response: httpx.Response) -> str | None:
     """The gateway's ``{"error": {"code"}}``, if the body has one; also reads a stream's."""
 
@@ -437,10 +468,9 @@ class GatewayModelClient:
             if len(items) != len(batch):
                 raise GatewayProtocolError("embedding count mismatch")
             for item in items:
-                try:
-                    dense = [float(v) for v in item["embedding"]]
-                except (KeyError, TypeError, ValueError) as exc:
-                    raise GatewayProtocolError("malformed embeddings") from exc
+                if not isinstance(item, dict):
+                    raise GatewayProtocolError("malformed embeddings")
+                dense = _float_array(item.get("embedding"))
                 if len(dense) != BGE_M3_DENSE_SIZE:
                     raise GatewayProtocolError("unexpected embedding size")
                 yield item, dense
@@ -458,17 +488,10 @@ class GatewayModelClient:
     ) -> list[TextEmbedding]:
         """BGE-M3 dense and sparse vectors in one call (``return_sparse``)."""
 
-        out: list[TextEmbedding] = []
-        for item, dense in self._embedding_items(texts, {"return_sparse": True}, cancel):
-            try:
-                raw = item["sparse"]
-                sparse = {
-                    int(i): float(w) for i, w in zip(raw["indices"], raw["values"], strict=True)
-                }
-            except (KeyError, TypeError, ValueError) as exc:
-                raise GatewayProtocolError("malformed embeddings") from exc
-            out.append(TextEmbedding(dense, sparse))
-        return out
+        return [
+            TextEmbedding(dense, _sparse_weights(item.get("sparse")))
+            for item, dense in self._embedding_items(texts, {"return_sparse": True}, cancel)
+        ]
 
     def check(
         self, pairs: list[tuple[str, str]], *, cancel: CancelToken | None = None

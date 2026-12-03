@@ -257,7 +257,13 @@ def create_app(
         if (
             not isinstance(messages, list)
             or not messages
-            or not all(isinstance(m, dict) and isinstance(m.get("role"), str) for m in messages)
+            # Text only: the served model takes no images, and the backend sends no tool calls.
+            or not all(
+                isinstance(m, dict)
+                and isinstance(m.get("role"), str)
+                and isinstance(m.get("content"), str)
+                for m in messages
+            )
         ):
             return _error(400, "invalid_messages")
         if chat_slots.locked():
