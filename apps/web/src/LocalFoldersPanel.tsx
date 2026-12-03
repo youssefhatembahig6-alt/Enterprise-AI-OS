@@ -145,8 +145,8 @@ export function LocalFoldersPanel({ token, groups }: { token: string; groups: st
                 </div>
                 {unconfirmed ? (
                   <p>
-                    Syncing is paused. This computer lost its record of the folder, so it cannot tell whether
-                    this is still the one you approved. Nothing is uploaded or removed until you approve it again.
+                    Syncing is paused. This computer has no reliable record of which folder you approved, so it cannot tell whether
+                    this is still the same one. Nothing is uploaded or removed until you approve it again.
                   </p>
                 ) : null}
                 {remote ? (

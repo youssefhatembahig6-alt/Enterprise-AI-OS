@@ -10,7 +10,7 @@
  */
 
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -29,6 +29,7 @@ const posixNonRoot = process.platform !== "win32" && process.getuid?.() !== 0;
 class Server {
   accounts = new Map<string, Owner>(); // token -> owner
   folders = new Map<string, { owner: string; files: Map<string, string>; seqs: Map<string, number> }>();
+  calls: ("inventory" | "send")[] = [];
   inventories: { token: string | null; sourceId: string }[] = [];
   sends: { token: string | null; sourceId: string; events: WireEvent[] }[] = [];
   down = false;
@@ -49,6 +50,7 @@ class Server {
     const owner = () => this.ownerOf(token());
     return {
       send: async (sourceId: string, events: WireEvent[]): Promise<SendOutcome> => {
+        this.calls.push("send");
         this.sends.push({ token: token(), sourceId, events });
         const who = owner();
         if (!who) return { kind: "auth" };
@@ -65,6 +67,7 @@ class Server {
         return { kind: "ok", results };
       },
       inventory: async (sourceId: string): Promise<InventoryOutcome> => {
+        this.calls.push("inventory");
         this.inventories.push({ token: token(), sourceId });
         const who = owner();
         if (!who) return { kind: "auth" };
@@ -557,6 +560,85 @@ describe("state loss keeps the account and folder boundary", () => {
     const list = JSON.parse(await readFile(path.join(work, "app-data", "folders.json"), "utf8"));
     assert.deepEqual(list[0].approvedRoot, await rootIdentity(root));
   });
+
+  for (const queued of [false, true]) {
+    it(`pauses a synced folder whose valid state has no root identity${queued ? " and has queued events" : ""}`, async () => {
+      const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+      const tA = server.account("a");
+      const { source_id } = await server.transport(() => tA).register("legacy", "approved", "test");
+      const held = server.folders.get(source_id);
+      assert.ok(held);
+      // The server is ahead of the saved state: another hash, and a path the state lacks.
+      for (const [p, text, seq] of [["keep.md", "newer", 700], ["later.md", "later", 701]] as const) {
+        held.files.set(p, hash(text));
+        held.seqs.set(p, seq);
+      }
+      const before = new Map(held.files);
+      await mkdir(path.dirname(stateFile("legacy")), { recursive: true });
+      await writeFile(
+        path.join(work, "app-data", "folders.json"),
+        JSON.stringify([
+          { folderId: "legacy", sourceId: source_id, name: "approved", root, owner: { tenantId: "tenant-1", userId: "user-a" } },
+        ]),
+      );
+      const foreign = { sha256: hash("F"), size: 1 };
+      const event = (seq: number, rest: object) => ({ event_id: randomUUID(), seq, attempts: 0, next_at: 0, ...rest });
+      await writeFile(
+        stateFile("legacy"),
+        JSON.stringify({
+          version: 1,
+          folderId: "legacy",
+          sourceId: source_id,
+          seq: 500,
+          files: { "keep.md": { sha256: hash("K"), size: 1, mtime: "1" } },
+          outbox: queued
+            ? [event(499, { op: "upsert", path: "foreign.md", ...foreign }), event(500, { op: "delete", path: "gone.md" })]
+            : [],
+          rejected: [],
+        }),
+      );
+      await writeFile(path.join(root, "keep.md"), "K");
+      await rename(root, path.join(work, "original"));
+      await mkdir(root);
+      await writeFile(path.join(root, "foreign.md"), "F");
+
+      let m = manager();
+      for (let start = 0; start < 2; start += 1) {
+        m = manager(); // the second round is an app restart
+        await m.signIn(tA);
+        await m.syncNow("legacy");
+        await m.syncNow("legacy");
+        assert.equal(m.list()[0]?.status?.detail, "folder_unconfirmed");
+        if (start === 0) await m.stopAll();
+      }
+      assert.equal(await m.reapprove("legacy", async () => false), false);
+      const paused = JSON.parse(await readFile(stateFile("legacy"), "utf8"));
+      assert.ok(paused.recovery, "the inventory is already required on disk");
+      assert.equal(paused.root, undefined);
+      await m.syncNow("legacy");
+      assert.equal(server.sends.length, 0, "no uploads and no deletes before approval");
+      assert.deepEqual(held.files, before);
+      const list = JSON.parse(await readFile(path.join(work, "app-data", "folders.json"), "utf8"));
+      assert.equal(list[0].approvedRoot, undefined, "the replacement was not recorded as approved");
+
+      // Approved while the server is unreachable, then restarted: the inventory still comes first.
+      server.calls = [];
+      server.down = true;
+      assert.equal(await m.reapprove("legacy", async () => true), true);
+      await m.syncNow("legacy");
+      await m.stopAll();
+      assert.equal(server.sends.length, 0, "nothing is sent while the inventory is unavailable");
+      server.down = false;
+      server.calls = [];
+      m = manager();
+      await m.signIn(tA);
+      assert.ok(await waitFor(() => held.files.size === 1 && held.files.has("foreign.md")));
+      assert.deepEqual(server.calls.slice(0, 2), ["inventory", "send"]);
+      assert.ok(server.sends.every((x) => x.sourceId === source_id && x.events.every((e) => e.seq > 701)));
+      const sent = server.sends.flatMap((x) => x.events.map((e) => `${e.op} ${e.path}`)).sort();
+      assert.deepEqual(sent, ["delete keep.md", "delete later.md", "upsert foreign.md"]);
+    });
+  }
 
   it("does not hold up a sign-out, or approve after it, while the question is open", async () => {
     const { tA, folderId } = await loseLegacy();

@@ -114,8 +114,9 @@ export class FolderSync {
     return this.state;
   }
 
-  /** ``registered``: the folder was registered just now, so the server holds nothing yet.
-   * Otherwise a state that never issued a sequence is no evidence of that. */
+  /** ``registered``: the folder was registered just now, so the server holds nothing yet and
+   * the first sync may pin its root. Any other folder needs a root identity recorded earlier,
+   * whatever its sequence: without one, its records may describe a different directory. */
   async load(options: { registered?: boolean } = {}): Promise<void> {
     this.state = await loadState(this.opts.stateFile, this.opts.folderId);
     if (this.state.seq === 0 && !options.registered) {
@@ -124,9 +125,15 @@ export class FolderSync {
       delete this.state.root;
     }
     if (this.opts.approvedRoot) this.state.root = this.opts.approvedRoot;
+    if (!this.state.root && !options.registered) {
+      this.state.recovery ??= { attempts: 0, next_at: 0 };
+      // On disk before any approval, so that the inventory is read first even if the app
+      // stops right after the owner approves.
+      await this.persist();
+    }
   }
 
-  /** The folder's history and its root identity are both lost; only its owner can tell
+  /** No trusted root identity is recorded for this existing folder: only its owner can tell
    * whether the directory there now is the approved one (``FolderManager.reapprove``). */
   get needsApproval(): boolean {
     return Boolean(this.state.recovery && !this.state.root);
