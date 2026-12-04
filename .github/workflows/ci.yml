@@ -132,10 +132,12 @@ jobs:
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Electron smoke, mock backend (Linux, virtual display)
         if: runner.os == 'Linux'
+        timeout-minutes: 6  # the runner stops a hung app after 3 and still writes the report
         working-directory: apps/desktop
         run: xvfb-run -a node dist/tools/mock-backend.js --run-smoke smoke-report-${{ runner.os }}.json
       - name: Electron smoke, mock backend (Windows)
         if: runner.os == 'Windows'
+        timeout-minutes: 6
         working-directory: apps/desktop
         run: node dist/tools/mock-backend.js --run-smoke smoke-report-${{ runner.os }}.json
       - uses: actions/upload-artifact@v4

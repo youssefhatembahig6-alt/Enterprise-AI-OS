@@ -60,7 +60,8 @@ async function realIsExpected(full: string): Promise<boolean> {
   return caseless ? real.toLowerCase() === full.toLowerCase() : real === full;
 }
 
-export async function scanFolder(approved: RootIdentity): Promise<ScanResult> {
+/** ``onDirectory`` is called with each directory just before it is listed. */
+export async function scanFolder(approved: RootIdentity, onDirectory?: (dir: string) => void): Promise<ScanResult> {
   const files = new Map<string, FileStat>();
   const skipped: ScanResult["skipped"] = [];
   const unreadable: string[] = [];
@@ -73,6 +74,7 @@ export async function scanFolder(approved: RootIdentity): Promise<ScanResult> {
     let entries;
     try {
       if (relDir) await resolveInside(rootReal, relDir);
+      onDirectory?.(dir);
       entries = await readdir(dir, { withFileTypes: true });
       if (relDir) await resolveInside(rootReal, relDir);
     } catch (err) {
