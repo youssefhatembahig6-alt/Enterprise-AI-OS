@@ -26,6 +26,7 @@ from app.reporting.model_client import (
     GatewayModelClient,
     GatewayProtocolError,
     GatewayRevisionMismatch,
+    GatewayUnavailable,
 )
 
 GATEWAY_FILE = Path(__file__).resolve().parents[3] / "ml" / "model-gateway" / "gateway.py"
@@ -566,3 +567,42 @@ def test_numeric_chat_content_is_refused_without_an_upstream_call() -> None:
         valid = client.post("/v1/chat/completions", json=body, headers=AUTH)
         assert valid.status_code == 200 and valid.text.endswith("data: [DONE]\n\n")
         assert upstream == ["/v1/chat/completions"]
+
+
+def test_a_check_survives_one_brief_tunnel_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("app.reporting.model_client.RETRY_PAUSE_SECONDS", 0)
+    script: list[int | Exception] = []
+    calls = 0
+
+    def tunnel(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        step = script.pop(0)
+        if isinstance(step, Exception):
+            raise step
+        return httpx.Response(step, json={"chat": {"ready": False}})
+
+    settings = Settings(
+        DATABASE_URL="postgresql+psycopg://x@localhost/none",
+        REDIS_URL="redis://localhost:6379/0",
+        QDRANT_URL="http://localhost:6333",
+        S3_ENDPOINT_URL="http://localhost:8333",
+        JWT_SECRET="unit-test-secret-that-is-long-enough-000",
+        MODEL_MODE="gateway",
+        LLM_BASE_URL=ROOT,
+        MODEL_GATEWAY_TOKEN=TOKEN,
+    )
+    client = GatewayModelClient(settings, transport=httpx.MockTransport(tunnel))
+    dropped = httpx.RemoteProtocolError("Server disconnected")
+    cases: list[tuple[list[int | Exception], type[Exception], int]] = [
+        ([dropped, 200], GatewayChatServerDown, 2),  # the second answer is the one used
+        ([502, 200], GatewayChatServerDown, 2),
+        ([dropped, dropped], GatewayUnavailable, 2),  # really gone
+        ([401], GatewayAuthError, 1),  # an answer is never asked for twice
+        ([503], GatewayChatServerDown, 1),
+    ]
+    for steps, expected, count in cases:
+        script[:], calls = steps, 0
+        with pytest.raises(expected):
+            client.ready()
+        assert calls == count

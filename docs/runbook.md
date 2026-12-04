@@ -27,7 +27,9 @@ The app runs on the laptop. Colab runs only the model. The web app and the deskt
 | Desktop app | `python3 scripts/dev.py desktop-install` once, then **Enterprise AI OS** in the application menu | local services; Node 22.12+ to build |
 | Model | the Colab notebook, in its own tab | a GPU runtime and the decision below |
 
-The chat header shows **Connected ·** and the model's name, or **Real model offline** and rechecks every 30 seconds, or at once when clicked.
+The chat header shows **Connected ·** and the model's name, or **Real model offline** and rechecks every 30 seconds, or at once when clicked. One failed check after a working connection is repeated after 5 seconds before the header changes, so a short break in the tunnel does not stop the chat.
+
+An open app renews your sign-in, for up to 12 hours (`SESSION_MAX_SECONDS`). You sign in again after that, after reloading the page, or when the computer slept for more than 15 minutes.
 
 **Connect the model**, after the hosting decision at the end of "Using the real model" below:
 1. Run cells **1, 2, 3 and 6** of [`m8_real_model_chat.ipynb`](../ml/colab-m8-chat/m8_real_model_chat.ipynb). Cell 6 lists its one-time setup. Keep the tab open.
@@ -52,7 +54,7 @@ Context (4,096 tokens) and the other vLLM settings are the same for all three. T
 
 `python3 scripts/dev.py model-status` reports the connection. `model-disconnect` forgets the gateway; the app keeps running and never uses the fake model.
 
-**Desktop app.** `desktop-install` builds from source with the pinned Electron, copies the app to `~/.local/share/enterprise-ai-os` and adds the menu entry. Run it again to update. To remove it, delete that folder and `~/.local/share/applications/enterprise-ai-os.desktop`. On Windows it builds `apps/desktop/release/enterprise-ai-os-windows/`; start `enterprise-ai-os.exe` there. Only one copy runs at a time.
+**Desktop app.** `desktop-install` builds from source with the pinned Electron, copies the app to `~/.local/share/enterprise-ai-os` and adds the menu entry. Run it again to update. To remove it, delete that folder and `~/.local/share/applications/enterprise-ai-os.desktop`. On Windows it builds `apps/desktop/release/enterprise-ai-os-windows/`; start `enterprise-ai-os.exe` there. Only one copy runs at a time. **Remember this account on this computer** on the sign-in form saves the password, encrypted by the system's password storage; next time, choose the account from the list. **×** removes it. You can save several accounts. On Linux this needs an unlocked GNOME Keyring or KWallet; with automatic login the keyring may stay locked, and the form then says passwords cannot be saved.
 
 ## Development login credentials
 
@@ -168,7 +170,7 @@ After pulling M5: `python3 scripts/dev.py up` (runs migration 0011), then `pytho
   EAIOS_API_BASE_URL=http://localhost:8000 npm start -w @eaios/desktop
   ```
 
-  Sign in, then **Local folders → Add a folder**. Only you can read the files until you share the folder with one of your groups. Folder state and the offline queue live in the app-data folder (`~/.config/@eaios/desktop/local-folders` on Linux, `%APPDATA%\@eaios\desktop\local-folders` on Windows); the session is never stored.
+  Sign in, then **Local folders → Add a folder**. Only you can read the files until you share the folder with one of your groups. Folder state and the offline queue live in the app-data folder (`~/.config/@eaios/desktop/local-folders` on Linux, `%APPDATA%\@eaios\desktop\local-folders` on Windows); the session is never stored, and saved passwords are encrypted (`accounts.json`, [ADR 0503](adr/0503-desktop-local-folder.md)).
 - **Desktop tests.** Engine tests: `npm test -w @eaios/desktop`. Smoke against the mock backend (any OS): `npm run smoke:mock -w @eaios/desktop`. Live smoke against the real backend: against the running stack (any OS, standard-library Python; start the stack with `MODEL_MODE=fake` and seed it) `python3 scripts/m5_desktop_smoke.py --api http://localhost:8000 --out var/m5-desktop-smoke.json`, or on a disposable database with the test services from "Checks" `cd backend && .venv/bin/python ../scripts/m5_desktop_smoke.py --disposable --out ../var/m5-desktop-smoke.json`. Windows: [setup](evidence/m5/OPEN-ITEMS-SETUP.md#2-windows-smoke-against-the-real-backend).
 
 ## Approved email and scheduled briefings (M6)

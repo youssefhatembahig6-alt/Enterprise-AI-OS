@@ -3,6 +3,7 @@
  * capability; the UI only hides controls the caller cannot use.
  */
 import { API_BASE_URL, ApiError, type ApiErrorBody, FETCH_CREDENTIALS } from "./api.js";
+import { bearer } from "./sessionToken.js";
 
 export interface TenantSettings {
   enabled_packs: string[];
@@ -119,7 +120,7 @@ export interface AuditEvent {
 
 async function call<T>(token: string, path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
-  headers.set("Authorization", `Bearer ${token}`);
+  headers.set("Authorization", bearer(token));
   if (init.body) headers.set("Content-Type", "application/json");
   const response = await fetch(`${API_BASE_URL}/api/v1${path}`, {
     ...init,

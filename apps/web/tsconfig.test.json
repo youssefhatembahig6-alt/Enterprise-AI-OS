@@ -22,6 +22,7 @@
     "src/admin.ts",
     "src/auditPager.ts",
     "src/fetchPolicy.ts",
+    "src/sessionToken.ts",
     "src/api.ts",
     "test"
   ]

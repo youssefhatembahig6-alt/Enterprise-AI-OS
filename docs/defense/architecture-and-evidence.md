@@ -77,6 +77,6 @@ Model-quality work is outside M8 defense preparation. Existing records: [M7 eval
 - The live demo uses the labelled fake model. Real-model behaviour is shown only through recorded Colab evidence, because Colab cannot reliably serve a live endpoint.
 - The narrative checker is a development baseline with an uncalibrated threshold.
 - Live Drive and GitHub need operator credentials and a second account; they are optional and were last run on 21 and 24 Nov.
-- The web session lasts 15 minutes and is not refreshed; reloading signs you out (by design).
+- An open app renews its 15-minute session for up to 12 hours; reloading signs you out (by design).
 - Contract answers say "expires on" even for a date in the past (Red Sea, 30 June 2026).
 - Routing is automatic and rule-based on the server (`backend/app/chat/routing.py`): sales and named-period questions go to the SQL report, policy and "why" questions to documents, contract wording to contracts; a vague request gets one clarifying question. The label on each answer names the handler.

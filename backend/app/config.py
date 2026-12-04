@@ -216,6 +216,8 @@ class Settings(BaseSettings):
     access_token_ttl_seconds: int = Field(
         default=900, alias="ACCESS_TOKEN_TTL_SECONDS", ge=60, le=3600
     )
+    # An open app renews its session; this long after the password, it must be given again.
+    session_max_seconds: int = Field(default=43200, alias="SESSION_MAX_SECONDS", ge=3600, le=86400)
 
     cors_allowed_origins: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: ["http://localhost:3000", "http://127.0.0.1:3000"],

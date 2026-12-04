@@ -5,6 +5,7 @@
  */
 
 import { API_BASE_URL, ApiError, type ApiErrorBody, FETCH_CREDENTIALS } from "./api.js";
+import { bearer } from "./sessionToken.js";
 
 export interface ConversationSummary {
   conversation_id: string;
@@ -30,7 +31,7 @@ export interface ConversationDetail extends ConversationSummary {
 async function call<T>(token: string, path: string, method = "GET"): Promise<T> {
   const response = await fetch(`${API_BASE_URL}/api/v1/conversations${path}`, {
     method,
-    headers: { Authorization: `Bearer ${token}` },
+    headers: { Authorization: bearer(token) },
     credentials: FETCH_CREDENTIALS,
     cache: "no-store",
   });

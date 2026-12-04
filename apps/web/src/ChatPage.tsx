@@ -18,7 +18,7 @@
 
 import { useCallback, useEffect, useReducer, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, ApiError, modelFailureText, TEST_ALLOW_FAKE_MODEL, type Identity, type ModelStatus } from "./api";
-import { canSend, statusButton, type CheckOutcome } from "./modelStatusView";
+import { canSend, mayBeBrief, statusButton, type CheckOutcome } from "./modelStatusView";
 import {
   activeConversation,
   canRevalidate,
@@ -52,6 +52,7 @@ import { GENERAL_LABEL, LEGAL_LABEL, verificationText } from "./verification";
 export type ShellView = "chat" | "files" | "approvals" | "activity" | "settings";
 
 const EMPTY_TURNS: Turn[] = [];
+const CONFIRM_OFFLINE_MS = 5_000;
 
 const INDEPENDENT_NOTE =
   "The assistant picks the right source for each question. Chats are saved to your account; each question is answered on its own (earlier messages are not sent to the assistant).";
@@ -605,6 +606,7 @@ export function ChatPage({
   pages,
   onDraftPrepared,
   onSignOut,
+  onSessionEnded,
 }: {
   token: string;
   identity: Identity;
@@ -618,6 +620,8 @@ export function ChatPage({
   /** "Send email" prepared a draft for that exact report: show it in Approvals. */
   onDraftPrepared: (draftId: string) => void;
   onSignOut: () => void;
+  /** The server refused the session. Must be stable (it is an effect dependency). */
+  onSessionEnded: () => void;
 }) {
   const [state, dispatch] = useReducer(chatReducer, INITIAL_CHAT);
   // The latest state for callbacks that resolve later (a chat's history loading).
@@ -645,28 +649,36 @@ export function ChatPage({
   const [served, setServed] = useState<ModelStatus | null>(null);
   const [check, setCheck] = useState<CheckOutcome>({ kind: "checking" });
   const checkSeq = useRef(0);
+  // The last result shown, and whether one failure after it is being checked again.
+  const settled = useRef<CheckOutcome>({ kind: "checking" });
+  const held = useRef(false);
+  const again = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const recheck = useCallback(
     (refresh: boolean) => {
       const seq = ++checkSeq.current;
+      clearTimeout(again.current);
       if (refresh) setCheck({ kind: "checking" });
-      api.modelStatus(token, refresh).then(
-        (s) => {
-          if (seq !== checkSeq.current) return;
-          setServed(s);
-          setCheck({ kind: "status", status: s });
-        },
-        (err: unknown) => {
-          if (seq !== checkSeq.current) return;
-          setServed(null);
-          setCheck(
-            err instanceof ApiError && err.status === 401
-              ? { kind: "session_ended" }
-              : { kind: "backend_offline" },
-          );
-        },
+      const settle = (outcome: CheckOutcome) => {
+        if (seq !== checkSeq.current) return;
+        if (!refresh && !held.current && mayBeBrief(settled.current, outcome, TEST_ALLOW_FAKE_MODEL)) {
+          held.current = true;
+          again.current = setTimeout(() => recheck(false), CONFIRM_OFFLINE_MS);
+          return;
+        }
+        held.current = false;
+        settled.current = outcome;
+        setServed(outcome.kind === "status" ? outcome.status : null);
+        setCheck(outcome);
+        if (outcome.kind === "session_ended") onSessionEnded();
+      };
+      // Checking a failure again must not read the server's cached answer.
+      api.modelStatus(token, refresh || held.current).then(
+        (s) => settle({ kind: "status", status: s }),
+        (err: unknown) =>
+          settle({ kind: err instanceof ApiError && err.status === 401 ? "session_ended" : "backend_offline" }),
       );
     },
-    [token],
+    [token, onSessionEnded],
   );
   useEffect(() => {
     const seq = checkSeq; // the ref object (not a rendered node); bumping it drops late replies
@@ -675,6 +687,7 @@ export function ChatPage({
     return () => {
       seq.current++;
       clearInterval(timer);
+      clearTimeout(again.current);
     };
   }, [recheck]);
   const button = statusButton(check, TEST_ALLOW_FAKE_MODEL);

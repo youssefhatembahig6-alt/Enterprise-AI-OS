@@ -219,6 +219,18 @@ body { font-family: var(--font); font-size: 14px; line-height: 1.5; background: 
 .eaios-signin .fld input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .eaios-signin .btn { border: 1px solid var(--accent); background: var(--accent); color: var(--accent-fg); border-radius: 10px; padding: 8px 14px; font: inherit; font-size: 13.5px; font-weight: 500; cursor: pointer; }
 .eaios-signin .btn:disabled { opacity: .5; cursor: default; }
+.eaios-signin .remember { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
+.eaios-signin .saved { display: flex; flex-direction: column; gap: 8px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.eaios-signin .saved ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 240px; overflow-y: auto; }
+.eaios-signin .saved li { display: flex; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
+.eaios-signin .saved button { background: none; border: 0; border-radius: 10px; color: var(--fg); font: inherit; cursor: pointer; }
+.eaios-signin .saved button:hover:not(:disabled) { background: var(--surface); }
+.eaios-signin .saved button:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+.eaios-signin .saved button:disabled { opacity: .5; cursor: default; }
+.eaios-signin .saved .pick { flex: 1; min-width: 0; padding: 7px 10px; text-align: start; display: flex; flex-direction: column; }
+.eaios-signin .saved .pick b { font-size: 13.5px; font-weight: 500; }
+.eaios-signin .saved .pick span { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.eaios-signin .saved .forget { width: 34px; flex: none; color: var(--muted); font-size: 16px; }
 .eaios-signin .err { color: var(--crit); font-size: 12.5px; font-weight: 500; margin: 0; }
 .eaios-signin .status { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; color: var(--muted); }
 

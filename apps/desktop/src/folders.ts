@@ -69,6 +69,16 @@ export interface ManagerOptions {
 
 const key = (o: Owner) => `${o.tenantId}/${o.userId}`;
 
+/** The session id in a token. Not a check of the token: the server does that. */
+function sessionId(token: string): string | null {
+  try {
+    const claims = JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString("utf8")) as { jti?: unknown };
+    return typeof claims.jti === "string" ? claims.jti : null;
+  } catch {
+    return null;
+  }
+}
+
 export class FolderManager {
   private entries: FolderEntry[] = [];
   private readonly engines = new Map<string, FolderSync>();
@@ -159,6 +169,13 @@ export class FolderManager {
       }
       await this.retryRemovals(revision);
     });
+  }
+
+  /** A newer token of the session that is signed in now; its watchers keep running. A token
+   * of any other session is ignored. */
+  renew(token: string): void {
+    const current = this.token && sessionId(this.token);
+    if (current && current === sessionId(token)) this.token = token;
   }
 
   async signOut(): Promise<void> {

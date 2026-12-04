@@ -1,10 +1,12 @@
 /**
  * The desktop shell's preload bridge (apps/desktop/src/preload.ts). Present only when
  * this React app runs inside Electron; the web build never has it. The session token
- * is handed to the main process in memory, never persisted.
+ * is handed to the main process in memory, never persisted. Saved passwords stay in the
+ * main process: this app can save one and sign in with it, never read it back.
  */
 
 import { API_BASE_URL, ApiError, type ApiErrorBody, FETCH_CREDENTIALS } from "./api";
+import { bearer } from "./sessionToken.js";
 
 export interface DesktopSyncStatus {
   folderId: string;
@@ -28,9 +30,32 @@ export interface DesktopFolder {
   status: DesktopSyncStatus | null;
 }
 
+export interface SavedAccount {
+  id: string;
+  tenant: string;
+  email: string;
+  name: string;
+}
+
+export interface SavedAccounts {
+  /** False when this computer has no protected password storage: nothing can be saved. */
+  available: boolean;
+  accounts: SavedAccount[];
+}
+
+export type SavedSignIn =
+  | { ok: true; token: string }
+  | { ok: false; code: "invalid_credentials" | "rate_limited" | "unreadable" | "unreachable" };
+
 export interface DesktopBridge {
   version: number;
   setSession(token: string | null): Promise<void>;
+  /** A newer token of the same session; watchers keep running. */
+  renewSession(token: string): Promise<void>;
+  savedAccounts(): Promise<SavedAccounts>;
+  saveAccount(account: Omit<SavedAccount, "id">, password: string): Promise<void>;
+  forgetAccount(id: string): Promise<SavedAccounts>;
+  signInSaved(id: string): Promise<SavedSignIn>;
   chooseFolder(): Promise<string | null>;
   addFolder(root: string): Promise<DesktopFolder>;
   /** Stop syncing; with ``fromServer`` also remove it from the organization (durable,
@@ -70,7 +95,7 @@ export interface ServerFolder {
 async function call<T>(token: string, path: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(`${API_BASE_URL}/api/v1/local-folders${path}`, {
     ...init,
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+    headers: { "Content-Type": "application/json", Authorization: bearer(token) },
     credentials: FETCH_CREDENTIALS,
     cache: "no-store",
   });
