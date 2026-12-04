@@ -11,7 +11,7 @@ from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 from uuid import UUID
 
 from sqlalchemy import Connection, Engine, text
@@ -37,6 +37,9 @@ from app.repositories.audit import record_audit_event
 from app.security.context import AccessContext
 from app.security.policy import Decision, Reason
 from app.tenancy.config import DOCUMENT_RUN_KINDS, RUN_KIND_PACK, require_pack
+
+if TYPE_CHECKING:
+    from app.documents.store import DocumentRow, SourceRow, VersionRow
 
 logger = logging.getLogger("eaios.reports")
 
@@ -600,23 +603,15 @@ class ReportService:
 
     # -- document citations ------------------------------------------------------
 
-    def citation(
-        self, ctx: AccessContext, run_id: UUID, citation_id: str, *, whole: bool = False
-    ) -> dict[str, Any]:
-        """Open a cited passage in the exact document version the answer used.
-
-        Owner only, published runs only, document not deleted, and ``resource.read``
-        re-evaluated now. The passage is sliced by code points on the server, so the
-        browser never converts offsets (JavaScript strings index UTF-16 units).
-
-        ``whole`` returns the rest of that version's text around the passage instead of a
-        short context. Permission is per document, so it is the same check.
-        """
+    def _open_source(
+        self, ctx: AccessContext, run_id: UUID, citation_id: str, **audit: bool
+    ) -> tuple[SourceRow, DocumentRow, VersionRow]:
+        """The cited source, or ``RunNotFound``: owner only, published runs only, document
+        not deleted, and ``resource.read`` re-evaluated now. Every attempt is audited."""
 
         from app.documents import access as doc_access  # noqa: PLC0415 - avoid cycle
         from app.documents import store as doc_store  # noqa: PLC0415
 
-        context_chars = 240
         with tenant_transaction(self._engine, ctx.tenant_id, ctx.user_id) as conn:
             run = store.load_run(conn, run_id, ctx.user_id)
             source = doc_store.load_source(conn, run_id, citation_id) if run else None
@@ -643,11 +638,33 @@ class ReportService:
                 details={
                     "run_id": str(run_id),
                     "citation_id": citation_id,
-                    **({"whole_document": True} if whole else {}),
+                    **{key: True for key, on in audit.items() if on},
                 },
             )
         if not allowed or source is None or doc is None or version is None:
             raise RunNotFound
+        return source, doc, version
+
+    def cited_version(self, ctx: AccessContext, run_id: UUID, citation_id: str) -> VersionRow:
+        """The exact document version a citation quotes, for reading its original file.
+        The same checks and audit row as opening the passage."""
+
+        return self._open_source(ctx, run_id, citation_id, original_file=True)[2]
+
+    def citation(
+        self, ctx: AccessContext, run_id: UUID, citation_id: str, *, whole: bool = False
+    ) -> dict[str, Any]:
+        """Open a cited passage in the exact document version the answer used
+        (``_open_source`` checks access). The passage is sliced by code points on the
+        server, so the browser never converts offsets (JavaScript strings index UTF-16
+        units).
+
+        ``whole`` returns the rest of that version's text around the passage instead of a
+        short context. Permission is per document, so it is the same check.
+        """
+
+        source, doc, version = self._open_source(ctx, run_id, citation_id, whole_document=whole)
+        context_chars = 240
         canonical = version.canonical_text or ""
         quote = canonical[source.char_start : source.char_end]
         located = source_location(version, canonical, source.char_start, source.char_end)
@@ -668,6 +685,8 @@ class ReportService:
             "current_version": doc.current_version,
             "is_current_version": source.version == doc.current_version,
             "filename": version.filename,
+            "media_type": version.media_type,
+            "byte_size": version.byte_size,
             "char_start": source.char_start,
             "char_end": source.char_end,
             "offset_unit": "unicode_code_point",

@@ -48,6 +48,7 @@ export const CSP = [
   "img-src 'self' data:",
   "font-src 'self' data:",
   "object-src 'none'",
+  "frame-src blob:", // an original PDF in Media, from bytes the app fetched itself
   "base-uri 'none'",
   "frame-ancestors 'none'",
   "form-action 'none'",
@@ -82,6 +83,7 @@ function createWindow(show: boolean): BrowserWindow {
       nodeIntegration: false,
       webSecurity: true,
       spellcheck: false,
+      plugins: true, // Chromium's own PDF viewer (Media, "View original")
     },
   });
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));

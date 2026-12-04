@@ -66,6 +66,8 @@ export interface DocumentCitation {
   current_version: number;
   is_current_version: boolean;
   filename: string;
+  media_type: string;
+  byte_size: number;
   char_start: number;
   char_end: number;
   offset_unit: "unicode_code_point";
@@ -302,6 +304,16 @@ export async function fetchDocumentCitation(
   );
   if (!response.ok) throw await errorFrom(response);
   return (await response.json()) as DocumentCitation;
+}
+
+/** The original file of the version a citation quotes; access is checked on every call. */
+export async function fetchCitationFile(token: string, runId: string, citationId: string): Promise<Blob> {
+  const response = await fetch(
+    `${API_BASE_URL}/api/v1/runs/${encodeURIComponent(runId)}/citations/${encodeURIComponent(citationId)}/file`,
+    { headers: headers(token), credentials: FETCH_CREDENTIALS, cache: "no-store" },
+  );
+  if (!response.ok) throw await errorFrom(response);
+  return response.blob();
 }
 
 export interface DocumentSummary {

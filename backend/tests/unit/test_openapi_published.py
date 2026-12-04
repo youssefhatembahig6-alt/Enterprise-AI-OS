@@ -48,6 +48,7 @@ def test_published_openapi_matches_app() -> None:
         "/api/v1/documents/{document_id}/versions",
         "/api/v1/documents/{document_id}/reindex",
         "/api/v1/runs/{run_id}/citations/{citation_id}",
+        "/api/v1/runs/{run_id}/citations/{citation_id}/file",
         # M4
         "/api/v1/tenant/settings",
         "/api/v1/admin/tenant/settings",

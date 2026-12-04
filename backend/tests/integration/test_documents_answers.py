@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from app.cli import BACKEND_ROOT
 from app.config import RetrievalMode
 from app.main import create_app
 from app.reporting.model_client import CheckResult, FakeModelClient, GatewayUnavailable
@@ -120,6 +121,68 @@ def test_t1_authorized_answer_with_exact_citation(corpus: Any, documents_db: DbH
     document = client.get(path, headers=auth(token)).json()
     assert document["before"] + document["quote"] + document["after"] == canonical
     assert document["integrity"] == "verified" and document["context_start"] == 0
+
+
+@pytest.mark.parametrize(
+    ("question", "key", "file", "media_type"),
+    [
+        (
+            "Is work delivered in two-week increments, each with a demonstration?",
+            "company-overview-pdf",
+            "digital-company-overview.pdf",
+            "application/pdf",
+        ),
+        # Only a PDF keeps its type: anything else is bytes to save, never a page to run.
+        (
+            FINANCE_Q,
+            "finance-q1-commentary",
+            "finance-q1-commentary.md",
+            "application/octet-stream",
+        ),
+    ],
+)
+def test_the_original_file_of_a_cited_version_can_be_opened(
+    corpus: Any, documents_db: DbHarness, question: str, key: str, file: str, media_type: str
+) -> None:
+    client, ids, _ = corpus
+    token = login(client, documents_db, "niletech/finance-reader")
+    stream = ask(client, token, question, mode="documents")
+    citation = stream.of("citation")[0].data
+    assert citation["document_id"] == ids[key]
+    path = f"/api/v1/runs/{stream.run_id}/citations/{citation['citation_id']}"
+    opened = client.get(f"{path}/file", headers=auth(token))
+    assert opened.status_code == 200
+    original = (BACKEND_ROOT / "fixtures/documents/files" / file).read_bytes()
+    assert opened.content == original
+    assert opened.headers["content-type"] == media_type
+    assert opened.headers["content-disposition"] == f"attachment; filename*=UTF-8''{file}"
+    assert opened.headers["cache-control"] == "no-store"
+    assert opened.headers["x-content-type-options"] == "nosniff"
+    assert client.get(path, headers=auth(token)).json()["byte_size"] == len(original)
+    audited = owner_exec(
+        documents_db,
+        "SELECT count(*) FROM audit_events WHERE event_type = 'document.citation'"
+        " AND decision = 'allow' AND details->>'run_id' = :r"
+        " AND details->>'original_file' = 'true'",
+        {"r": str(stream.run_id)},
+    ).scalar_one()
+    assert audited == 1
+
+
+def test_changed_stored_bytes_are_never_served(
+    corpus: Any, documents_db: DbHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, _, _ = corpus
+    token = login(client, documents_db, "niletech/finance-reader")
+    stream = ask(client, token, FINANCE_Q, mode="documents")
+    cid = stream.of("citation")[0].data["citation_id"]
+    objects = client.app.state.documents._objects
+    monkeypatch.setattr(objects, "get", lambda key: b"tampered")
+    path = f"/api/v1/runs/{stream.run_id}/citations/{cid}/file"
+    opened = client.get(path, headers=auth(token))
+    assert opened.status_code == 503
+    assert opened.json()["error"]["code"] == "file_unavailable"
+    assert b"tampered" not in opened.content
 
 
 @pytest.mark.parametrize(
@@ -376,6 +439,7 @@ def test_t4_t5_citation_and_replay_after_revocation_expose_nothing(
     cid = stream.of("citation")[0].data["citation_id"]
     revoke_finance_team()
     assert open_citation(client, token, str(stream.run_id), cid).status_code == 404
+    assert open_citation(client, token, str(stream.run_id), f"{cid}/file").status_code == 404
     from tests.integration.report_support import replay
 
     again = replay(client, token, str(stream.run_id))
@@ -400,6 +464,7 @@ def test_t5_guessed_document_and_citation_ids_are_not_found(
             f"/api/v1/documents/{ids['board-minutes']}",
             f"/api/v1/runs/{stream.run_id}/citations/{cid}",
             f"/api/v1/runs/{stream.run_id}/citations/{cid}?whole=true",
+            f"/api/v1/runs/{stream.run_id}/citations/{cid}/file",
             f"/api/v1/documents/{uuid.uuid4()}",
         ):
             response = client.get(path, headers=auth(other))
