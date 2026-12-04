@@ -21,7 +21,7 @@ Status: Accepted for M5 (pending planning review). Relates to: FR-13, NFR-07, so
 ## Consequences
 
 - Local-folder content has no external permission source, so the Drive/GitHub freshness bound does not apply; the source must be active and the connector enabled.
-- Recursive `fs.watch` is used where the platform supports it (Windows, macOS, Linux on Node 20+); otherwise the periodic rescan alone applies.
+- Windows and macOS use the native recursive `fs.watch`. On Linux the scan puts a plain watcher on each directory it visits (`apps/desktop/src/sync/watch.ts`), because Node 24.23 and later, which every supported Electron line now ships, throws an uncatchable error from its recursive watcher when a watched directory becomes unreadable. Where a directory cannot be watched, the periodic rescan alone applies.
 - Packaging and code signing of installers are outside M5.
 
 ## Evidence

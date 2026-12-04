@@ -23,9 +23,10 @@ Recorded 2026-11-20. Image digests are the ones pulled for the local acceptance 
 | PyJWT / argon2-cffi | 2.15.1 / 25.1.0 | |
 | pytest / Ruff / Mypy | 8.4.2 / 0.13.0 / 1.18.1 | `backend/requirements-dev.lock` |
 | React / React DOM | 19.1.1 | `package-lock.json` |
-| Vite / plugin-react | 7.1.5 / 5.0.2 | Vite 7 requires Node ≥ 20.19 |
-| Tailwind CSS (+ Vite plugin) | 4.1.13 | |
-| TypeScript / ESLint / typescript-eslint | 5.9.2 / 9.35.0 / 8.43.0 | npm reports ESLint 9.35 as out of support; upgrade is a follow-up |
+| Vite / plugin-react | 7.3.8 / 5.0.2 | Vite 7 requires Node ≥ 20.19 |
+| Electron (desktop) | 45.6.1 | requires Node ≥ 22.12 to install and start; supported until 2027-04-27 |
+| Tailwind CSS (+ Vite plugin) | 4.1.18 | |
+| TypeScript / ESLint / typescript-eslint | 5.9.2 / 9.35.0 / 8.74.0 | npm reports ESLint 9.35 as out of support; upgrade is a follow-up |
 | LangGraph (M2) | 1.2.19 | released 2026-10-30; pulls langchain-core 1.8.4 and langsmith 0.15.1 (tracing stays off unless LANGSMITH_TRACING is set) |
 | pglast (M2) | 7.22 | PostgreSQL 17 parser (libpg_query), released 2026-10-31 |
 | pdfplumber / pdfminer.six (M3) | 0.11.10 / 20260107 | text-layer PDFs (M1 pins); no model runtime |

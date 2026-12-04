@@ -18,18 +18,18 @@
  *   needed goes out with a fresh sequence and event id.
  *   Without a trusted root identity the folder stays paused (``folder_unconfirmed``) until
  *   its owner approves it again: an empty mount point would otherwise read as deletions.
- * start(): recursive fs.watch where the platform supports it, debounced, plus a
+ * start(): a watcher on the whole tree (``watch.ts``), debounced, plus a
  *   periodic full rescan (watchers can drop events, and deletes made while the app
  *   was closed are found by the first rescan).
  */
 
 import { createHash, randomUUID } from "node:crypto";
-import { watch, type FSWatcher } from "node:fs";
 import { canonicalPath, MAX_FILE_BYTES, validRelative } from "./rules";
 import { ApprovedRootError, assertApprovedRoot, OutsideFolder, readInside, rootIdentity, sameRoot, type RootIdentity } from "./boundary";
 import { isGone, scanFolder, under, type FileStat, type ScanResult } from "./scan";
 import { loadState, lostState, saveState, type FileRecord, type FolderState, type OutboxEvent } from "./state";
 import type { EventResult, InventoryItem, SendOutcome, Transport, WireEvent } from "./transport";
+import { TreeWatcher } from "./watch";
 
 export type SyncPhase = "idle" | "syncing" | "offline" | "signed_out" | "folder_gone" | "error";
 
@@ -60,7 +60,7 @@ export interface EngineOptions {
   batchBytes?: number;
   onStatus?: (status: SyncStatus) => void;
   /** Test seam: replaces the file-system scan. */
-  scan?: (root: RootIdentity) => Promise<ScanResult>;
+  scan?: (root: RootIdentity, onDirectory?: (dir: string) => void) => Promise<ScanResult>;
 }
 
 const BACKOFF_BASE_MS = 1000;
@@ -98,7 +98,7 @@ export class FolderSync {
   private detail: string | null = null;
   private lastSyncAt: number | null = null;
   private chain: Promise<unknown> = Promise.resolve();
-  private watcher: FSWatcher | null = null;
+  private watcher: TreeWatcher | null = null;
   private debounce: NodeJS.Timeout | null = null;
   private timer: NodeJS.Timeout | null = null;
   private stopped = false;
@@ -312,7 +312,12 @@ export class FolderSync {
       const unreadable: string[] = [];
       const wall = Date.now();
       try {
-        scan = await (this.opts.scan ?? scanFolder)(root);
+        const visited = new Set<string>();
+        scan = await (this.opts.scan ?? scanFolder)(root, (dir) => {
+          visited.add(dir);
+          this.watcher?.add(dir);
+        });
+        this.watcher?.keep(visited);
         unreadable.push(...scan.unreadable);
         present = byServerPath(scan);
         for (const [name, { rel, stat }] of present) {
@@ -573,13 +578,12 @@ export class FolderSync {
       this.debounce = setTimeout(() => void this.sync().catch(() => undefined), this.opts.debounceMs ?? 400);
     };
     try {
-      this.watcher = watch(this.opts.root, { recursive: true }, trigger);
+      this.watcher = new TreeWatcher(this.opts.root, trigger);
       this.watcherMode.recursive = true;
     } catch {
-      // Recursive watching unavailable on this platform: rely on periodic rescans.
+      // The root cannot be watched: rely on periodic rescans.
       this.watcher = null;
     }
-    this.watcher?.on("error", () => undefined);
     const tick = () => void this.sync().catch(() => undefined);
     this.timer = setInterval(tick, this.opts.rescanMs ?? 60_000);
     tick();

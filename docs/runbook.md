@@ -1,6 +1,6 @@
 # Runbook — local development stack (M0–M5)
 
-Prerequisites: Docker Engine with Compose v2, and Python 3 for the helper script. Node 20.19+ is needed only for local frontend work. No GPU, model endpoint or paid API key is needed.
+Prerequisites: Docker Engine with Compose v2, and Python 3 for the helper script. Node 20.19+ is needed only for local frontend work, and 22.12+ for the desktop app. No GPU, model endpoint or paid API key is needed.
 
 On Debian, if your login session is not yet in the `docker` group, wrap commands as `sg docker -c "<command>"`.
 
@@ -122,7 +122,7 @@ After pulling M5: `python3 scripts/dev.py up` (runs migration 0011), then `pytho
 - **Legal pack.** Upload the three synthetic contracts in `backend/fixtures/legal/` (permissions in `legal.toml`) as `access.admin`, then ask under **Contracts**, for example "When do our contracts expire?" or "Compare the termination clauses of the Aswan and Red Sea agreements". No model is needed; the answer cites the exact sentences and every value is re-derived from them.
 - **GitHub.** Put a fine-grained, repository-scoped token in `./var/connectors/github-token`, write `./var/connectors/github.json` ([contract](contracts/m5.md#operator-configuration)), set `GITHUB_CONNECTOR_CONFIG=/run/eaios/connectors/github.json` and run `up`. In the admin console: **Roles & groups → GitHub logins** links a login to a user; **Sources → GitHub repository** adds the repository; **Sync now**. Ask in the chat; questions that name the repository, a file or a function are routed to **Code repositories**.
 - **Live GitHub acceptance** (needs a dedicated test repository with the fixture files, a second GitHub account as read collaborator, and the token above; [setup](evidence/m5/OPEN-ITEMS-SETUP.md#1-dedicated-private-github-test-repository)): `python3 scripts/m5_github_acceptance.py --repo <owner>/eaios-m5-acceptance --login <second-account> --mutate gh`. Read-only response-shape check with your own `gh` login: `backend/.venv/bin/python scripts/m5_github_shape_check.py --repo <owner/name>`.
-- **Desktop app** (Node 20.19+; the first `npm install` downloads Electron, about 110 MB):
+- **Desktop app** (Node 22.12+; the first start downloads Electron, about 110 MB):
 
   ```bash
   npm install

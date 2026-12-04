@@ -796,4 +796,70 @@ describe("watcher", () => {
       await rm(work, { recursive: true, force: true });
     }
   });
+
+  // No rescan within the test: only the watcher can report these changes.
+  const watched = async (body: (sync: FolderSync, until: (done: () => boolean) => Promise<void>) => Promise<void>) => {
+    const uncaught: unknown[] = [];
+    const onUncaught = (err: unknown) => uncaught.push(err);
+    process.on("uncaughtException", onUncaught);
+    const sync = await ready(engine({ now: Date.now, rescanMs: 600_000, debounceMs: 50 }));
+    const until = async (done: () => boolean) => {
+      const deadline = Date.now() + 10_000;
+      while (!done()) {
+        assert.ok(Date.now() < deadline, `not reported by the watcher; server has ${[...backend.files.keys()].join(", ")}`);
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    };
+    try {
+      sync.start();
+      await body(sync, until);
+      assert.deepEqual(uncaught, []);
+    } finally {
+      process.off("uncaughtException", onUncaught);
+      await sync.stop();
+      await rm(work, { recursive: true, force: true });
+    }
+  };
+
+  it("reports changes in new, renamed and recreated directories", async () => {
+    await watched(async (_sync, until) => {
+      await mkdir(path.join(root, "a", "b"), { recursive: true });
+      await writeFile(path.join(root, "a", "b", "one.md"), "# One\n");
+      await until(() => backend.files.has("a/b/one.md"));
+      await writeFile(path.join(root, "a", "b", "two.md"), "# Two\n");
+      await until(() => backend.files.has("a/b/two.md"));
+
+      await rename(path.join(root, "a"), path.join(root, "c"));
+      await until(() => backend.files.has("c/b/two.md") && !backend.files.has("a/b/two.md"));
+      await writeFile(path.join(root, "c", "b", "three.md"), "# Three\n");
+      await until(() => backend.files.has("c/b/three.md"));
+
+      await rm(path.join(root, "c", "b"), { recursive: true });
+      await mkdir(path.join(root, "c", "b"));
+      await until(() => !backend.files.has("c/b/three.md"));
+      await writeFile(path.join(root, "c", "b", "four.md"), "# Four\n");
+      await until(() => backend.files.has("c/b/four.md"));
+    });
+  });
+
+  const denied = process.platform === "win32" || process.getuid?.() === 0;
+  it("survives a watched directory that becomes unreadable", { skip: denied && "needs POSIX permissions and a normal user" }, async () => {
+    await mkdir(path.join(root, "projects", "deep"), { recursive: true });
+    await writeFile(path.join(root, "projects", "notes.md"), "# Notes\n");
+    await writeFile(path.join(root, "projects", "deep", "plan.md"), "# Plan\n");
+    await watched(async (sync, until) => {
+      await until(() => backend.files.size === 2);
+      await chmod(path.join(root, "projects"), 0o000);
+      try {
+        await new Promise((r) => setTimeout(r, 400));
+        await sync.sync();
+        assert.equal(backend.files.size, 2);
+      } finally {
+        await chmod(path.join(root, "projects"), 0o755);
+      }
+      await new Promise((r) => setTimeout(r, 400));
+      await writeFile(path.join(root, "projects", "deep", "plan.md"), "# Plan, changed\n");
+      await until(() => backend.files.get("projects/deep/plan.md") === sha("# Plan, changed\n"));
+    });
+  });
 });

@@ -137,7 +137,10 @@ export async function runSmoke(opts: {
 }): Promise<number> {
   const steps: Step[] = [];
   const started = new Date().toISOString();
-  const record = (name: string, ok: boolean, detail?: unknown) => steps.push({ name, ok, detail });
+  const record = (name: string, ok: boolean, detail?: unknown) => {
+    steps.push({ name, ok, detail });
+    process.stdout.write(`smoke step ${steps.length}: ${name} ${ok ? "ok" : "FAILED"}\n`); // shows where a hang began
+  };
   const reportPath = process.env.EAIOS_SMOKE_REPORT ?? path.join(os.tmpdir(), "eaios-desktop-smoke.json");
   const work = await mkdtemp(path.join(os.tmpdir(), "eaios-smoke-"));
   const folder = path.join(work, "Shared notes");
