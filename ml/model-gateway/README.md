@@ -26,7 +26,7 @@ Pinned in [`gateway.py`](gateway.py) and in the backend settings (`MODEL_*_REVIS
 | GPU memory | `--gpu-memory-utilization 0.75` (0.85 ran out of memory under concurrent load) |
 | Embedder | `BAAI/bge-m3` @ `5617a9f61b028005a4858fdac845db406aefb181` (fp16) |
 | Checker | `MoritzLaurer/DeBERTa-v3-base-mnli-fever-anli` @ `6f5cf0a2b59cabb106aca4c287eed12e357e90eb` (fp16), threshold 0.5, uncalibrated |
-| vLLM environment | `ml/gpu-feasibility/vllm-env-pins.txt` (vllm 0.11.0, transformers 4.56.2) |
+| vLLM environment | `ml/gpu-feasibility/vllm-env-pins.txt` (vllm 0.11.0, transformers 4.56.2, fastapi 0.165.1, opentelemetry 1.45.3) |
 
 ## Running it (manual, owner-operated)
 
