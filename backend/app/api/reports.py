@@ -20,6 +20,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from app.api.admin import capability_disabled
 from app.api.deps import CurrentContext
 from app.api.errors import ApiError, unauthenticated
+from app.chat.arabic import CLARIFY
 from app.chat.history import ChatHistory, ConversationNotFound
 from app.chat.routing import ChatRoute, clarifying_question, route_chat
 from app.chat.translation import (
@@ -231,6 +232,8 @@ def chat(
                     else:
                         route = route_chat(english, enabled)
                         message = clarifying_question(enabled)
+                        if english != question:
+                            message = f"{CLARIFY}\n{message}"
                     if route.route == "clarify":
                         conversation = history.record_clarification(
                             conn, ctx, body.conversation_id, question, message

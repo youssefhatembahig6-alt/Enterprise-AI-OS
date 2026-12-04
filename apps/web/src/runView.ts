@@ -17,6 +17,8 @@ export interface Step {
 export interface Sentence {
   text: string;
   citations: string[];
+  /** The same sentence in Arabic, when the question was Arabic. */
+  arabic?: string;
 }
 
 export interface RunView {
@@ -26,6 +28,8 @@ export interface RunView {
   title: string | null;
   table: ReportTable | null;
   definition: Record<string, unknown> | null;
+  /** A report's figures as one Arabic sentence, when the question was Arabic. */
+  arabicSummary: string | null;
   sentences: Sentence[];
   citations: Citation[];
   done: DonePayload | null;
@@ -44,6 +48,7 @@ export const EMPTY_RUN: RunView = {
   title: null,
   table: null,
   definition: null,
+  arabicSummary: null,
   sentences: [],
   citations: [],
   done: null,
@@ -85,10 +90,15 @@ export function applyEvent(view: RunView, event: ReportEvent): RunView {
         next.table = d.table as ReportTable;
         next.title = typeof d.title === "string" ? d.title : null;
         next.definition = (d.definition as Record<string, unknown>) ?? null;
+        next.arabicSummary = typeof d.arabic === "string" ? d.arabic : null;
       } else if (d.part === "text") {
         next.sentences = [
           ...view.sentences,
-          { text: String(d.text), citations: (d.citations as string[]) ?? [] },
+          {
+            text: String(d.text),
+            citations: (d.citations as string[]) ?? [],
+            ...(typeof d.arabic === "string" ? { arabic: d.arabic } : {}),
+          },
         ];
       }
       break;
@@ -132,6 +142,11 @@ export function citationNumber(view: RunView, id: string): number {
 /** A citation either opens a document passage (document_id) or SQL evidence. */
 export function citationKind(c: Citation): "document" | "evidence" {
   return c.document_id ? "document" : "evidence";
+}
+
+/** The exact passages an answer quotes, in citation order. */
+export function quotedPassages(view: RunView): Citation[] {
+  return view.citations.filter((c) => citationKind(c) === "document" && c.quote);
 }
 
 /** One document an answer quotes: its first citation there, and every citation number. */

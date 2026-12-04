@@ -32,6 +32,7 @@ from uuid import UUID
 from langgraph.graph import END, START, StateGraph
 from sqlalchemy import Engine, text
 
+from app.chat.arabic import sales_summary, with_arabic
 from app.config import ModelMode, Settings
 from app.db.engine import tenant_transaction
 from app.reporting import store
@@ -769,6 +770,13 @@ class ReportWorkflow:
         return result, citations
 
     @staticmethod
+    def _arabic_summary(conn: Any, state: RunState, cells: list[dict[str, Any]]) -> dict[str, str]:
+        if not store.asked_in_arabic(conn, state["run_id"]):
+            return {}
+        shown = {c["column"]: c["display"] for c in cells}
+        return {"arabic": sales_summary(state["intent"].period, shown)}
+
+    @staticmethod
     def _fingerprint(state: RunState) -> str:
         return f"{state['dataset']['dataset']}:{state['dataset']['fingerprint']}"
 
@@ -825,6 +833,7 @@ class ReportWorkflow:
                     "title": result["title"],
                     "table": result["table"],
                     "definition": result["definition"],
+                    **self._arabic_summary(conn, state, result["table"]["rows"][0]),
                 },
             )
             for index, sentence in enumerate(result["narrative"]):
@@ -899,7 +908,10 @@ class ReportWorkflow:
             if kind == "abstain":
                 status, outcome = RunStatus.ABSTAINED, Outcome.ABSTAINED
                 assert isinstance(code, AbstentionCode)  # noqa: S101 - narrowed above
-                abstention = {"code": code.value, "message": ABSTENTION_MESSAGES[code]}
+                message = ABSTENTION_MESSAGES[code]
+                if store.asked_in_arabic(conn, rid):
+                    message = with_arabic(code, message)
+                abstention = {"code": code.value, "message": message}
             else:
                 status = RunStatus.CANCELLED if kind == "cancel" else RunStatus.FAILED
                 outcome = Outcome.CANCELLED if kind == "cancel" else Outcome.FAILED

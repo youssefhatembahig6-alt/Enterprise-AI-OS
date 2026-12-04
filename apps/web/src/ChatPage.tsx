@@ -41,6 +41,7 @@ import {
   EMPTY_RUN,
   HANDLER_LABELS,
   newRequestId,
+  quotedPassages,
   runKind,
   type AnswerDocument,
   type RunView,
@@ -351,6 +352,33 @@ function Answer({
       {s.text} {s.citations.map(cite)}
     </p>
   ));
+  // An Arabic question: the Arabic reply first, then the exact English it stands for.
+  const arabic = view.sentences.length > 0 && view.sentences.every((s) => s.arabic);
+  const askedInArabic = view.steps.some((s) => s.step === "translation");
+  const arabicAnswer = (
+    <>
+      {view.sentences.map((s, i) => (
+        <p key={i} dir="rtl" lang="ar">
+          {s.arabic} {s.citations.map(cite)}
+        </p>
+      ))}
+      <p className="note" dir="rtl" lang="ar">
+        ترجمة آلية. المرجع هو النص الإنجليزي الأصلي أدناه.
+      </p>
+      {quotedPassages(view).map((c) => (
+        <figure key={c.citation_id} className="original-quote">
+          <blockquote dir="auto">{c.quote}</blockquote>
+          <figcaption>
+            {cite(c.citation_id)}{" "}
+            <button type="button" className="linkish" onClick={() => onCite(c.citation_id)}>
+              {citationName(c)}
+            </button>{" "}
+            · {citationMeta(c)}
+          </figcaption>
+        </figure>
+      ))}
+    </>
+  );
   const names = [...new Map(view.citations.map((c) => [citationName(c), c])).keys()];
   const finished = kind !== "running";
   const handler = view.handler ?? view.done?.handler ?? null;
@@ -394,11 +422,16 @@ function Answer({
           </div>
         ) : null}
         {kind === "clarify" && view.done?.abstention ? <p className="clarify" dir="auto">{view.done.abstention.message}</p> : null}
-        {kind === "refusal" && view.done?.abstention ? <p className="refuse">{view.done.abstention.message}</p> : null}
+        {kind === "refusal" && view.done?.abstention ? <p className="refuse" dir="auto">{view.done.abstention.message}</p> : null}
         {kind === "empty" ? <p className="note">The run ended without an answer ({view.done?.outcome}).</p> : null}
 
         {kind === "report" && view.table ? (
           <>
+            {view.arabicSummary ? (
+              <p dir="rtl" lang="ar">
+                {view.arabicSummary}
+              </p>
+            ) : null}
             <p>
               <b>{view.title ?? "Verified result"}</b>
             </p>
@@ -433,7 +466,12 @@ function Answer({
           </>
         ) : null}
 
-        {kind === "answer" ? sentences : null}
+        {kind === "answer" ? (arabic ? arabicAnswer : sentences) : null}
+        {kind === "answer" && askedInArabic && !arabic ? (
+          <p className="note" dir="rtl" lang="ar">
+            هذه الإجابة متاحة بالإنجليزية فقط.
+          </p>
+        ) : null}
 
         {finished ? (
           <div className="verify">
@@ -445,7 +483,7 @@ function Answer({
           </div>
         ) : null}
         {verification && (kind === "report" || kind === "answer") ? <p className="note">{verification.text}</p> : null}
-        {names.length && finished ? (
+        {names.length && finished && !arabic ? (
           <div className="srcrow">
             {names.map((n) => (
               <span key={n} className="chip">

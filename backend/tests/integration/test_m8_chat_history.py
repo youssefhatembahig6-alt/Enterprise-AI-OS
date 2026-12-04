@@ -163,6 +163,11 @@ def test_an_arabic_sales_question_gets_the_verified_report(
         assert reply.done["outcome"] == "published"
         [shown] = [f.data for f in reply.of("status") if f.data["step"] == "translation"]
         assert english in shown["label"]
+        # The figures in Arabic come from a fixed sentence, not from the model.
+        [table] = [f.data for f in reply.of("token") if f.data["part"] == "table"]
+        assert "الربع الأول من 2026" in table["arabic"]
+        for cell in table["table"]["rows"][0]:
+            assert cell["display"] in table["arabic"]
         # History keeps what the employee typed; a retry is not translated again.
         conversation = reply.headers["x-conversation-id"]
         detail = client.get(f"/api/v1/conversations/{conversation}", headers=auth(token)).json()
