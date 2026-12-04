@@ -177,6 +177,7 @@ body { font-family: var(--font); font-size: 14px; line-height: 1.5; background: 
 .eaios-shell .pcard .name { font-weight: 600; font-size: 13px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .eaios-shell .pcard .meta { font-size: 11.5px; color: var(--muted); display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .eaios-shell .pcard blockquote { margin: 0; font-size: 12.5px; line-height: 1.55; background: var(--surface); border-radius: 8px; padding: 8px 10px; }
+.eaios-shell .pcard iframe.original { width: 100%; height: 65vh; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
 .eaios-shell .pcard blockquote.doctext { max-height: 60vh; overflow: auto; }
 .eaios-shell .pcard pre { margin: 0; font-family: var(--mono); font-size: 11.5px; white-space: pre-wrap; background: var(--surface); border-radius: 8px; padding: 8px 10px; overflow-x: auto; }
 .eaios-shell .pcard .acts { display: flex; gap: 6px; flex-wrap: wrap; }

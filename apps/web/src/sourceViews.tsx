@@ -8,6 +8,7 @@ import { Alert, StatusPill } from "@eaios/ui";
 import { useEffect, useRef, useState } from "react";
 import { ApiError } from "./api";
 import {
+  fetchCitationFile,
   fetchDocumentCitation,
   fetchEvidence,
   type Citation,
@@ -124,6 +125,89 @@ export function EvidenceDetail({
   );
 }
 
+function fileSize(bytes: number): string {
+  return bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/**
+ * The original file under a document's text: a PDF opens here at the cited page, and every
+ * file can be downloaded. The bytes are fetched on each click, so access is checked again.
+ */
+function OriginalFile({
+  token,
+  runId,
+  citation,
+  passage,
+}: {
+  token: string;
+  runId: string;
+  citation: Citation;
+  passage: DocumentCitation;
+}) {
+  const [url, setUrl] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => () => void (url && URL.revokeObjectURL(url)), [url]);
+  const pdf = passage.media_type === "application/pdf";
+
+  const load = async (show: (file: Blob) => void) => {
+    setBusy(true);
+    setError(null);
+    try {
+      show(await fetchCitationFile(token, runId, citation.citation_id));
+    } catch (err) {
+      setError(
+        err instanceof ApiError && err.status === 404
+          ? "This file is not available to you (your access may have changed or the document was removed)."
+          : "Could not load the original file.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+  const view = (file: Blob) => setUrl(URL.createObjectURL(new Blob([file], { type: "application/pdf" })));
+  const download = (file: Blob) => {
+    const href = URL.createObjectURL(file);
+    const link = document.createElement("a");
+    link.href = href;
+    link.download = passage.filename;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(href), 60_000);
+  };
+
+  return (
+    <div className="flex flex-col gap-2">
+      <p className="text-muted-fg">
+        Original file: {passage.filename} ({fileSize(passage.byte_size)})
+      </p>
+      <div className="acts">
+        {pdf ? (
+          <button
+            type="button"
+            className="btn small"
+            aria-expanded={url !== null}
+            disabled={busy}
+            onClick={() => (url ? setUrl(null) : void load(view))}
+          >
+            {url ? "Hide original" : "View original"}
+          </button>
+        ) : null}
+        <button type="button" className="btn small" disabled={busy} onClick={() => void load(download)}>
+          Download original
+        </button>
+      </div>
+      {error ? <Alert>{error}</Alert> : null}
+      {url ? (
+        <iframe
+          className="original"
+          title={`Original file: ${passage.filename}`}
+          src={`${url}#page=${citation.page ?? 1}&view=FitH`}
+        />
+      ) : null}
+    </div>
+  );
+}
+
 export function PassageDetail({
   token,
   runId,
@@ -185,6 +269,7 @@ export function PassageDetail({
               {passage.integrity === "verified" ? "text hash verified" : "text hash mismatch"}
             </StatusPill>
           </p>
+          {whole ? <OriginalFile token={token} runId={runId} citation={citation} passage={passage} /> : null}
         </>
       ) : null}
     </>

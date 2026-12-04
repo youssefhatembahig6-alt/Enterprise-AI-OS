@@ -135,6 +135,12 @@ class DocumentService:
     def available(self) -> bool:
         return self._dispatch is not None
 
+    def original(self, version: store.VersionRow) -> bytes:
+        """The stored bytes of a version, checked against their recorded SHA-256. The caller
+        has already authorized the reader. Raises ``StorageError``."""
+
+        return read_verified(self._objects, version.storage_key, version.byte_sha256)
+
     def _resolve(self, conn: Any, spec: PermissionSpec, department: str) -> store.Permissions:
         grants: list[tuple[str, UUID | None, UUID | None]] = []
         for effect, kind, key in spec.grants:

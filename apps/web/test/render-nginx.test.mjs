@@ -38,7 +38,7 @@ test("everything else in the policy and the server block is unchanged", () => {
   const rendered = renderNginx(TEMPLATE, "http://localhost:18000");
   assert.equal(
     csp(rendered).replace(/connect-src [^;]*;/, "connect-src X;"),
-    "default-src 'self'; connect-src X; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    "default-src 'self'; connect-src X; img-src 'self' data:; frame-src blob:; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
   );
   assert.ok(!rendered.includes("@API_CONNECT_SRC@"));
   for (const line of ["listen 3000;", 'add_header X-Frame-Options "DENY" always;', "try_files $uri /index.html;"]) {

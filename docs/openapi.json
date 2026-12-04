@@ -186,6 +186,10 @@
             ],
             "title": "Blob Sha"
           },
+          "byte_size": {
+            "title": "Byte Size",
+            "type": "integer"
+          },
           "char_end": {
             "title": "Char End",
             "type": "integer"
@@ -259,6 +263,10 @@
             ],
             "title": "Line Start"
           },
+          "media_type": {
+            "title": "Media Type",
+            "type": "string"
+          },
           "offset_unit": {
             "const": "unicode_code_point",
             "title": "Offset Unit",
@@ -327,6 +335,8 @@
           "current_version",
           "is_current_version",
           "filename",
+          "media_type",
+          "byte_size",
           "char_start",
           "char_end",
           "offset_unit",
@@ -6781,6 +6791,112 @@
           }
         ],
         "summary": "Open Citation",
+        "tags": [
+          "documents"
+        ]
+      }
+    },
+    "/api/v1/runs/{run_id}/citations/{citation_id}/file": {
+      "get": {
+        "description": "The original file of the version the answer used, with the checks of the passage:\nowner only, access re-checked on every open. Always an attachment, and only a PDF keeps\nits type, so a stored file never runs as a page of this origin.",
+        "operationId": "open_citation_file_api_v1_runs__run_id__citations__citation_id__file_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "citation_id",
+            "required": true,
+            "schema": {
+              "pattern": "^c[0-9]{1,3}$",
+              "title": "Citation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {},
+              "application/pdf": {}
+            },
+            "description": "The original file of the cited version, as it was stored."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Open Citation File",
         "tags": [
           "documents"
         ]
