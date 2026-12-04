@@ -14,12 +14,15 @@ Status: Proposed for M8 (pending planning review). Relates to: the M8 chat (PR #
 8. **The token stays in memory (ADR 0101).** The browser stores nothing; after a reload the employee signs in again and Recents is fetched from the server.
 9. **Email starts from the chat answer.** **Send email** under a verified report prepares a draft from that answer's own run id (never "the latest report"); the draft appears in Approvals as **Pending approval**, and delivery still needs **Approve this version** → **Send now** (ADR 0601).
 10. **No conversational context yet.** Earlier turns are still not sent to the model; follow-up reasoning is a separate change.
+11. **Arabic questions are translated, then routed by the same rules.** The rules, the relevance filter and the corpus are English, so a mostly Arabic question is first put into English by the pinned chat model (`backend/app/chat/translation.py`, one call, no company data). The model still does not choose the handler: the fixed rules route the English text, and the translation is only text the employee could have typed. Fixed rules also compare its numbers, months and quarters with the Arabic original; a difference, or no usable translation, gives a short Arabic and English request to rephrase and no run. The accepted reading is shown as a step (*Read in English as "…"*) and the run stores it; the history keeps the question as typed. A General reply is written from the original question. Company answers stay in the language of their sources because they are exact quotes; translated answers would need their own verification. Explicit modes and briefings are not translated.
 
 ## Consequences
+
+- An Arabic question costs one more model call before its first event.
 
 - Rules can misroute unusual phrasings; the label shows which handler answered, and a misrouted company question is still bounded by that handler's permission checks. A model-assisted router can be added later behind the same `route_chat` contract.
 - History rows are small (question text, ids). Run retention is unchanged.
 
 ## Evidence
 
-`backend/tests/unit/test_chat_routing.py`; `backend/tests/integration/test_m8_chat_history.py` (routing end to end, persistence across sign-ins, idempotent retries, other-employee and other-organization 404s with no run created, delete and audit, the database owner policy, access revoked on replay); `scripts/m8_chat_ui_check.py` ([evidence](../evidence/m8-chat-routing/README.md)).
+`backend/tests/unit/test_chat_routing.py`; `backend/tests/unit/test_chat_translation.py`; `backend/tests/integration/test_m8_chat_history.py` (routing end to end, persistence across sign-ins, idempotent retries, other-employee and other-organization 404s with no run created, delete and audit, the database owner policy, access revoked on replay); `scripts/m8_chat_ui_check.py` ([evidence](../evidence/m8-chat-routing/README.md)).

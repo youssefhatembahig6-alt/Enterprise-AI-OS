@@ -58,7 +58,7 @@ Six SSE events from the primary specification, section "Streaming", persisted pe
 
 | Event | M2 use | Payload | When |
 | --- | --- | --- | --- |
-| `status` | Progress steps only | `step` (`accepted, authorization, routing, sql_generation, sql_validation, query_execution, query_verification, report_drafting, report_verification, publication`), `state` (`completed` or `retrying`), `label`, `inference`, optional `attempt`/`max_attempts`/`period`, `inference_label` in fake mode | Throughout |
+| `status` | Progress steps only | `step` (`accepted, translation` (an Arabic chat question; the label holds its English reading)`, authorization, routing, sql_generation, sql_validation, query_execution, query_verification, report_drafting, report_verification, publication`), `state` (`completed` or `retrying`), `label`, `inference`, optional `attempt`/`max_attempts`/`period`, `inference_label` in fake mode | Throughout |
 | `token` | Pieces of the **verified** answer | `{message_id, part: "table", title, table, definition}` then `{message_id, part: "text", index, text, citations}` per verified sentence | Publication transaction only |
 | `citation` | Evidence references | `{citation_id, evidence_id, row, column, label}` | Publication transaction only |
 | `approval_required` | Reserved for wave 3 | — | Never in M2 |

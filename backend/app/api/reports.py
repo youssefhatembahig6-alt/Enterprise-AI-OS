@@ -6,6 +6,7 @@ Foreign, unknown and no-longer-authorized runs and evidence all return the same 
 
 from __future__ import annotations
 
+import logging
 import re
 import secrets
 from collections.abc import Iterator
@@ -21,7 +22,14 @@ from app.api.deps import CurrentContext
 from app.api.errors import ApiError, unauthenticated
 from app.chat.history import ChatHistory, ConversationNotFound
 from app.chat.routing import ChatRoute, clarifying_question, route_chat
+from app.chat.translation import (
+    UNREADABLE_MESSAGE,
+    TranslationFailed,
+    needs_translation,
+    to_english,
+)
 from app.reporting.contracts import EventType
+from app.reporting.model_client import ModelClient
 from app.reporting.router import _TOPIC, _YEAR_ONLY, extract_periods
 from app.reporting.service import ReportService, RunNotFound, sse_frame
 from app.schemas.auth import ErrorResponse
@@ -30,6 +38,7 @@ from app.tenancy.config import RUN_KIND_PACK, CapabilityDisabled, load_settings
 
 router = APIRouter(prefix="/api/v1", tags=["reports"])
 _bearer = HTTPBearer(auto_error=False)
+logger = logging.getLogger("eaios.chat")
 
 SSE_HEADERS = {
     "Cache-Control": "no-store",
@@ -121,6 +130,14 @@ def get_chat_history(request: Request) -> ChatHistory:
 History = Annotated[ChatHistory, Depends(get_chat_history)]
 
 
+def get_model(request: Request) -> ModelClient:
+    model: ModelClient = request.app.state.model
+    return model
+
+
+Model = Annotated[ModelClient, Depends(get_model)]
+
+
 def _clarify_stream(route: ChatRoute, message: str) -> Iterator[str]:
     """A clarifying question is not a run: two events in the run stream's own format."""
 
@@ -170,13 +187,17 @@ def chat(
     ctx: CurrentContext,
     service: Service,
     history: History,
+    model: Model,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
 ) -> StreamingResponse:
     """Route the question, create the handler's run and stream its events. Only status
     events are sent before the result passes verification. The exchange is saved to the
     caller's own conversation (X-Conversation-ID) in the transaction that creates the run;
     a retry with the same ``client_request_id`` gets the first request's run, handler and
-    conversation and saves nothing, also when the enabled packs have changed since."""
+    conversation and saves nothing, also when the enabled packs have changed since.
+
+    A mostly Arabic question is first put into English by the model, and the same fixed
+    rules route the English text; a General reply still gets the original question."""
 
     _require_available(service)
     token = _token(credentials)
@@ -187,6 +208,14 @@ def chat(
         except ConversationNotFound as exc:
             raise _not_found() from exc
     key = body.client_request_id or secrets.token_urlsafe(16)
+    english: str | None = question
+    if body.mode == "auto" and needs_translation(question) and not service.has_run(ctx, key):
+        # Before the transaction below, which must not stay open during a model call.
+        try:
+            english = to_english(model, question)
+        except TranslationFailed as exc:
+            logger.warning("question_translation_failed", extra={"reason": exc.code})
+            english = None
     try:
         with service.submission(ctx, key) as submission:
             conn = submission.conn
@@ -196,9 +225,13 @@ def chat(
                 route_reason: str | None = None
                 kind: str
                 if body.mode == "auto":
-                    route = route_chat(question, enabled)
-                    if route.route == "clarify":
+                    if english is None:
+                        route = ChatRoute("clarify", "translation_failed")
+                        message = UNREADABLE_MESSAGE
+                    else:
+                        route = route_chat(english, enabled)
                         message = clarifying_question(enabled)
+                    if route.route == "clarify":
                         conversation = history.record_clarification(
                             conn, ctx, body.conversation_id, question, message
                         )
@@ -206,8 +239,11 @@ def chat(
                     kind, route_reason = route.route, route.reason
                 else:
                     kind = choose_kind(question, body.mode, enabled)
-                run, created = submission.create(question, kind, route_reason)
-            conversation = history.record_run(conn, ctx, body.conversation_id, run, created=created)
+                asked = question if english is None or kind == "general" else english
+                run, created = submission.create(asked, kind, route_reason, asked != question)
+            conversation = history.record_run(
+                conn, ctx, body.conversation_id, run, question, created=created
+            )
     except CapabilityDisabled as exc:
         raise capability_disabled(exc) from exc
     except ConversationNotFound as exc:  # deleted since the check above: no run either

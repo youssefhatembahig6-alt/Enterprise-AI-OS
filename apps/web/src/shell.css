@@ -74,7 +74,7 @@ body { font-family: var(--font); font-size: 14px; line-height: 1.5; background: 
 .eaios-shell .emailform .acts { display: flex; gap: 8px; }
 /* M8: which handler answered. */
 .eaios-shell .a .chip.handler { align-self: flex-start; font-size: 11.5px; padding: 1px 8px; }
-.eaios-shell .a p.clarify { color: var(--fg); }
+.eaios-shell .a p.clarify { color: var(--fg); white-space: pre-line; unicode-bidi: plaintext; }
 .eaios-shell .row:hover { background: var(--surface-2); }
 .eaios-shell .row[aria-current="page"] { background: var(--surface-2); font-weight: 500; }
 .eaios-shell .label { font-size: 12.5px; color: var(--muted); padding: 14px 10px 5px; }
@@ -177,6 +177,7 @@ body { font-family: var(--font); font-size: 14px; line-height: 1.5; background: 
 .eaios-shell .pcard .name { font-weight: 600; font-size: 13px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .eaios-shell .pcard .meta { font-size: 11.5px; color: var(--muted); display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .eaios-shell .pcard blockquote { margin: 0; font-size: 12.5px; line-height: 1.55; background: var(--surface); border-radius: 8px; padding: 8px 10px; }
+.eaios-shell .pcard blockquote.doctext { max-height: 60vh; overflow: auto; }
 .eaios-shell .pcard pre { margin: 0; font-family: var(--mono); font-size: 11.5px; white-space: pre-wrap; background: var(--surface); border-radius: 8px; padding: 8px 10px; overflow-x: auto; }
 .eaios-shell .pcard .acts { display: flex; gap: 6px; flex-wrap: wrap; }
 .eaios-shell .pempty { color: var(--muted); font-size: 13px; text-align: center; padding: 40px 12px; }

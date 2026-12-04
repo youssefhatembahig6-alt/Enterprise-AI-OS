@@ -34,6 +34,7 @@ import { history } from "./history";
 import { cancelReport, type Citation } from "./reports";
 import { executeChatTurn, replayRun } from "./runStream";
 import {
+  answerDocuments,
   citationKind,
   citationNumber,
   clarifyView,
@@ -41,6 +42,7 @@ import {
   HANDLER_LABELS,
   newRequestId,
   runKind,
+  type AnswerDocument,
   type RunView,
 } from "./runView";
 import { EvidenceDetail, PassageDetail } from "./sourceViews";
@@ -345,7 +347,7 @@ function Answer({
     );
   };
   const sentences = view.sentences.map((s, i) => (
-    <p key={i}>
+    <p key={i} dir="auto">
       {s.text} {s.citations.map(cite)}
     </p>
   ));
@@ -391,7 +393,7 @@ function Answer({
             {view.error?.code ? ` (${view.error.code}${view.error.detail ? ` · ${view.error.detail}` : ""})` : ""}
           </div>
         ) : null}
-        {kind === "clarify" && view.done?.abstention ? <p className="clarify">{view.done.abstention.message}</p> : null}
+        {kind === "clarify" && view.done?.abstention ? <p className="clarify" dir="auto">{view.done.abstention.message}</p> : null}
         {kind === "refusal" && view.done?.abstention ? <p className="refuse">{view.done.abstention.message}</p> : null}
         {kind === "empty" ? <p className="note">The run ended without an answer ({view.done?.outcome}).</p> : null}
 
@@ -515,6 +517,45 @@ function SourceCard({
   );
 }
 
+/** Media tab: one document an answer used, with its text and the quoted passage marked. */
+function DocumentCard({
+  token,
+  document,
+  open,
+  onToggle,
+}: {
+  token: string;
+  document: AnswerDocument;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  const { citation, runId, numbers } = document;
+  return (
+    <div className={`pcard${open ? " on" : ""}`}>
+      <div className="top">
+        <span className="name" title={citationName(citation)}>
+          {citationName(citation)}
+        </span>
+      </div>
+      <div className="meta">
+        <span>
+          version {citation.version} · cited as {numbers.join(", ")}
+        </span>
+      </div>
+      {open ? (
+        <div key={`${runId}/${citation.citation_id}`} className="flex flex-col gap-2 text-[12.5px]">
+          <PassageDetail token={token} runId={runId} citation={citation} whole />
+        </div>
+      ) : null}
+      <div className="acts">
+        <button type="button" className="btn small" aria-expanded={open} onClick={onToggle}>
+          {open ? "Close document" : "Open document"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function ChatPage({
   token,
   identity,
@@ -557,6 +598,8 @@ export function ChatPage({
   // Each explicit open bumps the counter, remounting the detail view so it fetches again
   // (and the server re-checks access). 0 / missing = collapsed.
   const [opens, setOpens] = useState<Record<string, number>>({});
+  const [openDocument, setOpenDocument] = useState<string | null>(null); // Media tab
+  const shownDocuments = useRef(new Set<string>()); // turns whose document was opened once
   const controllers = useRef(new Map<string, AbortController>());
   // M8: the model status button. Checked on sign-in, every 30 s and when clicked (a click
   // skips the server's short cache). "Connected" only after the backend confirmed the
@@ -630,6 +673,20 @@ export function ChatPage({
   const turns = conversation?.turns ?? EMPTY_TURNS;
   const lastTurn = turns[turns.length - 1] ?? null;
   const sourceCount = turns.reduce((n, t) => n + t.view.citations.length, 0);
+  const documents = answerDocuments(turns);
+
+  // A new answer that quotes a document shows that document beside it. Not for a reopened
+  // chat, and not where the panel would cover the answer (the width used in shell.css).
+  const newest = documents[0];
+  useEffect(() => {
+    if (!newest || newest.turnId !== lastTurn?.id || newest.turnId.startsWith("s-")) return;
+    if (shownDocuments.current.has(newest.turnId)) return;
+    shownDocuments.current.add(newest.turnId);
+    if (!window.matchMedia("(min-width: 1181px)").matches) return;
+    setOpenDocument(newest.key);
+    setPtab("media");
+    setPanelOpen(true);
+  }, [newest, lastTurn?.id]);
 
   useEffect(() => {
     threadEnd.current?.scrollIntoView({ block: "end" });
@@ -777,6 +834,7 @@ export function ChatPage({
   const closePanel = () => {
     setPanelOpen(false);
     setOpens({});
+    setOpenDocument(null);
     setFocus(null);
   };
 
@@ -911,7 +969,7 @@ export function ChatPage({
                       go("chat");
                     }}
                   >
-                    <span className="t">{c.title}</span>
+                    <span className="t" dir="auto">{c.title}</span>
                   </button>
                   <button
                     type="button"
@@ -997,7 +1055,7 @@ export function ChatPage({
             <div className="thread">
               {turns.map((turn) => (
                 <div key={turn.id} style={{ display: "contents" }}>
-                  <div className="u">
+                  <div className="u" dir="auto">
                     {turn.question}
                   </div>
                   <Answer
@@ -1045,7 +1103,7 @@ export function ChatPage({
               Sources<b>{sourceCount}</b>
             </button>
             <button type="button" role="tab" aria-selected={ptab === "media"} onClick={() => setPtab("media")}>
-              Media<b>0</b>
+              Media<b>{documents.length}</b>
             </button>
           </div>
           <span className="sp" />
@@ -1055,7 +1113,19 @@ export function ChatPage({
         </div>
         <div className="panel-body" role="tabpanel">
           {ptab === "media" ? (
-            <p className="pempty">Charts, drafted reports and documents you open from a source appear here.</p>
+            documents.length === 0 ? (
+              <p className="pempty">Documents used in an answer appear here, with the quoted passage highlighted.</p>
+            ) : (
+              documents.map((d) => (
+                <DocumentCard
+                  key={d.key}
+                  token={token}
+                  document={d}
+                  open={openDocument === d.key}
+                  onToggle={() => setOpenDocument(openDocument === d.key ? null : d.key)}
+                />
+              ))
+            )
           ) : sourceCount === 0 ? (
             <p className="pempty">
               Sources used in this chat appear here. Click a numbered citation in an answer to jump to its passage.

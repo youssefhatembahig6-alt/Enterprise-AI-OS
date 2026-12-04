@@ -134,6 +134,34 @@ export function citationKind(c: Citation): "document" | "evidence" {
   return c.document_id ? "document" : "evidence";
 }
 
+/** One document an answer quotes: its first citation there, and every citation number. */
+export interface AnswerDocument {
+  key: string;
+  turnId: string;
+  runId: string;
+  citation: Citation;
+  numbers: number[];
+}
+
+/** The documents used in a chat, each version once (its latest answer), newest first. */
+export function answerDocuments(turns: { id: string; view: RunView }[]): AnswerDocument[] {
+  const found = new Map<string, AnswerDocument>();
+  for (const { id, view } of [...turns].reverse()) {
+    if (!view.runId || view.done?.outcome !== "published") continue;
+    for (const c of view.citations) {
+      if (citationKind(c) !== "document") continue;
+      const key = `${c.document_id}/${c.version}`;
+      const seen = found.get(key);
+      if (!seen) {
+        found.set(key, { key, turnId: id, runId: view.runId, citation: c, numbers: [citationNumber(view, c.citation_id)] });
+      } else if (seen.turnId === id) {
+        seen.numbers.push(citationNumber(view, c.citation_id));
+      }
+    }
+  }
+  return [...found.values()];
+}
+
 /** Labels for the handlers (also used when a saved clarifying question is reopened). */
 export const HANDLER_LABELS: Record<string, string> = {
   general: "General",

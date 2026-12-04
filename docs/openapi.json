@@ -4911,7 +4911,7 @@
     },
     "/api/v1/chat": {
       "post": {
-        "description": "Route the question, create the handler's run and stream its events. Only status\nevents are sent before the result passes verification. The exchange is saved to the\ncaller's own conversation (X-Conversation-ID) in the transaction that creates the run;\na retry with the same ``client_request_id`` gets the first request's run, handler and\nconversation and saves nothing, also when the enabled packs have changed since.",
+        "description": "Route the question, create the handler's run and stream its events. Only status\nevents are sent before the result passes verification. The exchange is saved to the\ncaller's own conversation (X-Conversation-ID) in the transaction that creates the run;\na retry with the same ``client_request_id`` gets the first request's run, handler and\nconversation and saves nothing, also when the enabled packs have changed since.\n\nA mostly Arabic question is first put into English by the model, and the same fixed\nrules route the English text; a General reply still gets the original question.",
         "operationId": "chat_api_v1_chat_post",
         "requestBody": {
           "content": {
@@ -6698,6 +6698,18 @@
               "pattern": "^c[0-9]{1,3}$",
               "title": "Citation Id",
               "type": "string"
+            }
+          },
+          {
+            "description": "Return the whole document text around the passage.",
+            "in": "query",
+            "name": "whole",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Return the whole document text around the passage.",
+              "title": "Whole",
+              "type": "boolean"
             }
           }
         ],

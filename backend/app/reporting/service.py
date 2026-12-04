@@ -56,8 +56,9 @@ class Submission:
     conn: Connection
     existing: store.RunRow | None
     """The run an earlier request with the same key created; nothing may be added then."""
-    create: Callable[[str, str, str | None], tuple[store.RunRow, bool]]
-    """(question, kind, route_reason) -> (run, created). Refuses a disabled pack."""
+    create: Callable[[str, str, str | None, bool], tuple[store.RunRow, bool]]
+    """(question, kind, route_reason, translated) -> (run, created). Refuses a disabled
+    pack. ``translated``: the question is the English reading of an Arabic one."""
 
 
 class Dispatcher(Protocol):
@@ -284,7 +285,7 @@ class ReportService:
             store.lock_request_key(conn, ctx.tenant_id, ctx.user_id, client_request_id)
 
             def create(
-                question: str, kind: str, route_reason: str | None
+                question: str, kind: str, route_reason: str | None, translated: bool
             ) -> tuple[store.RunRow, bool]:
                 nonlocal created_run
                 run, created = self._insert_run(
@@ -297,6 +298,7 @@ class ReportService:
                     kind,
                     request_id=ctx.request_id,
                     route_reason=route_reason,
+                    translated=translated,
                 )
                 if created:
                     created_run = run
@@ -306,6 +308,13 @@ class ReportService:
             yield Submission(conn, existing, create)
         if created_run is not None and self._dispatcher is not None:
             self._dispatcher.dispatch(created_run.id, ctx.tenant_id)
+
+    def has_run(self, ctx: AccessContext, client_request_id: str) -> bool:
+        """Whether an earlier request with this key already created a run."""
+
+        with tenant_transaction(self._engine, ctx.tenant_id, ctx.user_id) as conn:
+            run = store.load_run_by_key(conn, ctx.tenant_id, ctx.user_id, client_request_id)
+        return run is not None
 
     def create_run(
         self,
@@ -374,6 +383,7 @@ class ReportService:
         *,
         request_id: str | None,
         route_reason: str | None,
+        translated: bool = False,
     ) -> tuple[store.RunRow, bool]:
         """Insert the run, its job, first event and audit row in the caller's transaction."""
 
@@ -403,6 +413,20 @@ class ReportService:
             if self.inference_mode == ModelMode.FAKE.value:
                 payload["inference_label"] = FAKE_LABEL
             store.append_event(conn, run.id, tenant_id, EventType.STATUS, payload)
+            if translated:
+                # Shown with the answer, so the employee can see what was searched for.
+                store.append_event(
+                    conn,
+                    run.id,
+                    tenant_id,
+                    EventType.STATUS,
+                    {
+                        "step": Step.TRANSLATION.value,
+                        "state": "completed",
+                        "label": f"{STEP_LABELS[Step.TRANSLATION]} \u201c{question}\u201d",
+                        "inference": self.inference_mode,
+                    },
+                )
             record_audit_event(
                 conn,
                 request_id=request_id,
@@ -417,6 +441,7 @@ class ReportService:
                     "inference": self.inference_mode,
                     "kind": kind,
                     **({"route_reason": route_reason} if route_reason else {}),
+                    **({"translated": True} if translated else {}),
                 },
             )
         return run, created
@@ -575,12 +600,17 @@ class ReportService:
 
     # -- document citations ------------------------------------------------------
 
-    def citation(self, ctx: AccessContext, run_id: UUID, citation_id: str) -> dict[str, Any]:
+    def citation(
+        self, ctx: AccessContext, run_id: UUID, citation_id: str, *, whole: bool = False
+    ) -> dict[str, Any]:
         """Open a cited passage in the exact document version the answer used.
 
         Owner only, published runs only, document not deleted, and ``resource.read``
         re-evaluated now. The passage is sliced by code points on the server, so the
         browser never converts offsets (JavaScript strings index UTF-16 units).
+
+        ``whole`` returns the rest of that version's text around the passage instead of a
+        short context. Permission is per document, so it is the same check.
         """
 
         from app.documents import access as doc_access  # noqa: PLC0415 - avoid cycle
@@ -610,7 +640,11 @@ class ReportService:
                 resource_id=source.document_id if source and allowed else None,
                 decision="allow" if allowed else "deny",
                 reason=reason,
-                details={"run_id": str(run_id), "citation_id": citation_id},
+                details={
+                    "run_id": str(run_id),
+                    "citation_id": citation_id,
+                    **({"whole_document": True} if whole else {}),
+                },
             )
         if not allowed or source is None or doc is None or version is None:
             raise RunNotFound
@@ -623,8 +657,8 @@ class ReportService:
             == version.text_sha256
             and hashlib.sha256(quote.encode()).hexdigest() == source.quote_sha256
         )
-        before_start = max(0, source.char_start - context_chars)
-        after_end = min(len(canonical), source.char_end + context_chars)
+        before_start = 0 if whole else max(0, source.char_start - context_chars)
+        after_end = len(canonical) if whole else source.char_end + context_chars
         return {
             "run_id": str(run_id),
             "citation_id": citation_id,

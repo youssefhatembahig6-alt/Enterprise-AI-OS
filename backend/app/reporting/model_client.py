@@ -34,7 +34,7 @@ import httpx
 
 from app.config import ModelMode, Settings
 
-Purpose = Literal["router", "sql", "report", "answer", "general"]
+Purpose = Literal["router", "sql", "report", "answer", "general", "translate"]
 
 
 class ModelError(Exception):
@@ -713,6 +713,8 @@ def _default_fake(purpose: Purpose, messages: list[dict[str, str]]) -> str:
         )
     if purpose == "answer":
         return _fake_answer(prompt)
+    if purpose == "translate":
+        return "{}"  # the double cannot translate: the chat asks the employee to rephrase
     if purpose == "router":
         return json.dumps({"route": "sales_report"})
     if purpose == "sql":

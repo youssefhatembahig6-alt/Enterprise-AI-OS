@@ -294,9 +294,10 @@ export async function fetchDocumentCitation(
   token: string,
   runId: string,
   citationId: string,
+  whole = false,
 ): Promise<DocumentCitation> {
   const response = await fetch(
-    `${API_BASE_URL}/api/v1/runs/${encodeURIComponent(runId)}/citations/${encodeURIComponent(citationId)}`,
+    `${API_BASE_URL}/api/v1/runs/${encodeURIComponent(runId)}/citations/${encodeURIComponent(citationId)}${whole ? "?whole=true" : ""}`,
     { headers: headers(token), credentials: FETCH_CREDENTIALS, cache: "no-store" },
   );
   if (!response.ok) throw await errorFrom(response);

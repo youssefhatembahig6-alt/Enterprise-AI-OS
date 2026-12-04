@@ -5,7 +5,7 @@
  */
 
 import { Alert, StatusPill } from "@eaios/ui";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ApiError } from "./api";
 import {
   fetchDocumentCitation,
@@ -128,17 +128,24 @@ export function PassageDetail({
   token,
   runId,
   citation,
+  whole = false,
 }: {
   token: string;
   runId: string;
   citation: Citation;
+  /** Show the whole document, scrolled to the passage, instead of a short context. */
+  whole?: boolean;
 }) {
+  const mark = useRef<HTMLElement | null>(null);
   const [passage, error] = useFetched<DocumentCitation>(
-    () => fetchDocumentCitation(token, runId, citation.citation_id),
-    [token, runId, citation.citation_id],
+    () => fetchDocumentCitation(token, runId, citation.citation_id, whole),
+    [token, runId, citation.citation_id, whole],
     "This source is not available to you (your access may have changed or the document was removed).",
     "Could not load the source.",
   );
+  useEffect(() => {
+    if (whole && passage) mark.current?.scrollIntoView({ block: "center" });
+  }, [whole, passage]);
   return (
     <>
       {error ? <Alert>{error}</Alert> : null}
@@ -157,10 +164,20 @@ export function PassageDetail({
               {passage.line_start ? ` · lines ${passage.line_start}–${passage.line_end}` : ""}
             </p>
           ) : null}
-          <blockquote className="rounded-md bg-muted p-3 whitespace-pre-wrap break-words">
-            <span className="text-muted-fg">…{passage.before}</span>
-            <mark className="bg-warn-bg text-warn-fg">{passage.quote}</mark>
-            <span className="text-muted-fg">{passage.after}…</span>
+          <blockquote
+            className={`rounded-md bg-muted p-3 whitespace-pre-wrap break-words${whole ? " doctext" : ""}`}
+            tabIndex={whole ? 0 : undefined}
+            aria-label={whole ? `Text of ${passage.title}` : undefined}
+          >
+            <span className="text-muted-fg">
+              {whole ? "" : "…"}
+              {passage.before}
+            </span>
+            <mark ref={mark} className="bg-warn-bg text-warn-fg">{passage.quote}</mark>
+            <span className="text-muted-fg">
+              {passage.after}
+              {whole ? "" : "…"}
+            </span>
           </blockquote>
           <p className="text-xs text-muted-fg">
             Characters {passage.char_start}–{passage.char_end} (Unicode code points) ·{" "}

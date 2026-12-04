@@ -190,6 +190,7 @@ class ChatHistory:
         ctx: AccessContext,
         conversation_id: UUID | None,
         run: RunRow,
+        question: str,
         *,
         created: bool,
     ) -> UUID | None:
@@ -201,10 +202,13 @@ class ChatHistory:
         conversation it names; it returns None when the owner has deleted the conversation
         since, and does not bring it back. When the first request's conversation is gone by
         now, ``ConversationNotFound`` rolls the run back with the turn.
+
+        ``question`` is what the employee typed; the run of an Arabic question holds its
+        English reading instead (``app.chat.translation``).
         """
 
         if created:
-            return _append(conn, ctx, conversation_id, run.question, run.kind, run_id=run.id)
+            return _append(conn, ctx, conversation_id, question, run.kind, run_id=run.id)
         return conn.execute(
             text(
                 "SELECT conversation_id FROM chat_turns"
