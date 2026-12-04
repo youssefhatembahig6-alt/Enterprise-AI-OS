@@ -7,3 +7,12 @@
 # and `vllm serve` crashes at startup (seen on free Colab with transformers 5.23.0).
 vllm==0.11.0
 transformers==4.56.2
+#
+# vllm and fastapi leave these uncapped too. opentelemetry 1.46.0 (4 December 2026) breaks
+# fastapi 0.165.1's built-in telemetry: the model loads, but `vllm serve` answers every request
+# with HTTP 500 (get_logger() TypeError), so the readiness wait never ends. Pinned as a set that
+# served Qwen3-14B-AWQ on a Colab L4. Upgrade them together.
+fastapi==0.165.1
+opentelemetry-api==1.45.3
+opentelemetry-sdk==1.45.3
+opentelemetry-exporter-otlp-proto-http==1.45.3
