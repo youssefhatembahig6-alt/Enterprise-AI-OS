@@ -39,7 +39,7 @@ The defaults are `RETRIEVAL_MODE=dense` and `RELEVANCE_FILTER=lexical`. The BGE-
 
 Same six SSE events and run states as M2. Status steps: `accepted`, `authorization`, `retrieval`, then `answer_drafting`, `answer_verification`, `publication`. Published content:
 
-- `token` `{message_id, part: "text", index, text, citations: ["c1"]}` per sentence;
+- `token` `{message_id, part: "text", index, text, citations: ["c1"]}` per sentence, plus `arabic` (a machine translation of `text`, checked by fixed rules) when the question was asked in Arabic and the translation passed;
 - `citation` `{citation_id, document_id, title, version, page, heading_path, char_start, char_end, text_sha256, quote}`;
 - `done` with `verification.label = "answer_quotes_verified_dev_checked"`, the checker's model, revision, uncalibrated threshold and scores (gateway mode), or `inference_label` (fake mode).
 

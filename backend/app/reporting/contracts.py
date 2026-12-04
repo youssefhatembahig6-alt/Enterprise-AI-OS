@@ -141,6 +141,7 @@ class Step(StrEnum):
     ANSWER_VERIFICATION = "answer_verification"
     # M8: General mode (model only; no documents, data or actions).
     GENERAL_ANSWER = "general_answer"
+    ANSWER_TRANSLATION = "answer_translation"  # M8: the verified answer, put into Arabic
     PUBLICATION = "publication"
 
 
@@ -159,6 +160,7 @@ STEP_LABELS: dict[Step, str] = {
     Step.ANSWER_DRAFTING: "Drafted the answer",
     Step.ANSWER_VERIFICATION: "Checked the answer against its sources",
     Step.GENERAL_ANSWER: "Asked the model (general knowledge, no company data)",
+    Step.ANSWER_TRANSLATION: "Translated the checked answer into Arabic",
     Step.PUBLICATION: "Published the verified result",
 }
 

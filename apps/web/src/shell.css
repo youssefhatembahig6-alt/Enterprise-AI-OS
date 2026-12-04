@@ -132,7 +132,7 @@ body { font-family: var(--font); font-size: 14px; line-height: 1.5; background: 
 .eaios-shell .step.warn { color: var(--warn); }
 .eaios-shell .step.warn::before { content: "↻ "; color: var(--warn); }
 .eaios-shell .step.run::before { content: ""; display: inline-block; width: 8px; height: 8px; border: 2px solid var(--accent); border-right-color: transparent; border-radius: 50%; animation: eaios-spin .8s linear infinite; margin-right: 5px; }
-.eaios-shell .steps .linkish { background: none; border: 0; padding: 0; color: var(--muted); text-decoration: underline; cursor: pointer; font: inherit; }
+.eaios-shell .steps .linkish, .eaios-shell .original-quote .linkish { background: none; border: 0; padding: 0; color: var(--muted); text-decoration: underline; cursor: pointer; font: inherit; }
 @keyframes eaios-spin { to { transform: rotate(360deg); } }
 .eaios-shell .cite { display: inline-grid; place-items: center; min-width: 20px; height: 18px; padding: 0 5px; border-radius: 6px; background: var(--soft-accent); color: var(--accent-text); font-size: 11px; font-weight: 600; vertical-align: 1px; border: 0; cursor: pointer; margin: 0 1px; }
 .eaios-shell .cite[aria-expanded="true"] { background: var(--accent); color: var(--accent-fg); }
@@ -141,7 +141,10 @@ body { font-family: var(--font); font-size: 14px; line-height: 1.5; background: 
 .eaios-shell .vpill { border-radius: 999px; padding: 1px 9px; background: var(--soft-ok); color: var(--ok); font-weight: 500; }
 .eaios-shell .vpill.w { background: var(--soft-warn); color: var(--warn); }
 .eaios-shell .note { color: var(--muted); font-size: 12.5px; margin: 0; }
-.eaios-shell .refuse { margin: 0; }
+.eaios-shell .refuse { margin: 0; white-space: pre-line; unicode-bidi: plaintext; }
+.eaios-shell .original-quote { margin: 0; padding: 8px 12px; border-left: 3px solid var(--line); background: var(--surface); border-radius: 0 8px 8px 0; }
+.eaios-shell .original-quote blockquote { margin: 0; max-height: 30vh; overflow: auto; white-space: pre-line; }
+.eaios-shell .original-quote figcaption { margin-top: 6px; color: var(--muted); font-size: 12.5px; }
 .eaios-shell .errbox { border: 1px solid var(--crit); color: var(--crit); background: var(--soft-crit); border-radius: var(--r); padding: 10px 14px; font-size: 13px; }
 .eaios-shell table.res { border-collapse: collapse; font-size: 13px; width: 100%; font-variant-numeric: tabular-nums; }
 .eaios-shell table.res th, .eaios-shell table.res td { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }

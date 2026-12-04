@@ -85,6 +85,85 @@ def open_citation(client: TestClient, token: str, run_id: str, cid: str) -> Any:
     return client.get(f"/api/v1/runs/{run_id}/citations/{cid}", headers=auth(token))
 
 
+# -- Arabic questions -----------------------------------------------------------------------
+
+LEAVE_AR = "كم عدد أيام الإجازة السنوية للموظفين في مصر؟"
+LEAVE_EN = "How many annual leave days do employees in Egypt get?"
+
+
+def ask_in_arabic(
+    corpus: Any,
+    db: DbHarness,
+    model: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    answers: list[Any],
+    english: str = LEAVE_EN,
+) -> Stream:
+    client = corpus[0]
+    quote = "Employees in Egypt receive 21 working days of annual leave per year"
+    fake = FakeModelClient(
+        {
+            "translate": [json.dumps({"english": english}), *answers],
+            "answer": [_quote_answer("Employees in Egypt receive 21 working days.", quote)],
+        }
+    )
+    model(fake)
+    monkeypatch.setattr(client.app.state, "model", fake)
+    return ask(client, login(client, db, "niletech/sales-reader"), LEAVE_AR, mode="auto")
+
+
+def test_an_arabic_question_gets_arabic_beside_the_exact_english_quote(
+    corpus: Any, documents_db: DbHarness, model: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    changed = json.dumps({"arabic": ["يحصل الموظفون في مصر على 30 يوم عمل."]})
+    arabic = "يحصل الموظفون في مصر على 21 يوم عمل."
+    good = json.dumps({"arabic": [arabic]})
+    stream = ask_in_arabic(corpus, documents_db, model, monkeypatch, [changed, good])
+    assert stream.done["outcome"] == "published", stream.raw[-800:]
+    [answer] = [f.data for f in stream.of("token")]
+    assert answer["arabic"] == arabic  # the first one changed the number and was refused
+    assert answer["text"] == "Employees in Egypt receive 21 working days."
+    [citation] = [f.data for f in stream.of("citation")]
+    assert citation["document_id"] == corpus[1]["hr-leave-policy"]
+    assert "21 working days of annual leave" in citation["quote"]
+
+
+@pytest.mark.parametrize(
+    "failure", [json.dumps({"arabic": ["على 30 يوم عمل."]}), GatewayUnavailable("down")]
+)
+def test_an_answer_without_a_reliable_translation_stays_in_english(
+    corpus: Any,
+    documents_db: DbHarness,
+    model: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: Any,
+) -> None:
+    stream = ask_in_arabic(corpus, documents_db, model, monkeypatch, [failure, failure])
+    assert stream.done["outcome"] == "published"
+    [answer] = [f.data for f in stream.of("token")]
+    assert "arabic" not in answer and "21 working days" in answer["text"]
+
+
+def test_an_arabic_question_is_refused_in_both_languages(
+    corpus: Any, documents_db: DbHarness, model: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = corpus[0]
+    fake = FakeModelClient(
+        {
+            "translate": [json.dumps({"english": LEAVE_EN})],
+            "answer": [json.dumps({"answerable": False})],
+        }
+    )
+    model(fake)
+    monkeypatch.setattr(client.app.state, "model", fake)
+    token = login(client, documents_db, "niletech/sales-reader")
+    done = ask(client, token, LEAVE_AR, mode="auto").done
+    assert done["abstention"]["code"] == "no_sources"
+    arabic, english = done["abstention"]["message"].split("\n")
+    assert arabic.startswith("لم أجد") and english.startswith("I couldn't find")
+    assert [purpose for purpose, _ in fake.calls] == ["translate", "answer"]
+
+
 # -- T1 and citations ---------------------------------------------------------------------
 
 

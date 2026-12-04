@@ -245,6 +245,20 @@ def events_after(conn: Connection, run_id: UUID, after: int, limit: int = 200) -
     return [EventRow(r.seq, EventType(r.event_type), r.version, r.payload) for r in rows]
 
 
+def asked_in_arabic(conn: Connection, run_id: UUID) -> bool:
+    """Whether the run's question is the English reading of an Arabic one."""
+
+    return bool(
+        conn.execute(
+            text(
+                "SELECT EXISTS (SELECT 1 FROM report_run_events WHERE run_id = :r"
+                " AND event_type = 'status' AND payload->>'step' = 'translation')"
+            ),
+            {"r": run_id},
+        ).scalar_one()
+    )
+
+
 def update_run(conn: Connection, run_id: UUID, **fields: Any) -> None:
     allowed = {
         "status",

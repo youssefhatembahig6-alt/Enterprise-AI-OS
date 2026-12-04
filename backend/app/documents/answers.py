@@ -34,6 +34,7 @@ from uuid import UUID
 from langgraph.graph import END, START, StateGraph
 from sqlalchemy import text
 
+from app.chat.arabic import to_arabic
 from app.config import ModelMode, RelevanceFilter, RetrievalMode
 from app.documents import access, store
 from app.documents.qdrant import QdrantClient, SparseVector
@@ -650,9 +651,26 @@ class DocumentAnswerWorkflow(ReportWorkflow):
             verification["inference_label"] = FAKE_LABEL
         return verification
 
+    def _arabic(self, state: DocState, sentences: list[str]) -> list[str] | None:
+        """The verified sentences in Arabic when the question was Arabic, else None."""
+
+        with self._tx(state) as conn:
+            if not runs.asked_in_arabic(conn, state["run_id"]):
+                return None
+        arabic = to_arabic(
+            self.deps.model,
+            sentences,
+            self._token(state),
+            lambda code: self._stat(state, "rejections", f"arabic:{code}"),
+        )
+        if arabic is not None:
+            self._status(state, Step.ANSWER_TRANSLATION, "completed")
+        return arabic
+
     def doc_publish(self, state: DocState) -> dict[str, Any]:
         message_id = uuid.uuid4()
         answer, cited = self.build_answer(state)
+        arabic = self._arabic(state, [s["text"] for s in answer])  # before the locks below
         doc_ids = sorted({UUID(c["document_id"]) for c in cited.values()})
         mode = state["inference_mode"]
         verification = self.verification(state, mode)
@@ -738,6 +756,7 @@ class DocumentAnswerWorkflow(ReportWorkflow):
                         "index": index,
                         "text": sentence["text"],
                         "citations": sentence["citations"],
+                        **({"arabic": arabic[index]} if arabic else {}),
                     },
                 )
             for citation in cited.values():

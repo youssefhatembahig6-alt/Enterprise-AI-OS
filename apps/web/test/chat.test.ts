@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { activeConversation, canRevalidate, chatReducer, INITIAL_CHAT, titleFor, type ChatState } from "../src/chatState.js";
 import type { ReportEvent } from "../src/reports.js";
-import { answerDocuments, applyEvent, citationKind, clarifyView, EMPTY_RUN, runKind, type RunView } from "../src/runView.js";
+import { answerDocuments, applyEvent, citationKind, clarifyView, EMPTY_RUN, quotedPassages, runKind, type RunView } from "../src/runView.js";
 
 function must<T>(value: T | null | undefined): T {
   assert.ok(value !== null && value !== undefined);
@@ -406,4 +406,20 @@ test("Media lists each document an answer used once, newest first", () => {
       ["it/1", "r1", [2]],
     ],
   );
+});
+
+test("an Arabic question keeps the Arabic reply beside the exact English quote", () => {
+  const view = fold([
+    status(1, "accepted"),
+    status(2, "translation"),
+    { id: 3, event: "token", data: { part: "text", text: "Staff get 21 days.", arabic: "يحصل الموظفون على 21 يومًا.", citations: ["c1"] } },
+    { id: 4, event: "citation", data: { citation_id: "c1", document_id: "d1", title: "Leave policy", version: 1, quote: "21 working days" } },
+    { id: 5, event: "done", data: { outcome: "published", abstention: null, verification: null } },
+  ]);
+  assert.deepEqual(view.sentences, [{ text: "Staff get 21 days.", citations: ["c1"], arabic: "يحصل الموظفون على 21 يومًا." }]);
+  assert.deepEqual(quotedPassages(view).map((c) => c.quote), ["21 working days"]);
+  const report = fold([
+    { id: 1, event: "token", data: { part: "table", title: "Fulfilled sales", table: { columns: [], rows: [] }, definition: null, arabic: "المبيعات المنفذة" } },
+  ]);
+  assert.equal(report.arabicSummary, "المبيعات المنفذة");
 });
