@@ -24,6 +24,9 @@ x-backend-env: &backend-env
   LLM_BASE_URL: ${LLM_BASE_URL:-}
   MODEL_MODE: ${MODEL_MODE:-gateway}
   MODEL_GATEWAY_TOKEN: ${MODEL_GATEWAY_TOKEN:-}
+  # The pinned chat model; `dev.py model-connect` sets both to the model the gateway serves.
+  MODEL_CHAT_NAME: ${MODEL_CHAT_NAME:-Qwen/Qwen3-8B-AWQ}
+  MODEL_CHAT_REVISION: ${MODEL_CHAT_REVISION:-4da05a8edb55c6046cce958586c33b61da07bb79}
   # M8: a remote (Colab) gateway needs longer waits than the 60 s / 240 s defaults.
   MODEL_READ_TIMEOUT_SECONDS: ${MODEL_READ_TIMEOUT_SECONDS:-60}
   MODEL_CALL_DEADLINE_SECONDS: ${MODEL_CALL_DEADLINE_SECONDS:-240}

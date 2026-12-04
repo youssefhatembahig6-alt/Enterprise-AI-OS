@@ -100,7 +100,12 @@ STACKS = {
 }
 STACK = STACKS["acceptance"]  # selected in main()
 ADMIN = "access.admin@niletech.example"
-PINNED = ("Qwen/Qwen3-8B-AWQ", "4da05a8edb55c6046cce958586c33b61da07bb79")
+# The chat models the gateway may serve, at their pinned revisions (ml/model-gateway/gateway.py).
+CHAT_MODELS = {
+    "Qwen/Qwen3-8B-AWQ": "4da05a8edb55c6046cce958586c33b61da07bb79",
+    "Qwen/Qwen3-14B-AWQ": "31c69efc29464b6bb0aee1398b5a7b50a99340c3",
+    "Qwen/Qwen3-32B-AWQ": "0499c3ac83fdef8810b907a23894ba91e95eddd8",
+}
 REMOTE_TIMEOUTS = {"MODEL_READ_TIMEOUT_SECONDS": "180", "MODEL_CALL_DEADLINE_SECONDS": "360"}
 
 
@@ -259,10 +264,10 @@ def connect(url: str, new_token: bool = False) -> None:
     except OSError as exc:
         sys.exit(f"gateway unreachable from the laptop: {type(exc).__name__}")
     chat = ((health or {}).get("models") or {}).get("chat") or {}
-    if status != 200 or (chat.get("model"), chat.get("revision")) != PINNED:
+    name, revision = str(chat.get("model")), str(chat.get("revision"))
+    if status != 200 or CHAT_MODELS.get(name) != revision:
         sys.exit(
-            f"gateway /health is not serving the pinned {PINNED[0]}@{PINNED[1][:7]} "
-            f"(HTTP {status}, chat {chat})"
+            f"gateway /health is not serving a known pinned chat model (HTTP {status}, chat {chat})"
         )
     status, ready = http("GET", f"{root}/ready", token, timeout=30)
     if status in (401, 403):
@@ -283,6 +288,8 @@ def connect(url: str, new_token: bool = False) -> None:
             "MODEL_MODE": "gateway",
             "LLM_BASE_URL": root,
             "MODEL_GATEWAY_TOKEN": token,
+            "MODEL_CHAT_NAME": name,
+            "MODEL_CHAT_REVISION": revision,
             **REMOTE_TIMEOUTS,
         }
     )

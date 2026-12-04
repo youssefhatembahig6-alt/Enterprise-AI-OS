@@ -38,9 +38,19 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-# Measured M1 target configuration (ml/gpu-feasibility/reports/2026-11-20-target-t4.md).
+# Chat models this gateway may serve, each at one exact revision. The 8B model on a T4 is the
+# measured M1 configuration (ml/gpu-feasibility/reports/2026-11-20-target-t4.md) and the
+# default; 14B needs about 24 GB of GPU memory (L4) and 32B about 40 GB (A100).
+CHAT_MODELS = {
+    "Qwen/Qwen3-8B-AWQ": "4da05a8edb55c6046cce958586c33b61da07bb79",
+    "Qwen/Qwen3-14B-AWQ": "31c69efc29464b6bb0aee1398b5a7b50a99340c3",
+    "Qwen/Qwen3-32B-AWQ": "0499c3ac83fdef8810b907a23894ba91e95eddd8",
+}
+CHAT_MODEL = os.environ.get("GATEWAY_CHAT_MODEL") or "Qwen/Qwen3-8B-AWQ"
+if CHAT_MODEL not in CHAT_MODELS:
+    raise ValueError(f"GATEWAY_CHAT_MODEL must be one of {', '.join(CHAT_MODELS)}")
 PINNED = {
-    "chat": {"model": "Qwen/Qwen3-8B-AWQ", "revision": "4da05a8edb55c6046cce958586c33b61da07bb79"},
+    "chat": {"model": CHAT_MODEL, "revision": CHAT_MODELS[CHAT_MODEL]},
     "embed": {"model": "BAAI/bge-m3", "revision": "5617a9f61b028005a4858fdac845db406aefb181"},
     "checker": {
         "model": "MoritzLaurer/DeBERTa-v3-base-mnli-fever-anli",

@@ -27,7 +27,7 @@ The app runs on the laptop. Colab runs only the model. The web app and the deskt
 | Desktop app | `python3 scripts/dev.py desktop-install` once, then **Enterprise AI OS** in the application menu | local services; Node 22.12+ to build |
 | Model | the Colab notebook, in its own tab | a GPU runtime and the decision below |
 
-The chat header shows **Connected · Qwen3-8B-AWQ** or **Real model offline** and rechecks every 30 seconds, or at once when clicked.
+The chat header shows **Connected ·** and the model's name, or **Real model offline** and rechecks every 30 seconds, or at once when clicked.
 
 **Connect the model**, after the hosting decision at the end of "Using the real model" below:
 1. Run cells **1, 2, 3 and 6** of [`m8_real_model_chat.ipynb`](../ml/colab-m8-chat/m8_real_model_chat.ipynb). Cell 6 lists its one-time setup. Keep the tab open.
@@ -39,6 +39,16 @@ The chat header shows **Connected · Qwen3-8B-AWQ** or **Real model offline** an
 
    It asks for the gateway token the first time, saves it in `.env` (0600) and reuses it later; `--new-token` asks again. If the URL is unchanged there is nothing to run.
 3. The first time only, run `python3 scripts/dev.py model-reindex`, so the demo documents are searchable with the real embedding model.
+
+**Which Qwen model.** Cell 3 picks the largest pinned model for the GPU; `CHAT_MODEL` in that cell overrides it. `model-connect` reads the served model and pins the app to it, so run `model-connect` again after changing the model.
+
+| GPU | Model | Status |
+| --- | --- | --- |
+| T4 (16 GB) | Qwen3-8B-AWQ | measured (M1) and the default outside the notebook |
+| L4 (24 GB) | Qwen3-14B-AWQ | not measured yet |
+| A100 (40 GB or more) | Qwen3-32B-AWQ | not measured yet |
+
+Context (4,096 tokens) and the other vLLM settings are the same for all three. The recorded evidence and the browser tests in cells 4 and 7 are for the 8B model.
 
 `python3 scripts/dev.py model-status` reports the connection. `model-disconnect` forgets the gateway; the app keeps running and never uses the fake model.
 

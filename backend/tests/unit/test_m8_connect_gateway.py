@@ -297,7 +297,7 @@ def test_conflict_409_is_reported_as_a_rejected_request(connect: ModuleType, api
 @pytest.fixture
 def local_app(connect: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
     """The ``main`` stack on a temporary .env, with a gateway that accepts GOOD tokens and no
-    Docker. Returns (env file, tokens the gateway saw)."""
+    Docker. Returns (env file, tokens the gateway saw, the served model)."""
 
     env = tmp_path / ".env"
     env.write_text("JWT_SECRET=keep-me\nLLM_BASE_URL=\n")
@@ -305,13 +305,14 @@ def local_app(connect: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
     monkeypatch.setitem(connect.STACKS, "main", stack)
     monkeypatch.setattr(connect, "STACK", stack)  # restored after main() replaces it
     seen: list[str] = []
-    model, revision = connect.PINNED
+    served = {"model": "Qwen/Qwen3-32B-AWQ"}
+    served["revision"] = connect.CHAT_MODELS[served["model"]]
 
     def http(
         _method: str, url: str, token: str | None = None, *_a: Any, **_k: Any
     ) -> tuple[int, Any]:
         if url.endswith("/health"):
-            return 200, {"models": {"chat": {"model": model, "revision": revision}}}
+            return 200, {"models": {"chat": served}}
         seen.append(token or "")
         return (200, {"chat": {"ready": True}}) if "GOOD" in (token or "") else (401, None)
 
@@ -323,19 +324,21 @@ def local_app(connect: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
         lambda: {"mode": "gateway", "verified": True, "authenticated": True, "chat": {}},
     )
     monkeypatch.delenv("EAIOS_GATEWAY_TOKEN", raising=False)
-    return env, seen
+    return env, seen, served
 
 
 def test_main_stack_connects_reuses_the_token_and_disconnects_without_the_fake(
     connect: ModuleType, local_app: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    env, seen = local_app
+    env, seen, served = local_app
     first, second = "GOOD-" + "a" * 20, "GOOD-" + "b" * 20
     monkeypatch.setattr(connect.getpass, "getpass", lambda _p: first)
     connect.main(["--stack", "main", "connect", "--url", "https://one.example"])
     text = env.read_text()
     assert "JWT_SECRET=keep-me" in text
     assert "MODEL_MODE=gateway" in text and "LLM_BASE_URL=https://one.example" in text
+    assert "MODEL_CHAT_NAME=Qwen/Qwen3-32B-AWQ" in text
+    assert f"MODEL_CHAT_REVISION={served['revision']}" in text
     assert env.stat().st_mode & 0o777 == 0o600
 
     # A new Colab URL needs no token; --new-token asks again.
@@ -354,12 +357,30 @@ def test_main_stack_connects_reuses_the_token_and_disconnects_without_the_fake(
 def test_rejected_token_leaves_the_main_stack_unchanged(
     connect: ModuleType, local_app: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    env, _ = local_app
+    env, _, _ = local_app
     before = env.read_text()
     monkeypatch.setattr(connect.getpass, "getpass", lambda _p: "x" * 24)
     with pytest.raises(SystemExit, match="--new-token"):
         connect.main(["--stack", "main", "connect", "--url", "https://one.example"])
     assert env.read_text() == before
+
+
+def test_unknown_model_or_revision_is_refused(
+    connect: ModuleType, local_app: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env, seen, served = local_app
+    monkeypatch.setattr(connect.getpass, "getpass", lambda _p: "GOOD-" + "a" * 20)
+    before = env.read_text()
+    served["revision"] = "0" * 40
+    with pytest.raises(SystemExit, match="known pinned chat model"):
+        connect.main(["--stack", "main", "connect", "--url", "https://one.example"])
+    assert env.read_text() == before and not seen  # the token was never sent
+
+
+def test_connect_and_gateway_pin_the_same_chat_models(connect: ModuleType) -> None:
+    source = (SCRIPT.parents[1] / "ml" / "model-gateway" / "gateway.py").read_text()
+    for name, revision in connect.CHAT_MODELS.items():
+        assert f'"{name}": "{revision}"' in source
 
 
 def test_each_stack_restarts_only_its_own_services(
