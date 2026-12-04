@@ -224,10 +224,13 @@ def test_stalled_check_is_bounded_shared_and_recovers(client: TestClient, compon
 def test_request_waiting_on_an_old_probe_sees_the_recovery(client: TestClient) -> None:
     stall = _Stall(client, "redis")
     try:
-        _assert_unavailable(client, "redis")  # this probe is now past its own budget
+        _assert_unavailable(client, "redis")
+        checker: ReadinessChecker = client.app.state.readiness  # type: ignore[attr-defined]
+        # The probe started a moment after the request, so its own budget ends a moment later.
+        old = checker._probes["redis"]
+        assert _eventually(lambda: time.monotonic() > old._deadline)
         with ThreadPoolExecutor(max_workers=1) as caller:
             waiting = caller.submit(_timed_ready, client)
-            checker: ReadinessChecker = client.app.state.readiness  # type: ignore[attr-defined]
             assert _eventually(lambda: bool(checker._probes["redis"]._waiters))
             stall.release.set()
             response, elapsed = waiting.result()
