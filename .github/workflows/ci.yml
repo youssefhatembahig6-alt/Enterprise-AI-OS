@@ -95,8 +95,6 @@ jobs:
 
   frontend:
     runs-on: ubuntu-24.04
-    env:
-      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"  # lint/typecheck only need Electron's types
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

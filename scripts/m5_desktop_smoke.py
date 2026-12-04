@@ -61,7 +61,10 @@ OTHER = "sales.reader@niletech.example"
 
 
 def electron_binary() -> str:
-    """The Electron executable (``require('electron')`` in Node returns its path)."""
+    """The Electron executable (``require('electron')`` in Node returns its path).
+
+    The first call downloads the binary and reports that on stdout, before the path.
+    """
 
     done = subprocess.run(
         ["node", "-e", "process.stdout.write(require('electron'))"],  # noqa: S607
@@ -70,7 +73,7 @@ def electron_binary() -> str:
         text=True,
         check=True,
     )
-    return done.stdout.strip()
+    return done.stdout.strip().splitlines()[-1]
 
 
 def call(
