@@ -114,6 +114,26 @@ _BUSINESS = re.compile(
     r"how\s+did\s+we\s+do)\b",
     re.I,
 )
+# Requests for the figures themselves without a sales word: "send a report to the manager
+# about last month's transactions". The report handler asks for a calendar period when none
+# is named, so "last month" is enough to choose it; it is never guessed into a date.
+_TRANSACTIONS = re.compile(r"\btransactions?\b", re.I)
+_REPORT_WORD = re.compile(r"\breports?\b", re.I)
+_SEND_REPORT = re.compile(
+    r"\b(?:send|e-?mail|mail|forward|share)\b[\w\s,'\u2019-]{0,40}\breports?\b", re.I
+)
+_RELATIVE_PERIOD = re.compile(
+    r"\b(?:last|previous|past|this|current)\s+(?:\w+\s+)?(?:weeks?|months?|quarters?|years?)\b",
+    re.I,
+)
+# Who the report is for, and the company's own name, say nothing about its subject.
+_AUDIENCE = re.compile(
+    r"\b(?:(?:to|for)\s+)?(?:(?:the|my|our|a)\s+)?(?:managers?|team\s+lead|colleagues?|staff|"
+    r"department)\b|\b(?:our|niletech|company)(?:['\u2019]s)?(?=\W|$)",
+    re.I,
+)
+# Database transactions are a programming subject.
+_DATABASE = re.compile(r"\b(?:sql|databases?|db|postgres\w*)\b", re.I)
 # Vague requests that name no subject the rules can route.
 _VAGUE = re.compile(
     r"\b(it|that|this|those|these|them|the\s+(report|numbers|figures|data|results|file|"
@@ -136,6 +156,19 @@ def _words(text: str) -> list[str]:
     return re.findall(r"[\w'\u2019-]+", text)
 
 
+def _asks_for_figures(text: str) -> bool:
+    """A request for a transactions report, or to send a report for a period."""
+
+    if _WHY.search(text) or _DATABASE.search(text):
+        return False
+    if _DOCUMENTS.search(_AUDIENCE.sub(" ", text)):
+        return False  # It names a document subject too ("the leave report"): documents.
+    period = bool(extract_periods(text) or _YEAR_ONLY.search(text) or _RELATIVE_PERIOD.search(text))
+    if _TRANSACTIONS.search(text):
+        return period or bool(_REPORT_WORD.search(text))
+    return period and bool(_SEND_REPORT.search(text))
+
+
 def _company_handler(text: str) -> tuple[Handler, str] | None:
     """The company handler the question names, or None when it names none."""
 
@@ -149,6 +182,8 @@ def _company_handler(text: str) -> tuple[Handler, str] | None:
         return "documents", "explanation_of_figures"
     if sales:
         return "report", "sales_terms"
+    if _asks_for_figures(text):
+        return "report", "report_request"
     if documents:
         return "documents", "company_terms"
     # A named quarter, month or year with business-figure words ("the numbers for Q1

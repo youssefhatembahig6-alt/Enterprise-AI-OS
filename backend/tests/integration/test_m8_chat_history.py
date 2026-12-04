@@ -129,6 +129,16 @@ def test_a_vague_request_gets_a_clarifying_question_and_no_run(
     assert turn["reply"] == reply.done["abstention"]["message"]
 
 
+def test_a_report_request_without_a_period_is_asked_for_one(
+    client: TestClient, token: Callable[[str], str]
+) -> None:
+    question = "send a report for the manager by the details of the transactions last montsh"
+    reply = chat(client, token(FINANCE), question)
+    assert reply.headers["x-handler"] == "report"
+    assert reply.done["abstention"]["code"] == "clarification_needed"
+    assert "Which month or quarter?" in reply.done["abstention"]["message"]
+
+
 def test_explicit_modes_still_run_their_handler(
     client: TestClient, token: Callable[[str], str]
 ) -> None:

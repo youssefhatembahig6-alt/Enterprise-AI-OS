@@ -190,7 +190,9 @@ ABSTENTION_MESSAGES: dict[AbstentionCode, str] = {
         "(order count, net, tax and gross) for one calendar quarter or month."
     ),
     AbstentionCode.CLARIFICATION_NEEDED: (
-        "Please name one calendar quarter or month, for example “Q1 2026” or “February 2026”."
+        "Which month or quarter? I can report total fulfilled sales for one calendar month or "
+        "quarter, not individual transactions. Please ask again with the period, for example "
+        "“What were fulfilled sales in Q1 2026?”. To email the report, use Send email under it."
     ),
     AbstentionCode.PERIOD_UNAVAILABLE: (
         "The requested period is not fully covered by the available data."

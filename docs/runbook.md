@@ -204,7 +204,7 @@ Every question is a separate `POST /api/v1/chat` run with your token: earlier me
 | --- | --- | --- |
 | **General** | greetings and ordinary questions, including definitions and calendar questions | "hello", "What is a contract?", "How many days are in February 2026?" |
 | **Documents** | company policies, people, processes and records; "why" questions about figures | "How many leave days can I carry over?", "Why did collections lag revenue in Q1 2026?" |
-| **Sales report (SQL)** | sales, revenue and order figures, or business figures for a named period | "What were fulfilled sales in Q1 2026?", "the numbers for Q1 2026" |
+| **Sales report (SQL)** | sales, revenue and order figures, business figures for a named period, or a request for a transactions report; asks for the month or quarter when none is named | "What were fulfilled sales in Q1 2026?", "the numbers for Q1 2026", "send the manager a report of last month's transactions" |
 | **Contracts** | contract clauses and expiry | "When do our contracts expire?" |
 | **Code repositories** | the repository, a file path, a function or an endpoint | "Where is the reserve function implemented?" |
 | **Clarifying question** | requests too vague to route ("the numbers?"): one short question back, no run | |
