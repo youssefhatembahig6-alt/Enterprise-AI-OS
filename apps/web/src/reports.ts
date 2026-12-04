@@ -7,6 +7,7 @@
  */
 
 import { API_BASE_URL, ApiError, type ApiErrorBody, FETCH_CREDENTIALS } from "./api.js";
+import { bearer } from "./sessionToken.js";
 
 export type ReportEventType =
   | "status"
@@ -206,7 +207,7 @@ async function readStream(
 }
 
 function headers(token: string): HeadersInit {
-  return { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+  return { Authorization: bearer(token), "Content-Type": "application/json" };
 }
 
 /** What the server decided before the first event: run, handler and conversation (M8). */

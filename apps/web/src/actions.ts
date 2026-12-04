@@ -4,6 +4,7 @@
  */
 
 import { API_BASE_URL, ApiError, type ApiErrorBody, FETCH_CREDENTIALS } from "./api.js";
+import { bearer } from "./sessionToken.js";
 
 export interface Recipient {
   user_id: string;
@@ -74,7 +75,7 @@ async function call<T>(token: string, path: string, method = "GET", body?: unkno
   const response = await fetch(`${API_BASE_URL}/api/v1/actions${path}`, {
     method,
     headers: {
-      Authorization: `Bearer ${token}`,
+      Authorization: bearer(token),
       ...(body === undefined ? {} : { "Content-Type": "application/json" }),
     },
     body: body === undefined ? undefined : JSON.stringify(body),

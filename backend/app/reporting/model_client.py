@@ -36,6 +36,8 @@ from app.config import ModelMode, Settings
 
 Purpose = Literal["router", "sql", "report", "answer", "general", "translate"]
 
+RETRY_PAUSE_SECONDS = 0.5
+
 
 class ModelError(Exception):
     code = "model_error"
@@ -284,6 +286,24 @@ class GatewayModelClient:
         except httpx.TransportError as exc:
             raise GatewayUnavailable(type(exc).__name__) from exc
 
+    def _get(self, path: str) -> httpx.Response:
+        """A read-only check, tried once more after a brief tunnel failure. A dropped idle
+        connection or one 502/504 from the tunnel does not mean the model is gone."""
+
+        for last in (False, True):
+            try:
+                response = self._client.get(self.url(path))
+            except httpx.TimeoutException:
+                raise  # already waited for the whole timeout
+            except httpx.TransportError:
+                if last:
+                    raise
+            else:
+                if last or response.status_code not in (502, 504):
+                    return response
+            time.sleep(RETRY_PAUSE_SECONDS)
+        raise AssertionError("unreachable")
+
     def _raise_for_status(self, response: httpx.Response) -> None:
         if 300 <= response.status_code < 400:
             # Never follow (the client has follow_redirects=False): a redirect could send
@@ -315,7 +335,7 @@ class GatewayModelClient:
         if cancel:
             cancel.raise_if_cancelled()
         with self._errors():
-            response = self._client.get(self.url(self._s.model_health_path))
+            response = self._get(self._s.model_health_path)
         self._raise_for_status(response)
         body = _json_body(response)
         if not isinstance(body, dict) or not isinstance(body.get("models"), dict):
@@ -354,7 +374,7 @@ class GatewayModelClient:
         if cancel:
             cancel.raise_if_cancelled()
         with self._errors():
-            response = self._client.get(self.url(self._s.model_ready_path))
+            response = self._get(self._s.model_ready_path)
         if response.status_code == 503:
             body = _json_body(response) if response.content else {}
             code = ((body or {}).get("error") or {}).get("code", "not_ready")

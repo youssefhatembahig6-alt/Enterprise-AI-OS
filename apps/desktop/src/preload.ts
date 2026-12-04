@@ -1,10 +1,12 @@
 /**
  * The only bridge between the shared React app and the desktop main process. The
  * renderer runs sandboxed with context isolation; it gets these few calls and nothing
- * from Node. The session token passes to the main process in memory only.
+ * from Node. The session token passes to the main process in memory only. A saved password
+ * goes in and is never returned.
  */
 
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
+import type { SavedAccount, SavedAccounts, SavedSignIn } from "./accounts"; // types only: a sandboxed preload cannot load files
 
 export interface DesktopFolder {
   folderId: string;
@@ -19,6 +21,12 @@ export interface DesktopFolder {
 const bridge = {
   version: 1,
   setSession: (token: string | null): Promise<void> => ipcRenderer.invoke("eaios:session", token),
+  renewSession: (token: string): Promise<void> => ipcRenderer.invoke("eaios:renew-session", token),
+  savedAccounts: (): Promise<SavedAccounts> => ipcRenderer.invoke("eaios:saved-accounts"),
+  saveAccount: (account: Omit<SavedAccount, "id">, password: string): Promise<void> =>
+    ipcRenderer.invoke("eaios:save-account", account, password),
+  forgetAccount: (id: string): Promise<SavedAccounts> => ipcRenderer.invoke("eaios:forget-account", id),
+  signInSaved: (id: string): Promise<SavedSignIn> => ipcRenderer.invoke("eaios:sign-in-saved", id),
   chooseFolder: (): Promise<string | null> => ipcRenderer.invoke("eaios:choose-folder"),
   addFolder: (root: string): Promise<DesktopFolder> => ipcRenderer.invoke("eaios:add-folder", root),
   removeFolder: (folderId: string, fromServer = false): Promise<DesktopFolder | null> =>

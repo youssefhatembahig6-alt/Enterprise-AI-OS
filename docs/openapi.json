@@ -4919,6 +4919,43 @@
         ]
       }
     },
+    "/api/v1/auth/renew": {
+      "post": {
+        "description": "Keep a signed-in session going, up to ``SESSION_MAX_SECONDS`` after sign-in.",
+        "operationId": "renew_api_v1_auth_renew_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Renew",
+        "tags": [
+          "identity"
+        ]
+      }
+    },
     "/api/v1/chat": {
       "post": {
         "description": "Route the question, create the handler's run and stream its events. Only status\nevents are sent before the result passes verification. The exchange is saved to the\ncaller's own conversation (X-Conversation-ID) in the transaction that creates the run;\na retry with the same ``client_request_id`` gets the first request's run, handler and\nconversation and saves nothing, also when the enabled packs have changed since.\n\nA mostly Arabic question is first put into English by the model, and the same fixed\nrules route the English text; a General reply still gets the original question.",

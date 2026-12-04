@@ -31,6 +31,7 @@ def test_published_openapi_matches_app() -> None:
         "/ready",
         "/api/v1/auth/login",
         "/api/v1/auth/logout",
+        "/api/v1/auth/renew",
         "/api/v1/me",
         "/api/v1/chat",
         "/api/v1/runs/{run_id}",

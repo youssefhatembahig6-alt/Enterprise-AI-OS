@@ -1,21 +1,18 @@
 import { Alert, Button, Card, StatusPill, type StatusTone } from "@eaios/ui";
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { admin, type TenantSettings } from "./admin";
 import { ActionsPanel } from "./ActionsPanel";
 import { AdminPanel } from "./AdminPanel";
 import { AppearanceSettings } from "./AppearanceSettings";
 import { useAppearance } from "./useAppearance";
 import { ChatPage, type ShellView } from "./ChatPage";
-import { api, ApiError, TEST_ALLOW_FAKE_MODEL, type Identity } from "./api";
+import { api, ApiError, TEST_ALLOW_FAKE_MODEL } from "./api";
 import { desktop } from "./desktop";
 import { DocumentsPanel } from "./DocumentsPanel";
 import { LocalFoldersPanel } from "./LocalFoldersPanel";
+import { forgetToken, keepSession, setRenewed } from "./sessionToken";
+import { SignInForm, type Session } from "./SignInForm";
 import { useApiStatus, type ApiStatus } from "./useApiStatus";
-
-interface Session {
-  token: string; // memory only
-  identity: Identity;
-}
 
 function statusView(status: ApiStatus): { tone: StatusTone; label: string; detail?: string } {
   switch (status.kind) {
@@ -62,73 +59,6 @@ function ApiStatusBar({ status }: { status: ApiStatus }) {
   );
 }
 
-function SignInForm({ disabled, onSignedIn }: { disabled: boolean; onSignedIn: (s: Session) => void }) {
-  const [tenant, setTenant] = useState("");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
-    setBusy(true);
-    setError(null);
-    try {
-      const { access_token } = await api.login(tenant.trim(), email.trim(), password);
-      const identity = await api.me(access_token);
-      setPassword("");
-      onSignedIn({ token: access_token, identity });
-    } catch (err) {
-      if (err instanceof ApiError) {
-        setError(
-          err.code === "rate_limited"
-            ? "Too many failed attempts. Please wait and try again."
-            : err.code === "invalid_credentials"
-              ? "Sign-in failed. Check your organization, email and password."
-              : err.message,
-        );
-      } else {
-        setError("Could not reach the API.");
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div className="card">
-      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-        <span className="avatar">N</span>
-        <h3>Sign in to NileTech Assistant</h3>
-      </div>
-      <p className="note">
-        Use your organization account. Your access is loaded from the server, never from the browser.
-      </p>
-      <form className="flex flex-col gap-3" onSubmit={(e) => void submit(e)} noValidate>
-        <div className="fld">
-          <label htmlFor="tenant">Organization</label>
-          <input id="tenant" autoComplete="organization" placeholder="organization-slug" value={tenant}
-            onChange={(e) => setTenant(e.target.value)} required />
-        </div>
-        <div className="fld">
-          <label htmlFor="email">Email</label>
-          <input id="email" type="email" autoComplete="username" value={email}
-            onChange={(e) => setEmail(e.target.value)} required />
-        </div>
-        <div className="fld">
-          <label htmlFor="password">Password</label>
-          <input id="password" type="password" autoComplete="current-password" value={password}
-            onChange={(e) => setPassword(e.target.value)} required />
-        </div>
-        {error ? <p className="err" role="alert">{error}</p> : null}
-        <button type="submit" className="btn" disabled={disabled || busy || !tenant || !email || !password}>
-          {busy ? "Signing in…" : "Sign in"}
-        </button>
-      </form>
-    </div>
-  );
-}
-
 function Row({ label, value }: { label: string; value: string }) {
   return (
     <div className="grid grid-cols-1 gap-1 py-2 sm:grid-cols-3">
@@ -160,10 +90,7 @@ function IdentityView({ session, onSignOut }: { session: Session; onSignOut: () 
         <Row label="Country" value={identity.attributes.country ?? "not set"} />
         <Row label="Clearance" value={identity.attributes.clearance ?? "not set"} />
         <Row label="Policy version" value={String(identity.policy_epoch)} />
-        <Row
-          label="Session expires"
-          value={new Date(identity.session_expires_at).toLocaleString()}
-        />
+        <Row label="Session" value="Renewed while this app is open" />
       </dl>
       <div className="mt-6 flex justify-end">
         <Button variant="secondary" onClick={onSignOut}>
@@ -205,6 +132,32 @@ export function App() {
     return () => { current = false; };
   }, [bridge, session]);
 
+  const onSessionEnded = useCallback(() => {
+    setSession(null);
+    setNotice("Your session ended. Sign in again; your chats are saved.");
+  }, []);
+
+  // While the app is open, the session is renewed before it expires (ADR 0101).
+  useEffect(() => {
+    if (!session) return;
+    const { token } = session;
+    const stop = keepSession(
+      session.identity.session_expires_at,
+      async () => {
+        try {
+          const next = await api.renew(token);
+          setRenewed(token, next.access_token);
+          void bridge?.renewSession(next.access_token).catch(() => undefined); // the next one repeats it
+          return { kind: "renewed", expiresAt: next.expires_at };
+        } catch (err) {
+          return { kind: err instanceof ApiError && err.status === 401 ? "ended" : "failed" };
+        }
+      },
+      onSessionEnded,
+    );
+    return stop;
+  }, [bridge, session, onSessionEnded]);
+
   const signOut = useCallback(async () => {
     const current = session;
     setSession(null);
@@ -214,6 +167,8 @@ export function App() {
       setNotice("You have signed out.");
     } catch {
       setNotice("Signed out locally. The server session will expire on its own.");
+    } finally {
+      forgetToken(current.token);
     }
   }, [session]);
 
@@ -259,6 +214,7 @@ export function App() {
         setView("approvals");
       }}
       onSignOut={() => void signOut()}
+      onSessionEnded={onSessionEnded}
       pages={{
         files: (
           <>

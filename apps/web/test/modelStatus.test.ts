@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ModelStatus } from "../src/api.js";
-import { canSend, statusButton } from "../src/modelStatusView.js";
+import { canSend, mayBeBrief, statusButton } from "../src/modelStatusView.js";
 
 const PINNED = { model: "Qwen/Qwen3-8B-AWQ", revision: "4da05a8edb55c6046cce958586c33b61da07bb79" };
 
@@ -55,4 +55,17 @@ test("sending is allowed only while the backend verified the pinned real model",
   // Only an automated-test build may use the labelled fake double.
   assert.equal(canSend({ kind: "status", status: status({ mode: "fake" }) }, true), true);
   assert.equal(canSend({ kind: "status", status: status({ error: "unavailable" }) }, true), false);
+});
+
+test("only a short break after a working connection is checked again first", () => {
+  const connected = { kind: "status", status: status({ verified: true, authenticated: true, chat: PINNED }) } as const;
+  const failed = (error: string) => ({ kind: "status", status: status({ error }) }) as const;
+  for (const brief of [failed("unavailable"), failed("timeout"), { kind: "backend_offline" } as const]) {
+    assert.equal(mayBeBrief(connected, brief), true);
+    assert.equal(mayBeBrief({ kind: "checking" }, brief), false);
+    assert.equal(mayBeBrief(failed("unavailable"), brief), false);
+  }
+  for (const real of [failed("auth_failed"), failed("chat_server_down"), failed("revision_mismatch"), { kind: "session_ended" } as const, connected]) {
+    assert.equal(mayBeBrief(connected, real), false);
+  }
 });

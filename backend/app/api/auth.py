@@ -7,7 +7,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Request, Response, status
 
 from app.api.deps import CurrentContext, get_identity_service
-from app.api.errors import ApiError
+from app.api.errors import ApiError, unauthenticated
 from app.logging_setup import request_id_var
 from app.schemas.auth import (
     AttributesOut,
@@ -19,7 +19,13 @@ from app.schemas.auth import (
     TokenResponse,
 )
 from app.security.ratelimit import RateLimiterUnavailable
-from app.services.identity import IdentityService, LoginBusy, LoginFailed, LoginRateLimited
+from app.services.identity import (
+    AuthenticationFailed,
+    IdentityService,
+    LoginBusy,
+    LoginFailed,
+    LoginRateLimited,
+)
 
 router = APIRouter(prefix="/api/v1", tags=["identity"])
 
@@ -66,6 +72,20 @@ def login(
         ) from exc
     except RateLimiterUnavailable as exc:
         raise ApiError(503, "service_unavailable", "Sign-in is temporarily unavailable.") from exc
+    return TokenResponse(access_token=result.access_token, expires_at=result.expires_at)
+
+
+@router.post("/auth/renew", response_model=TokenResponse, responses={401: {"model": ErrorResponse}})
+def renew(
+    ctx: CurrentContext,
+    service: Annotated[IdentityService, Depends(get_identity_service)],
+) -> TokenResponse:
+    """Keep a signed-in session going, up to ``SESSION_MAX_SECONDS`` after sign-in."""
+
+    try:
+        result = service.renew(ctx)
+    except AuthenticationFailed as exc:
+        raise unauthenticated() from exc
     return TokenResponse(access_token=result.access_token, expires_at=result.expires_at)
 
 

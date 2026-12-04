@@ -49,6 +49,16 @@ export function canSend(outcome: CheckOutcome, allowFake = false): boolean {
   return Boolean(s.verified && s.authenticated && s.chat?.model && s.chat.revision);
 }
 
+const BRIEF = new Set(["unavailable", "timeout"]);
+
+/** One failed check right after a working connection is often a short break in the tunnel,
+ * so the chat checks again before it says the model is offline. Failures that need someone to
+ * act (a rejected token, another model, vLLM down) show at once. */
+export function mayBeBrief(previous: CheckOutcome, next: CheckOutcome, allowFake = false): boolean {
+  if (!canSend(previous, allowFake)) return false;
+  return next.kind === "backend_offline" || (next.kind === "status" && BRIEF.has(next.status.error ?? ""));
+}
+
 export function statusButton(outcome: CheckOutcome, allowFake = false): StatusButton {
   switch (outcome.kind) {
     case "checking":

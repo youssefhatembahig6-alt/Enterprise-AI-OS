@@ -14,9 +14,11 @@ Status: accepted for M0, pending planning-agent review. Source: [specification](
 
 **Session validity.** A session is valid when its row exists for that user, `revoked_at` is null, `expires_at` is in the future (database clock), the user is `active` and the tenant is `active`. Otherwise: `401 unauthenticated`, with the private reason in the audit log only.
 
+**Renewal.** `POST /api/v1/auth/renew` needs a valid token of a valid session. It moves the session's `expires_at` to one TTL from now and returns a new token with the same `jti`, so logout still ends every token of the session, and an email approval bound to the session stays valid. It never goes past `SESSION_MAX_SECONDS` after sign-in (default 43200 s, 12 h; range 1–24 h); then the password is needed again. An expired or revoked session cannot be renewed. Each renewal is audited (`auth.renew`). The database role may update only `expires_at` and `revoked_at` (migration 0021). The open web or desktop app renews at half of the remaining time, at least every 5 minutes, repeats a failed attempt after 30 s, and returns to the sign-in form when the server answers 401. This replaced the fixed 15-minute session, which looked like a lost connection during longer use. When the app is closed, or the computer sleeps for longer than the TTL, the session still ends after the TTL.
+
 **Logout and revocation.** `POST /api/v1/auth/logout` sets `revoked_at` on that session only. Deactivating a user rejects every one of their sessions on the next request (the user check), without waiting for token expiry. Role, group, attribute and grant changes do not revoke sessions; they change the next authorization result because permissions are reloaded on every request (ADR 0103). Expired sessions are purged hourly by the scheduler (`purge_expired_sessions()`), one day after expiry.
 
-**Browser storage (initial slice).** The web app keeps the access token in React state (memory) only — never `localStorage`, `sessionStorage` or cookies. ESLint forbids the storage globals. A reload requires signing in again. Refresh tokens need a separate contract (HttpOnly cookie, rotation, CSRF) and are out of M0. CORS lists the dev origins explicitly, with `allow_credentials=false`, because the token travels in the `Authorization` header.
+**Browser storage (initial slice).** The web app keeps the access token in React state (memory) only — never `localStorage`, `sessionStorage` or cookies. ESLint forbids the storage globals. A reload requires signing in again. There is no refresh token: renewal uses the access token itself. The desktop app can remember accounts on the computer ([ADR 0503](0503-desktop-local-folder.md)). CORS lists the dev origins explicitly, with `allow_credentials=false`, because the token travels in the `Authorization` header.
 
 **Session token vs connector credentials.** NFR-05's "tokens never reach the frontend" is read as: connector OAuth/refresh tokens, service credentials and signing keys stay server-side. The short-lived application session token is the one credential the browser holds, under the policy above.
 
@@ -29,5 +31,5 @@ Status: accepted for M0, pending planning-agent review. Source: [specification](
 ## Consequences
 
 - Revocation is effective on the next request, at the cost of one session/user/permission query per request.
-- A stolen token is usable until logout, deactivation or expiry (at most 15 minutes by default).
+- A stolen token is usable until logout, deactivation or expiry. Whoever holds it can also renew it, so the bound is the session limit (12 hours by default), not 15 minutes.
 - Changing `JWT_SECRET` invalidates every token; there is no key rotation (`kid`) yet.

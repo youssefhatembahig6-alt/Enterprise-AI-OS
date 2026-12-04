@@ -16,7 +16,7 @@ Rehearsed on 27 November 2026 on commit `491dfba` with the earlier single-page d
 2. Look up the passwords for `sales.reader`, `finance.reader` (and `access.admin` if you plan the optional extra). The file changes on every reset. Keep the passwords off the shared screen: use a password manager, or type them from a second device.
 3. Mailpit: open http://localhost:18025. The inbox must show **0** messages.
 4. Browser: tab 1 at http://localhost:13000, tab 2 at http://localhost:18025. Use a window at least 1200 px wide, so the sidebar and the Sources panel sit side by side; zoom about 110 %. Close the developer tools.
-5. Sessions last **15 minutes** and the web app does not refresh them. Sign in fresh at the start of each section, as written below; do not sign in early.
+5. An open app keeps its session for up to 12 hours. Reloading the page, or letting the computer sleep for more than 15 minutes, means signing in again.
 
 ## 0. Opening (1 minute)
 
@@ -97,7 +97,7 @@ Open [architecture-and-evidence.md § What was tested where](architecture-and-ev
 | Symptom | Do this |
 | --- | --- |
 | Top bar shows **API unreachable** | `docker compose -p eaios-m7acc ps`. If something is unhealthy, run `python3 scripts/m7_acceptance.py up` (about 1 minute), sign in again |
-| Answers or drafts suddenly fail, or the page looks signed out | Session expired (15 min). Avatar → **Sign out** (or reload), sign in again, redo the last step |
+| Answers or drafts suddenly fail, or the page looks signed out | Session ended (reload, long sleep, or 12 hours). Avatar → **Sign out** (or reload), sign in again, redo the last step |
 | **Send now** missing after approving | An edit is unsaved, or the approval expired. **Save as new version**, then **Approve this version** again |
 | Mailpit shows more than 1 message | Leftover from a rehearsal or a runner. Say so, point to the Message-ID matching the app, and reset before the next run |
 | A report shows *model unavailable* | The stack was started without `MODEL_MODE=fake`. Check `var/m7-acceptance/.env`, then `up` |

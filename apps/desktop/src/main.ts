@@ -5,7 +5,8 @@
  * privileged ``app://eaios`` scheme with a strict Content-Security-Policy. The renderer
  * is sandboxed with context isolation; ``preload.ts`` exposes a handful of calls.
  * The main process owns the local-folder watchers (``FolderManager``). The session
- * token comes from the renderer after sign-in and is kept in memory only. Folders are
+ * token comes from the renderer after sign-in and is kept in memory only. Passwords the user
+ * chose to remember are encrypted by the system's password storage (``accounts.ts``). Folders are
  * bound to the account that added them: only that account's watchers run while it is
  * signed in; after a restart or an account switch, a catch-up scan on its next sign-in
  * finds what changed meanwhile and its queued events resume.
@@ -14,10 +15,11 @@
  * JSON report (see ``smoke.ts``).
  */
 
-import { app, BrowserWindow, dialog, ipcMain, net, protocol, session, type MessageBoxOptions } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, net, protocol, safeStorage, session, type MessageBoxOptions } from "electron";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { AccountStore, type Vault } from "./accounts";
 import { FolderManager } from "./folders";
 import { runSmoke } from "./smoke";
 import { HttpTransport } from "./sync/transport";
@@ -98,6 +100,22 @@ function broadcast(status: unknown): void {
   window?.webContents.send("eaios:status", status);
 }
 
+const vault: Vault = {
+  // On Linux without a keyring, Electron only obscures the text ("basic_text"): not enough.
+  available: () =>
+    safeStorage.isEncryptionAvailable() &&
+    (process.platform !== "linux" || !["basic_text", "unknown"].includes(safeStorage.getSelectedStorageBackend())),
+  encrypt: (text) => safeStorage.encryptString(text),
+  decrypt: (data) => safeStorage.decryptString(data),
+};
+
+function registerAccounts(accounts: AccountStore): void {
+  ipcMain.handle("eaios:saved-accounts", () => accounts.list());
+  ipcMain.handle("eaios:save-account", (_e, account: unknown, password: unknown) => accounts.save(account, password));
+  ipcMain.handle("eaios:forget-account", (_e, id: unknown) => accounts.forget(id));
+  ipcMain.handle("eaios:sign-in-saved", (_e, id: unknown) => accounts.signIn(id));
+}
+
 function registerIpc(folders: FolderManager): void {
   // Folders belong to the signed-in account (tenant and user): sign-in starts only its
   // watchers and resumes its queue; sign-out or another account stops them.
@@ -105,6 +123,9 @@ function registerIpc(folders: FolderManager): void {
     const token = typeof value === "string" && value.length < 4096 ? value : null;
     if (token) await folders.signIn(token);
     else await folders.signOut();
+  });
+  ipcMain.handle("eaios:renew-session", (_e, token: unknown) => {
+    if (typeof token === "string" && token.length < 4096) folders.renew(token);
   });
   ipcMain.handle("eaios:choose-folder", async () => {
     const result = await dialog.showOpenDialog({ properties: ["openDirectory"] });
@@ -168,6 +189,7 @@ void app.whenReady().then(async () => {
   if (SMOKE) {
     // The smoke drives its own folder manager; the renderer's session call is a no-op.
     ipcMain.handle("eaios:session", () => undefined);
+    ipcMain.handle("eaios:saved-accounts", () => ({ available: false, accounts: [] }));
     const code = await runSmoke({ apiBase: API_BASE, createWindow: () => createWindow(false) });
     app.exit(code);
     return;
@@ -178,6 +200,9 @@ void app.whenReady().then(async () => {
     onStatus: broadcast,
   });
   registerIpc(manager);
+  registerAccounts(
+    new AccountStore({ file: path.join(app.getPath("userData"), "accounts.json"), apiBase: API_BASE, vault }),
+  );
   await manager.load();
   window = createWindow(true);
 });

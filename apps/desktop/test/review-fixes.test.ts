@@ -381,6 +381,33 @@ describe("P1 account isolation", () => {
     await assert.rejects(m.add(root), /signed_out/);
   });
 
+  it("takes a newer token of the same session only, and keeps the watchers running", async () => {
+    const jwt = (jti: string, n: number) =>
+      `h.${Buffer.from(JSON.stringify({ jti, n })).toString("base64url")}.s`;
+    const [first, renewed, other] = [jwt("s1", 1), jwt("s1", 2), jwt("s2", 1)];
+    for (const token of [first, renewed, other]) server.accounts.set(token, { tenantId: "tenant-1", userId: "user-a" });
+    const m = manager();
+    m.renew(renewed);
+    await assert.rejects(m.add(root), /signed_out/, "a renewal signs nobody in");
+    await m.signIn(first);
+    const folder = await m.add(root);
+    const lastToken = async () => {
+      await writeFile(path.join(root, `${randomUUID()}.md`), "text");
+      const before = server.sends.length;
+      await m.syncNow(folder.folderId);
+      for (let i = 0; i < 100 && server.sends.length === before; i++) await new Promise((r) => setTimeout(r, 20));
+      return server.sends.at(-1)?.token;
+    };
+    assert.equal(await lastToken(), first);
+    m.renew(other);
+    assert.equal(await lastToken(), first);
+    m.renew(renewed);
+    assert.equal(await lastToken(), renewed);
+    await m.signOut();
+    m.renew(renewed);
+    assert.deepEqual(m.list(), []);
+  });
+
   it("shows and manages folders only for the owning account, and resumes its queue", async () => {
     const tA = server.account("a");
     const tB = server.account("b");
