@@ -25,7 +25,12 @@ import { HttpTransport } from "./sync/transport";
 const SCHEME = "app";
 const HOST = "eaios";
 const API_BASE = (process.env.EAIOS_API_BASE_URL ?? "http://localhost:8000").replace(/\/+$/, "");
-const WEB_DIST = process.env.EAIOS_WEB_DIST ?? path.resolve(__dirname, "..", "..", "..", "web", "dist");
+// Installed app (scripts/package_desktop.py): the web build is next to it in resources/.
+const WEB_DIST =
+  process.env.EAIOS_WEB_DIST ??
+  (app.isPackaged
+    ? path.join(process.resourcesPath, "web")
+    : path.resolve(__dirname, "..", "..", "..", "web", "dist"));
 const SMOKE = process.argv.includes("--smoke");
 
 protocol.registerSchemesAsPrivileged([
@@ -146,7 +151,16 @@ app.on("web-contents-created", (_event, contents) => {
   contents.on("will-attach-webview", (event) => event.preventDefault());
 });
 
+// One running app per user: two would both write the local-folder sync state.
+const FIRST = SMOKE || app.requestSingleInstanceLock();
+if (!FIRST) app.quit();
+app.on("second-instance", () => {
+  if (window?.isMinimized()) window.restore();
+  window?.focus();
+});
+
 void app.whenReady().then(async () => {
+  if (!FIRST) return;
   serveWebApp();
   session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
   if (SMOKE) {

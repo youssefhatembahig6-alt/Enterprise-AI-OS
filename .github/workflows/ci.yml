@@ -140,6 +140,22 @@ jobs:
         timeout-minutes: 6
         working-directory: apps/desktop
         run: node dist/tools/mock-backend.js --run-smoke smoke-report-${{ runner.os }}.json
+      - name: Package the desktop app
+        run: python scripts/dev.py desktop-build
+      - name: Packaged app smoke, mock backend (Linux, virtual display)
+        if: runner.os == 'Linux'
+        timeout-minutes: 6
+        working-directory: apps/desktop
+        env:
+          EAIOS_DESKTOP_APP: release/enterprise-ai-os-linux/enterprise-ai-os
+        run: xvfb-run -a node dist/tools/mock-backend.js --run-smoke smoke-report-${{ runner.os }}-packaged.json
+      - name: Packaged app smoke, mock backend (Windows)
+        if: runner.os == 'Windows'
+        timeout-minutes: 6
+        working-directory: apps/desktop
+        env:
+          EAIOS_DESKTOP_APP: release/enterprise-ai-os-windows/enterprise-ai-os.exe
+        run: node dist/tools/mock-backend.js --run-smoke smoke-report-${{ runner.os }}-packaged.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:

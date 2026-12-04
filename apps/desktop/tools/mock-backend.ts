@@ -7,6 +7,8 @@
  * Debian run uses the real backend (scripts/m5_desktop_smoke.py).
  *
  *   node dist/tools/mock-backend.js --run-smoke <report.json>
+ *
+ * Set EAIOS_DESKTOP_APP to a packaged executable to check that instead of the source tree.
  */
 
 import { spawn } from "node:child_process";
@@ -128,11 +130,12 @@ async function runSmoke(reportPath: string): Promise<number> {
   // In plain Node, require("electron") returns the path of the Electron binary.
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const electron = require("electron") as unknown as string;
+  const packaged = process.env.EAIOS_DESKTOP_APP ? path.resolve(process.env.EAIOS_DESKTOP_APP) : null;
   const appDir = path.resolve(__dirname, "..", "..");
   const electronReport = `${reportPath}.electron.json`;
   let timedOut = false;
   const code = await new Promise<number>((resolve) => {
-    const child = spawn(electron, [appDir, "--smoke"], {
+    const child = spawn(packaged ?? electron, packaged ? ["--smoke"] : [appDir, "--smoke"], {
       stdio: "inherit",
       env: {
         ...process.env,
@@ -167,6 +170,7 @@ async function runSmoke(reportPath: string): Promise<number> {
     JSON.stringify(
       {
         kind: "m5_desktop_smoke_mocked_backend",
+        packaged: packaged !== null,
         backend: "mock (apps/desktop/tools/mock-backend.ts): no authorization, ingestion or answers",
         exit_code: code,
         timed_out: timedOut,

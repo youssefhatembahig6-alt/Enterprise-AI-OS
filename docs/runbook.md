@@ -16,6 +16,34 @@ python3 scripts/dev.py seed          # explicit development seed (idempotent)
 - The PostgreSQL first-run hook (`infra/postgres/init-roles.sh`) creates `eaios_owner`, `eaios_app` and the `eaios` database only when the data volume is empty.
 - Open http://localhost:3000. API: http://localhost:8000 (`/health`, `/ready`, `/docs`).
 
+## Everyday use: web app, desktop app and the Colab model
+
+The app runs on the laptop. Colab runs only the model. The web app and the desktop app are two separate windows onto the same local API, so either works without the other and both work without the model: sign-in, saved chats, files, approvals and administration stay available, and only sending a new question waits for the model.
+
+| Part | Start it | Needs |
+| --- | --- | --- |
+| Local services | `python3 scripts/dev.py up` (Docker starts them again after a reboot) | Docker |
+| Web app | open http://localhost:3000 | local services |
+| Desktop app | `python3 scripts/dev.py desktop-install` once, then **Enterprise AI OS** in the application menu | local services; Node 22.12+ to build |
+| Model | the Colab notebook, in its own tab | a GPU runtime and the decision below |
+
+The chat header shows **Connected · Qwen3-8B-AWQ** or **Real model offline** and rechecks every 30 seconds, or at once when clicked.
+
+**Connect the model**, after the hosting decision at the end of "Using the real model" below:
+1. Run cells **1, 2, 3 and 6** of [`m8_real_model_chat.ipynb`](../ml/colab-m8-chat/m8_real_model_chat.ipynb). Cell 6 lists its one-time setup. Keep the tab open.
+2. The first time, or when the printed URL changed, run on the laptop:
+
+   ```bash
+   python3 scripts/dev.py model-connect --url https://<printed gateway URL>
+   ```
+
+   It asks for the gateway token the first time, saves it in `.env` (0600) and reuses it later; `--new-token` asks again. If the URL is unchanged there is nothing to run.
+3. The first time only, run `python3 scripts/dev.py model-reindex`, so the demo documents are searchable with the real embedding model.
+
+`python3 scripts/dev.py model-status` reports the connection. `model-disconnect` forgets the gateway; the app keeps running and never uses the fake model.
+
+**Desktop app.** `desktop-install` builds from source with the pinned Electron, copies the app to `~/.local/share/enterprise-ai-os` and adds the menu entry. Run it again to update. To remove it, delete that folder and `~/.local/share/applications/enterprise-ai-os.desktop`. On Windows it builds `apps/desktop/release/enterprise-ai-os-windows/`; start `enterprise-ai-os.exe` there. Only one copy runs at a time.
+
 ## Development login credentials
 
 `seed` generates a random password for each fixture user it **creates**. It writes them to `var/dev-credentials.json` (git-ignored, mode 0600) and does not print them. Read that file locally, for example:
@@ -249,7 +277,7 @@ PLAYWRIGHT_BROWSERS_PATH=<browsers> <venv>/bin/python scripts/m8_chat_ui_check.p
 | **Backend offline** | The API itself does not answer |
 | **FAKE model (test build)** | Only in a UI built with `VITE_TEST_ALLOW_FAKE_MODEL=true` for automated tests |
 
-**Using the real model from the laptop chat UI.** This needs the laptop backend to reach the Colab gateway, which is blocked on a decision (next paragraph). Once that is decided:
+**Using the real model from the laptop chat UI.** For the everyday app use `dev.py model-connect` ("Everyday use" above); the steps here are for the disposable test stack. Both need a connection: this needs the laptop backend to reach the Colab gateway, which is blocked on a decision (next paragraph). Once that is decided:
 1. In Colab, create the Secrets `EAIOS_GATEWAY_TOKEN` (a long random string you also keep on the laptop) and `NGROK_AUTHTOKEN`. Run cells 1–3 of `ml/colab-m8-chat/m8_real_model_chat.ipynb`, set `TUNNEL_PERMITTED_BY_OWNER = True` in cell 6, and run it. It prints the gateway URL and the laptop command.
 2. On the laptop, in the repository, with the disposable stack up (`python3 scripts/m7_acceptance.py up`):
 
@@ -266,7 +294,7 @@ PLAYWRIGHT_BROWSERS_PATH=<browsers> <venv>/bin/python scripts/m8_chat_ui_check.p
    Same-title uploads and fixtures replaced by an edited version are listed as "NOT sent" with the reason. Each reindex request carries `expected_version` and `expected_byte_sha256`, and the backend re-checks them under a row lock (`409 document_changed` otherwise). So nothing but the verified fixture bytes reaches the gateway.
 
    It then waits for the exact jobs it queued (`GET /api/v1/documents/{id}/jobs/{job_id}`), not for the document list: while a worker is slow, the old generation keeps documents looking searchable. A fixture counts only when its job ended `active` in the current model's embedding space with chunks, and the document is searchable. The exit status is 1 for any rejected request (409, 503, unreachable), a failed or superseded job, a generation in another embedding space, or a timeout (`--timeout`, default 1800 s). It reports each one's status and whether it is searchable: 13 are expected to be. The draft strategy memo (no permissions) and the scanned delivery note (needs Docling OCR) are expected not to be. It exits 1 if an expected one is not searchable.
-   `connect` asks for the token without echo (or reads `EAIOS_GATEWAY_TOKEN`). It checks the gateway's pinned model and the token, then writes `MODEL_MODE=gateway`, `LLM_BASE_URL`, `MODEL_GATEWAY_TOKEN` and the remote timeouts (read 180 s, deadline 360 s) into `var/m7-acceptance/.env` (0600). It restarts only the disposable API, worker and scheduler, and prints the backend's own status. The token stays server-side. The normal `eaios` stack is never touched.
+   `connect` asks for the token without echo (or reads `EAIOS_GATEWAY_TOKEN`). It checks the gateway's pinned model and the token, then writes `MODEL_MODE=gateway`, `LLM_BASE_URL`, `MODEL_GATEWAY_TOKEN` and the remote timeouts (read 180 s, deadline 360 s) into `var/m7-acceptance/.env` (0600). It restarts only the disposable API, worker and scheduler, and prints the backend's own status. The token stays server-side. Without `--stack main`, the normal `eaios` stack is never touched.
 3. Open http://localhost:13000, sign in (organization `niletech`, for example `finance.reader@niletech.example`, password from `var/m7-acceptance/dev-credentials.json`). The header should read **Connected · Qwen3-8B-AWQ**. Type your question and press **Enter**; the label on each answer shows which handler replied.
 4. **After Colab restarts:** run cells 1–3 and 6 again (cell 3 reuses the `EAIOS_GATEWAY_TOKEN` Secret), then `connect --url <new URL>` again. No reindex is needed while the embedding model stays the same. Click the status button to recheck.
 5. **Back to the fake model:** run `python3 scripts/m8_connect_gateway.py disconnect`. Documents re-embedded with BGE-M3 are then not searchable with the fake model until `reindex` runs again.
