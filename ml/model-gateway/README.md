@@ -31,7 +31,7 @@ Pinned in [`gateway.py`](gateway.py) and in the backend settings (`MODEL_*_REVIS
 ## Running it (manual, owner-operated)
 
 1. Open a Colab T4 runtime and install the pinned vLLM environment into `/content/vllm-env`, exactly as cells 1–5 of the [M1 notebook](../gpu-feasibility/m1_gpu_feasibility.ipynb) do.
-2. In the kernel: `pip install fastapi==0.116.1 uvicorn==0.35.0 httpx==0.28.1`, clone this repository to `/content/Enterprise-AI-OS`, then:
+2. In the kernel: clone this repository to `/content/Enterprise-AI-OS`, `pip install -r /content/Enterprise-AI-OS/ml/model-gateway/requirements.txt`, then:
 
    ```python
    import os, secrets
