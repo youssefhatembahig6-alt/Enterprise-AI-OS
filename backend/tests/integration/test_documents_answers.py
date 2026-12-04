@@ -115,6 +115,11 @@ def test_t1_authorized_answer_with_exact_citation(corpus: Any, documents_db: DbH
     ).scalar_one()
     assert canonical[body["char_start"] : body["char_end"]] == body["quote"]
     assert canonical[body["context_start"] : body["char_start"]] == body["before"]
+    # The Media tab: the same passage inside the whole text of that version.
+    path = f"/api/v1/runs/{stream.run_id}/citations/{citation['citation_id']}?whole=true"
+    document = client.get(path, headers=auth(token)).json()
+    assert document["before"] + document["quote"] + document["after"] == canonical
+    assert document["integrity"] == "verified" and document["context_start"] == 0
 
 
 @pytest.mark.parametrize(
@@ -394,6 +399,7 @@ def test_t5_guessed_document_and_citation_ids_are_not_found(
             f"/api/v1/documents/{ids['finance-q1-commentary']}",
             f"/api/v1/documents/{ids['board-minutes']}",
             f"/api/v1/runs/{stream.run_id}/citations/{cid}",
+            f"/api/v1/runs/{stream.run_id}/citations/{cid}?whole=true",
             f"/api/v1/documents/{uuid.uuid4()}",
         ):
             response = client.get(path, headers=auth(other))

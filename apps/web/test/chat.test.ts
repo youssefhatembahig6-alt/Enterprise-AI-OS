@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { activeConversation, canRevalidate, chatReducer, INITIAL_CHAT, titleFor, type ChatState } from "../src/chatState.js";
 import type { ReportEvent } from "../src/reports.js";
-import { applyEvent, citationKind, clarifyView, EMPTY_RUN, runKind, type RunView } from "../src/runView.js";
+import { answerDocuments, applyEvent, citationKind, clarifyView, EMPTY_RUN, runKind, type RunView } from "../src/runView.js";
 
 function must<T>(value: T | null | undefined): T {
   assert.ok(value !== null && value !== undefined);
@@ -382,4 +382,28 @@ test("a newer reply that finishes while the history is loading is kept, not left
   const hidden = must(must(activeConversation(s)).turns[1]);
   assert.equal(hidden.reopening, true);
   assert.deepEqual(hidden.view.sentences, []);
+});
+
+test("Media lists each document an answer used once, newest first", () => {
+  const view = (runId: string, ids: [string, string | undefined][], outcome = "published"): RunView => ({
+    ...EMPTY_RUN,
+    runId,
+    citations: ids.map(([citation_id, document_id]) =>
+      document_id ? { citation_id, document_id, version: 1 } : { citation_id, evidence_id: "e" },
+    ),
+    done: { outcome } as unknown as RunView["done"],
+  });
+  const found = answerDocuments([
+    { id: "t-1", view: view("r1", [["c1", "leave"], ["c2", "it"]]) },
+    { id: "t-2", view: view("r2", [["c1", undefined]]) }, // a sales report: SQL evidence only
+    { id: "t-3", view: view("r3", [["c1", "leave"], ["c2", "leave"]]) },
+    { id: "t-4", view: view("r4", [["c1", "secret"]], "failed") },
+  ]);
+  assert.deepEqual(
+    found.map((d) => [d.key, d.runId, d.numbers]),
+    [
+      ["leave/1", "r3", [1, 2]],
+      ["it/1", "r1", [2]],
+    ],
+  );
 });

@@ -8,6 +8,7 @@ unit-tested in tests/unit/test_chat_routing.py.
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 import uuid
@@ -22,6 +23,7 @@ from sqlalchemy import event, text
 
 from app.db.engine import tenant_transaction
 from app.main import create_app
+from app.reporting.model_client import FakeModelClient, GatewayUnavailable
 from tests.integration.conftest import (
     DbHarness,
     login,
@@ -137,6 +139,63 @@ def test_a_report_request_without_a_period_is_asked_for_one(
     assert reply.headers["x-handler"] == "report"
     assert reply.done["abstention"]["code"] == "clarification_needed"
     assert "Which month or quarter?" in reply.done["abstention"]["message"]
+
+
+def arabic_client(
+    db: DbHarness, stub_http_url: str, english: str | Exception
+) -> tuple[TestClient, FakeModelClient]:
+    step = english if isinstance(english, Exception) else json.dumps({"english": english})
+    model = FakeModelClient({"translate": [step]})
+    return TestClient(create_app(report_settings(db, stub_http_url), model=model)), model
+
+
+def test_an_arabic_sales_question_gets_the_verified_report(
+    report_db: DbHarness, stub_http_url: str
+) -> None:
+    question = "كم كانت المبيعات في الربع الأول من عام ٢٠٢٦؟"
+    english = "What were the sales in Q1 2026?"
+    app, model = arabic_client(report_db, stub_http_url, english)
+    with app as client:
+        token = login(client, report_db, FINANCE)
+        key = "arabic-" + uuid.uuid4().hex[:12]
+        reply = chat(client, token, question, client_request_id=key)
+        assert reply.headers["x-handler"] == "report"
+        assert reply.done["outcome"] == "published"
+        [shown] = [f.data for f in reply.of("status") if f.data["step"] == "translation"]
+        assert english in shown["label"]
+        # History keeps what the employee typed; a retry is not translated again.
+        conversation = reply.headers["x-conversation-id"]
+        detail = client.get(f"/api/v1/conversations/{conversation}", headers=auth(token)).json()
+        assert detail["title"] == question
+        assert [t["question"] for t in detail["turns"]] == [question]
+        again = chat(client, token, question, client_request_id=key)
+        assert again.headers["x-run-id"] == reply.headers["x-run-id"]
+        assert [purpose for purpose, _ in model.calls].count("translate") == 1
+
+
+def test_an_arabic_general_question_is_answered_from_the_original(
+    report_db: DbHarness, stub_http_url: str
+) -> None:
+    app, model = arabic_client(report_db, stub_http_url, "Hello")
+    with app as client:
+        reply = chat(client, login(client, report_db, FINANCE), "مرحبا")
+    assert reply.headers["x-handler"] == "general"
+    assert not [f for f in reply.of("status") if f.data["step"] == "translation"]
+    [prompt] = [messages for purpose, messages in model.calls if purpose == "general"]
+    assert prompt[-1]["content"] == "مرحبا"
+
+
+@pytest.mark.parametrize("english", ["What were the sales in Q2 2026?", GatewayUnavailable("down")])
+def test_an_unreliable_translation_asks_again_and_creates_no_run(
+    report_db: DbHarness, stub_http_url: str, english: str | Exception
+) -> None:
+    before = run_count(report_db)
+    app, _ = arabic_client(report_db, stub_http_url, english)
+    with app as client:
+        reply = chat(client, login(client, report_db, FINANCE), "كم المبيعات في الربع الأول 2026؟")
+    assert reply.headers["x-handler"] == "clarify"
+    assert "ask in English" in reply.done["abstention"]["message"]
+    assert run_count(report_db) == before
 
 
 def test_explicit_modes_still_run_their_handler(

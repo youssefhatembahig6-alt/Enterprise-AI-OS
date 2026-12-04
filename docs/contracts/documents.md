@@ -16,7 +16,7 @@ All routes need a session token. Unknown, foreign, deleted and unreadable docume
 | `POST /api/v1/documents/{id}/reindex` | admin | New generation of the current version |
 | `DELETE /api/v1/documents/{id}` | admin | Tombstone: unsearchable at once; citations stop opening; Qdrant points removed |
 | `POST /api/v1/chat` `{question, mode}` | anyone | `mode`: `auto` (default; sales/period questions go to the M2 report, the rest to documents), `documents` or `report` |
-| `GET /api/v1/runs/{run}/citations/{cid}` | run owner, current `resource.read` | The cited passage of the exact version used, sliced by Unicode code points on the server |
+| `GET /api/v1/runs/{run}/citations/{cid}` | run owner, current `resource.read` | The cited passage of the exact version used, sliced by Unicode code points on the server; `?whole=true` returns the rest of that version's text in `before` and `after` (the chat's **Media** tab), with the same checks |
 
 Upload formats: PDF (Docling on the gateway, including scans; without Docling a text layer is required), Markdown, plain text, CSV, XLSX; up to 10 MB. Admins see each version's `parser` and `parse_notes` (for a fallback parse, `docling: "unavailable: <reason>"` and `fallback`). Document statuses: `queued`, `parsing`, `indexing`, `ready`, `failed`, `needs_ocr`. Failure codes include `malformed_file`, `empty_document`, `encoding_error`, `too_large`, `needs_ocr`, `parser_changed`, and while waiting `embedding_unavailable`, `storage_unavailable`, `index_unavailable` (retried, then `failed` with that reason).
 

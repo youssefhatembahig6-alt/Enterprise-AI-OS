@@ -9,7 +9,7 @@ import binascii
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, Path, Request, status
+from fastapi import APIRouter, Body, Depends, Path, Query, Request, status
 from fastapi.responses import Response
 
 from app.api.admin import capability_disabled
@@ -216,11 +216,14 @@ def open_citation(
     citation_id: Annotated[str, Path(pattern=r"^c[0-9]{1,3}$")],
     ctx: CurrentContext,
     reports: Annotated[ReportService, Depends(get_reports)],
+    whole: Annotated[
+        bool, Query(description="Return the whole document text around the passage.")
+    ] = False,
 ) -> CitationOut:
     """The exact cited passage of the version the answer used, sliced by Unicode code
     points on the server. Owner only; access is re-checked on every open."""
 
     try:
-        return CitationOut.model_validate(reports.citation(ctx, run_id, citation_id))
+        return CitationOut.model_validate(reports.citation(ctx, run_id, citation_id, whole=whole))
     except RunNotFound as exc:
         raise ApiError(404, "not_found", "Not found.") from exc
