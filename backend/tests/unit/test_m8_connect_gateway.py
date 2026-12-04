@@ -6,6 +6,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import importlib.util
+import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -318,6 +319,7 @@ def local_app(connect: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
 
     monkeypatch.setattr(connect, "http", http)
     monkeypatch.setattr(connect, "restart", lambda: None)
+    monkeypatch.setattr(connect, "require_running_stack", lambda: None)
     monkeypatch.setattr(
         connect,
         "backend_status",
@@ -381,6 +383,16 @@ def test_connect_and_gateway_pin_the_same_chat_models(connect: ModuleType) -> No
     source = (SCRIPT.parents[1] / "ml" / "model-gateway" / "gateway.py").read_text()
     for name, revision in connect.CHAT_MODELS.items():
         assert f'"{name}": "{revision}"' in source
+
+
+def test_connect_refuses_when_the_app_is_not_in_this_docker_engine(
+    connect: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(connect, "STACK", connect.STACKS["main"])
+    nothing = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+    monkeypatch.setattr(connect.subprocess, "run", lambda *_a, **_k: nothing)
+    with pytest.raises(SystemExit, match="current Docker engine"):
+        connect.main(["--stack", "main", "connect", "--url", "https://one.example"])
 
 
 def test_each_stack_restarts_only_its_own_services(

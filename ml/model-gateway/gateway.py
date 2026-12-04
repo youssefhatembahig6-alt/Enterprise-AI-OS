@@ -59,7 +59,9 @@ PINNED = {
     },
 }
 VLLM_ARGS = {
-    "quantization": "awq",
+    # Naming "awq" forces vLLM's slow AWQ path. The 8B keeps it because it was measured that way;
+    # on an L4 the 14B went from 3.3 to about 28 tokens/s with "awq_marlin" (2026-12-04).
+    "quantization": "awq" if CHAT_MODEL == "Qwen/Qwen3-8B-AWQ" else "awq_marlin",
     "dtype": "half",
     "max_model_len": 4096,
     "max_num_seqs": 8,

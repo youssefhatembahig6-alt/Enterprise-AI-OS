@@ -204,6 +204,25 @@ def restart_command() -> list[str]:
     return [*base, "up", "-d", "--no-deps", "--wait", "api", "worker", "scheduler"]
 
 
+def require_running_stack() -> None:
+    """Refuse when this stack's API is not in the Docker engine the CLI points at (for example
+    after Docker Desktop made itself the default): ``up`` would create a second, empty stack."""
+
+    if STACK is not STACKS["main"]:
+        return  # m7_acceptance.py checks its own project
+    base = shlex.split(os.environ.get("DOCKER_COMPOSE", "docker compose"))
+    done = subprocess.run(  # noqa: S603
+        [*base, "ps", "--status", "running", "-q", "api"],
+        cwd=ROOT, check=False, capture_output=True, text=True,
+    )
+    if done.returncode or not done.stdout.strip():
+        sys.exit(
+            "the app's API is not running in the current Docker engine. Start it with "
+            "`python3 scripts/dev.py up`, or, if it runs in another engine (see `docker context "
+            "ls`), run this again with DOCKER_CONTEXT=<name>, e.g. DOCKER_CONTEXT=default"
+        )
+
+
 def restart() -> None:
     print(f"restarting the API, worker and scheduler ({STACK.label})…", flush=True)
     done = subprocess.run(  # noqa: S603
@@ -251,6 +270,7 @@ def describe(s: dict[str, Any]) -> str:
 
 
 def connect(url: str, new_token: bool = False) -> None:
+    require_running_stack()
     root = gateway_root(url)
     token = (
         os.environ.get("EAIOS_GATEWAY_TOKEN")
@@ -306,6 +326,7 @@ def connect(url: str, new_token: bool = False) -> None:
 
 
 def disconnect() -> None:
+    require_running_stack()
     write_env({"MODEL_MODE": STACK.offline_mode, "LLM_BASE_URL": "", "MODEL_GATEWAY_TOKEN": ""})
     restart()
     print("backend model status:", describe(backend_status()))
