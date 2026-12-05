@@ -291,6 +291,7 @@ def create_app(  # noqa: PLR0915
             "X-Run-ID",
             "X-Conversation-ID",
             "X-Handler",
+            "X-Next-Questions",
         ],
         max_age=600,
     )

@@ -94,7 +94,11 @@ def dataset_info(conn: Connection) -> dict[str, Any] | None:
     """The tenant's imported business dataset, if any (fingerprint and coverage)."""
 
     row = conn.execute(
-        text("SELECT dataset, normalized_fingerprint, reference_date FROM business_dataset_imports")
+        text(
+            "SELECT dataset, normalized_fingerprint, reference_date,"
+            " (SELECT min(order_date) FROM sales_orders) AS first_date"
+            " FROM business_dataset_imports"
+        )
     ).one_or_none()
     if row is None:
         return None
@@ -102,6 +106,7 @@ def dataset_info(conn: Connection) -> dict[str, Any] | None:
         "dataset": row.dataset,
         "fingerprint": row.normalized_fingerprint,
         "reference_date": row.reference_date,
+        "first_date": row.first_date,
     }
 
 

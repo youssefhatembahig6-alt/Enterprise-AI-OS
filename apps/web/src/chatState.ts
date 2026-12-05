@@ -48,7 +48,7 @@ export interface SavedConversation {
 export type ChatAction =
   | { type: "new" }
   | { type: "select"; id: string }
-  | { type: "ask"; conversationId: string; turnId: string; question: string; view: RunView; at?: string }
+  | { type: "ask"; conversationId: string; turnId: string; question: string; view: RunView; at?: string; quiet?: boolean }
   | { type: "view"; conversationId: string; turnId: string; view: RunView }
   | { type: "finish"; conversationId: string; turnId: string; failure: string | null }
   | { type: "bind"; conversationId: string; serverId: string }
@@ -118,10 +118,13 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         running: true,
       };
       const existing = state.conversations.find((c) => c.id === action.conversationId);
+      // A question the app asks itself (the second one of a message) opens no chat: the
+      // employee may have moved to another one, or deleted this one.
+      if (action.quiet && !existing) return state;
       if (existing) {
         const moved = { ...existing, updatedAt: action.at, turns: [...existing.turns, turn] };
         return {
-          activeId: existing.id,
+          activeId: action.quiet ? state.activeId : existing.id,
           conversations: [moved, ...state.conversations.filter((c) => c.id !== existing.id)],
         };
       }

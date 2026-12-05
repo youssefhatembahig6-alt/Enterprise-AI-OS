@@ -835,8 +835,8 @@ def _membership(db: DbHarness, ref: str, present: bool) -> None:
 class _NoChatHistory:
     """Chat history for an app running on a schema older than migration 0017."""
 
-    def require_owned(self, ctx: Any, conversation_id: Any) -> None:
-        return None
+    def earlier_questions(self, ctx: Any, conversation_id: Any) -> list[str]:
+        return []
 
     def record_run(self, *args: Any, **kwargs: Any) -> None:
         return None

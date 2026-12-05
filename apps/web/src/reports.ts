@@ -34,6 +34,8 @@ export interface TableCell {
 export interface ReportTable {
   columns: { key: string; label: string; type: "integer" | "money" }[];
   rows: TableCell[][];
+  /** The period of each row, when there are several (a comparison). */
+  row_labels?: string[];
 }
 
 export interface Citation {
@@ -215,6 +217,22 @@ export interface ChatStart {
   runId: string | null;
   conversationId: string | null;
   handler: string | null;
+  /** The other questions of the same message, to be asked next in the same chat. */
+  next: string[];
+}
+
+const MAX_NEXT = 2;
+
+/** ``X-Next-Questions``: percent-encoded JSON. Anything else means there are none. */
+export function nextQuestions(header: string | null): string[] {
+  if (!header) return [];
+  try {
+    const value: unknown = JSON.parse(decodeURIComponent(header));
+    if (!Array.isArray(value)) return [];
+    return value.filter((q): q is string => typeof q === "string" && q.trim() !== "" && q.length <= 1000).slice(0, MAX_NEXT);
+  } catch {
+    return [];
+  }
 }
 
 export async function startReport(
@@ -246,6 +264,7 @@ export async function startReport(
       runId,
       conversationId: response.headers.get("X-Conversation-ID"),
       handler: response.headers.get("X-Handler"),
+      next: nextQuestions(response.headers.get("X-Next-Questions")),
     });
   }
   return { runId, ended: await readStream(response, onEvent, signal) };

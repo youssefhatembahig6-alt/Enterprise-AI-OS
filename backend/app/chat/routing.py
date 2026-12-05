@@ -31,7 +31,13 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
-from app.reporting.router import _TOPIC, _YEAR_ONLY, extract_periods, unsupported_reason
+from app.reporting.router import (
+    _MONTH_RE,
+    _TOPIC,
+    _YEAR_ONLY,
+    extract_periods,
+    unsupported_reason,
+)
 from app.tenancy.config import RUN_KIND_PACK
 
 if TYPE_CHECKING:
@@ -148,6 +154,25 @@ _VAGUE = re.compile(
 )
 
 
+# "Write me a polite email to a colleague": a text to write, not a question about colleagues.
+# Never when the text is to come from a company record or the sales figures.
+_WRITING = re.compile(
+    r"^\s*(?:(?:please|pls|can\s+you|could\s+you|help\s+me(?:\s+to)?|i\s+(?:want|need)\s+(?:you\s+)?to)"
+    r"\s+)*(?:write|draft|compose|rewrite|rephrase|reword|proofread|translate|correct)\b",
+    re.I,
+)
+_TEXT = re.compile(r"\b(?:e-?mails?|letters?|messages?|notes?|repl(?:y|ies)|texts?)\b", re.I)
+_READER = re.compile(
+    r"\b(?:managers?|colleagues?|staff|employees?|hr|team\s+lead|customers?|clients?|suppliers?)\b",
+    re.I,
+)
+_RECORD = re.compile(
+    r"\b(?:polic(?:y|ies)|handbook|memos?|minutes|guidelines?|procedures?|documents?|reports?|"
+    r"contracts?|agreements?|catalogue|catalog)\b",
+    re.I,
+)
+
+
 @dataclass(frozen=True, slots=True)
 class ChatRoute:
     route: Route
@@ -231,6 +256,11 @@ _PLAIN = re.compile(
 )
 
 
+_PERIOD_WORD = re.compile(
+    rf"q?[1-4]|q|\d{{4}}|{_MONTH_RE}|quarter|first|second|third|fourth|1st|2nd|3rd|4th", re.I
+)
+
+
 def is_settled(question: str) -> bool:
     """Whether the rules alone are certain, so the model need not read the question."""
 
@@ -245,7 +275,7 @@ def is_settled(question: str) -> bool:
     return (
         bool(_TOPIC.search(question))
         and extract_periods(rest) == periods
-        and len(_words(rest)) <= 3
+        and all(_PERIOD_WORD.fullmatch(word) for word in _words(rest))
     )
 
 
@@ -277,6 +307,11 @@ def route_chat(
         return general("greeting" if greeted or not words else "small_talk")
     if _DEFINITION.match(text) and not (_OWNED.search(text) or _RECORD_REF.search(text)):
         return general("definition")
+    if _WRITING.match(text) and not (_RECORD.search(text) or _TOPIC.search(text)):
+        if reading and reading.about == "general":
+            return general("model_writing")
+        if _TEXT.search(text) and not _DOCUMENTS.search(_READER.sub(" ", text)):
+            return general("writing")
 
     company = company_handler(text, reading)
     if company is not None:

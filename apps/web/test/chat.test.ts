@@ -104,6 +104,18 @@ test("turn updates go to the right turn even when another conversation is active
   assert.equal(must(must(s.conversations.find((c) => c.id === "c2")).turns[0]).running, true);
 });
 
+test("a question the app asks itself opens no other chat and revives no deleted one", () => {
+  let s: ChatState = INITIAL_CHAT;
+  s = chatReducer(s, { type: "ask", conversationId: "c1", turnId: "t1", question: "Two things", view: EMPTY_RUN });
+  s = chatReducer(s, { type: "ask", conversationId: "c2", turnId: "t2", question: "Other", view: EMPTY_RUN });
+  s = chatReducer(s, { type: "ask", conversationId: "c1", turnId: "t3", question: "Second thing", view: EMPTY_RUN, quiet: true });
+  assert.equal(s.activeId, "c2");
+  assert.equal(must(s.conversations.find((c) => c.id === "c1")).turns.length, 2);
+  s = chatReducer(s, { type: "removed", conversationId: "c1" });
+  s = chatReducer(s, { type: "ask", conversationId: "c1", turnId: "t4", question: "Third", view: EMPTY_RUN, quiet: true });
+  assert.ok(!s.conversations.some((c) => c.id === "c1"));
+});
+
 test("long questions get a short title", () => {
   const title = titleFor("  What were net (tax-exclusive) fulfilled sales for Q1 2026, in USD?  ");
   assert.ok(title.length <= 48);

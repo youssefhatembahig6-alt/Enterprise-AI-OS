@@ -6,11 +6,14 @@ Foreign, unknown and no-longer-authorized runs and evidence all return the same 
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import secrets
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
 from typing import Annotated, Any
+from urllib.parse import quote
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Request, status
@@ -145,29 +148,44 @@ def get_model(request: Request) -> ModelClient:
 Model = Annotated[ModelClient, Depends(get_model)]
 
 
-def _read(model: ModelClient, question: str, arabic: bool) -> tuple[str | None, Reading | None]:
+@dataclass(frozen=True, slots=True)
+class _Read:
     """The question in English (None: the model could not translate it) and its meaning."""
 
+    english: str | None
+    reading: Reading | None = None
+    rest: tuple[str, ...] = ()  # the other questions of the same message, in order
+
+
+def _read(model: ModelClient, question: str, arabic: bool, earlier: Sequence[str] = ()) -> _Read:
     english = question
     if arabic:
         try:
             english = to_english(model, question)
         except TranslationFailed as exc:
             logger.warning("question_translation_failed", extra={"reason": exc.code})
-            return None, None
-    return english, None if is_settled(english) else read_question(model, english)
+            return _Read(None)
+    if is_settled(english):
+        return _Read(english)
+    reading = read_question(model, english, earlier)
+    if reading is None or not reading.parts or arabic:
+        # An Arabic message is not split: its other parts would be answered in English.
+        return _Read(english, reading)
+    first, *rest = reading.parts
+    return _Read(first, None if is_settled(first) else read_question(model, first), tuple(rest))
 
 
-def _choose(
-    typed: str, english: str | None, reading: Reading | None, enabled: frozenset[str] | None
-) -> tuple[ChatRoute, str, str]:
+def _choose(typed: str, read: _Read, enabled: frozenset[str] | None) -> tuple[ChatRoute, str, str]:
     """(handler, the question it gets, the reply when the handler is ``clarify``)."""
 
-    if english is None:
+    if read.english is None:
         return ChatRoute("clarify", "translation_failed"), typed, UNREADABLE_MESSAGE
     arabic = needs_translation(typed)
+    english, reading = read.english, read.reading
+    if reading and reading.follow_up and reading.about != "sales":
+        english = reading.question or english  # "and in the UAE?" says nothing alone
     route = route_chat(english, enabled, reading)
-    asked = _asked(route, typed, english, reading)
+    asked = _asked(route, typed, english, read)
     if asked is None:
         code = AbstentionCode.UNSUPPORTED_REQUEST
         message = ABSTENTION_MESSAGES[code]
@@ -177,20 +195,31 @@ def _choose(
     return route, asked, f"{CLARIFY}\n{message}" if arabic else message
 
 
-def _asked(route: ChatRoute, typed: str, english: str, reading: Reading | None) -> str | None:
-    """The question the handler gets. None for a split, ranking or comparison of sales, which
+def _asked(route: ChatRoute, typed: str, english: str, read: _Read) -> str | None:
+    """The question the handler gets. None for a split, ranking or forecast of sales, which
     the report does not have: never a total in its place."""
 
+    reading = read.reading
     if route.route in ("general", "clarify"):
-        return typed
+        if reading is None or not reading.follow_up:
+            return english if read.rest else typed
+        return f"{english} Answer in Arabic." if needs_translation(typed) else english
     if reading is None:
         return english
-    if route.route == "report" and reading.about == "sales" and not unsupported_reason(english):
-        return (reading.report or english) if reading.total else None
+    if route.route == "report" and reading.about == "sales":
+        if reading.report:
+            return reading.report
+        return english if reading.total or unsupported_reason(english) else None
     if route.reason == "model_documents":
         # Informal words ("days off") that the rules do not know: search with the usual ones.
         return reading.question or english
     return english
+
+
+def _next_questions(rest: Sequence[str]) -> dict[str, str]:
+    """The other questions of the message, which the client asks next in the same chat."""
+
+    return {"X-Next-Questions": quote(json.dumps(list(rest)))} if rest else {}
 
 
 def _clarify_stream(route: ChatRoute, message: str) -> Iterator[str]:
@@ -223,7 +252,7 @@ def _clarify_stream(route: ChatRoute, message: str) -> Iterator[str]:
 
 
 def _clarify_response(
-    route: ChatRoute, message: str, conversation: UUID | None
+    route: ChatRoute, message: str, conversation: UUID | None, rest: Sequence[str] = ()
 ) -> StreamingResponse:
     return StreamingResponse(
         _clarify_stream(route, message),
@@ -231,6 +260,7 @@ def _clarify_response(
         headers={
             **SSE_HEADERS,
             "X-Handler": "clarify",
+            **_next_questions(rest),
             **({"X-Conversation-ID": str(conversation)} if conversation else {}),
         },
     )
@@ -252,24 +282,27 @@ def chat(
     conversation and saves nothing, also when the enabled packs have changed since.
 
     A mostly Arabic question is first put into English by the model. The model then reads
-    what the question means (``app.chat.understanding``), and fixed rules check the reading
-    and choose the handler; a General reply still gets the original question."""
+    what the question means (``app.chat.understanding``), also with the last questions of the
+    conversation, and fixed rules check the reading and choose the handler; a General reply
+    still gets the original question. When one message asks several things, this run answers
+    the first and ``X-Next-Questions`` (percent-encoded JSON) names the others, which the
+    client asks next as questions of their own."""
 
     _require_available(service)
     token = _token(credentials)
     question = body.question.strip()
+    earlier: list[str] = []
     if body.conversation_id is not None:
         try:
-            history.require_owned(ctx, body.conversation_id)
+            earlier = history.earlier_questions(ctx, body.conversation_id)
         except ConversationNotFound as exc:
             raise _not_found() from exc
     key = body.client_request_id or secrets.token_urlsafe(16)
     arabic = needs_translation(question)
-    english: str | None = question
-    reading: Reading | None = None
+    read = _Read(question)
     # Before the transaction below, which must not stay open during a model call.
     if body.mode == "auto" and not service.has_run(ctx, key):
-        english, reading = _read(model, question, arabic)
+        read = _read(model, question, arabic, earlier)
     try:
         with service.submission(ctx, key) as submission:
             conn = submission.conn
@@ -280,12 +313,12 @@ def chat(
                 kind: str
                 asked = question
                 if body.mode == "auto":
-                    route, asked, message = _choose(question, english, reading, enabled)
+                    route, asked, message = _choose(question, read, enabled)
                     if route.route == "clarify":
                         conversation = history.record_clarification(
                             conn, ctx, body.conversation_id, question, message
                         )
-                        return _clarify_response(route, message, conversation)
+                        return _clarify_response(route, message, conversation, read.rest)
                     kind, route_reason = route.route, route.reason
                 else:
                     kind = choose_kind(question, body.mode, enabled)
@@ -307,6 +340,7 @@ def chat(
             **SSE_HEADERS,
             "X-Run-ID": str(run.id),
             "X-Handler": run.kind,
+            **(_next_questions(read.rest) if created else {}),
             **({"X-Conversation-ID": str(conversation)} if conversation else {}),
         },
     )

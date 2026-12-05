@@ -5,10 +5,18 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from app.documents.answers import locate_quote, parse_answer, significant_terms
+from app.documents.answers import (
+    _other_words,
+    checker_premise,
+    locate_quote,
+    parse_answer,
+    significant_terms,
+    unsupported_number,
+)
 from app.documents.canonical import Element, build_canonical
 from app.documents.chunker import MAX_CHARS, chunk_document
 from app.documents.parsers import ParseFailed, detect, parse
@@ -171,3 +179,42 @@ def test_answer_parsing_and_terms() -> None:
         "Passwords must be long"
     )
     assert significant_terms("overdue invoices") & significant_terms("one overdue invoice")
+
+
+EGYPT = "Employees in Egypt receive 21 working days; after ten years of service this rises to 30."
+LEAVE = {"title": "Leave policy 2026", "prefix": "[Leave policy 2026]\n", "heading_path": []}
+VARIANCE = {"title": "Q1 finance notes 2026", "prefix": "", "heading_path": ["Budget"]}
+
+
+@pytest.mark.parametrize(
+    ("sentence", "passage", "quote", "question", "number"),
+    [
+        # A number written as a word, or standing in the document's own title.
+        ("After 10 years you get 30 days.", LEAVE, EGYPT, "how many days", None),
+        ("Cloud was 10.3% over in 2026.", VARIANCE, "| Cloud | +10.3% |", "which", None),
+        # The employee's own case said back to them.
+        ("If you joined 12 years ago, you get 30 days.", LEAVE, EGYPT, "joined 12 years ago", None),
+        ("You get 30 days because you have 12 years.", LEAVE, EGYPT, "i have 12 years", None),
+        # Never a figure of the answer, even if the question stated it.
+        ("Employees in Egypt receive 25 days.", LEAVE, EGYPT, "do we get 25 days?", "25"),
+        ("If you joined in Egypt, you get 25 days.", LEAVE, EGYPT, "do we get 25 days?", "25"),
+        ("You get 30 days after 12 years.", LEAVE, EGYPT, "i have 12 years", "12"),
+        ("If you joined 13 years ago, you get 30 days.", LEAVE, EGYPT, "12 years ago", "13"),
+    ],
+)
+def test_an_answer_uses_only_numbers_its_source_has(
+    sentence: str, passage: dict[str, Any], quote: str, question: str, number: str | None
+) -> None:
+    assert unsupported_number(sentence, passage, quote, question) == number
+
+
+def test_the_checker_reads_a_passage_under_its_title() -> None:
+    row = {**VARIANCE, "span_text": "| Cloud | +10.3% |"}
+    assert checker_premise([row]) == "Q1 finance notes 2026\n| Cloud | +10.3% |"
+    assert checker_premise([{**LEAVE, "span_text": EGYPT}]) == f"[Leave policy 2026]\n{EGYPT}"
+
+
+def test_only_the_last_hint_shows_the_refused_sentence() -> None:
+    refused = 'The "minimum" is 14 characters.'
+    assert "14" not in _other_words(refused, 1)
+    assert json.dumps(refused) in _other_words(refused, 2)

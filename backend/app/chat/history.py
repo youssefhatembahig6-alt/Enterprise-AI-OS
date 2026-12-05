@@ -14,7 +14,7 @@ employee's current access is checked again every time a conversation is reopened
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from uuid import UUID
 
@@ -22,6 +22,7 @@ from sqlalchemy import Engine, text
 from sqlalchemy.engine import Connection
 
 from app.db.engine import tenant_transaction
+from app.reporting.asked import read_fixed
 from app.reporting.store import RunRow
 from app.repositories.audit import record_audit_event
 from app.security.context import AccessContext
@@ -51,6 +52,16 @@ class TurnRow:
     run_id: UUID | None
     reply: str | None
     created_at: datetime
+
+
+def _dated(question: str, periods: list[str]) -> str:
+    """A fixed sales question with the period its report showed: "the latest full month" was
+    June 2026, so "and the month before?" is May."""
+
+    asked = read_fixed(question)
+    if asked is None or len(asked.periods) != len(periods):
+        return question
+    return replace(asked, periods=tuple(periods)).question()
 
 
 def title_for(question: str) -> str:
@@ -188,11 +199,31 @@ class ChatHistory:
         ]
         return conversation, turns
 
-    def require_owned(self, ctx: AccessContext, conversation_id: UUID) -> None:
-        """Raise ``ConversationNotFound`` before any run is created for a foreign id."""
+    def earlier_questions(
+        self, ctx: AccessContext, conversation_id: UUID, limit: int = 3
+    ) -> list[str]:
+        """The last questions of the employee's own conversation, oldest first, so a new one
+        may continue them. As the assistant understood them where it reworded them; never an
+        answer, whose access would have to be checked again. ``ConversationNotFound`` before any
+        run is created for a foreign id."""
 
         with tenant_transaction(self._engine, ctx.tenant_id, ctx.user_id) as conn:
             _owned(conn, ctx, conversation_id)
+            rows = conn.execute(
+                text(
+                    "SELECT COALESCE(r.question, t.question) AS question,"
+                    " r.result->'period'->>'label' AS period,"
+                    " r.result->'table'->'row_labels' AS periods FROM chat_turns t"
+                    " LEFT JOIN report_runs r ON r.id = t.run_id AND r.owner_user_id = :u"
+                    " WHERE t.tenant_id = :t AND t.owner_user_id = :u AND t.conversation_id = :c"
+                    " ORDER BY t.created_at DESC, t.id DESC LIMIT :n"
+                ),
+                {"t": ctx.tenant_id, "u": ctx.user_id, "c": conversation_id, "n": limit},
+            ).all()
+        return [
+            _dated(r.question, r.periods or ([r.period] if r.period else []))
+            for r in reversed(rows)
+        ]
 
     @staticmethod
     def record_clarification(

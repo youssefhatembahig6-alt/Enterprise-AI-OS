@@ -60,9 +60,12 @@ class ReportProfile(BaseModel):
 
 
 class Period(BaseModel):
+    """A whole number of consecutive calendar months. ``range`` is any that is not one month
+    or one quarter: a half year, a year, January to May."""
+
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    kind: Literal["quarter", "month"]
+    kind: Literal["quarter", "month", "range"]
     start: date  # inclusive
     end: date  # inclusive
     label: str
@@ -193,11 +196,13 @@ ABSTENTION_MESSAGES: dict[AbstentionCode, str] = {
     ),
     AbstentionCode.UNSUPPORTED_REQUEST: (
         "This request is outside the supported report. I can report fulfilled sales "
-        "(order count, net, tax and gross) for one calendar quarter or month."
+        "(order count, net, tax and gross) for whole months, quarters or years, compare two of "
+        "them, or give the average order value. I cannot split them by product, customer or "
+        "region, or forecast them."
     ),
     AbstentionCode.CLARIFICATION_NEEDED: (
-        "Which month or quarter? I can report total fulfilled sales for one calendar month or "
-        "quarter, not individual transactions. Please ask again with the period, for example "
+        "Which month or quarter? I can report total fulfilled sales for whole months, quarters "
+        "or years, not individual transactions. Please ask again with the period, for example "
         "“What were fulfilled sales in Q1 2026?”. To email the report, use Send email under it."
     ),
     AbstentionCode.PERIOD_UNAVAILABLE: (
@@ -237,6 +242,9 @@ class VerificationLabel(StrEnum):
     # Figures verified deterministically AND narrative sentences scored by the
     # development NLI checker (public baseline, not the M7 trained checker).
     VERIFIED_DEV_CHECKER = "figures_verified_narrative_dev_checked"
+    # Figures verified deterministically; the sentences that compare, divide or confirm them
+    # were calculated from those figures by fixed rules, not written by the model.
+    CALCULATED = "figures_verified_sentences_calculated"
     # Figures verified deterministically; no model narrative is shown.
     STRUCTURED_ONLY = "figures_verified_structured_only"
     # M3 document answers: every sentence quotes an exact span of a cited, currently

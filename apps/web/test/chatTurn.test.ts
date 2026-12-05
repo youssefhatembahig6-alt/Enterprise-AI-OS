@@ -3,9 +3,9 @@
 
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
-import type { ChatStart } from "../src/reports.js";
-import { executeChatTurn, replayRun } from "../src/runStream.js";
-import type { RunView } from "../src/runView.js";
+import { nextQuestions, type ChatStart } from "../src/reports.js";
+import { askNext, executeChatTurn, replayRun } from "../src/runStream.js";
+import { EMPTY_RUN, type RunView } from "../src/runView.js";
 
 const realFetch = globalThis.fetch;
 const realSetTimeout = globalThis.setTimeout;
@@ -55,7 +55,7 @@ test("the chat sends mode auto plus the saved conversation, and reports the serv
     mode: "auto",
     conversation_id: "conv-9",
   });
-  assert.deepEqual(starts, [{ runId: "run-1", conversationId: "conv-9", handler: "general" }]);
+  assert.deepEqual(starts, [{ runId: "run-1", conversationId: "conv-9", handler: "general", next: [] }]);
   assert.equal(label, "General");
 });
 
@@ -75,6 +75,27 @@ test("a new chat sends no conversation id; a foreign one surfaces the server's 4
   assert.equal("conversation_id" in (bodies[0] ?? {}), false);
   assert.equal(failure, "Not found.");
   assert.deepEqual(starts, []);
+});
+
+test("the other questions of a message come from the server and follow a finished answer only", () => {
+  const header = encodeURIComponent(JSON.stringify(["What were sales in March 2026?", "كم؟"]));
+  assert.deepEqual(nextQuestions(header), ["What were sales in March 2026?", "كم؟"]);
+  for (const bad of [null, "", "%E0%A4%A", "{}", "nonsense", encodeURIComponent('[1, "", null]')]) {
+    assert.deepEqual(nextQuestions(bad), []);
+  }
+  assert.equal(nextQuestions(encodeURIComponent('["a","b","c","d"]')).length, 2);
+
+  const start: ChatStart = { runId: "r", conversationId: "c", handler: "documents", next: ["second?"] };
+  const ended = (outcome: "published" | "abstained" | "failed" | "cancelled"): RunView => ({
+    ...EMPTY_RUN,
+    done: { message_id: null, outcome, verification: null, abstention: null, inference: null },
+  });
+  assert.deepEqual(askNext(start, ended("published"), null), ["second?"]);
+  assert.deepEqual(askNext(start, ended("abstained"), null), ["second?"]);
+  assert.deepEqual(askNext(start, ended("cancelled"), null), []);
+  assert.deepEqual(askNext(start, ended("failed"), null), []);
+  assert.deepEqual(askNext(start, ended("published"), "Lost the connection."), []);
+  assert.deepEqual(askNext(null, null, null), []);
 });
 
 // -- resuming a run whose connection broke ---------------------------------------------
