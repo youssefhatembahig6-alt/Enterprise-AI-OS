@@ -193,7 +193,7 @@ def test_comparisons_averages_and_stated_amounts_have_fixed_questions(
 
 def test_sales_with_the_average_order_get_the_average_which_gives_both() -> None:
     typed = "I want to know the sales in Q2 2026, and the average order value in the same quarter"
-    fields = {"want": "total", "periods": ["Q2 2026"]}
+    fields: dict[str, Any] = {"want": "total", "periods": ["Q2 2026"]}
     asked = "What was the average order value in Q2 2026?"
     assert ask(typed, says("sales", **fields)) == ("report", asked)
     assert route(asked, PROFILE, REFERENCE).form == "average"
