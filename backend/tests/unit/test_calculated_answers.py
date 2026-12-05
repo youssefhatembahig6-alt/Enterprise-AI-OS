@@ -191,3 +191,31 @@ def test_a_summary_of_one_sentence_per_figure_is_not_thrown_away() -> None:
     assert len(parse_sentences(summary(4))) == 4
     with pytest.raises(MalformedOutput):
         parse_sentences(summary(MAX_SUMMARY_SENTENCES + 1))
+
+
+NOVEMBER = section("November 2025", 41, "12345678.90", "14074073.95")
+
+
+def test_a_best_month_question_says_the_report_cannot_rank_then_gives_the_total() -> None:
+    sentences = calculated_sentences("unranked", None, [NOVEMBER])
+    assert sentences == [
+        (
+            "The sales report can\u2019t rank months, so I can\u2019t say whether November 2025 "
+            "was the best month.",
+            [],
+        ),
+        (
+            "Net sales (without tax) in November 2025 were USD 12,345,678.90, or "
+            "USD 14,074,073.95 with tax, from 41 fulfilled orders.",
+            [(0, "net_sales"), (0, "gross_sales"), (0, "order_count")],
+        ),
+    ]
+    assert not any(s.startswith(("Yes", "No")) for s, _ in sentences)
+    assert read_fixed("Was November 2025 the best month for fulfilled sales?") == Asked(
+        "unranked", ("November 2025",)
+    )
+    assert Asked("unranked", ("November 2025",)).question() == (
+        "Was November 2025 the best month for fulfilled sales?"
+    )
+    arabic = calculated_summary("unranked", None, [NOVEMBER])
+    assert arabic is not None and "12,345,678.90" in arabic and "14,074,073.95" in arabic

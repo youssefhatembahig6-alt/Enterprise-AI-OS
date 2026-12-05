@@ -502,6 +502,34 @@ def _direction(typed: str, found: Claim) -> Literal["about", "over", "under"]:
     return "about"
 
 
+# "was nov 25 our best month ever?": a month ranked against the others.
+_RANKED = re.compile(
+    r"\b(?:best|biggest|highest|strongest|greatest|top|record|peak)\s+"
+    r"(?:sales\s+|selling\s+|revenue\s+)?month\b",
+    re.I,
+)
+_MAY_DATED = re.compile(r"\bmay\s+(?:['\u2019]?\d{2}|\d{4})\b", re.I)
+
+
+def _ranked_month(typed: str) -> str | None:
+    """The one month that a "was it our best month?" question names, read by rule, so the
+    question reaches the report whatever the model said it wants: the report cannot rank
+    months, but it has that month's verified total."""
+
+    if not _RANKED.search(typed) or _NAMED_QUARTER.search(typed) or _DAY.search(typed):
+        return None
+    named = {
+        _MONTHS[m.lower()]
+        for m in _ANY_MONTH.findall(typed)
+        if m.lower() != "may" or _MAY_DATED.search(typed)
+    }
+    years = _years(typed)
+    if len(named) != 1 or len(years) > 1:
+        return None
+    month = _MONTH_NAME[named.pop()]
+    return f"{month} {years.pop()}" if years else f"the most recent {month}"
+
+
 def _report_question(
     typed: str, value: dict[str, Any], earlier: Sequence[str], follow_up: bool
 ) -> str | None:
@@ -509,6 +537,14 @@ def _report_question(
 
     definition = _NEXT.sub(" ", typed) if follow_up else typed
     said = value.get("want")
+    if said == "unranked":
+        return None  # only the rule below asks this
+    if said in ("other", "total", "check", None) and (ranked := _ranked_month(typed)):
+        # The model reads "best month ever" as other, as a total without a period, or as
+        # an amount to check ("best month ever" is no amount): the rule decides.
+        stated = said == "check" and _claim(typed, value.get("claim")) is not None
+        if not stated and not unsupported_reason(definition) and not _UNITS.search(typed):
+            return Asked("unranked", (ranked,)).question()
     periods_said = value.get("periods")
     single = not isinstance(periods_said, list) or len(periods_said) <= 1
     if (said in ("total", "other") or (said == "compare" and single)) and _averages_sales(
