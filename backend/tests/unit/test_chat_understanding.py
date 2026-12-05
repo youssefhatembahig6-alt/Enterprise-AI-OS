@@ -15,7 +15,7 @@ from app.chat.understanding import Reading, parse_reading, read_question
 from app.reporting.contracts import ReportProfile
 from app.reporting.model_client import FakeModelClient, GatewayUnavailable
 from app.reporting.prompts import MalformedOutput
-from app.reporting.router import extract_periods, relative_period, route
+from app.reporting.router import extract_periods, relative_period, route, unsupported_reason
 
 REFERENCE = date(2026, 6, 30)
 PROFILE = ReportProfile(
@@ -463,3 +463,50 @@ def test_an_unfinished_month_or_quarter_is_not_the_latest() -> None:
 )
 def test_joined_periods_are_all_found(question: str, labels: set[str]) -> None:
     assert {p.label for p in extract_periods(question)} == labels
+
+
+def test_an_arabic_message_with_two_questions_asks_the_second_in_arabic() -> None:
+    typed = "كام يوم أجازة ليا، وكام بعنا في مارس ٢٠٢٦؟"
+    english = "How many days of leave do I get, and what were sales in March 2026?"
+    parts = ["How many days of leave do I get?", "What were sales in March 2026?"]
+    second = "كم كانت المبيعات في مارس 2026؟"
+    model = FakeModelClient(
+        {
+            "translate": [json.dumps({"english": english}), json.dumps({"arabic": [second]})],
+            "understand": [says("documents", parts=parts), says("documents", parts[0])],
+        }
+    )
+    read = _read(model, typed, True)
+    assert (read.english, read.rest) == (parts[0], (second,))
+
+
+def test_an_arabic_message_stays_whole_when_its_other_part_cannot_be_translated() -> None:
+    typed = "كام يوم أجازة ليا، وكام بعنا في مارس ٢٠٢٦؟"
+    english = "How many days of leave do I get, and what were sales in March 2026?"
+    parts = ["How many days of leave do I get?", "What were sales in March 2026?"]
+    wrong = json.dumps({"arabic": ["كم كانت المبيعات في مايو 2026؟"]})  # another month
+    model = FakeModelClient(
+        {
+            "translate": [json.dumps({"english": english}), wrong, wrong],
+            "understand": [says("documents", parts=parts)],
+        }
+    )
+    read = _read(model, typed, True)
+    assert (read.english, read.rest) == (english, ())
+
+
+@pytest.mark.parametrize("typed", ["and in Q1 2026?", "what about march?", "and the first half?"])
+def test_a_quarter_or_month_after_a_policy_question_is_asked_about(typed: str) -> None:
+    earlier = "How many days off do I get in Egypt?"
+    reading = says("documents", f"How many days of annual leave do I get {typed}", follow_up=True)
+    assert ask(typed, reading, earlier)[0] == "clarify"
+
+
+@pytest.mark.parametrize(
+    "typed", ["sales in Q1 2026 in euros", "Q1 2026 sales in \u00a3", "q1 2026 in dirhams"]
+)
+def test_another_currency_is_refused_not_answered_in_dollars(typed: str) -> None:
+    reading = says("sales", periods=["Q1 2026"], want="total")
+    # Not the fixed dollar question: the report's own rules then refuse the currency.
+    assert ask(typed, reading) == ("report", typed)
+    assert unsupported_reason(typed) == "currency"

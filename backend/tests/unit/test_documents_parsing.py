@@ -11,11 +11,16 @@ import pytest
 
 from app.documents.answers import (
     _other_words,
+    checked_claim,
     checker_premise,
     locate_quote,
+    near_quote,
     parse_answer,
     significant_terms,
+    stated_numbers,
     unsupported_number,
+    wrong_verdict,
+    yes_or_no,
 )
 from app.documents.canonical import Element, build_canonical
 from app.documents.chunker import MAX_CHARS, chunk_document
@@ -218,3 +223,76 @@ def test_only_the_last_hint_shows_the_refused_sentence() -> None:
     refused = 'The "minimum" is 14 characters.'
     assert "14" not in _other_words(refused, 1)
     assert json.dumps(refused) in _other_words(refused, 2)
+
+
+RULE = (
+    "Employees in Egypt receive 21 working days of annual leave per year; after ten years of "
+    "service this rises to 30 days."
+)
+
+
+@pytest.mark.parametrize(
+    ("sentence", "quote", "question", "right"),
+    [
+        (
+            "Yes, after ten years you get 30 days.",
+            RULE,
+            "i worked 9 years in egypt, 30 days?",
+            "No",
+        ),
+        ("No. Employees get 30 days after ten years.", RULE, "i worked 12 years, 30 days?", "Yes"),
+        ("Yes, up to five days.", "Up to five unused days may be carried.", "carry 10 days?", "No"),
+        ("Yes.", "Passwords must be at least 14 characters.", "8 characters, right?", "No"),
+    ],
+)
+def test_a_yes_or_no_that_the_askers_own_amount_contradicts_is_refused(
+    sentence: str, quote: str, question: str, right: str
+) -> None:
+    assert (wrong_verdict(sentence, quote, question) or "").startswith(right + ":")
+
+
+def test_a_confirmed_yes_or_no_is_left_out_of_what_the_checker_judges() -> None:
+    question = "i have worked 9 years in egypt, do i get 30 days?"
+    said = "No. Employees get 30 days after ten years of service."
+    assert wrong_verdict(said, RULE, question) is None
+    assert (
+        checked_claim(said, RULE, question) == "Employees get 30 days after ten years of service."
+    )
+    # Without a condition the rules can compare, the checker judges the whole sentence.
+    assert checked_claim("Yes, you can.", RULE, "can i work from home?") == "Yes, you can."
+    assert checked_claim("Yes, you get them.", RULE, "don't i get 30 days after 9 years?") == (
+        "Yes, you get them."
+    )
+
+
+def test_a_quote_copied_with_a_slip_cites_the_source_text() -> None:
+    passage = (
+        "All accounts require multi-factor authentication. Passwords must be at least 14 "
+        "characters and are never shared over chat or email."
+    )
+    slip = "Password must be at least 14 characters and are never shared over chat or email."
+    start, end = near_quote(passage, slip) or (0, 0)
+    assert passage[start:end] == slip.replace("Password", "Passwords")
+    assert near_quote(passage, "Visitors must sign in at reception before nine.") is None
+
+
+def test_a_negative_variance_may_be_said_without_its_sign() -> None:
+    row = {"title": "Q1 finance notes 2026", "prefix": "", "heading_path": []}
+    assert "35.5" in stated_numbers(row, "| Travel | 95,000 | 61,250 | -35.5% |")
+
+
+@pytest.mark.parametrize(
+    ("question", "expected"),
+    [
+        ("i have worked 9 years in egypt, do i get 30 days?", True),
+        ("passwords must be 8 characters, right?", True),
+        ("can i carry over 10 days of leave?", True),
+        ("i worked 9 years in egypt, 30 days?", True),
+        ("i joined 12 years ago, how many days off do i get, and how many in the UAE?", False),
+        ("which cost centre was the most under budget in Q1 2026?", False),
+    ],
+)
+def test_only_a_yes_or_no_question_gets_a_yes_or_no(question: str, expected: bool) -> None:
+    assert yes_or_no(question) is expected
+    said = "Yes. Employees get 30 days after ten years of service."
+    assert (wrong_verdict(said, RULE, question) or "").startswith("not") is not expected

@@ -23,7 +23,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from app.api.admin import capability_disabled
 from app.api.deps import CurrentContext
 from app.api.errors import ApiError, unauthenticated
-from app.chat.arabic import CLARIFY, with_arabic
+from app.chat.arabic import CLARIFY, to_arabic, with_arabic
 from app.chat.history import ChatHistory, ConversationNotFound
 from app.chat.routing import ChatRoute, clarifying_question, is_settled, route_chat
 from app.chat.translation import (
@@ -168,10 +168,16 @@ def _read(model: ModelClient, question: str, arabic: bool, earlier: Sequence[str
     if is_settled(english):
         return _Read(english)
     reading = read_question(model, english, earlier)
-    if reading is None or not reading.parts or arabic:
-        # An Arabic message is not split: its other parts would be answered in English.
+    if reading is None or not reading.parts:
         return _Read(english, reading)
     first, *rest = reading.parts
+    if arabic:
+        # The client asks the other parts next, so they go back in Arabic: answered in English
+        # otherwise. Checked like every Arabic answer; when that fails the message stays whole.
+        back = to_arabic(model, rest)
+        if back is None:
+            return _Read(english, reading)
+        rest = back
     return _Read(first, None if is_settled(first) else read_question(model, first), tuple(rest))
 
 
@@ -182,6 +188,11 @@ def _choose(typed: str, read: _Read, enabled: frozenset[str] | None) -> tuple[Ch
         return ChatRoute("clarify", "translation_failed"), typed, UNREADABLE_MESSAGE
     arabic = needs_translation(typed)
     english, reading = read.english, read.reading
+    if reading and reading.follow_up and reading.about == "unclear":
+        # "and in Q1 2026?" after a policy question: sales or the policy? Ask, never guess.
+        route = ChatRoute("clarify", "model_unclear_follow_up")
+        message = clarifying_question(enabled)
+        return route, typed, f"{CLARIFY}\n{message}" if arabic else message
     if reading and reading.follow_up and reading.about != "sales":
         english = reading.question or english  # "and in the UAE?" says nothing alone
     route = route_chat(english, enabled, reading)

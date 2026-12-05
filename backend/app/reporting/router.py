@@ -108,7 +108,14 @@ _UNSUPPORTED = (
             re.I,
         ),
     ),
-    ("currency", re.compile(r"\b(eur|euro|egp|aed|gbp|sar|in\s+pounds|convert)\b", re.I)),
+    (
+        "currency",
+        re.compile(
+            r"\b(eur|euros?|egp|aed|gbp|sar|jpy|yen|dirhams?|riyals?|pounds?|sterling|convert"
+            r"|exchange rate|other currency|another currency)\b|[\u20ac\u00a3\u00a5]",
+            re.I,
+        ),
+    ),
 )
 _NEGATION = re.compile(
     r"\b(excluding|exclude|excludes|excluded|without|except|not|no|ignoring|ignore"
