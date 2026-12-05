@@ -47,6 +47,7 @@ import {
   type RunView,
 } from "./runView";
 import { EvidenceDetail, PassageDetail } from "./sourceViews";
+import { startTrail, stepTo, visit, type Place, type Trail } from "./trail";
 import { GENERAL_LABEL, LEGAL_LABEL, verificationText } from "./verification";
 
 export type ShellView = "chat" | "files" | "approvals" | "activity" | "settings";
@@ -72,6 +73,8 @@ const ICONS = {
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
   trash: '<path d="M4 7h16"/><path d="M10 11v6M14 11v6"/><path d="M6 7l1 13h10l1-13"/><path d="M9 7V4h6v3"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  back: '<path d="M15 5l-7 7 7 7"/>',
+  forward: '<path d="M9 5l7 7-7 7"/>',
   up: '<path d="M12 19V5M5 12l7-7 7 7"/>',
   theme: '<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"/>',
 } as const;
@@ -121,8 +124,7 @@ function verifyPills(view: RunView, served: ModelStatus | null): { text: string;
   const v = view.done?.verification;
   if (v) {
     if (v.label === GENERAL_LABEL) {
-      pills.push({ text: "General reply · no company data", warn: false });
-      pills.push({ text: "Not checked against sources", warn: true });
+      // Only the General badge, unless the reply is not from the real model (below).
     } else if (v.label === LEGAL_LABEL) {
       pills.push({ text: "Exact contract passages", warn: false });
       pills.push({ text: "Dates re-derived by fixed rules · no model", warn: false });
@@ -151,7 +153,7 @@ function verifyPills(view: RunView, served: ModelStatus | null): { text: string;
     // An old answer from the development double (normal builds never send new ones).
     pills.push({ text: TEST_ALLOW_FAKE_MODEL ? "FAKE inference — not a model" : "Not from the real model", warn: true });
   }
-  if (view.done?.inference === "gateway" && view.done.outcome === "published") {
+  if (view.done?.inference === "gateway" && view.done.outcome === "published" && v?.label !== GENERAL_LABEL) {
     const m = v?.model ?? (served?.verified ? { name: served.chat?.model, revision: served.chat?.revision } : null);
     pills.push({ text: `Real model · ${m ? shortModel(m.name, m.revision) : "gateway"}`, warn: false });
   }
@@ -895,6 +897,46 @@ export function ChatPage({
     go("chat");
   };
 
+  // Back and forward (top bar, Alt+Left and Alt+Right) between the pages and chats opened
+  // since sign-in. The trail follows what is on screen, however it was opened.
+  const [trail, setTrail] = useState<Trail<ShellView>>(() => startTrail({ view, chat: null }));
+  const place: Place<ShellView> = { view, chat: view === "chat" ? state.activeId : null };
+  useEffect(() => {
+    setTrail((t) => visit(t, { view: place.view, chat: place.chat }));
+  }, [place.view, place.chat]);
+  const chatExists = (id: string) => state.conversations.some((c) => c.id === id);
+  const target = { back: stepTo(trail, -1, chatExists), forward: stepTo(trail, 1, chatExists) };
+  const travel = (way: "back" | "forward") => {
+    const at = target[way];
+    const to = at === null ? undefined : trail.places[at];
+    if (at === null || !to) return;
+    setTrail({ ...trail, at });
+    if (to.view === "chat") {
+      const chat = state.conversations.find((c) => c.id === to.chat);
+      if (chat) {
+        dispatch({ type: "select", id: chat.id });
+        reopen(chat); // access is checked again, as from Recents
+      } else {
+        dispatch({ type: "new" });
+      }
+      setFocus(null);
+    }
+    go(to.view);
+  };
+  const travelRef = useRef(travel);
+  travelRef.current = travel;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      // On a Mac, Option with an arrow moves the cursor by a word.
+      if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || navigator.platform.startsWith("Mac")) return;
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      e.preventDefault(); // a browser would leave the app, which signs the employee out
+      travelRef.current(e.key === "ArrowLeft" ? "back" : "forward");
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   const short = shortName(identity.display_name);
   const badge = (identity.tenant.name || "A").slice(0, 1).toUpperCase();
   const anyRunning = turns.some((t) => t.running);
@@ -1046,6 +1088,19 @@ export function ChatPage({
             <button type="button" className="iconbtn menu-btn" aria-label="Open menu" onClick={() => setOpen(true)}>
               <Svg k="menu" />
             </button>
+            {(["back", "forward"] as const).map((way) => (
+              <button
+                key={way}
+                type="button"
+                className="iconbtn"
+                aria-label={way === "back" ? "Back" : "Forward"}
+                title={way === "back" ? "Back (Alt+Left)" : "Forward (Alt+Right)"}
+                disabled={target[way] === null}
+                onClick={() => travel(way)}
+              >
+                <Svg k={way} />
+              </button>
+            ))}
           </div>
           <div className="scope">
             <span>Limited to what</span>

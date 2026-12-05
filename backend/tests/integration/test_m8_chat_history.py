@@ -178,6 +178,81 @@ def test_an_arabic_sales_question_gets_the_verified_report(
         assert [purpose for purpose, _ in model.calls].count("translate") == 1
 
 
+def reading_client(
+    db: DbHarness, stub_http_url: str, **fields: object
+) -> tuple[TestClient, FakeModelClient]:
+    model = FakeModelClient({"understand": [json.dumps(fields)]})
+    return TestClient(create_app(report_settings(db, stub_http_url), model=model)), model
+
+
+def test_a_freely_worded_sales_question_gets_the_verified_report(
+    report_db: DbHarness, stub_http_url: str
+) -> None:
+    question = "net sales in first quarter"
+    app, model = reading_client(
+        report_db, stub_http_url, about="sales", months=[1, 3], year=None, question="?"
+    )
+    with app as client:
+        token = login(client, report_db, FINANCE)
+        key = "reading-" + uuid.uuid4().hex[:12]
+        reply = chat(client, token, question, client_request_id=key)
+        assert reply.headers["x-handler"] == "report"
+        assert reply.done["outcome"] == "published"
+        labels = {f.data["step"]: f.data["label"] for f in reply.of("status")}
+        assert "most recent Q1" in labels["reading"]
+        assert "Q1 2026 (sales data up to 30 June 2026)" in labels["routing"]
+        conversation = reply.headers["x-conversation-id"]
+        detail = client.get(f"/api/v1/conversations/{conversation}", headers=auth(token)).json()
+        assert [t["question"] for t in detail["turns"]] == [question]
+        again = chat(client, token, question, client_request_id=key)
+        assert again.headers["x-run-id"] == reply.headers["x-run-id"]
+        assert [purpose for purpose, _ in model.calls].count("understand") == 1
+
+
+def test_a_period_after_the_data_names_the_latest_one(
+    client: TestClient, token: Callable[[str], str]
+) -> None:
+    reply = chat(client, token(FINANCE), "what is the net sales in the last quarter of 2026")
+    assert reply.done["abstention"]["code"] == "period_unavailable"
+    message = reply.done["abstention"]["message"]
+    assert "up to 30 June 2026" in message
+    assert "Q4 2026" in message and "Q2 2026" in message
+
+
+def test_the_end_of_the_data_is_not_told_without_access(
+    report_db: DbHarness, stub_http_url: str
+) -> None:
+    app, _ = reading_client(report_db, stub_http_url, about="sales", latest="quarter")
+    with app as client:
+        denied = login(client, report_db, "niletech/denied-reader")
+        reply = chat(client, denied, "give me sales in last quarter")
+    assert reply.done["abstention"]["code"] == "no_accessible_data"
+    shown = json.dumps([f.data for f in reply.frames])
+    assert "June" not in shown and "Q2" not in shown
+
+
+def test_a_sales_ranking_gets_no_total_and_no_run(report_db: DbHarness, stub_http_url: str) -> None:
+    before = run_count(report_db)
+    app, _ = reading_client(
+        report_db, stub_http_url, about="sales", months=[4, 6], year=2026, total=False
+    )
+    with app as client:
+        token = login(client, report_db, FINANCE)
+        reply = chat(client, token, "did money from selling go up in the second quarter of 2026")
+    assert reply.headers["x-handler"] == "clarify"
+    assert run_count(report_db) == before
+
+
+def test_an_arabic_period_after_the_data_is_explained_in_arabic(
+    report_db: DbHarness, stub_http_url: str
+) -> None:
+    app, _ = arabic_client(report_db, stub_http_url, "What were the sales in Q4 2026?")
+    with app as client:
+        reply = chat(client, login(client, report_db, FINANCE), "كم المبيعات في آخر ربع من 2026؟")
+    message = reply.done["abstention"]["message"]
+    assert "30 يونيو 2026" in message and "up to 30 June 2026" in message
+
+
 def test_an_arabic_general_question_is_answered_from_the_original(
     report_db: DbHarness, stub_http_url: str
 ) -> None:

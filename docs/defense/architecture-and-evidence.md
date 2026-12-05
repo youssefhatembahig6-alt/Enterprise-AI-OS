@@ -79,4 +79,4 @@ Model-quality work is outside M8 defense preparation. Existing records: [M7 eval
 - Live Drive and GitHub need operator credentials and a second account; they are optional and were last run on 21 and 24 Nov.
 - An open app renews its 15-minute session for up to 12 hours; reloading signs you out (by design).
 - Contract answers say "expires on" even for a date in the past (Red Sea, 30 June 2026).
-- Routing is automatic and rule-based on the server (`backend/app/chat/routing.py`): sales and named-period questions go to the SQL report, policy and "why" questions to documents, contract wording to contracts; a vague request gets one clarifying question. The label on each answer names the handler.
+- Routing is automatic on the server (`backend/app/chat/routing.py`): the model reads freely worded questions (`backend/app/chat/understanding.py`) and fixed rules check the reading, or decide alone without it: sales and named-period questions go to the SQL report, policy and "why" questions to documents, contract wording to contracts; a vague request gets one clarifying question. The label on each answer names the handler.

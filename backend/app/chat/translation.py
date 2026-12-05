@@ -97,7 +97,7 @@ _MONTHS: dict[int, str] = {
     12: "ديسمبر|كانون الاول|december|dec",
 }
 # Written "الربع الأول" or, in everyday Egyptian, "أول ربع" and "الربع التاني".
-_QUARTERS: dict[int, str] = {1: "اول", 2: "ثاني|تاني", 3: "ثالث|تالت", 4: "رابع"}
+_QUARTERS: dict[int, str] = {1: "اول", 2: "ثاني|تاني", 3: "ثالث|تالت", 4: "رابع|اخير|اخر"}
 # One-letter prefixes are written joined to the word: "لمارس" (for March), "وابريل".
 _PREFIX = r"(?<!\w)[وفبلك]{0,2}"
 _PERIOD_PATTERNS: dict[tuple[str, int], re.Pattern[str]] = {

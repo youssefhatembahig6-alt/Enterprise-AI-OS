@@ -15,11 +15,12 @@
  * JSON report (see ``smoke.ts``).
  */
 
-import { app, BrowserWindow, dialog, ipcMain, net, protocol, safeStorage, session, type MessageBoxOptions } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, safeStorage, session, type MessageBoxOptions } from "electron";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { AccountStore, type Vault } from "./accounts";
+import { editMenu } from "./editMenu";
 import { FolderManager } from "./folders";
 import { runSmoke } from "./smoke";
 import { HttpTransport } from "./sync/transport";
@@ -91,6 +92,10 @@ function createWindow(show: boolean): BrowserWindow {
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", (event, target) => {
     if (!target.startsWith(`${SCHEME}://${HOST}/`)) event.preventDefault();
+  });
+  win.webContents.on("context-menu", (_event, params) => {
+    const items = editMenu(params);
+    if (items.length) Menu.buildFromTemplate(items).popup({ window: win });
   });
   void win.loadURL(`${SCHEME}://${HOST}/index.html`);
   return win;

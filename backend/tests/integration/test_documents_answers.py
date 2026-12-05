@@ -161,7 +161,7 @@ def test_an_arabic_question_is_refused_in_both_languages(
     assert done["abstention"]["code"] == "no_sources"
     arabic, english = done["abstention"]["message"].split("\n")
     assert arabic.startswith("لم أجد") and english.startswith("I couldn't find")
-    assert [purpose for purpose, _ in fake.calls] == ["translate", "answer"]
+    assert [purpose for purpose, _ in fake.calls] == ["translate", "understand", "answer"]
 
 
 # -- T1 and citations ---------------------------------------------------------------------

@@ -128,6 +128,7 @@ CONTENT_EVENTS = frozenset({EventType.TOKEN, EventType.CITATION})
 class Step(StrEnum):
     ACCEPTED = "accepted"
     TRANSLATION = "translation"  # M8: an Arabic chat question, put into English
+    READING = "reading"  # the model's reading of a freely worded chat question
     AUTHORIZATION = "authorization"
     ROUTING = "routing"
     SQL_GENERATION = "sql_generation"
@@ -148,6 +149,7 @@ class Step(StrEnum):
 STEP_LABELS: dict[Step, str] = {
     Step.ACCEPTED: "Request accepted",
     Step.TRANSLATION: "Read in English as",
+    Step.READING: "Understood as",
     Step.AUTHORIZATION: "Checked your access",
     Step.ROUTING: "Understood the request",
     Step.SQL_GENERATION: "Drafted a read-only query",

@@ -12,8 +12,11 @@ of the existing handlers, or asks one short clarifying question:
 * ``code``: the company's code repositories;
 * ``clarify``: the question is too vague to route (a short reply asks for detail; no run).
 
-The decision is made on the server by fixed rules, never by the client and never by model
-output, and only among the handlers the tenant has enabled. Each handler then applies its
+The decision is made on the server, never by the client, and only among the handlers the
+tenant has enabled. The model may have read the question first (``app.chat.understanding``),
+because people ask for the same thing in many words. The fixed rules below still decide
+greetings, definitions, contracts and explanations, keep a company question away from
+General, and decide alone when the model gives no usable reading. Each handler then applies its
 own permission checks, verification and citations unchanged, so routing can never widen
 what an employee may see: a question routed to documents the employee cannot open still
 ends with the documents handler's no-sources refusal.
@@ -26,10 +29,13 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
-from app.reporting.router import _TOPIC, _YEAR_ONLY, extract_periods
+from app.reporting.router import _TOPIC, _YEAR_ONLY, extract_periods, unsupported_reason
 from app.tenancy.config import RUN_KIND_PACK
+
+if TYPE_CHECKING:
+    from app.chat.understanding import Reading
 
 Handler = Literal["general", "documents", "report", "legal", "code"]
 Route = Literal["general", "documents", "report", "legal", "code", "clarify"]
@@ -193,7 +199,59 @@ def _company_handler(text: str) -> tuple[Handler, str] | None:
     return None
 
 
-def route_chat(question: str, enabled_packs: frozenset[str] | None) -> ChatRoute:
+_READ_AS: dict[str, Handler] = {
+    "sales": "report",
+    "documents": "documents",
+    "contracts": "legal",
+    "code": "code",
+}
+# Where the rules know better than the model: exact contract passages, reasons for figures
+# (the report has none), and "send my manager a report for March".
+_RULES_DECIDE = frozenset({"contract_terms", "explanation_of_figures", "report_request"})
+
+
+def company_handler(text: str, reading: Reading | None) -> tuple[Handler, str] | None:
+    """The rules' handler, corrected by the model's reading where that is safe."""
+
+    named = _company_handler(text)
+    read = _READ_AS.get(reading.about) if reading else None
+    if read is None or (named and (named[0] == read or named[1] in _RULES_DECIDE)):
+        return named
+    if reading and read == "report" and not reading.total and named:
+        return named  # "our best customer in Q1": the report has totals only
+    return read, f"model_{read}"
+
+
+# A sales request in plain report words needs no reading.
+_PLAIN = re.compile(
+    r"\b(?:what|how|much|many|is|was|were|did|we|our|the|a|an|total|net|gross|fulfilled|sales|"
+    r"sell|sold|revenue|niletech(?:['\u2019]s)?|tax[- ]exclusive|usd|"
+    r"orders?|in|for|of|during|show|give|me|please|report|figures|numbers|and)\b",
+    re.I,
+)
+
+
+def is_settled(question: str) -> bool:
+    """Whether the rules alone are certain, so the model need not read the question."""
+
+    route = route_chat(question, None)
+    if route.reason in ("empty", "greeting", "small_talk", "definition"):
+        return True
+    periods = extract_periods(question)
+    if route.route != "report" or len(periods) != 1 or unsupported_reason(question):
+        return False
+    rest = _PLAIN.sub(" ", _GREETING_PREFIX.sub("", question, count=1))
+    # What is left must be the period itself: "q1 2026", "february 2026", "fourth quarter 2025".
+    return (
+        bool(_TOPIC.search(question))
+        and extract_periods(rest) == periods
+        and len(_words(rest)) <= 3
+    )
+
+
+def route_chat(
+    question: str, enabled_packs: frozenset[str] | None, reading: Reading | None = None
+) -> ChatRoute:
     """Choose the handler for one chat question among the tenant's enabled packs."""
 
     def on(handler: str) -> bool:
@@ -220,7 +278,7 @@ def route_chat(question: str, enabled_packs: frozenset[str] | None) -> ChatRoute
     if _DEFINITION.match(text) and not (_OWNED.search(text) or _RECORD_REF.search(text)):
         return general("definition")
 
-    company = _company_handler(text)
+    company = company_handler(text, reading)
     if company is not None:
         handler, reason = company
         if on(handler):
@@ -235,6 +293,10 @@ def route_chat(question: str, enabled_packs: frozenset[str] | None) -> ChatRoute
     if greeted:
         # "thanks, that helped": a greeting with no company request is small talk.
         return general("greeting")
+    if reading and reading.about == "general":
+        return general("model_general")
+    if reading and reading.about == "unclear":
+        return ChatRoute("clarify", "model_unclear")
     if len(words) <= 4 and _VAGUE.search(text):
         return ChatRoute("clarify", "vague")
     if len(words) <= 2 and not text.rstrip().endswith("?"):

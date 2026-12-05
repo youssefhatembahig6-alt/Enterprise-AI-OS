@@ -59,9 +59,10 @@ class Submission:
     conn: Connection
     existing: store.RunRow | None
     """The run an earlier request with the same key created; nothing may be added then."""
-    create: Callable[[str, str, str | None, bool], tuple[store.RunRow, bool]]
-    """(question, kind, route_reason, translated) -> (run, created). Refuses a disabled
-    pack. ``translated``: the question is the English reading of an Arabic one."""
+    create: Callable[[str, str, str | None, Step | None], tuple[store.RunRow, bool]]
+    """(question, kind, route_reason, reading) -> (run, created). Refuses a disabled
+    pack. ``reading``: how the question differs from the typed one (``Step.TRANSLATION`` for
+    an Arabic question in English, ``Step.READING`` for the model's reading), or None."""
 
 
 class Dispatcher(Protocol):
@@ -288,7 +289,7 @@ class ReportService:
             store.lock_request_key(conn, ctx.tenant_id, ctx.user_id, client_request_id)
 
             def create(
-                question: str, kind: str, route_reason: str | None, translated: bool
+                question: str, kind: str, route_reason: str | None, reading: Step | None
             ) -> tuple[store.RunRow, bool]:
                 nonlocal created_run
                 run, created = self._insert_run(
@@ -301,7 +302,7 @@ class ReportService:
                     kind,
                     request_id=ctx.request_id,
                     route_reason=route_reason,
-                    translated=translated,
+                    reading=reading,
                 )
                 if created:
                     created_run = run
@@ -386,7 +387,7 @@ class ReportService:
         *,
         request_id: str | None,
         route_reason: str | None,
-        translated: bool = False,
+        reading: Step | None = None,
     ) -> tuple[store.RunRow, bool]:
         """Insert the run, its job, first event and audit row in the caller's transaction."""
 
@@ -416,7 +417,7 @@ class ReportService:
             if self.inference_mode == ModelMode.FAKE.value:
                 payload["inference_label"] = FAKE_LABEL
             store.append_event(conn, run.id, tenant_id, EventType.STATUS, payload)
-            if translated:
+            if reading is not None:
                 # Shown with the answer, so the employee can see what was searched for.
                 store.append_event(
                     conn,
@@ -424,9 +425,9 @@ class ReportService:
                     tenant_id,
                     EventType.STATUS,
                     {
-                        "step": Step.TRANSLATION.value,
+                        "step": reading.value,
                         "state": "completed",
-                        "label": f"{STEP_LABELS[Step.TRANSLATION]} \u201c{question}\u201d",
+                        "label": f"{STEP_LABELS[reading]} \u201c{question}\u201d",
                         "inference": self.inference_mode,
                     },
                 )
@@ -444,7 +445,7 @@ class ReportService:
                     "inference": self.inference_mode,
                     "kind": kind,
                     **({"route_reason": route_reason} if route_reason else {}),
-                    **({"translated": True} if translated else {}),
+                    **({"reading": reading.value} if reading else {}),
                 },
             )
         return run, created
