@@ -27,6 +27,7 @@ from app.repositories.audit import record_audit_event
 from app.security.context import AccessContext
 
 MAX_LISTED = 200
+MAX_FOUND = 50
 TITLE_MAX = 80
 
 
@@ -142,6 +143,32 @@ class ChatHistory:
                 {"t": ctx.tenant_id, "u": ctx.user_id, "n": MAX_LISTED},
             ).all()
         return [ConversationRow(r.id, r.title, r.created_at, r.updated_at) for r in rows]
+
+    def search(self, ctx: AccessContext, query: str) -> list[tuple[ConversationRow, str]]:
+        """The caller's conversations with a question that contains every word of ``query``,
+        each with its newest such question. Answers are not stored here, so not searched."""
+
+        words = query.replace("\x00", " ").lower().split()
+        if not words:
+            return []
+        with tenant_transaction(self._engine, ctx.tenant_id, ctx.user_id) as conn:
+            rows = conn.execute(
+                text(
+                    "SELECT c.id, c.title, c.created_at, c.updated_at, q.question"
+                    " FROM chat_conversations c CROSS JOIN LATERAL ("
+                    "  SELECT question FROM chat_turns t"
+                    "  WHERE t.tenant_id = :t AND t.owner_user_id = :u AND t.conversation_id = c.id"
+                    "  AND (SELECT bool_and(strpos(lower(t.question), w) > 0)"
+                    "       FROM unnest(CAST(:words AS text[])) AS w)"
+                    "  ORDER BY t.created_at DESC, t.id LIMIT 1) q"
+                    " WHERE c.tenant_id = :t AND c.owner_user_id = :u"
+                    " ORDER BY c.updated_at DESC, c.id LIMIT :n"
+                ),
+                {"t": ctx.tenant_id, "u": ctx.user_id, "words": words, "n": MAX_FOUND},
+            ).all()
+        return [
+            (ConversationRow(r.id, r.title, r.created_at, r.updated_at), r.question) for r in rows
+        ]
 
     def get(
         self, ctx: AccessContext, conversation_id: UUID

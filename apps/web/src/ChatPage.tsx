@@ -25,6 +25,7 @@ import {
   chatReducer,
   isLive,
   INITIAL_CHAT,
+  unopened,
   type Conversation,
   type Turn,
 } from "./chatState";
@@ -47,7 +48,9 @@ import {
   type RunView,
 } from "./runView";
 import { EvidenceDetail, PassageDetail } from "./sourceViews";
+import { SearchDialog } from "./SearchDialog";
 import { startTrail, stepTo, visit, type Place, type Trail } from "./trail";
+import type { SearchRow } from "./chatSearch";
 import { GENERAL_LABEL, LEGAL_LABEL, verificationText } from "./verification";
 
 export type ShellView = "chat" | "files" | "approvals" | "activity" | "settings";
@@ -635,7 +638,7 @@ export function ChatPage({
   const [confirming, setConfirming] = useState<string | null>(null);
   const [open, setOpen] = useState(false); // narrow screens: rail + sidebar drawer
   const [menuOpen, setMenuOpen] = useState(false);
-  const [search, setSearch] = useState<string | null>(null);
+  const [searching, setSearching] = useState(false);
   const [panelOpen, setPanelOpen] = useState(false);
   const [ptab, setPtab] = useState<"sources" | "media">("sources");
   const [focus, setFocus] = useState<{ turnId: string; citationId: string } | null>(null);
@@ -712,7 +715,7 @@ export function ChatPage({
         setHistoryNote(null);
         dispatch({
           type: "saved",
-          items: items.map((c) => ({ serverId: c.conversation_id, title: c.title })),
+          items: items.map((c) => ({ serverId: c.conversation_id, title: c.title, updatedAt: c.updated_at })),
         });
       },
       () => live && setHistoryNote("Saved chats could not be loaded."),
@@ -758,7 +761,7 @@ export function ChatPage({
       const current = activeConversation(state);
       const conversationId = current?.id ?? `local-${newRequestId()}`;
       const turnId = `t-${newRequestId()}`;
-      dispatch({ type: "ask", conversationId, turnId, question: text, view: EMPTY_RUN });
+      dispatch({ type: "ask", conversationId, turnId, question: text, view: EMPTY_RUN, at: new Date().toISOString() });
       setDraft("");
       const controller = new AbortController();
       controllers.current.set(turnId, controller);
@@ -891,6 +894,20 @@ export function ChatPage({
     setFocus(null);
   };
 
+  const openChat = (c: Conversation) => {
+    dispatch({ type: "select", id: c.id });
+    reopen(c);
+    setFocus(null);
+    go("chat");
+  };
+
+  const openFound = (row: SearchRow) => {
+    setSearching(false);
+    const item = { serverId: row.serverId, title: row.title, updatedAt: row.updatedAt };
+    dispatch({ type: "found", item }); // nothing changes when Recents already has it
+    openChat(state.conversations.find((c) => c.serverId === row.serverId) ?? unopened(item));
+  };
+
   const newChat = () => {
     dispatch({ type: "new" });
     setFocus(null);
@@ -927,10 +944,16 @@ export function ChatPage({
   travelRef.current = travel;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setSearching(true);
+        return;
+      }
       // On a Mac, Option with an arrow moves the cursor by a word.
       if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || navigator.platform.startsWith("Mac")) return;
       if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
       e.preventDefault(); // a browser would leave the app, which signs the employee out
+      if (document.querySelector("dialog[open]")) return;
       travelRef.current(e.key === "ArrowLeft" ? "back" : "forward");
     };
     window.addEventListener("keydown", onKey);
@@ -940,9 +963,7 @@ export function ChatPage({
   const short = shortName(identity.display_name);
   const badge = (identity.tenant.name || "A").slice(0, 1).toUpperCase();
   const anyRunning = turns.some((t) => t.running);
-  const recents = state.conversations.filter(
-    (c) => !search || c.title.toLowerCase().includes(search.toLowerCase()),
-  );
+  const recents = state.conversations;
   const railButton = (v: ShellView, icon: keyof typeof ICONS, label: string) => (
     <button
       type="button"
@@ -1006,24 +1027,13 @@ export function ChatPage({
             type="button"
             className="iconbtn"
             aria-label="Search chats"
-            aria-pressed={search !== null}
-            onClick={() => setSearch((s) => (s === null ? "" : null))}
+            title="Search chats (Ctrl+K)"
+            aria-haspopup="dialog"
+            onClick={() => setSearching(true)}
           >
             <Svg k="search" />
           </button>
         </div>
-        {search !== null ? (
-          <div className="side-search">
-            <Svg k="search" size={16} />
-            <input
-              autoFocus
-              value={search}
-              placeholder="Search chats"
-              aria-label="Search chats"
-              onChange={(e) => setSearch(e.target.value)}
-            />
-          </div>
-        ) : null}
         <div className="side-scroll">
           <button type="button" className="row" onClick={newChat}>
             <Svg k="pen" />
@@ -1033,7 +1043,7 @@ export function ChatPage({
           {historyNote ? <p className="side-empty" role="status">{historyNote}</p> : null}
           {recents.length === 0 ? (
             <p className="side-empty">
-              {state.conversations.length === 0 ? "Your saved chats appear here." : "No chats match."}
+              Your saved chats appear here.
             </p>
           ) : (
             recents.map((c) =>
@@ -1055,12 +1065,7 @@ export function ChatPage({
                     className="row"
                     aria-current={view === "chat" && c.id === state.activeId ? "page" : undefined}
                     disabled={!c.serverId && c.turns.some((t) => t.running)}
-                    onClick={() => {
-                      dispatch({ type: "select", id: c.id });
-                      reopen(c);
-                      setFocus(null);
-                      go("chat");
-                    }}
+                    onClick={() => openChat(c)}
                   >
                     <span className="t" dir="auto">{c.title}</span>
                   </button>
@@ -1080,6 +1085,14 @@ export function ChatPage({
           )}
         </div>
       </aside>
+      {searching ? (
+        <SearchDialog
+          token={token}
+          conversations={state.conversations}
+          onOpen={openFound}
+          onClose={() => setSearching(false)}
+        />
+      ) : null}
       <div className="scrim" aria-hidden onClick={() => setOpen(false)} />
 
       <main className="canvas">

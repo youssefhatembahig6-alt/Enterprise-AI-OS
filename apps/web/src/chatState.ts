@@ -25,6 +25,8 @@ export interface Conversation {
   /** The server's conversation id, once known (X-Conversation-ID or the Recents list). */
   serverId: string | null;
   title: string;
+  /** When it was last used (ISO time), for the search list. */
+  updatedAt?: string;
   turns: Turn[];
   /** False for a Recents entry whose turns have not been fetched yet. */
   loaded: boolean;
@@ -40,16 +42,18 @@ export const INITIAL_CHAT: ChatState = { conversations: [], activeId: null };
 export interface SavedConversation {
   serverId: string;
   title: string;
+  updatedAt?: string;
 }
 
 export type ChatAction =
   | { type: "new" }
   | { type: "select"; id: string }
-  | { type: "ask"; conversationId: string; turnId: string; question: string; view: RunView }
+  | { type: "ask"; conversationId: string; turnId: string; question: string; view: RunView; at?: string }
   | { type: "view"; conversationId: string; turnId: string; view: RunView }
   | { type: "finish"; conversationId: string; turnId: string; failure: string | null }
   | { type: "bind"; conversationId: string; serverId: string }
   | { type: "saved"; items: SavedConversation[] }
+  | { type: "found"; item: SavedConversation }
   | { type: "revalidating"; conversationId: string }
   | { type: "opened"; conversationId: string; turns: Turn[] }
   | { type: "removed"; conversationId: string };
@@ -69,6 +73,11 @@ export function isLive(turn: Turn): boolean {
  * A newer reply that is still streaming does not prevent it; that reply is left alone. */
 export function canRevalidate(conversation: Conversation): boolean {
   return Boolean(conversation.serverId);
+}
+
+/** A saved chat whose turns have not been fetched yet. */
+export function unopened(item: SavedConversation): Conversation {
+  return { id: item.serverId, ...item, turns: [], loaded: false };
 }
 
 export function titleFor(question: string): string {
@@ -110,7 +119,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       };
       const existing = state.conversations.find((c) => c.id === action.conversationId);
       if (existing) {
-        const moved = { ...existing, turns: [...existing.turns, turn] };
+        const moved = { ...existing, updatedAt: action.at, turns: [...existing.turns, turn] };
         return {
           activeId: existing.id,
           conversations: [moved, ...state.conversations.filter((c) => c.id !== existing.id)],
@@ -120,6 +129,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         id: action.conversationId,
         serverId: null,
         title: titleFor(action.question),
+        updatedAt: action.at,
         turns: [turn],
         loaded: true,
       };
@@ -151,18 +161,14 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       const pending = state.conversations.filter(
         (c) => !c.serverId || (c.loaded && c.turns.length > 0 && !ids.has(c.serverId)),
       );
-      const listed = action.items.map(
-        (item): Conversation =>
-          known.get(item.serverId) ?? {
-            id: item.serverId,
-            serverId: item.serverId,
-            title: item.title,
-            turns: [],
-            loaded: false,
-          },
-      );
+      const listed = action.items.map((item) => known.get(item.serverId) ?? unopened(item));
       return { ...state, conversations: [...pending, ...listed] };
     }
+    case "found":
+      // A chat older than the listed ones, found by searching.
+      return state.conversations.some((c) => c.serverId === action.item.serverId)
+        ? state
+        : { ...state, conversations: [...state.conversations, unopened(action.item)] };
     case "revalidating":
       // Reopening a saved chat: hide every saved answer at once (keep the question and the
       // handler label) until its run has been replayed with the current access check.

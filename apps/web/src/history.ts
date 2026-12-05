@@ -14,6 +14,11 @@ export interface ConversationSummary {
   updated_at: string;
 }
 
+/** A chat found by its questions, with the newest question that matches. */
+export interface FoundConversation extends ConversationSummary {
+  question: string;
+}
+
 export interface SavedTurn {
   turn_id: string;
   question: string;
@@ -28,10 +33,11 @@ export interface ConversationDetail extends ConversationSummary {
   turns: SavedTurn[];
 }
 
-async function call<T>(token: string, path: string, method = "GET"): Promise<T> {
+async function call<T>(token: string, path: string, method = "GET", data?: unknown): Promise<T> {
   const response = await fetch(`${API_BASE_URL}/api/v1/conversations${path}`, {
     method,
-    headers: { Authorization: bearer(token) },
+    headers: { Authorization: bearer(token), ...(data ? { "Content-Type": "application/json" } : {}) },
+    body: data ? JSON.stringify(data) : undefined,
     credentials: FETCH_CREDENTIALS,
     cache: "no-store",
   });
@@ -50,6 +56,8 @@ async function call<T>(token: string, path: string, method = "GET"): Promise<T> 
 export const history = {
   list: async (token: string): Promise<ConversationSummary[]> =>
     (await call<{ conversations: ConversationSummary[] }>(token, "")).conversations,
+  search: async (token: string, query: string): Promise<FoundConversation[]> =>
+    (await call<{ conversations: FoundConversation[] }>(token, "/search", "POST", { query })).conversations,
   get: (token: string, id: string) => call<ConversationDetail>(token, `/${encodeURIComponent(id)}`),
   remove: (token: string, id: string) => call<undefined>(token, `/${encodeURIComponent(id)}`, "DELETE"),
 };

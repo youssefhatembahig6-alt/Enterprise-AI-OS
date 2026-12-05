@@ -60,6 +60,18 @@ class ConversationList(StrictModel):
     conversations: list[ConversationOut]
 
 
+class ConversationSearch(StrictModel):
+    query: str = Field(min_length=1, max_length=200)
+
+
+class FoundConversation(ConversationOut):
+    question: str = Field(description="The newest question in the conversation that matches.")
+
+
+class FoundConversations(StrictModel):
+    conversations: list[FoundConversation]
+
+
 class TurnOut(StrictModel):
     turn_id: UUID
     question: str
