@@ -82,6 +82,7 @@ def test_periods_are_read_from_the_arabic_without_the_model(
         ("كم المبيعات في مارس 2026؟", "What were the sales in March 2026?"),
         ("كم يوم إجازة بعد عشر سنوات؟", "How many leave days after 10 years?"),
         ("أين يقع عميلنا شركة النيل؟", "Where is our customer شركة النيل located?"),
+        ("قارن مبيعات الربع الأول ٢٠٢٦ بالربع الثاني", "Compare Q1 2026 sales with Q2"),
     ],
 )
 def test_faithful_translations_pass(original: str, english: str) -> None:
@@ -98,6 +99,11 @@ def test_faithful_translations_pass(original: str, english: str) -> None:
         ("المبيعات في الربع الأول 2026", "Sales in Q2 2026", "period_changed"),
         ("المبيعات في عام 2026", "Sales in March 2026", "period_changed"),
         ("مبيعات الربع الأول والربع الثاني 2026", "Sales in Q1 2026", "period_changed"),
+        (
+            "قارن مبيعات الربع الأول ٢٠٢٦ بالربع الثاني",
+            "Compare Q1 2026 sales with Q3",
+            "period_changed",
+        ),
     ],
 )
 def test_a_translation_that_shifts_the_question_is_refused(

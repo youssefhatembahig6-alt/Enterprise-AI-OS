@@ -139,7 +139,9 @@ def check_translation(original: str, english: str) -> str | None:
         (p.kind, p.start.month if p.kind == "month" else (p.start.month + 2) // 3)
         for p in extract_periods(english)
     }
-    if periods and periods != named_periods(original):
+    named = named_periods(original)
+    # "Q1 2026 ... with Q2": the second quarter has its year from the first.
+    if periods and periods != named and named_periods(english) != named:
         return "period_changed"
     return None
 

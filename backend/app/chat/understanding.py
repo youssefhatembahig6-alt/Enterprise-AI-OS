@@ -485,6 +485,25 @@ def _parts(typed: str, value: object) -> tuple[str, ...]:
     return () if _NEGATION.search(typed) and not negated else kept
 
 
+# "and in Q1 2026?": nothing but a time, which a sales follow-up would also be.
+_ONLY_TIME = re.compile(
+    rf"(?:(?:and|so|ok|what|how|about|for|in|during|then|the|of|over)\b[\s,]*)*"
+    rf"(?:(?:q[1-4]|h[12]|quarter|half|month|year|first|second|third|fourth|1st|2nd|3rd|4th"
+    rf"|last|this|previous|next|whole|full|{_MONTH_RE}|(?:19|20)\d{{2}})\b[\s,]*)+[?.!]*",
+    re.I,
+)
+
+
+def _sales_time(typed: str) -> bool:
+    """Only a quarter, half year or month, which a company document is rarely asked by."""
+
+    text = typed.strip()
+    return bool(_ONLY_TIME.fullmatch(text)) and bool(_PART_OF_YEAR.search(text))
+
+
+_PART_OF_YEAR = re.compile(rf"\b(?:q[1-4]|h[12]|quarter|half|month|{_MONTH_RE})\b", re.I)
+
+
 def parse_reading(typed: str, output: str, earlier: Sequence[str] = ()) -> Reading:
     """The checked reading, or ``MalformedOutput``."""
 
@@ -493,6 +512,9 @@ def parse_reading(typed: str, output: str, earlier: Sequence[str] = ()) -> Readi
     if about is None:
         raise MalformedOutput("invalid_subject")
     follow_up = bool(earlier) and value.get("follow_up") is True
+    if about == "documents" and follow_up and _sales_time(typed):
+        # After a leave question, "and in Q1 2026?" may mean sales: ask, do not guess.
+        about = "unclear"
     parts = () if follow_up else _parts(typed, value.get("parts"))
     reworded = _kept_meaning(typed, value.get("question"), earlier if follow_up else ())
     if about != "sales":
