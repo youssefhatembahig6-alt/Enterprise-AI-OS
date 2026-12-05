@@ -18,6 +18,7 @@ from app.documents.answers import (
     near_quote,
     parse_answer,
     significant_terms,
+    stated_comparison,
     stated_numbers,
     unsupported_number,
     wrong_verdict,
@@ -358,3 +359,63 @@ def test_a_difference_or_sum_of_the_quotes_amounts_is_allowed(
 ) -> None:
     quote = "Travel | 95,000 | 61,250 | -35.5%"
     assert unsupported_number(sentence, TRAVEL, quote, "travel vs budget?") == number
+
+
+# -- round 4: the reference pack's policies -----------------------------------------------
+
+
+def test_a_probation_in_months_decides_a_question_in_weeks() -> None:
+    quote = "Leave accrues monthly after a 3-month probation period."
+    asked = "just joined 3 weeks ago, can i take leave next week w/o asking anyone"
+    assert wrong_verdict("Yes. Leave accrues monthly after a 3-month probation.", quote, asked)
+    assert (
+        wrong_verdict("No. Leave accrues monthly after a 3-month probation.", quote, asked) is None
+    )
+    # Too close to tell in days (13 weeks against 3 months): no decision.
+    assert decided("No.", quote, "joined 13 weeks ago, can i take leave?") is None
+
+
+@pytest.mark.parametrize(
+    ("quote", "asked", "said"),
+    [
+        (
+            "Receipt Required Above: 25",
+            "bought a coffee for 18 bucks on a trip, do i need to keep the reciet?",
+            "Your 18 is below 25.",
+        ),
+        (
+            "- Approval Threshold: 500",
+            "dinner was 620 usd, can i submit it",
+            "Your 620 is above 500.",
+        ),
+        (
+            "- Economy Only Below Hours: 6",
+            "flight is 5 hrs, business class ok?",
+            "Your 5 is below 6.",
+        ),
+        (
+            "- Max Remote Days Per Week: 3",
+            "can i wfh 4 days a week if im online 10 to 4?",
+            "Your 4 is above 3.",
+        ),
+        (
+            "- Password Min Length: 14",
+            "whats the min pasword lenght again, 12?",
+            "Your 12 is below 14.",
+        ),
+    ],
+)
+def test_a_stated_value_is_compared_with_the_employees_number(
+    quote: str, asked: str, said: str
+) -> None:
+    found = stated_comparison(quote, asked)
+    assert found is not None and found.startswith(said)
+
+
+def test_no_comparison_without_exactly_one_number_of_the_kind() -> None:
+    assert (
+        stated_comparison("- Advance Booking Days: 14", "trip on the 10th, today is the 1st")
+        is None
+    )
+    assert stated_comparison("- Max Remote Days Per Week: 3", "how many remote days?") is None
+    assert stated_comparison("Owner: Salma ElGendy", "who owns it, 2?") is None

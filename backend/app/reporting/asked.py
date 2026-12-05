@@ -6,7 +6,8 @@
 * ``What were fulfilled sales in P?`` (also half years, years and other whole months);
 * ``What were fulfilled sales in P compared with P?``;
 * ``What was the average order value in P?``;
-* ``Were fulfilled sales 90 million in P?`` (an amount the employee stated).
+* ``Were fulfilled sales 90 million in P?`` (an amount the employee stated);
+* ``Were fulfilled sales over 5 million in P?`` (or ``under``: a limit, not an amount).
 
 Every figure comes from one verified query per period. The sentences that compare, divide or
 confirm are calculated here from those verified figures, with exact decimals; no model writes
@@ -26,6 +27,7 @@ from app.reporting.prompts import format_money
 
 Form = Literal["total", "compare", "average", "check"]
 Measure = Literal["net", "gross", "orders"]
+Direction = Literal["about", "over", "under"]
 
 A_YEAR_EARLIER = "the same period a year earlier"
 
@@ -38,9 +40,18 @@ class Claim:
     value: Decimal
     step: Decimal
     measure: Measure | None = None
+    direction: Direction = "about"  # "over 5 million" is a limit, not "about 5 million"
 
     def fits(self, actual: Decimal) -> bool:
+        if self.direction == "over":
+            return actual > self.value
+        if self.direction == "under":
+            return actual < self.value
         return abs(actual - self.value) * 2 <= self.step
+
+    @property
+    def written(self) -> str:
+        return self.text if self.direction == "about" else f"{self.direction} {self.text}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,9 +68,9 @@ class Asked:
             return f"What was the average order value in {first}?"
         if self.form == "check" and self.claim:
             if self.claim.measure == "orders":
-                return f"Were there {self.claim.text} fulfilled orders in {first}?"
+                return f"Were there {self.claim.written} fulfilled orders in {first}?"
             kind = f"{self.claim.measure} " if self.claim.measure else ""
-            return f"Were {kind}fulfilled sales {self.claim.text} in {first}?"
+            return f"Were {kind}fulfilled sales {self.claim.written} in {first}?"
         return f"What were fulfilled sales in {first}?"
 
 
@@ -98,6 +109,12 @@ def amounts(text: str) -> list[Claim]:
     return found
 
 
+def amount_starts(text: str) -> list[tuple[int, Decimal]]:
+    """Where each written amount starts, with its value (for the words before it)."""
+
+    return [(m.start(), amounts(m.group(0))[0].value) for m in _AMOUNTS.finditer(text)]
+
+
 _FORMS: tuple[tuple[Form, re.Pattern[str]], ...] = (
     (
         "compare",
@@ -106,8 +123,12 @@ _FORMS: tuple[tuple[Form, re.Pattern[str]], ...] = (
     ("total", re.compile(r"What were fulfilled sales in (.+?)\?", re.I)),
     ("average", re.compile(r"What was the average order value in (.+?)\?", re.I)),
 )
-_CHECK_SALES = re.compile(rf"Were (?:(net|gross) )?fulfilled sales ({_AMOUNT}) in (.+?)\?", re.I)
-_CHECK_ORDERS = re.compile(rf"Were there ({_AMOUNT}) fulfilled orders in (.+?)\?", re.I)
+_CHECK_SALES = re.compile(
+    rf"Were (?:(net|gross) )?fulfilled sales (?:(over|under) )?({_AMOUNT}) in (.+?)\?", re.I
+)
+_CHECK_ORDERS = re.compile(
+    rf"Were there (?:(over|under) )?({_AMOUNT}) fulfilled orders in (.+?)\?", re.I
+)
 
 
 def read_fixed(question: str) -> Asked | None:
@@ -117,19 +138,23 @@ def read_fixed(question: str) -> Asked | None:
         if match := pattern.fullmatch(question):
             return Asked(form, match.groups())
     if match := _CHECK_SALES.fullmatch(question):
-        measure, written, period = match.group(1), match.group(2), match.group(5)
+        measure, way, written, period = match.group(1, 2, 3, 6)
         kind: Measure | None = None
         if measure:
             kind = "net" if measure.lower() == "net" else "gross"
-        return Asked("check", (period,), _claim(written, kind))
+        return Asked("check", (period,), _claim(written, kind, way))
     if match := _CHECK_ORDERS.fullmatch(question):
-        return Asked("check", (match.group(4),), _claim(match.group(1), "orders"))
+        way, written, period = match.group(1, 2, 5)
+        return Asked("check", (period,), _claim(written, "orders", way))
     return None
 
 
-def _claim(written: str, measure: Measure | None) -> Claim:
+def _claim(written: str, measure: Measure | None, way: str | None = None) -> Claim:
     (found,) = amounts(written)
-    return Claim(found.text, found.value, found.step, measure)
+    direction: Direction = "over" if way and way.lower() == "over" else "about"
+    if way and way.lower() == "under":
+        direction = "under"
+    return Claim(found.text, found.value, found.step, measure, direction)
 
 
 # -- calculated answers --------------------------------------------------------------
@@ -200,6 +225,8 @@ def check_claim(claim: Claim, section: Section) -> Checked:
     }[claim.measure]
     if claim.measure == "orders" and claim.text.replace(",", "").isdigit():
         claim = replace(claim, step=Decimal(1))  # 291 orders are not "290 orders"
+    if claim.direction != "about":
+        columns = columns[:1]  # a limit is checked on one figure: net unless they said gross
     for column in columns:
         if claim.fits(section.amount(column)):
             return Checked(True, column, section.amount(column), Decimal(0))
@@ -234,6 +261,8 @@ def calculated_sentences(
     if form != "check" or claim is None:
         return []
     checked = check_claim(claim, first)
+    if claim.direction != "about":
+        return _limit(claim, checked, first, money)
     if checked.column == orders:
         counted = f"There were {int(checked.actual):,} fulfilled orders in {first.label}"
         if checked.right:
@@ -253,6 +282,41 @@ def calculated_sentences(
         ),
         (
             f"{'Gross' if other == gross else 'Net'} sales ({_tax(other)}) were "
+            f"{money(first.amount(other))}.",
+            [(0, other)],
+        ),
+    ]
+
+
+def _limit(
+    claim: Claim, checked: Checked, first: Section, money: Money
+) -> list[tuple[str, list[Cite]]]:
+    """ "Were sales over 5 million?": Yes or No by the limit, and by how much."""
+
+    answer = "Yes" if checked.right else "No"
+    gap = abs(checked.actual - claim.value)
+    side = "above" if checked.actual > claim.value else "below"
+    if checked.column == "order_count":
+        count = int(checked.actual)
+        where = "exactly" if gap == 0 else f"{int(gap):,} {side}"
+        return [
+            (
+                f"{answer}. There were {count:,} fulfilled orders in {first.label}: "
+                f"{where} {claim.text}.",
+                [(0, "order_count")],
+            )
+        ]
+    name = "Net" if checked.column == "net_sales" else "Gross"
+    where = f"exactly {claim.text}" if gap == 0 else f"{money(gap)} {side} {claim.text}"
+    other = "gross_sales" if checked.column == "net_sales" else "net_sales"
+    return [
+        (
+            f"{answer}. {name} sales ({_tax(checked.column)}) in {first.label} were "
+            f"{money(checked.actual)}: {where}.",
+            [(0, checked.column)],
+        ),
+        (
+            f"{'Gross' if other == 'gross_sales' else 'Net'} sales ({_tax(other)}) were "
             f"{money(first.amount(other))}.",
             [(0, other)],
         ),
@@ -305,6 +369,7 @@ __all__ = [
     "Asked",
     "Claim",
     "Section",
+    "amount_starts",
     "amounts",
     "calculated_sentences",
     "check_claim",

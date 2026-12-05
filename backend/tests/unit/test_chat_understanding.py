@@ -530,3 +530,50 @@ def test_another_currency_is_refused_not_answered_in_dollars(typed: str) -> None
     # Not the fixed dollar question: the report's own rules then refuse the currency.
     assert ask(typed, reading) == ("report", typed)
     assert unsupported_reason(typed) == "currency"
+
+
+# -- round 4 -----------------------------------------------------------------------------
+
+
+def test_over_an_amount_is_a_limit_and_a_region_is_refused() -> None:
+    over = says("sales", "Were sales over 5 million in July 2024?", want="check")
+    over = over.replace('"claim": null', '"claim": "5 milion"')
+    over = over.replace('"periods": []', '"periods": ["July 2024"]')
+    # Without a place, the limit is read as one.
+    assert ask("were we over 5 milion in july 24 or not", over) == (
+        "report",
+        "Were fulfilled sales over 5 million in July 2024?",
+    )
+    # With one region, the report must not answer with the company total.
+    _, asked = ask("was EMEA over 5 milion in july 24 or not", over)
+    assert asked != "Were fulfilled sales over 5 million in July 2024?"
+    assert route(asked, PROFILE, REFERENCE).kind == "unsupported"
+
+
+@pytest.mark.parametrize(
+    "typed",
+    [
+        "how did gulf do in Q2 2026",
+        "sales in egypt in q1 2026",
+        "Q1 2026 sales for the dubai office",
+    ],
+)
+def test_a_place_is_a_grain_the_report_does_not_have(typed: str) -> None:
+    assert unsupported_reason(typed) == "grain"
+
+
+def test_all_regions_together_is_the_company_total() -> None:
+    assert unsupported_reason("total for the whole of last year, all regions together") is None
+    assert unsupported_reason("sales across all regions in 2025") is None
+
+
+def test_a_reworded_question_that_lost_a_guessed_number_keeps_the_typed_one() -> None:
+    typed = "whats the min pasword lenght again, 12?"
+    output = says("documents", "What is the minimum password length?")
+    reading = parse_reading(typed, output)
+    assert reading.question is not None
+    assert reading.question.startswith("What is the minimum password length?")
+    assert "12" in reading.question
+    # Something added is still refused.
+    added = says("documents", "Is the minimum password length 14 or 12?")
+    assert parse_reading(typed, added).question is None

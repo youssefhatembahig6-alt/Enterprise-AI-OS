@@ -304,6 +304,12 @@ def calculated_summary(form: Form, claim: Claim | None, sections: Sequence[Secti
             net = checked.column == "net_sales"
             what = "صافي المبيعات قبل الضريبة" if net else "إجمالي المبيعات شامل الضريبة"
         said = f"{what} في {name} هو {actual}"
+        if claim.direction != "about":  # a limit: above or below it, not "instead of" it
+            side = "أعلى من" if checked.actual > claim.value else "أقل من"
+            if checked.actual == claim.value:
+                side = "يساوي"
+            answer = "نعم" if checked.right else "لا"
+            return f"{answer}، {said}، وهو {side} {_isolated(claim.text)}."
         if checked.right:
             return f"نعم، {said}."
         return f"لا، {said}، وليس {_isolated(claim.text)}."

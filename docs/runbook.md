@@ -126,6 +126,15 @@ python3 scripts/m3_demo.py seed      # uploads, then waits for ingestion; prints
 python3 scripts/m3_demo.py capture   # authorized answer + opened citation, and the no-sources response
 ```
 
+**Reference pack documents instead.** To chat with the NileTech reference pack's own 70 documents (8 policies, 60 contracts, the about page and the payroll register) and nothing else, unpack `niletech-0.1.6.zip` next to the repository (default `../Grad/reference-data/niletech-0.1.6`, or pass `--pack`) and run:
+
+```bash
+python3 scripts/reference_pack_documents.py plan    # lists what would be retired, removed and uploaded
+python3 scripts/reference_pack_documents.py apply   # then waits until every pack document is searchable
+```
+
+`apply` deletes every other uploaded NileTech document (a tombstone, so it can be restored in the database), deletes the Google Drive test source (its synced file is then denied), and uploads the pack documents with permissions from the pack: policies and the about page for all staff (the expense and security policies still need confidential clearance), contracts for the Legal department in the contract's country, and the payroll register with no grant, because the pack grants it to no one. GitHub code sources are left alone. The pack's files are only read from disk and sent to the local API; they never enter the repository.
+
 Ingestion needs embeddings. With no gateway (the default), documents stay `queued` with `embedding_unavailable` and are retried every 30 s. After three attempts they show `failed`, and an administrator can reindex them (`POST /api/v1/documents/{id}/reindex`, or re-run `seed` after reindexing). For a labelled local demo:
 
 ```bash

@@ -289,7 +289,7 @@ _COUNT = rf"(\d+|{'|'.join(_NUMBER_WORDS)})"
 _CONDITION = re.compile(
     rf"\b(after|at\s+least|a\s+minimum\s+of|minimum\s+of|more\s+than|over|up\s+to|at\s+most"
     rf"|no\s+more\s+than|a\s+maximum\s+of|maximum\s+of|less\s+than|under|within)\s+"
-    rf"{_COUNT}\s+(?:[a-z-]+\s+){{0,2}}?{_UNIT}\b",
+    rf"(?:an?\s+|the\s+)?{_COUNT}(?:\s+|-)(?:[a-z-]+\s+){{0,2}}?{_UNIT}\b",
     re.I,
 )
 _TESTS: dict[str, Callable[[int, int], bool]] = {
@@ -308,6 +308,7 @@ _TESTS: dict[str, Callable[[int, int], bool]] = {
     "under": operator.lt,
     "within": operator.le,
 }
+_DAYS_IN = {"days": 1, "weeks": 7, "months": 30, "years": 365}
 _CASE = re.compile(rf"\b{_COUNT}\s+(?:[a-z-]+\s+)?{_UNIT}\b", re.I)
 _VERDICT = re.compile(r"^\W*(yes|no)\b", re.I)
 
@@ -351,6 +352,15 @@ def decision(quote: str, question: str) -> Decision | None:
     cases = _amounts(_CASE, question)
     for test, limit, unit in _amounts(_CONDITION, quote):
         values = sorted({value for _, value, asked in cases if asked == unit})
+        if not values and unit in _DAYS_IN:
+            # "joined 3 weeks ago" against "after a 3-month probation": in days, unless close.
+            other = sorted({_DAYS_IN[a] * v for _, v, a in cases if a in _DAYS_IN and a != unit})
+            limit_days = _DAYS_IN[unit] * limit
+            if len(other) == 1 and abs(other[0] - limit_days) * 10 > limit_days:
+                meets = _TESTS[test](other[0], limit_days)
+                answer = "Yes" if meets else "No"
+                said = next(f"{v} {a}" for _, v, a in cases if a in _DAYS_IN and a != unit)
+                return Decision(meets, f'{answer}: {said} against "{test} {limit} {unit}"')
         if len(values) > 1:
             said = ", ".join(map(str, values))
             return Decision(None, f"the question gives several amounts ({said} {unit})")
@@ -359,6 +369,47 @@ def decision(quote: str, question: str) -> Decision | None:
             answer = "Yes" if meets else "No"
             return Decision(meets, f'{answer}: {values[0]} {unit} against "{test} {limit} {unit}"')
     return None
+
+
+# A policy's stated value as a line of its own: "- Max Remote Days Per Week: 3".
+_STATED = re.compile(
+    r"^[\s\-*\u2022]*\**([A-Za-z][A-Za-z ]{1,60}?)\**\s*:\s*\**(\d+(?:\.\d+)?)\**\s*$"
+)
+_KEY_UNITS = {"hour": "hours", "day": "days", "week": "weeks", "month": "months", "year": "years"}
+_ASKED = re.compile(
+    r"(?<![\w.$])\$?(\d+(?:\.\d+)?)(?!\.\d)(?!\s*(?:st|nd|rd|th)\b)(?!\d)"
+    r"(?:[\s-]*(hours?|hrs?|days?|weeks?|months?|years?|yrs?|usd|dollars?|bucks|egp|aed|%|percent))?",
+    re.I,
+)
+_TIME_UNITS = {
+    **{"hour": "hours", "hours": "hours", "hr": "hours", "hrs": "hours"},
+    **{"day": "days", "days": "days", "week": "weeks", "weeks": "weeks"},
+    **{"month": "months", "months": "months", "year": "years", "years": "years"},
+    **{"yr": "years", "yrs": "years"},
+}
+
+
+def stated_comparison(quote: str, question: str) -> str | None:
+    """Where the employee's own number stands against a policy's stated value, worked out by
+    fixed rules: "18 is below the 25 of “Receipt Required Above: 25”". A bare key does not
+    say whether being above it is allowed or required, so no Yes or No is decided here."""
+
+    stated = _STATED.match(quote.strip())
+    if stated is None or _NEGATION_WORDS.search(question):
+        return None
+    key, limit = stated.group(1).strip(), Decimal(stated.group(2))
+    key_unit = next((u for w, u in _KEY_UNITS.items() if w in key.lower()), None)
+    found = set()
+    for m in _ASKED.finditer(question):
+        unit = _TIME_UNITS.get((m.group(2) or "").lower())
+        if (unit == key_unit) if key_unit else unit is None:
+            found.add(m.group(1))
+    if len(found) != 1:
+        return None
+    (said,) = found
+    value = Decimal(said)
+    where = "the same as" if value == limit else "above" if value > limit else "below"
+    return f"Your {said} is {where} {stated.group(2)}."
 
 
 def _verdict(sentence: str, quote: str, question: str) -> tuple[bool, str] | None:
@@ -469,7 +520,15 @@ def answer_messages(
         "asker's own case meets a rule (their years, days or characters) and can be "
         "answered yes or no, compare their number with the rule's condition first and start "
         "with Yes or No "
-        '("No. Employees get 30 days after ten years of service."). When asked for the '
+        '("No. Employees get 30 days after ten years of service."). A yes-or-no question '
+        'about a fact the quote settles also starts with Yes or No ("does it have an office in '
+        'Paris?" -> "No. The company operates from Cairo and Dubai."). If the question is about '
+        "one kind of employee (part-time, contractor, new joiner) or one place, use only what "
+        "the sources say for that kind or place; never give another kind's or place's figure as "
+        'theirs. A policy may state its rules as short "Key: value" lines; read each as the '
+        'rule it names ("Taxi Only Below Km: 20" means trips under 20 km are by taxi only; '
+        '"Max Guests: 4" means at most 4 guests), quote the line, and add no unit or word it does '
+        'not give ("The maximum number of guests is 4.", not "4 adults"). When asked for the '
         "most, highest or "
         "lowest, compare the figures in the sources and state the figure of the one you found "
         '("Printing went over budget by 4.2% in Q1 2026."), not that it is the most. Never guess: '
@@ -515,6 +574,12 @@ def _other_words(sentence: str, attempt: int) -> str:
     """How to write a sentence the checker refused. The model does not see its own drafts, so
     without the sentence itself a second hint brings the same one again."""
 
+    if _VERDICT.match(sentence):
+        # A Yes or No the fixed rules do not confirm cannot be checked against the source.
+        return (
+            "(start without Yes or No: state the rule in the source's own words, and the "
+            "person asking can apply it)"
+        )
     if attempt < 2:
         return (
             "(state the rule or figure in the source's own words, without words such as "
@@ -595,15 +660,31 @@ def _check_sentence(
         shown = None  # one Yes or No per answer
     if shown and any(v["text"] == shown for v in verified):
         return None  # two sentences of the same rule: it is said once
-    number = None if shown else unsupported_number(sentence["text"], passage, quote, question)
+    compared = None if shown else stated_comparison(quote, question)
+    number = (
+        None
+        if shown or compared
+        else unsupported_number(sentence["text"], passage, quote, question)
+    )
     if number is not None:
         return (
             f"number {number} is not in the quote"
             " (state the rule in the source's own words, without it)"
         )
+    text = shown or sentence["text"]
+    if compared:
+        # A bare "Key: value" line: whether its number is a limit to stay under or above is
+        # not for fixed rules to say, and the model's own wording of it adds units the line
+        # does not have. So the sentence is the line itself, then where the employee's
+        # number stands, both made by rules: the checker judges the line.
+        line = quote.strip().lstrip("-*\u2022 ").strip()
+        text = f"{passage['title']}: \u201c{line}\u201d. {compared}"
+        if any(v["text"] == text for v in verified):
+            return None
     return {
         **sentence,
-        "text": shown or sentence["text"],
+        "compared": line if compared else None,
+        "text": text,
         "passage": passage,
         "quote": quote,
         "char_start": passage["char_start"] + start,
@@ -871,7 +952,7 @@ class DocumentAnswerWorkflow(ReportWorkflow):
         pairs = [
             (
                 checker_premise([by_id[c] for c in v["cites"]]),
-                checked_claim(v["text"], v["quote"], state["question"]),
+                v.get("compared") or checked_claim(v["text"], v["quote"], state["question"]),
             )
             for v in verified
         ]
@@ -884,9 +965,10 @@ class DocumentAnswerWorkflow(ReportWorkflow):
             return {
                 "terminal": self._abstain(AbstentionCode.VERIFICATION_FAILED, "checker_unavailable")
             }
+        threshold = self.deps.settings.checker_entailment_threshold
+        verified, scores = self._without_unconfirmed_verdicts(state, pairs, verified, scores)
         values = [round(s.entailment, 4) for s in scores]
         self._stats_for(state)["checker_scores"] = values
-        threshold = self.deps.settings.checker_entailment_threshold
         weak = [i for i, s in enumerate(scores, start=1) if s.entailment < threshold]
         if weak and last and len(weak) < len(verified):
             self._stat(state, "sentences_left_out", len(weak))
@@ -908,6 +990,43 @@ class DocumentAnswerWorkflow(ReportWorkflow):
             }
         self._status(state, Step.ANSWER_VERIFICATION, "completed")
         return {"sentences": verified, "checker_scores": values, "answer_feedback": []}
+
+    def _without_unconfirmed_verdicts(
+        self,
+        state: DocState,
+        pairs: list[tuple[str, str]],
+        verified: list[dict[str, Any]],
+        scores: list[Any],
+    ) -> tuple[list[dict[str, Any]], list[Any]]:
+        """A refused sentence that starts with a Yes or No the fixed rules do not confirm
+        ("No. All leave requires manager approval."), checked again without it. The checker
+        cannot judge such a Yes or No, and the model often writes it again whatever the
+        feedback says; the rule alone, if it follows from the source, is shown instead,
+        never the unchecked Yes or No."""
+
+        threshold = self.deps.settings.checker_entailment_threshold
+        again = [
+            i
+            for i, (v, score) in enumerate(zip(verified, scores, strict=True))
+            if score.entailment < threshold
+            and not v.get("compared")
+            and _VERDICT.match(v["text"])
+            and pairs[i][1] == v["text"]  # the Yes or No was sent to the checker
+        ]
+        bare = {i: _VERDICT.sub("", verified[i]["text"]).lstrip(" ,.:;-") for i in again}
+        bare = {i: t[:1].upper() + t[1:] for i, t in bare.items() if len(t) > 1}
+        if not bare:
+            return verified, scores
+        rechecked = self.deps.model.check(
+            [(pairs[i][0], t) for i, t in bare.items()], cancel=self._token(state)
+        )
+        verified, scores = list(verified), list(scores)
+        for (i, rule), score in zip(bare.items(), rechecked, strict=True):
+            if score.entailment >= threshold:
+                self._stat(state, "verdicts_left_out", 1)
+                verified[i] = {**verified[i], "text": rule}
+                scores[i] = score
+        return verified, scores
 
     def finish(self, state: RunState) -> dict[str, Any]:
         terminal = state.get("terminal")
