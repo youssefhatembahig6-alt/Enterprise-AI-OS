@@ -40,7 +40,8 @@ SYSTEM_PROMPT = (
     "'Q1 2026'); never add a date that is not there. Copy names of people, companies and "
     "products as they are written. Translate 'our', 'we have' and 'the company' as such. "
     "Business words: الإجازات = leave, سياسة = policy, المبيعات = sales, الإيرادات = revenue, "
-    "العقود = contracts, الموردين = suppliers, العملاء = customers. "
+    "العقود = contracts, الموردين = suppliers, العملاء = customers, الطلب / الطلبات = "
+    "order / orders (متوسط الطلب = average order value). "
     'Return only JSON: {"english": "..."}'
 )
 
@@ -174,6 +175,19 @@ def to_english(model: ModelClient, question: str, cancel: CancelToken | None = N
     problem = check_translation(question, english)
     if problem is not None:
         raise TranslationFailed(problem)
+    return sales_words(question, english)
+
+
+# "متوسط الطلب" is the average order: in sales, الطلب is an order, not demand.
+_AVERAGE_ORDER = re.compile(r"متوسط\s+(?:قيمة\s+)?(?:ال)?طلب")
+_AVERAGE_DEMAND = re.compile(r"\baverage\s+(?:order\s+)?demand\b", re.I)
+
+
+def sales_words(question: str, english: str) -> str:
+    """The translation with the sales words the original means, by fixed rules."""
+
+    if _AVERAGE_ORDER.search(_fold(question)):
+        return _AVERAGE_DEMAND.sub("average order value", english)
     return english
 
 
@@ -183,5 +197,6 @@ __all__ = [
     "check_translation",
     "named_periods",
     "needs_translation",
+    "sales_words",
     "to_english",
 ]

@@ -372,6 +372,21 @@ def _stepped(typed: str, earlier: Sequence[str]) -> tuple[Period, Period] | None
     return (base, beside) if beside and unit in (kind, "one", "period") else None
 
 
+_AVERAGE_ORDER = re.compile(r"\baverage\s+(?:order|sale|basket)\b", re.I)
+_SALES_PART = re.compile(r"\b(?:sales?|sold|orders?|revenue)\b", re.I)
+
+
+def _averages_sales(typed: str, parts: object) -> bool:
+    """Whether the message asks the average order, and its other parts only about sales: the
+    average's answer gives the order count and the totals too."""
+
+    if not _AVERAGE_ORDER.search(typed):
+        return False
+    return not isinstance(parts, list) or all(
+        isinstance(p, str) and _SALES_PART.search(p) for p in parts
+    )
+
+
 def _claim(typed: str, said: object) -> Claim | None:
     """The amount to confirm: the model points at it, the question must contain it."""
 
@@ -396,10 +411,17 @@ def _report_question(
 ) -> str | None:
     """The fixed sales question, or None when its periods or its amount are not certain."""
 
-    want: Form | None = next((f for f in get_args(Form) if f == value.get("want")), None)
+    definition = _NEXT.sub(" ", typed) if follow_up else typed
+    said = value.get("want")
+    periods_said = value.get("periods")
+    single = not isinstance(periods_said, list) or len(periods_said) <= 1
+    if (said in ("total", "other") or (said == "compare" and single)) and _averages_sales(
+        definition, value.get("parts")
+    ):
+        said = "average"  # "sales and the average order": its answer gives both
+    want: Form | None = next((f for f in get_args(Form) if f == said), None)
     if want is None:
         return None
-    definition = _NEXT.sub(" ", typed) if follow_up else typed
     answered = {"compare": ("comparison",), "average": ("average",)}.get(want, ())
     if unsupported_reason(definition, answered) or _UNITS.search(typed) or _DAY.search(typed):
         return None
@@ -525,6 +547,8 @@ def parse_reading(
         follow_up = follow_up and reworded is not None
         return Reading(about, reworded, follow_up=follow_up, parts=parts)
     report = _report_question(typed, value, earlier, follow_up)
+    if report is not None and _averages_sales(typed, value.get("parts")):
+        parts = ()  # one answer gives every part
     total = report is not None or (
         value.get("want") in ("total", "check", None) and not _UNITS.search(typed)
     )

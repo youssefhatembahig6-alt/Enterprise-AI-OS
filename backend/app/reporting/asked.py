@@ -67,11 +67,18 @@ _SCALES = {
     **{"k": 3, "thousand": 3, "m": 6, "mn": 6, "million": 6},
     **{"b": 9, "bn": 9, "billion": 9},
 }
+# Scale words as employees type them too: "milion", "millon", "bilion", "thousnd".
+_SCALE_WORD = r"th?ou?sa?nd|mil{1,3}i{0,2}l{0,2}i?ons?|bil{1,3}i{0,2}l{0,2}i?ons?|mn|bn|[kmb]"
 _AMOUNT = (
     r"(?<![\w.,])(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
-    r"(?:\s*(thousand|million|billion|mn|bn|[kmb])(?![a-z]))?(?![\w%]|[.,]\d)"
+    rf"(?:\s*({_SCALE_WORD})(?![a-z]))?(?![\w%]|[.,]\d)"
 )
 _AMOUNTS = re.compile(_AMOUNT, re.I)
+
+
+def _zeros(scale: str) -> int:
+    word = scale.lower()
+    return _SCALES.get(word) or {"t": 3, "m": 6, "b": 9}[word[0]]
 
 
 def amounts(text: str) -> list[Claim]:
@@ -80,7 +87,7 @@ def amounts(text: str) -> list[Claim]:
     found = []
     for number, scale in _AMOUNTS.findall(text):
         digits = number.replace(",", "")
-        zeros = _SCALES[scale.lower()] if scale else 0
+        zeros = _zeros(scale) if scale else 0
         step = Decimal(1).scaleb(zeros - len(digits.partition(".")[2]))
         if not scale and "." not in digits:  # 81000000 is as rough as "81 million"
             trailing = len(digits) - len(digits.rstrip("0"))

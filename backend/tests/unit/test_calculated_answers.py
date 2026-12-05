@@ -72,6 +72,11 @@ def test_an_average_is_rounded_to_the_cent_and_says_so() -> None:
         ("80,934,385", "80934385", "1"),
         ("80934385.00", "80934385.00", "0.01"),
         ("5k", "5000", "1000"),
+        # Scale words typed with a slip.
+        ("100 milion", "100000000", "1000000"),
+        ("2 millon", "2000000", "1000000"),
+        ("1.5 bilion", "1500000000", "100000000"),
+        ("500 thousnd", "500000", "1000"),
     ],
 )
 def test_an_amount_keeps_the_precision_it_was_written_with(

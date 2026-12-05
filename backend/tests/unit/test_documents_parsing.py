@@ -13,6 +13,7 @@ from app.documents.answers import (
     _other_words,
     checked_claim,
     checker_premise,
+    decided,
     locate_quote,
     near_quote,
     parse_answer,
@@ -296,3 +297,64 @@ def test_only_a_yes_or_no_question_gets_a_yes_or_no(question: str, expected: boo
     assert yes_or_no(question) is expected
     said = "Yes. Employees get 30 days after ten years of service."
     assert (wrong_verdict(said, RULE, question) or "").startswith("not") is not expected
+
+
+CARRY = (
+    "Up to five unused days may be carried into the first quarter of the next year. Carried "
+    "days expire on 31 March."
+)
+PASSWORD = "Passwords must be at least 14 characters and are never shared over chat or email."
+
+
+@pytest.mark.parametrize(
+    ("sentence", "quote", "question", "shown"),
+    [
+        # The model's own wording of a right answer becomes the rule's answer and the source.
+        (
+            "Yes, you can still use the 4 days you didn't take.",
+            CARRY,
+            "i didnt take 4 days of my leave last year, can i still use them?",
+            f"Yes. {CARRY}",
+        ),
+        # A typed unit with a slip, and a draft that gave the rule without "Yes".
+        (PASSWORD, PASSWORD, "my password is 16 charecters long, is that ok?", f"Yes. {PASSWORD}"),
+        ("No, it is too short.", PASSWORD, "is 9 characters ok?", f"No. {PASSWORD}"),
+        # A wrong answer is refused, not corrected; other questions are left as written.
+        ("Yes, it is long enough.", PASSWORD, "is 9 characters ok?", None),
+        (PASSWORD, PASSWORD, "how long must my 16 character password be?", None),
+        (PASSWORD, PASSWORD, "can i share my password over chat?", None),
+    ],
+)
+def test_an_answer_the_rules_decide_shows_their_yes_or_no_and_the_source(
+    sentence: str, quote: str, question: str, shown: str | None
+) -> None:
+    assert decided(sentence, quote, question) == shown
+
+
+def test_several_amounts_of_the_unit_are_not_decided() -> None:
+    question = (
+        "i worked 3 years in dubai and 8 years in cairo, so 11 years total, do i get 30 days?"
+    )
+    assert decided(RULE, RULE, question) is None
+    for said in ("No. " + RULE, "Yes. " + RULE):
+        assert (wrong_verdict(said, RULE, question) or "").startswith("not Yes or No")
+    assert wrong_verdict(RULE, RULE, question) is None
+
+
+TRAVEL = {"title": "Q1 2026 Budget Variance", "prefix": "", "heading_path": []}
+
+
+@pytest.mark.parametrize(
+    ("sentence", "number"),
+    [
+        ("It was USD 61,250, USD 33,750 less than the USD 95,000 budget.", None),
+        ("Together they come to USD 156,250.", None),
+        ("It was USD 33,000 less than the budget.", "33,000"),
+        ("The next one is in Q1 2027.", "2027"),
+    ],
+)
+def test_a_difference_or_sum_of_the_quotes_amounts_is_allowed(
+    sentence: str, number: str | None
+) -> None:
+    quote = "Travel | 95,000 | 61,250 | -35.5%"
+    assert unsupported_number(sentence, TRAVEL, quote, "travel vs budget?") == number
