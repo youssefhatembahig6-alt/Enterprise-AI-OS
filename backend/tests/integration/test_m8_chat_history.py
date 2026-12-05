@@ -651,6 +651,34 @@ def test_another_employee_cannot_list_open_append_to_or_delete_it(
     assert client.get("/api/v1/conversations").status_code == 401
 
 
+def test_search_finds_words_in_the_callers_own_questions(
+    client: TestClient, token: Callable[[str], str]
+) -> None:
+    def found(ref: str, query: str) -> list[tuple[str, str]]:
+        path = "/api/v1/conversations/search"
+        reply = client.post(path, json={"query": query}, headers=auth(token(ref)))
+        assert reply.status_code == 200, reply.text
+        return [(c["conversation_id"], c["question"]) for c in reply.json()["conversations"]]
+
+    first = chat(client, token(FINANCE), "hello zebra")
+    conversation = first.headers["x-conversation-id"]
+    chat(client, token(FINANCE), "Hello 100% Quagga_x", conversation_id=conversation)
+    other = chat(client, token(FINANCE), "مرحبا zebra").headers["x-conversation-id"]
+    # A later question of the chat is found too, in any case and word order.
+    assert found(FINANCE, "quagga HELLO") == [(conversation, "Hello 100% Quagga_x")]
+    assert {c for c, _ in found(FINANCE, "zebra")} == {conversation, other}
+    assert found(FINANCE, "مرحبا zebra") == [(other, "مرحبا zebra")]
+    # Words are plain text, not patterns, and must all be in one question.
+    assert found(FINANCE, "100% quagga_") == [(conversation, "Hello 100% Quagga_x")]
+    assert (
+        found(FINANCE, "zebr_") == found(FINANCE, "zebra quagga") == found(FINANCE, " \x00") == []
+    )
+    assert found("niletech/sales-reader", "zebra") == []  # only one's own chats
+    assert client.post("/api/v1/conversations/search", json={"query": "zebra"}).status_code == 401
+    client.delete(f"/api/v1/conversations/{conversation}", headers=auth(token(FINANCE)))
+    assert [c for c, _ in found(FINANCE, "zebra")] == [other]
+
+
 def test_the_owner_deletes_a_conversation_and_it_stays_gone(
     client: TestClient, token: Callable[[str], str], report_db: DbHarness
 ) -> None:

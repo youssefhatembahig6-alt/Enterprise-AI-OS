@@ -13,6 +13,7 @@
     "src/modelStatusView.ts",
     "src/verification.ts",
     "src/trail.ts",
+    "src/chatSearch.ts",
     "src/runView.ts",
     "src/chatState.ts",
     "src/appearance.ts",

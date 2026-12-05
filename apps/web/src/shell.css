@@ -79,8 +79,6 @@ body { font-family: var(--font); font-size: 14px; line-height: 1.5; background: 
 .eaios-shell .row:hover { background: var(--surface-2); }
 .eaios-shell .row[aria-current="page"] { background: var(--surface-2); font-weight: 500; }
 .eaios-shell .label { font-size: 12.5px; color: var(--muted); padding: 14px 10px 5px; }
-.eaios-shell .side-search { margin: 4px 8px 6px; display: flex; align-items: center; gap: 8px; background: var(--surface-2); border-radius: 10px; padding: 7px 10px; color: var(--muted); }
-.eaios-shell .side-search input { border: 0; background: none; outline: none; flex: 1; min-width: 0; color: var(--fg); font: inherit; }
 .eaios-shell .side-empty { font-size: 12.5px; color: var(--muted); padding: 4px 10px; white-space: normal; }
 
 .eaios-shell main.canvas { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
@@ -187,6 +185,20 @@ body { font-family: var(--font); font-size: 14px; line-height: 1.5; background: 
 .eaios-shell .pcard .acts { display: flex; gap: 6px; flex-wrap: wrap; }
 .eaios-shell .pempty { color: var(--muted); font-size: 13px; text-align: center; padding: 40px 12px; }
 .eaios-shell .scrim { display: none; }
+.eaios-shell .searchbox { position: fixed; inset: 0; margin: auto; width: min(640px, calc(100vw - 24px)); height: min(560px, calc(100dvh - 48px)); padding: 0; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); color: var(--fg); overflow: hidden; box-shadow: 0 24px 80px -20px #000a; }
+.eaios-shell .searchbox::backdrop { background: #0006; }
+.eaios-shell .searchbox .inner { height: 100%; display: flex; flex-direction: column; }
+.eaios-shell .searchbox input { flex: none; border: 0; border-bottom: 1px solid var(--line); outline: none; background: none; color: var(--fg); font: inherit; font-size: 15px; padding: 14px 16px; }
+.eaios-shell .searchbox input::placeholder { color: var(--muted); }
+.eaios-shell .searchbox ul { list-style: none; margin: 0; padding: 6px; overflow-y: auto; flex: 1; min-height: 0; }
+.eaios-shell .searchbox li { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 8px; cursor: pointer; font-size: 14px; }
+.eaios-shell .searchbox li[aria-selected="true"] { background: var(--surface-2); }
+.eaios-shell .searchbox li .i { width: 16px; height: 16px; flex: none; color: var(--muted); }
+.eaios-shell .searchbox li .t, .eaios-shell .searchbox li .q { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.eaios-shell .searchbox li .t { flex: 0 1 auto; min-width: 0; }
+.eaios-shell .searchbox li .q { flex: 0 3 auto; min-width: 0; color: var(--muted); font-size: 12.5px; }
+.eaios-shell .searchbox li .sp { flex: 1; }
+.eaios-shell .searchbox li time { flex: none; color: var(--muted); font-size: 12px; }
 
 @media (max-width: 1180px) {
   .eaios-shell.app.with-panel { grid-template-columns: 56px 264px minmax(0, 1fr); }
