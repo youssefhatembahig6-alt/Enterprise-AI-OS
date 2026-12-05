@@ -73,6 +73,11 @@ select option:checked { background-color: var(--surface-2); color: var(--fg); }
 .eaios-shell .btn.small.danger { color: var(--crit); border-color: color-mix(in srgb, var(--crit) 50%, var(--bg)); }
 /* M8: real-model only; shown under the composer while sending is paused. */
 .eaios-shell .offline-note { margin: 8px auto 0; max-width: 680px; font-size: 13px; color: var(--crit); text-align: center; }
+/* Before the first readiness answer: not known to be offline yet. */
+.eaios-shell .offline-note.checking-note { color: var(--muted); }
+/* The question limit under the composer; past it, nothing is sent until it is shortened. */
+.eaios-shell .composer .limit { margin: 0 4px; font-size: 12px; color: var(--muted); }
+.eaios-shell .composer .limit.over { color: var(--crit); }
 /* M8: "Send email" under a verified report prepares a draft for approval. */
 .eaios-shell .emailform { display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; max-width: 520px; }
 .eaios-shell .emailform label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }

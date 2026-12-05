@@ -94,6 +94,8 @@ export interface Verification {
   narrative: string;
   inference_mode: "gateway" | "fake";
   inference_label?: string;
+  /** Documents: sentences without a quote, which say what the documents do not state. */
+  uncited_sentences?: number;
   /** M8 general replies: the served chat model that produced it (gateway mode). */
   model?: { name: string | null; revision: string | null };
   checker: null | {

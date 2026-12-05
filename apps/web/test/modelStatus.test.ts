@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ModelStatus } from "../src/api.js";
-import { canSend, mayBeBrief, statusButton } from "../src/modelStatusView.js";
+import { canSend, composerNotice, mayBeBrief, statusButton } from "../src/modelStatusView.js";
 
 const PINNED = { model: "Qwen/Qwen3-8B-AWQ", revision: "4da05a8edb55c6046cce958586c33b61da07bb79" };
 
@@ -32,7 +32,7 @@ test("offline, fake, checking, backend and session states", () => {
   const qwenDown = statusButton({ kind: "status", status: status({ error: "chat_server_down" }) });
   assert.equal(qwenDown.label, "Real model offline");
   assert.match(qwenDown.title, /Qwen chat server is not running/);
-  assert.equal(statusButton({ kind: "checking" }).label, "Checking…");
+  assert.equal(statusButton({ kind: "checking" }).label, "Checking model connection…");
   assert.equal(statusButton({ kind: "backend_offline" }).label, "Backend offline");
   assert.equal(statusButton({ kind: "session_ended" }).label, "Session ended");
 });
@@ -67,5 +67,26 @@ test("only a short break after a working connection is checked again first", () 
   }
   for (const real of [failed("auth_failed"), failed("chat_server_down"), failed("revision_mismatch"), { kind: "session_ended" } as const, connected]) {
     assert.equal(mayBeBrief(connected, real), false);
+  }
+});
+
+// QA 2026-12-05: "Real model offline" showed during the initial readiness check, before any
+// answer had arrived. Until it does, the chat says it is checking.
+test("before the first readiness answer: checking, never offline", () => {
+  const checking = { kind: "checking" } as const;
+  assert.equal(statusButton(checking).label, "Checking model connection…");
+  assert.equal(statusButton(checking).tone, "unknown");
+  assert.equal(composerNotice(checking, canSend(checking)), "checking");
+});
+
+test("after the answer: healthy is no note; a real offline state is offline", () => {
+  const healthy = { kind: "status", status: status({ verified: true, authenticated: true, chat: PINNED }) } as const;
+  assert.equal(composerNotice(healthy, canSend(healthy)), null);
+  for (const offline of [
+    { kind: "status", status: status({ error: "unavailable" }) },
+    { kind: "status", status: status({ mode: "fake" }) },
+    { kind: "backend_offline" },
+  ] as const) {
+    assert.equal(composerNotice(offline, canSend(offline)), "offline");
   }
 });

@@ -19,6 +19,12 @@ const REPORT_LABEL_PREFIX = "figures_verified_";
 export function verificationText(done: DonePayload): VerificationLine | null {
   const v = done.verification;
   if (!v) return null;
+  if (v.label === DOCUMENT_LABEL && v.uncited_sentences) {
+    return {
+      tone: "ok",
+      text: "Every sentence with a source number quotes an exact passage of a document you can access (re-checked at publication); claims checked by the development baseline checker (not the final trained checker). Sentences without one say what those documents do not state.",
+    };
+  }
   if (v.label === DOCUMENT_LABEL) {
     return {
       tone: "ok",

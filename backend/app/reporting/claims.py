@@ -5,7 +5,9 @@ that the sentence cites, and every cited cell's figure must appear in the senten
 each sentence states at least one exact verified figure. Period labels and the period's
 own dates are the only other numbers allowed. Percentages, rounded figures ("80.9
 million") and unknown numbers fail. Measure words must not contradict the cited column
-(net vs gross). A failing sentence is never shown; its failure codes drive a repair.
+(net vs gross). The figures are order amounts by order date, so a sentence must not say
+that any of them was collected, paid, received or is outstanding: invoice payment status is
+not in the query. A failing sentence is never shown; its failure codes drive a repair.
 """
 
 from __future__ import annotations
@@ -33,6 +35,14 @@ _SCALE = re.compile(r"\b(thousand|million|billion|bn|mn|k)\b", re.I)
 _PERCENT = re.compile(r"\d\s*(%|percent\b)", re.I)
 _NET = re.compile(r"\bnet\b|tax[- ]exclusive|excluding tax|before tax", re.I)
 _GROSS = re.compile(r"\bgross\b|tax[- ]inclusive|including tax|after tax", re.I)
+# Payment and collection words: the query sums order amounts and never reads invoices or
+# payments, so "tax collected" or "sales received" states something it did not measure.
+_PAYMENT = re.compile(
+    r"\b(?:collect(?:s|ed|ing|ions?)?|paid|pay(?:s|ing|ments?)?|received|receipts?|cash"
+    r"|remit(?:s|ted)?|settled|outstanding|unpaid|overdue|owed|owing|due(?!\s+to\b)"
+    r"|receivables?|invoiced|billed|refund(?:s|ed)?)\b",
+    re.I,
+)
 
 
 @dataclass
@@ -76,6 +86,8 @@ def check_sentence(
         result.failures.append("percentage_not_in_evidence")
     if _SCALE.search(text):
         result.failures.append("rounded_or_scaled_figure")
+    if _PAYMENT.search(text):
+        result.failures.append("payment_claim_not_in_evidence")
     cited = {c: row[c] for c in cites if c in OUTPUT_COLUMNS}
     for match in _NUMBER.finditer(_strip_period_text(text, intent)):
         token = match.group(0)
