@@ -156,6 +156,19 @@
             "minLength": 1,
             "title": "Question",
             "type": "string"
+          },
+          "quote": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Text the employee selected in the chat and quoted (Quote): the question is read with it, like an earlier question, and it is saved with the turn. It is text the employee chose to send, so it cannot widen what they may see.",
+            "title": "Quote"
           }
         },
         "required": [
@@ -2157,6 +2170,18 @@
           "question": {
             "title": "Question",
             "type": "string"
+          },
+          "quote": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The text the question quoted, if any.",
+            "title": "Quote"
           },
           "reply": {
             "anyOf": [

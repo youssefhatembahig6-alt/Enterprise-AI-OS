@@ -6,9 +6,10 @@ the same rule underneath (migration 0017). A conversation that does not exist, b
 another employee or to another organization is reported as ``ConversationNotFound``, and
 the API answers all of them with the same 404.
 
-Only the question, the chosen handler and the answering run's id are stored (plus the text
-of a clarifying question, which has no run). Answers are replayed from the run, so the
-employee's current access is checked again every time a conversation is reopened.
+Only the question (with the text it quoted, if any), the chosen handler and the answering
+run's id are stored (plus the text of a clarifying question, which has no run). Answers
+are replayed from the run, so the employee's current access is checked again every time a
+conversation is reopened. A quote is text the employee chose to send, kept as typed.
 """
 
 from __future__ import annotations
@@ -52,6 +53,7 @@ class TurnRow:
     run_id: UUID | None
     reply: str | None
     created_at: datetime
+    quote: str | None = None
 
 
 def _dated(question: str, periods: list[str]) -> str:
@@ -82,6 +84,18 @@ def _owned(conn: Connection, ctx: AccessContext, conversation_id: UUID) -> Conve
     return ConversationRow(row.id, row.title, row.created_at, row.updated_at)
 
 
+_INSERT_TURN = (
+    "INSERT INTO chat_turns (id, tenant_id, owner_user_id, conversation_id,"
+    " question, handler, run_id, reply)"
+    " VALUES (:id, :t, :u, :c, :q, :h, :r, :reply)"
+)
+_INSERT_QUOTED = (
+    "INSERT INTO chat_turns (id, tenant_id, owner_user_id, conversation_id,"
+    " question, handler, run_id, reply, quote)"
+    " VALUES (:id, :t, :u, :c, :q, :h, :r, :reply, :quote)"
+)
+
+
 def _append(
     conn: Connection,
     ctx: AccessContext,
@@ -91,6 +105,7 @@ def _append(
     *,
     run_id: UUID | None = None,
     reply: str | None = None,
+    quote: str | None = None,
 ) -> UUID:
     """Insert one turn in the caller's transaction, creating the conversation first when
     ``conversation_id`` is None."""
@@ -119,12 +134,10 @@ def _append(
         ).rowcount
         if touched != 1:
             raise ConversationNotFound
+    # The quote column is written only when there is a quote, so a turn without one is
+    # saved the same way it was before migration 0022 added the column.
     conn.execute(
-        text(
-            "INSERT INTO chat_turns (id, tenant_id, owner_user_id, conversation_id,"
-            " question, handler, run_id, reply)"
-            " VALUES (:id, :t, :u, :c, :q, :h, :r, :reply)"
-        ),
+        text(_INSERT_QUOTED if quote is not None else _INSERT_TURN),
         {
             "id": uuid.uuid4(),
             "t": ctx.tenant_id,
@@ -134,6 +147,7 @@ def _append(
             "h": handler,
             "r": run_id,
             "reply": reply,
+            "quote": quote,
         },
     )
     return conversation_id
@@ -188,14 +202,15 @@ class ChatHistory:
             conversation = _owned(conn, ctx, conversation_id)
             rows = conn.execute(
                 text(
-                    "SELECT id, question, handler, run_id, reply, created_at FROM chat_turns"
+                    "SELECT id, question, handler, run_id, reply, created_at, quote FROM chat_turns"
                     " WHERE tenant_id = :t AND owner_user_id = :u AND conversation_id = :c"
                     " ORDER BY created_at, id"
                 ),
                 {"t": ctx.tenant_id, "u": ctx.user_id, "c": conversation_id},
             ).all()
         turns = [
-            TurnRow(r.id, r.question, r.handler, r.run_id, r.reply, r.created_at) for r in rows
+            TurnRow(r.id, r.question, r.handler, r.run_id, r.reply, r.created_at, r.quote)
+            for r in rows
         ]
         return conversation, turns
 
@@ -232,13 +247,16 @@ class ChatHistory:
         conversation_id: UUID | None,
         question: str,
         reply: str,
+        quote: str | None = None,
     ) -> UUID | None:
         """Append an exchange that has no run. Returns the conversation id, or None when the
         given conversation is no longer the employee's (deleted meanwhile): the turn is then
         not stored."""
 
         try:
-            return _append(conn, ctx, conversation_id, question, "clarify", reply=reply)
+            return _append(
+                conn, ctx, conversation_id, question, "clarify", reply=reply, quote=quote
+            )
         except ConversationNotFound:
             return None
 
@@ -251,6 +269,7 @@ class ChatHistory:
         question: str,
         *,
         created: bool,
+        quote: str | None = None,
     ) -> UUID | None:
         """Save a run's turn in the transaction that creates the run (``created``), or find
         the conversation a retried request was saved to. Returns the conversation id.
@@ -266,7 +285,9 @@ class ChatHistory:
         """
 
         if created:
-            return _append(conn, ctx, conversation_id, question, run.kind, run_id=run.id)
+            return _append(
+                conn, ctx, conversation_id, question, run.kind, run_id=run.id, quote=quote
+            )
         return conn.execute(
             text(
                 "SELECT conversation_id FROM chat_turns"

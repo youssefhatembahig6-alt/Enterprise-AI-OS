@@ -38,6 +38,7 @@ export async function executeRun(
   onView: (view: RunView) => void,
   conversationId: string | null = null,
   onStart?: (start: ChatStart) => void,
+  quote: string | null = null,
 ): Promise<string | null> {
   let view: RunView = EMPTY_RUN;
   const onEvent = (event: ReportEvent) => {
@@ -55,6 +56,7 @@ export async function executeRun(
       mode,
       conversationId,
       onStart,
+      quote,
     );
     if (runId && !view.runId) {
       view = { ...view, runId };
@@ -101,6 +103,7 @@ export async function executeChatTurn(
   onView: (view: RunView) => void,
   onReportPublished: (runId: string, title: string) => void,
   onStart?: (start: ChatStart) => void,
+  quote: string | null = null,
 ): Promise<string | null> {
   let last: RunView | null = null;
   const failure = await executeRun(
@@ -114,6 +117,7 @@ export async function executeChatTurn(
     },
     conversationId,
     onStart,
+    quote,
   );
   const final = last as RunView | null;
   if (!signal.aborted && final?.table && final.done?.outcome === "published" && final.runId) {

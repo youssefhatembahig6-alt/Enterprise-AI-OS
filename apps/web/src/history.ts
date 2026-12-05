@@ -26,6 +26,7 @@ export interface SavedTurn {
   handler_label: string;
   run_id: string | null;
   reply: string | null;
+  quote?: string | null;
   created_at: string;
 }
 

@@ -16,7 +16,17 @@
  * chat after confirmation.
  */
 
-import { useCallback, useEffect, useReducer, useRef, useState, type FormEvent, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useReducer,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+} from "react";
 import { api, ApiError, modelFailureText, TEST_ALLOW_FAKE_MODEL, type Identity, type ModelStatus } from "./api";
 import { canSend, mayBeBrief, statusButton, type CheckOutcome } from "./modelStatusView";
 import {
@@ -48,6 +58,7 @@ import {
   type RunView,
 } from "./runView";
 import { EvidenceDetail, PassageDetail } from "./sourceViews";
+import { composerKey, nextQueued, quoteFrom, withoutChat, type Queued } from "./quoteQueue";
 import { SearchDialog } from "./SearchDialog";
 import { startTrail, stepTo, visit, type Place, type Trail } from "./trail";
 import type { SearchRow } from "./chatSearch";
@@ -59,7 +70,7 @@ const EMPTY_TURNS: Turn[] = [];
 const CONFIRM_OFFLINE_MS = 5_000;
 
 const INDEPENDENT_NOTE =
-  "The assistant picks the right source for each question. Chats are saved to your account. A question may continue the last ones in the same chat (\"and the month before?\"); earlier answers are not sent to the assistant.";
+  "The assistant picks the right source for each question. Chats are saved to your account. A question may continue the last ones in the same chat (\"and the month before?\"); earlier answers are not sent to the assistant unless you quote them.";
 
 // The prototype's icon set (stroke paths, 24×24).
 const ICONS = {
@@ -74,6 +85,8 @@ const ICONS = {
   menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
   panel: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/>',
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
+  quote: '<path d="M7 7h4v4c0 3-1.5 5-4 6"/><path d="M14 7h4v4c0 3-1.5 5-4 6"/>',
+  copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/>',
   trash: '<path d="M4 7h16"/><path d="M10 11v6M14 11v6"/><path d="M6 7l1 13h10l1-13"/><path d="M9 7V4h6v3"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   back: '<path d="M15 5l-7 7 7 7"/>',
@@ -199,6 +212,12 @@ function Composer({
   disabled,
   onSubmit,
   onUpload,
+  busy = false,
+  onQueue,
+  queued = [],
+  onUnqueue,
+  quote = null,
+  onClearQuote,
 }: {
   id: string;
   placeholder: string;
@@ -207,22 +226,63 @@ function Composer({
   disabled: boolean;
   onSubmit: () => void;
   onUpload: () => void;
+  /** An answer is still coming: Ctrl+Enter queues the question instead. */
+  busy?: boolean;
+  onQueue?: () => void;
+  queued?: readonly Queued[];
+  onUnqueue?: (id: string) => void;
+  quote?: string | null;
+  onClearQuote?: () => void;
 }) {
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (!disabled && value.trim()) onSubmit();
   };
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
+    const action = composerKey({ ...e, isComposing: e.nativeEvent.isComposing }, busy);
+    if (action === null || !(e.ctrlKey || e.metaKey)) return; // Enter alone submits the form
+    e.preventDefault();
+    if (!value.trim()) return;
+    if (action === "queue") onQueue?.();
+    else if (!disabled) onSubmit();
+  };
   return (
     <form className="composer" onSubmit={submit}>
+      {queued.length > 0 ? (
+        <ul className="queued" aria-label="Queued questions">
+          {queued.map((q) => (
+            <li key={q.id}>
+              <span className="qtext" dir="auto">
+                {q.quote ? <em>“{q.quote}” </em> : null}
+                {q.question}
+              </span>
+              <button type="button" className="iconbtn" aria-label="Remove from the queue" title="Remove from the queue" onClick={() => onUnqueue?.(q.id)}>
+                <Svg k="close" size={12} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {quote ? (
+        <div className="quoting" aria-label="Quoted text">
+          <Svg k="quote" size={14} />
+          <span dir="auto">{quote}</span>
+          <button type="button" className="iconbtn" aria-label="Remove the quote" title="Remove the quote" onClick={onClearQuote}>
+            <Svg k="close" size={12} />
+          </button>
+        </div>
+      ) : null}
       <input
         id={id}
         className="ask"
         value={value}
         maxLength={1000}
-        placeholder={placeholder}
+        placeholder={busy ? "Type the next question, then Ctrl+Enter to queue it" : placeholder}
         autoComplete="off"
         aria-label="Your question"
+        aria-keyshortcuts="Control+Enter"
         onChange={(e) => onChange(e.target.value)}
+        onKeyDown={onKeyDown}
       />
       <div className="bar">
         <button type="button" className="iconbtn" aria-label="Upload a document" title="Upload a document" onClick={onUpload}>
@@ -650,6 +710,14 @@ export function ChatPage({
   const stateRef = useRef(state);
   stateRef.current = state;
   const [draft, setDraft] = useState("");
+  // Quote: chat text the next question quotes. Queue: questions typed while an answer was
+  // still coming (Ctrl+Enter), asked in order when the chat is free.
+  const [quote, setQuote] = useState<string | null>(null);
+  const [queue, setQueue] = useState<Queued[]>([]);
+  const [chains, setChains] = useState(0); // messages whose questions are still being asked
+  // Selected chat text, offered by a button beside it or by the right-click menu (``menu``).
+  const [picked, setPicked] = useState<{ text: string; x: number; y: number; menu: boolean } | null>(null);
+  const threadRef = useRef<HTMLDivElement | null>(null);
   // Recents: the server's list of this employee's chats, and the row awaiting a Delete confirmation.
   const [historyNote, setHistoryNote] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
@@ -772,7 +840,7 @@ export function ChatPage({
   };
 
   const ask = useCallback(
-    (question: string) => {
+    (question: string, quoted: string | null = null) => {
       const text = question.trim();
       if (!text || !sendable) return;
       const current = activeConversation(state);
@@ -780,9 +848,18 @@ export function ChatPage({
       let serverId = current?.serverId ?? null;
       // One message may hold several questions: the server answers the first and names the
       // others, which are asked here one after another in the same chat.
-      const turn = async (asked: string, quiet: boolean): Promise<string[]> => {
+      const turn = async (asked: string, quiet: boolean, cited: string | null = null): Promise<string[]> => {
         const turnId = `t-${newRequestId()}`;
-        dispatch({ type: "ask", conversationId, turnId, question: asked, view: EMPTY_RUN, at: new Date().toISOString(), quiet });
+        dispatch({
+          type: "ask",
+          conversationId,
+          turnId,
+          question: asked,
+          view: EMPTY_RUN,
+          at: new Date().toISOString(),
+          quiet,
+          quote: cited,
+        });
         const controller = new AbortController();
         controllers.current.set(turnId, controller);
         let started: ChatStart | null = null;
@@ -803,6 +880,7 @@ export function ChatPage({
             serverId = start.conversationId;
             dispatch({ type: "bind", conversationId, serverId });
           },
+          cited,
         );
         if (controllers.current.get(turnId) === controller) controllers.current.delete(turnId);
         if (controller.signal.aborted) return [];
@@ -810,10 +888,16 @@ export function ChatPage({
         return quiet ? [] : askNext(started, last, failure);
       };
       setDraft("");
+      setQuote(null);
+      setChains((n) => n + 1);
       void (async () => {
-        for (const next of await turn(text, false)) {
-          if (!stateRef.current.conversations.some((c) => c.id === conversationId)) return;
-          await turn(next, true);
+        try {
+          for (const next of await turn(text, false, quoted)) {
+            if (!stateRef.current.conversations.some((c) => c.id === conversationId)) return;
+            await turn(next, true);
+          }
+        } finally {
+          setChains((n) => n - 1);
         }
       })();
     },
@@ -838,6 +922,7 @@ export function ChatPage({
           const turns: Turn[] = detail.turns.map((t) => ({
             id: `s-${t.turn_id}`,
             question: t.question,
+            quote: t.quote ?? null,
             view: t.run_id
               ? { ...EMPTY_RUN, runId: t.run_id, handler: t.handler, handlerLabel: t.handler_label }
               : clarifyView(t.reply ?? ""),
@@ -877,6 +962,7 @@ export function ChatPage({
         (err: unknown) => {
           if (err instanceof ApiError && err.status === 404) {
             dispatch({ type: "removed", conversationId });
+            setQueue((q) => withoutChat(q, conversationId));
             setHistoryNote("That chat is no longer available.");
           } else {
             setHistoryNote("The chat could not be opened. Try again.");
@@ -901,6 +987,7 @@ export function ChatPage({
     }
     conversation.turns.forEach((t) => controllers.current.get(t.id)?.abort());
     dispatch({ type: "removed", conversationId: conversation.id });
+    setQueue((q) => withoutChat(q, conversation.id));
     setHistoryNote(null);
   };
 
@@ -999,6 +1086,86 @@ export function ChatPage({
   const short = shortName(identity.display_name);
   const badge = (identity.tenant.name || "A").slice(0, 1).toUpperCase();
   const anyRunning = turns.some((t) => t.running);
+  const busy = anyRunning || chains > 0;
+  const activeId = state.activeId;
+
+  // The next queued question of this chat, as soon as it is free again.
+  useEffect(() => {
+    const found = nextQueued(queue, activeId, busy || !sendable);
+    if (!found) return;
+    setQueue(found.rest);
+    ask(found.next.question, found.next.quote);
+  }, [queue, activeId, busy, sendable, ask]);
+
+  const queueDraft = () => {
+    const text = draft.trim();
+    if (!text || !activeId) return;
+    setQueue((q) => [...q, { id: newRequestId(), conversationId: activeId, question: text, quote }]);
+    setDraft("");
+    setQuote(null);
+  };
+
+  /** Raw text selected inside the chat, or null (the browser's own menu is then shown). */
+  const selectedInThread = (): { text: string; rect: DOMRect } | null => {
+    const selection = window.getSelection();
+    const root = threadRef.current;
+    if (!selection || selection.isCollapsed || selection.rangeCount === 0 || !root) return null;
+    const range = selection.getRangeAt(0);
+    if (!root.contains(range.commonAncestorContainer)) return null;
+    const text = selection.toString();
+    return text.trim() ? { text, rect: range.getBoundingClientRect() } : null;
+  };
+  const onThreadMouseUp = (e: ReactMouseEvent) => {
+    if (e.button !== 0) return; // a right-click opens the menu instead
+    window.setTimeout(() => {
+      const found = selectedInThread();
+      setPicked((p) => (found ? { text: found.text, x: found.rect.left + found.rect.width / 2, y: found.rect.top, menu: false } : p?.menu ? p : null));
+    }, 0);
+  };
+  const onThreadContextMenu = (e: ReactMouseEvent) => {
+    const found = selectedInThread();
+    if (!found) return;
+    e.preventDefault(); // also keeps the desktop app's own menu closed
+    setPicked({ text: found.text, x: Math.min(e.clientX, window.innerWidth - 150), y: Math.min(e.clientY, window.innerHeight - 90), menu: true });
+  };
+  const quotePicked = () => {
+    const text = picked ? quoteFrom(picked.text) : null;
+    setPicked(null);
+    if (!text) return;
+    setQuote(text);
+    window.getSelection()?.removeAllRanges();
+    document.getElementById(activeId ? "dockAsk" : "homeAsk")?.focus();
+  };
+  const copyPicked = () => {
+    if (picked) void navigator.clipboard?.writeText(picked.text).catch(() => undefined);
+    setPicked(null);
+  };
+  useEffect(() => {
+    if (!picked) return;
+    const close = () => setPicked(null);
+    const onDown = (e: MouseEvent) => {
+      if (!(e.target instanceof Element && e.target.closest(".pick"))) close();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+    const onSelection = () => {
+      if (!picked.menu && window.getSelection()?.isCollapsed) close();
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
+    document.addEventListener("selectionchange", onSelection);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("resize", close);
+      document.removeEventListener("selectionchange", onSelection);
+    };
+  }, [picked]);
+  useEffect(() => setPicked(null), [activeId, view]);
   const recents = state.conversations;
   const railButton = (v: ShellView, icon: keyof typeof ICONS, label: string) => (
     <button
@@ -1197,8 +1364,10 @@ export function ChatPage({
               value={draft}
               onChange={setDraft}
               disabled={!sendable}
-              onSubmit={() => ask(draft)}
+              onSubmit={() => ask(draft, quote)}
               onUpload={() => go("files")}
+              quote={quote}
+              onClearQuote={() => setQuote(null)}
             />
             {sendable ? null : <OfflineNote />}
             <p className="asknote">{INDEPENDENT_NOTE}</p>
@@ -1207,10 +1376,15 @@ export function ChatPage({
 
         {view === "chat" && conversation ? (
           <section className="view convo" aria-label="Conversation">
-            <div className="thread">
+            <div className="thread" ref={threadRef} onMouseUp={onThreadMouseUp} onContextMenu={onThreadContextMenu}>
               {turns.map((turn) => (
                 <div key={turn.id} style={{ display: "contents" }}>
                   <div className="u" dir="auto">
+                    {turn.quote ? (
+                      <blockquote className="uquote" dir="auto">
+                        {turn.quote}
+                      </blockquote>
+                    ) : null}
                     {turn.question}
                   </div>
                   <Answer
@@ -1234,13 +1408,39 @@ export function ChatPage({
                 placeholder="Ask a follow-up…"
                 value={draft}
                 onChange={setDraft}
-                disabled={anyRunning || !sendable}
-                onSubmit={() => ask(draft)}
+                disabled={busy || !sendable}
+                onSubmit={() => ask(draft, quote)}
                 onUpload={() => go("files")}
+                busy={busy}
+                onQueue={queueDraft}
+                queued={queue.filter((q) => q.conversationId === activeId)}
+                onUnqueue={(id) => setQueue((q) => q.filter((item) => item.id !== id))}
+                quote={quote}
+                onClearQuote={() => setQuote(null)}
               />
               {sendable ? null : <OfflineNote />}
             <p className="asknote">{INDEPENDENT_NOTE}</p>
             </div>
+            {picked ? (
+              <div
+                className={picked.menu ? "pick at-cursor" : "pick"}
+                role="menu"
+                aria-label="Selected text"
+                style={{ left: picked.x, top: picked.y }}
+                onMouseDown={(e) => e.preventDefault()}
+              >
+                <button type="button" role="menuitem" onClick={quotePicked}>
+                  <Svg k="quote" size={14} />
+                  Quote
+                </button>
+                {picked.menu ? (
+                  <button type="button" role="menuitem" onClick={copyPicked}>
+                    <Svg k="copy" size={14} />
+                    Copy
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
           </section>
         ) : null}
 

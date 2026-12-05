@@ -11,6 +11,8 @@ import { EMPTY_RUN, type RunView } from "./runView.js";
 export interface Turn {
   id: string;
   question: string;
+  /** Text from the chat that the question quoted (Quote). */
+  quote?: string | null;
   view: RunView;
   failure: string | null;
   running: boolean;
@@ -48,7 +50,7 @@ export interface SavedConversation {
 export type ChatAction =
   | { type: "new" }
   | { type: "select"; id: string }
-  | { type: "ask"; conversationId: string; turnId: string; question: string; view: RunView; at?: string; quiet?: boolean }
+  | { type: "ask"; conversationId: string; turnId: string; question: string; view: RunView; at?: string; quiet?: boolean; quote?: string | null }
   | { type: "view"; conversationId: string; turnId: string; view: RunView }
   | { type: "finish"; conversationId: string; turnId: string; failure: string | null }
   | { type: "bind"; conversationId: string; serverId: string }
@@ -113,6 +115,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       const turn: Turn = {
         id: action.turnId,
         question: action.question,
+        quote: action.quote ?? null,
         view: action.view,
         failure: null,
         running: true,

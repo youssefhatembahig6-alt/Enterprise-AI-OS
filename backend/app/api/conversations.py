@@ -97,6 +97,7 @@ def get_conversation(
                 handler_label=HANDLER_LABELS[t.handler],
                 run_id=t.run_id,
                 reply=t.reply,
+                quote=t.quote,
                 created_at=t.created_at,
             )
             for t in turns

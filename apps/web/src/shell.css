@@ -289,3 +289,19 @@ body { font-family: var(--font); font-size: 14px; line-height: 1.5; background: 
 :root.compact .eaios-shell .thread { gap: 14px; }
 :root.compact .eaios-shell .row { padding-block: 5px; }
 :root.compact .eaios-shell .pcard { padding: 8px 10px; }
+
+/* Quote: chat text the next question quotes; the button by a selection and its right-click menu. */
+.eaios-shell .composer .quoting { display: flex; align-items: flex-start; gap: 8px; margin: 2px 0 4px; padding: 6px 4px 6px 10px; border-left: 3px solid var(--accent); background: var(--surface-2); border-radius: 6px; color: var(--muted); font-size: 13px; }
+.eaios-shell .composer .quoting > .i { flex: none; margin-top: 2px; color: var(--accent-text); }
+.eaios-shell .composer .quoting > span { flex: 1; min-width: 0; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+.eaios-shell .composer .quoting .iconbtn, .eaios-shell .composer .queued .iconbtn { width: 22px; height: 22px; }
+.eaios-shell .u .uquote { margin: 0 0 6px; padding: 2px 0 2px 10px; border-left: 3px solid var(--accent); color: var(--muted); font-size: 13px; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.eaios-shell .pick { position: fixed; z-index: 60; display: flex; flex-direction: column; gap: 2px; padding: 4px; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 12px 30px -12px color-mix(in srgb, var(--fg) 45%, transparent); transform: translate(-50%, calc(-100% - 8px)); }
+.eaios-shell .pick.at-cursor { transform: none; min-width: 130px; }
+.eaios-shell .pick button { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border: 0; border-radius: 7px; background: none; color: var(--fg); font: inherit; font-size: 13px; cursor: pointer; text-align: left; }
+.eaios-shell .pick button:hover, .eaios-shell .pick button:focus-visible { background: var(--surface-2); }
+/* Queue: questions typed while an answer is coming, in grey until they are asked. */
+.eaios-shell .composer .queued { list-style: none; margin: 0 0 2px; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.eaios-shell .composer .queued li { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 14px; padding: 2px 4px; }
+.eaios-shell .composer .queued .qtext { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.eaios-shell .composer .queued .qtext em { font-style: normal; opacity: .8; }

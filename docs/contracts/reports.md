@@ -88,3 +88,7 @@ Heartbeats are SSE comments (`: heartbeat`) every 15 s and are not persisted. Be
 | `figures_verified_structured_only` | Same deterministic verification; no narrative shown because the checker or model was unavailable, or no draft passed within the repair bound (`narrative` = `withheld_checker_unavailable`, `withheld_model_unavailable` or `withheld_failed_verification`) |
 
 `verification.inference_mode` is `gateway` or `fake`; fake runs also carry `inference_label` and are never model evidence.
+
+## Quote
+
+`POST /api/v1/chat` takes an optional `quote` (at most 2,000 characters): text the employee selected in the chat and quoted. The model reads the question with it, as it reads the last questions of the conversation (inside `<quote>` tags, as data), and fixed rules allow the quote's numbers and periods in the reworded question like an earlier question's. The quote is saved with the turn (`chat_turns.quote`, migration 0022) and returned as `quote` in `GET /api/v1/conversations/{id}`. It is text the employee chose to send, so it cannot widen what they may see.

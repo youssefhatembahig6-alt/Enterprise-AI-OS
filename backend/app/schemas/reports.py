@@ -28,6 +28,13 @@ class ChatRequest(StrictModel):
         "permission checks, verification and citations. An explicit mode (API clients and "
         "tests) runs that handler directly.",
     )
+    quote: str | None = Field(
+        default=None,
+        max_length=2000,
+        description="Text the employee selected in the chat and quoted (Quote): the question is "
+        "read with it, like an earlier question, and it is saved with the turn. It is text the "
+        "employee chose to send, so it cannot widen what they may see.",
+    )
     client_request_id: str | None = Field(
         default=None,
         pattern=r"^[A-Za-z0-9_-]{8,64}$",
@@ -82,6 +89,7 @@ class TurnOut(StrictModel):
         "is re-authorized for the caller at that moment. Null for a clarifying question."
     )
     reply: str | None = Field(description="The clarifying question's text; null otherwise.")
+    quote: str | None = Field(default=None, description="The text the question quoted, if any.")
     created_at: datetime
 
 

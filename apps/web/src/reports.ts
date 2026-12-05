@@ -244,6 +244,7 @@ export async function startReport(
   mode: AskMode = "auto",
   conversationId: string | null = null,
   onStart?: (start: ChatStart) => void,
+  quote: string | null = null,
 ): Promise<{ runId: string | null; ended: "done" | "dropped" }> {
   const response = await fetch(`${API_BASE_URL}/api/v1/chat`, {
     method: "POST",
@@ -253,6 +254,7 @@ export async function startReport(
       client_request_id: clientRequestId,
       mode,
       ...(conversationId ? { conversation_id: conversationId } : {}),
+      ...(quote ? { quote } : {}),
     }),
     credentials: FETCH_CREDENTIALS,
     cache: "no-store",
