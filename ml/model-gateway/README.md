@@ -17,6 +17,8 @@ Every route except `/health` requires `Authorization: Bearer $GATEWAY_TOKEN`. Cl
 
 ## Measured configuration
 
+> **GPU and chat model ([ADR 0901](../../docs/adr/0901-colab-l4-and-qwen35-candidate.md)):** the L4 is the default Colab GPU and serves `Qwen/Qwen3-14B-AWQ` @ `31c69efc29464b6bb0aee1398b5a7b50a99340c3` with `--quantization awq_marlin`; an A100 serves `Qwen/Qwen3-32B-AWQ` @ `0499c3ac83fdef8810b907a23894ba91e95eddd8`. `GATEWAY_CHAT_MODEL` (notebook cell 3) picks one. The table below is the measured M1 T4 configuration; the other settings are the same for all three.
+
 Pinned in [`gateway.py`](gateway.py) and in the backend settings (`MODEL_*_REVISION`), from the [M1 T4 report](../gpu-feasibility/reports/2026-11-20-target-t4.md):
 
 | Setting | Value |

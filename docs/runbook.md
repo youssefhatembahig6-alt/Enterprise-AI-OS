@@ -47,8 +47,8 @@ An open app renews your sign-in, for up to 12 hours (`SESSION_MAX_SECONDS`). You
 | GPU | Model | Status |
 | --- | --- | --- |
 | T4 (16 GB) | Qwen3-8B-AWQ | measured (M1) and the default outside the notebook |
-| L4 (24 GB) | Qwen3-14B-AWQ | not measured yet |
-| A100 (40 GB or more) | Qwen3-32B-AWQ | not measured yet |
+| L4 (24 GB) | Qwen3-14B-AWQ | the default since 2026-12-04; about 28 tokens/s with `awq_marlin`; the everyday model ([ADR 0901](adr/0901-colab-l4-and-qwen35-candidate.md)) |
+| A100 (40 GB or more) | Qwen3-32B-AWQ | served once (2026-12-05); not measured |
 
 Context (4,096 tokens) and the other vLLM settings are the same for all three. The recorded evidence and the browser tests (`run_m8_chat_colab.py all` and `preview`, below) are for the 8B model.
 
@@ -106,6 +106,8 @@ Then sign in at http://localhost:3000 as `finance.reader@niletech.example` (tena
 | No gateway (default) | `MODEL_MODE=gateway`, `LLM_BASE_URL` empty | Runs end with “The model service is unavailable” (`model_unavailable`) |
 | Labelled fake (development only) | `MODEL_MODE=fake docker compose up -d --wait api worker` | Deterministic double; the UI, every event and the run record say **FAKE INFERENCE**. Not model evidence |
 | Real model | Start the Colab gateway ([ml/model-gateway/README.md](../ml/model-gateway/README.md)); set `MODEL_MODE=gateway`, `LLM_BASE_URL=https://<tunnel-host>` (root, no `/v1`), `MODEL_GATEWAY_TOKEN`; `docker compose up -d --wait api worker` | Pinned Qwen3-8B-AWQ at utilization 0.75 / context 4096; the backend refuses other revisions |
+
+On the Colab L4 the gateway serves Qwen3-14B-AWQ instead, and an A100 serves Qwen3-32B-AWQ ([ADR 0901](adr/0901-colab-l4-and-qwen35-candidate.md)); `dev.py model-connect` pins the backend to the served model.
 
 Capture a run (raw SSE frames with arrival times, run diagnostics, evidence) to `var/m2-demo-<timestamp>.json`:
 
