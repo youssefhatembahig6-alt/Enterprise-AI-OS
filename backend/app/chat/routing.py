@@ -102,12 +102,19 @@ _CODE = re.compile(
     r"\bwhere\s+is\s+[\w\s]{1,40}\bimplemented\b",
     re.I,
 )
+# Softer signs that a question is about source code, enough to trust the model's reading.
+_CODE_HINT = re.compile(
+    r"\b(?:code|coded|functions?|class(?:es)?|modules?|methods?|apis?|scripts?|bugs?|"
+    r"implement\w*|librar(?:y|ies)|commits?|branch(?:es)?|unit\s+tests?|import\w*|"
+    r"variables?|config\w*|schema|migrations?\s+files?|handlers?|services?\s+layer)\b",
+    re.I,
+)
 # Company documents: policies, people, processes and the organisation's own records.
 _DOCUMENTS = re.compile(
     r"\b(polic(?:y|ies)|handbook|guidelines?|procedures?|leave|vacation|holidays?|"
     r"annual\s+leave|sick|maternity|paternity|parental|allowance|carry\s*(?:over|forward)|"
     r"roll\s*over|benefits?|payroll|salar(?:y|ies)|bonus(?:es)?|overtime|working\s+hours|"
-    r"remote\s+work|expenses?|reimburse\w*|travel|per\s+diem|onboarding|hr|"
+    r"remote\s+work|expenses?|reimburse\w*|travel|per\s+diem|onboarding|(?<!\d )(?<!\d)hr|"
     r"human\s+resources|employees?|staff|colleagues?|manager|department|team\s+lead|"
     r"memos?|minutes|board|strategy|commentary|catalogue|catalog|customers?|clients?|"
     r"suppliers?|deliver(?:y|ies)|security\s+handbook|it\s+security|passwords?|"
@@ -244,6 +251,10 @@ def company_handler(text: str, reading: Reading | None) -> tuple[Handler, str] |
         return named
     if reading and read == "report" and not reading.total and named:
         return named  # "our best customer in Q1": the report has totals only
+    if read == "code" and not _CODE_HINT.search(text):
+        # "do you do cloud migration and mobile apps?" asks what the company offers:
+        # the code handler is for questions about its source, which name some of it.
+        return named or ("documents", "model_documents")
     return read, f"model_{read}"
 
 

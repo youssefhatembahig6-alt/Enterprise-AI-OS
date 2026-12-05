@@ -175,7 +175,8 @@ def relevance_filter(
 
 def locate_quote(span_text: str, quote: str) -> tuple[int, int] | None:
     """Exact span of ``quote`` inside ``span_text`` (code points), tolerating only
-    whitespace differences. Returns the first occurrence within the passage."""
+    whitespace differences and Markdown emphasis marks the quote left out ("Owner: Sherif
+    Hafez" in "**Owner:** Sherif Hafez"). Returns the first occurrence within the passage."""
 
     position = span_text.find(quote)
     if position >= 0:
@@ -185,7 +186,29 @@ def locate_quote(span_text: str, quote: str) -> tuple[int, int] | None:
         return None
     pattern = r"\s+".join(re.escape(t) for t in tokens)
     match = re.search(pattern, span_text)
-    return (match.start(), match.end()) if match else None
+    if match is None:
+        marks = r"(?:\*{1,3}|_{1,2})?"
+        pattern = (marks + r"\s+" + marks).join(re.escape(t) for t in tokens)
+        match = re.search(pattern, span_text)
+    if match:
+        return match.start(), match.end()
+    return _covering_span(span_text, quote)
+
+
+def _covering_span(span_text: str, quote: str) -> tuple[int, int] | None:
+    """Lines copied from nearby places of one source, in any order ("Owner: ..." then
+    "Effective: ..." from a policy's header): the source's own passage that holds them all,
+    when it is no longer than a quote may be."""
+
+    lines = [line for line in quote.splitlines() if line.strip()]
+    if len(lines) < 2:
+        return None
+    found = [locate_quote(span_text, line) for line in lines]
+    if any(f is None for f in found):
+        return None
+    start = min(f[0] for f in found if f)
+    end = max(f[1] for f in found if f)
+    return (start, end) if end - start <= MAX_QUOTE_CHARS else None
 
 
 _PIECE = re.compile(r"[^\n.!?]+(?:[.!?]+|$)", re.M)
@@ -375,18 +398,41 @@ def decision(quote: str, question: str) -> Decision | None:
 _STATED = re.compile(
     r"^[\s\-*\u2022]*\**([A-Za-z][A-Za-z ]{1,60}?)\**\s*:\s*\**(\d+(?:\.\d+)?)\**\s*$"
 )
-_KEY_UNITS = {"hour": "hours", "day": "days", "week": "weeks", "month": "months", "year": "years"}
+_KEY_UNITS = {
+    "minute": "minutes",
+    "hour": "hours",
+    "day": "days",
+    "week": "weeks",
+    "month": "months",
+    "year": "years",
+}
 _ASKED = re.compile(
     r"(?<![\w.$])\$?(\d+(?:\.\d+)?)(?!\.\d)(?!\s*(?:st|nd|rd|th)\b)(?!\d)"
-    r"(?:[\s-]*(hours?|hrs?|days?|weeks?|months?|years?|yrs?|usd|dollars?|bucks|egp|aed|%|percent))?",
+    r"(?:[\s-]*(minutes?|mins?|hours?|hrs?|days?|weeks?|months?|years?|yrs?|usd|dollars?|bucks|"
+    r"egp|aed|%|percent))?",
     re.I,
 )
+_MINUTES_IN = {"minutes": 1, "hours": 60}
 _TIME_UNITS = {
+    **{"minute": "minutes", "minutes": "minutes", "min": "minutes", "mins": "minutes"},
     **{"hour": "hours", "hours": "hours", "hr": "hours", "hrs": "hours"},
     **{"day": "days", "days": "days", "week": "weeks", "weeks": "weeks"},
     **{"month": "months", "months": "months", "year": "years", "years": "years"},
     **{"yr": "years", "yrs": "years"},
 }
+
+
+_FIELD = re.compile(r"^[\s\-*\u2022]*\**([A-Za-z][A-Za-z ]{1,40}?)\s*:\**\s*\**(\S.*?)\**\s*$")
+
+
+def _fields(quote: str) -> list[str] | None:
+    """A quote made only of two or more "Key: value" lines, as "Key: value" without marks."""
+
+    lines = [line for line in quote.splitlines() if line.strip() and line.strip() != "---"]
+    found = [_FIELD.match(line) for line in lines]
+    if len(lines) < 2 or not all(found):
+        return None
+    return [f"{m.group(1).strip()}: {m.group(2).strip()}" for m in found if m]
 
 
 def stated_comparison(quote: str, question: str) -> str | None:
@@ -399,15 +445,20 @@ def stated_comparison(quote: str, question: str) -> str | None:
         return None
     key, limit = stated.group(1).strip(), Decimal(stated.group(2))
     key_unit = next((u for w, u in _KEY_UNITS.items() if w in key.lower()), None)
-    found = set()
+    found: set[tuple[str, str | None]] = set()
     for m in _ASKED.finditer(question):
         unit = _TIME_UNITS.get((m.group(2) or "").lower())
         if (unit == key_unit) if key_unit else unit is None:
-            found.add(m.group(1))
+            found.add((m.group(1), None))
+        elif key_unit in _MINUTES_IN and unit in _MINUTES_IN:
+            found.add((m.group(1), unit))  # "1 hr" against "Session Timeout Minutes: 30"
     if len(found) != 1:
         return None
-    (said,) = found
+    ((said, unit),) = found
     value = Decimal(said)
+    if unit and key_unit:
+        value = value * _MINUTES_IN[unit] / _MINUTES_IN[key_unit]
+        said = f"{said} {unit[:-1] if said == '1' else unit} ({value.normalize():f} {key_unit})"
     where = "the same as" if value == limit else "above" if value > limit else "below"
     return f"Your {said} is {where} {stated.group(2)}."
 
@@ -503,9 +554,34 @@ def _heading(passage: dict[str, Any]) -> str:
     return "".join(f"{line}\n" for line in [*lines, prefix] if line)
 
 
+_IN_CURRENCY = re.compile(
+    r"\s*\b(?:in|into)\s+(egp|aed|usd|eur|gbp|sar|egyptian\s+pounds?|dirhams?|dollars?|euros?)\b",
+    re.I,
+)
+_CURRENCY_CODES = {"egyptian": "egp", "dirham": "aed", "dollar": "usd", "euro": "eur"}
+
+
+def without_absent_currency(question: str, passages: list[dict[str, Any]]) -> str:
+    """The question without "in EGP" when no passage gives any figure in that currency: the
+    model then states the figure in the source's own currency instead of refusing, and it
+    never converts it (nothing in the sources would support the conversion)."""
+
+    found = _IN_CURRENCY.search(question)
+    if found is None:
+        return question
+    word = found.group(1).lower()
+    code = next((c for w, c in _CURRENCY_CODES.items() if word.startswith(w)), word)
+    names = {code, word.split()[0].rstrip("s")}
+    text = " ".join(str(p["title"]) + " " + str(p["span_text"]) for p in passages).lower()
+    if any(re.search(rf"\b{re.escape(n)}", text) for n in names):
+        return question
+    return (question[: found.start()] + question[found.end() :]).strip()
+
+
 def answer_messages(
     question: str, passages: list[dict[str, Any]], feedback: list[str] | None
 ) -> list[dict[str, str]]:
+    question = without_absent_currency(question, passages)
     sources = "\n".join(
         f'<source id="{p["source_id"]}" document="{_attr(p["title"])}"'
         f' section="{_attr(" > ".join(p["heading_path"]))}"'
@@ -528,7 +604,11 @@ def answer_messages(
         'theirs. A policy may state its rules as short "Key: value" lines; read each as the '
         'rule it names ("Taxi Only Below Km: 20" means trips under 20 km are by taxi only; '
         '"Max Guests: 4" means at most 4 guests), quote the line, and add no unit or word it does '
-        'not give ("The maximum number of guests is 4.", not "4 adults"). When asked for the '
+        'not give ("The maximum number of guests is 4.", not "4 adults"). If the question asks '
+        'for a figure in a currency or unit the source does not give ("in EGP"), still answer '
+        "with the figure as the source gives it, in the currency the source names (a "
+        '"Currency: USD" line counts: quote it with the figure, "The training budget is USD '
+        '1500."), and never convert it. When asked for the '
         "most, highest or "
         "lowest, compare the figures in the sources and state the figure of the one you found "
         '("Printing went over budget by 4.2% in Q1 2026."), not that it is the most. Never guess: '
@@ -672,7 +752,16 @@ def _check_sentence(
             " (state the rule in the source's own words, without it)"
         )
     text = shown or sentence["text"]
-    if compared:
+    fields = None if shown or compared else _fields(quote)
+    if fields:
+        # "**Effective:** ...", "**Owner:** ...": the model's own words for a document's
+        # fields ("written by", "starts on") are not the source's, so the sentence is the
+        # fields themselves, which the checker judges.
+        text = f"{passage['title']}: " + "; ".join(f"\u201c{f}\u201d" for f in fields) + "."
+        if any(v["text"] == text for v in verified):
+            return None
+        compared = line = ". ".join(fields) + "."
+    elif compared:
         # A bare "Key: value" line: whether its number is a limit to stay under or above is
         # not for fixed rules to say, and the model's own wording of it adds units the line
         # does not have. So the sentence is the line itself, then where the employee's

@@ -75,7 +75,8 @@ about, one of:
 - "sales": figures of the company's own sales, revenue, turnover or orders: how much was sold or earned, how many orders, the best customer or product by sales. Also a request to send or make a sales or transactions report for some time.
 - "documents": anything else about working at the company or about the company itself: rules, leave, pay, home working, expenses, passwords and IT rules, offices, people, customers, products, plans, budgets, invoices, and why a company figure changed. "Can I ..." and "do I have to ..." at work are documents.
 - "contracts": terms, dates or clauses of the company's contracts, agreements or licences.
-- "code": how the company's own software or repositories work.
+- "code": how the company's own software or repositories work. The services or products the
+  company sells ("do you do cloud migration and mobile apps?") are "documents", not "code".
 - "general": greetings, general knowledge, what a word means, how to program, and writing or translating a text for them. Not about this company.
 - "unclear": too vague to know the subject, even with the earlier questions.
 
@@ -84,7 +85,7 @@ follow_up: true only if the message needs an earlier question or the quoted text
 parts: null, except when the message asks about two or three different subjects ("my leave, and sales in May"). Then each one as a complete question of its own, in order, with all their numbers. One subject for two places, people or times is one question: null.
 
 Only for sales (otherwise null):
-- periods: the times they ask about, each written as "Q1 2025", "Q1", "March 2025", "March", "2025", "January to June 2025", "last quarter", "quarter before last" (the one before the last one), "last month", "month before last", "this year", "last year" or "same period last year" (only as the second of two). Half a year is a range of months. Write a year only if they wrote it. [] if they name no time, or a time that is not whole months (a week, a day, a holiday).
+- periods: the times they ask about, each written as "Q1 2025", "Q1", "March 2025", "March", "2025", "January to June 2025", "last quarter", "quarter before last" (the one before the last one), "last month", "month before last", "this year", "last year", "Q3 last year", "March this year", "first half of last year" or "same period last year" (only as the second of two). Half a year is a range of months. Write a year only if they wrote it. [] if they name no time, or a time that is not whole months (a week, a day, a holiday).
 - want: "total" for how much or how many orders in one time; "compare" for two times against each other (higher, better, growth, change); "average" for the average value of an order; "check" if they state an amount and ask if it is right, or if sales were over or under an amount; "other" for anything else: by region, customer or product, sales of one product or item, the best month, unpaid or cancelled orders, forecasts, another currency.
 - claim: for "check" the amount as they wrote it, such as "2 million". Otherwise null.
 
@@ -190,6 +191,56 @@ _ONE = rf"(?:q([1-4])|({_MONTH_RE}))(?:\s+(\d{{4}}|[2-9]\d))?"
 _WRITTEN = re.compile(rf"{_ONE}(?:\s*(?:to|-)\s*{_ONE})?", re.I)
 _HALF = re.compile(r"(?:h([12])|(first|second) half)(?:\s+(?:of\s+)?(\d{4}))?", re.I)
 
+# "q3 last year", "second half this year", "march last yr": a part of a year by its name.
+_PART_OF_YEAR_READ = re.compile(
+    rf"^(?:q([1-4])|(first|1st|second|2nd) half|h([12])|({_MONTH_RE}))\s+"
+    r"(last|previous|prior|past|this|current)\s+(?:yr|year)$",
+    re.I,
+)
+_YEAR_WORD = re.compile(
+    r"\b(last|previous|prior|past|this|current)\s+(?:calendar\s+)?(?:yr|year)\b", re.I
+)
+_PART_OF_YEAR_FIXED = re.compile(
+    rf"^(?:q([1-4])|the (first|second) half|({_MONTH_RE})) of (?:the last|this) calendar year$",
+    re.I,
+)
+
+
+def _part_of_year(text: str, typed: str) -> str | None:
+    """The fixed form of a part of last or this year, when the employee wrote which year."""
+
+    match = _PART_OF_YEAR_READ.fullmatch(text)
+    if match is None:
+        return None
+    quarter, half_word, half_number, month, which = match.groups()
+    last = which.lower() not in ("this", "current")
+    if not any((w.lower() not in ("this", "current")) == last for w in _YEAR_WORD.findall(typed)):
+        return None  # the model added "last year" or "this year"
+    year = "the last calendar year" if last else "this calendar year"
+    if quarter:
+        return f"Q{quarter} of {year}"
+    if half_word or half_number:
+        first = (half_word or "").lower() in ("first", "1st") or half_number == "1"
+        return f"the {'first' if first else 'second'} half of {year}"
+    return f"{_MONTH_NAME[_MONTHS[month.lower()]]} of {year}"
+
+
+def _part_months(text: str) -> set[int]:
+    """The months of a fixed part of a year ("Q3 of the last calendar year")."""
+
+    match = _PART_OF_YEAR_FIXED.fullmatch(text)
+    if match is None:
+        return set()
+    quarter, half, month = match.groups()
+    if quarter:
+        return set(range(3 * int(quarter) - 2, 3 * int(quarter) + 1))
+    if half:
+        return set(range(1, 7)) if half.lower() == "first" else set(range(7, 13))
+    return {_MONTHS[month.lower()]}
+
+
+_MONTH_NAME = list(calendar.month_name)
+
 _YEAR_FIRST = re.compile(rf"^(\d{{4}}) (q[1-4]|h[12]|{_MONTH_RE})$", re.I)  # "2025 H2"
 
 
@@ -256,6 +307,7 @@ class _Known:
     years: frozenset[int]
     earlier: frozenset[int]  # years of the earlier questions, only for a follow-up
     follow_up: bool
+    before: str = ""  # the earlier questions' text, only for a follow-up
 
     def dated(self, months: _Months) -> _Months | None:
         """With the year the employee meant, or None when the model's year is not theirs."""
@@ -309,6 +361,9 @@ def _read_periods(raw: object, known: _Known, join: bool) -> list[_Months | str]
         if text in _RELATIVE:
             found.append(_RELATIVE[text])
             continue
+        if part := _part_of_year(text, f"{known.typed} {known.before}"):
+            found.append(part)
+            continue
         months = _months(text)
         dated = known.dated(months) if months else None
         if dated is None:
@@ -331,6 +386,9 @@ def _agrees(absolute: list[_Months], found: list[_Months | str], known: _Known) 
     names: set[int] = set()
     for months in absolute:
         names |= months.names
+    for item in found:
+        if isinstance(item, str):
+            names |= _part_months(item)
     quarters = {
         int(m.group(1)) if m.group(1) else _ORDINALS[m.group(2).lower()]
         for m in _NAMED_QUARTER.finditer(typed)
@@ -467,7 +525,8 @@ def _report_question(
     if want == "check" and claim is None:
         return None
     before = frozenset(_years(" ".join(earlier))) if follow_up else frozenset[int]()
-    known = _Known(typed, frozenset(_years(typed)), before, follow_up)
+    said_before = " ".join(earlier) if follow_up else ""
+    known = _Known(typed, frozenset(_years(typed)), before, follow_up, said_before)
     exact = extract_periods(typed)
     periods: list[_Months | str] | None
     if follow_up and (beside := _stepped(typed, earlier)) and want in ("total", "compare"):
@@ -495,7 +554,7 @@ def _report_question(
     written = [p if isinstance(p, str) else p.written() for p in periods]
     if None in written or written[0] == A_YEAR_EARLIER or len(set(written)) != len(written):
         return None
-    if len(written) == 1 and isinstance(periods[0], str):
+    if len(written) == 1 and isinstance(periods[0], str) and not _part_months(periods[0]):
         if known.years or _NAMED_QUARTER.search(typed) or _NAMED_MONTH.search(typed):
             return None  # "last quarter" was not all they wrote
         if "before the latest" in periods[0] and not (follow_up or _COUNTS_BACK.search(typed)):

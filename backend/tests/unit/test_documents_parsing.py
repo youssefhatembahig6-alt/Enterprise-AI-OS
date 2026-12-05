@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from app.documents.answers import (
+    _check_sentence,
     _other_words,
     checked_claim,
     checker_premise,
@@ -21,6 +22,7 @@ from app.documents.answers import (
     stated_comparison,
     stated_numbers,
     unsupported_number,
+    without_absent_currency,
     wrong_verdict,
     yes_or_no,
 )
@@ -419,3 +421,69 @@ def test_no_comparison_without_exactly_one_number_of_the_kind() -> None:
     )
     assert stated_comparison("- Max Remote Days Per Week: 3", "how many remote days?") is None
     assert stated_comparison("Owner: Salma ElGendy", "who owns it, 2?") is None
+
+
+def test_a_quote_without_the_markdown_bold_marks_is_located() -> None:
+    body = "# Leave policy\n**Owner:** Sherif Hafez, HR Lead\n**Effective:** 1 January 2026\n"
+    found = locate_quote(body, "Owner: Sherif Hafez, HR Lead")
+    assert found is not None
+    assert body[found[0] : found[1]] == "Owner:** Sherif Hafez, HR Lead"
+    assert locate_quote(body, "Owner: Sherif Hafez, CEO") is None
+
+
+def test_nearby_lines_quoted_out_of_order_cite_the_passage_holding_both() -> None:
+    body = "**Version:** 2026.1\n\n**Effective:** 2026-06-30\n\n**Owner:** Sherif Hafez, HR Lead\n"
+    found = locate_quote(body, "**Owner:** Sherif Hafez, HR Lead\n\n**Effective:** 2026-06-30")
+    assert found is not None
+    assert (
+        body[found[0] : found[1]] == "**Effective:** 2026-06-30\n\n**Owner:** Sherif Hafez, HR Lead"
+    )
+    assert locate_quote(body, "**Owner:** Sherif Hafez\n\n**Effective:** 2027-01-01") is None
+
+
+def test_an_hour_is_compared_with_a_rule_in_minutes() -> None:
+    question = "how long b4 the system kicks me out if im idle — 1 hr?"
+    found = stated_comparison("- Session Timeout Minutes: 30", question)
+    assert found == "Your 1 hour (60 minutes) is above 30."
+    assert stated_comparison("- Session Timeout Minutes: 30", "is it 45 mins?") == (
+        "Your 45 is above 30."
+    )
+    assert stated_comparison("- Password Min Length: 14", "min length, 12?") == (
+        "Your 12 is below 14."
+    )
+
+
+def test_a_documents_fields_are_said_in_the_sources_own_words() -> None:
+    span = "**Version:** 2026.1\n\n**Effective:** 2026-06-30\n\n**Owner:** Sherif Hafez, HR Lead\n"
+    passage = {
+        "source_id": "s1",
+        "title": "Leave Policy",
+        "span_text": span,
+        "char_start": 0,
+        "prefix": "",
+        "heading_path": [],
+    }
+    sentence = {
+        "text": "The leave policy was written by Sherif Hafez, HR Lead, and starts on 2026-06-30.",
+        "cites": ["s1"],
+        "quote": "**Owner:** Sherif Hafez, HR Lead\n\n**Effective:** 2026-06-30",
+    }
+    checked = _check_sentence(sentence, {"s1": passage}, "who wrote it n when does it start", [])
+    assert isinstance(checked, dict)
+    assert checked["text"] == (
+        "Leave Policy: \u201cEffective: 2026-06-30\u201d; \u201cOwner: Sherif Hafez, HR Lead\u201d."
+    )
+    assert checked["compared"] == "Effective: 2026-06-30. Owner: Sherif Hafez, HR Lead."
+
+
+def test_a_currency_no_source_uses_is_left_out_of_the_question() -> None:
+    benefits = {"title": "Benefits Guide", "span_text": "- Currency: USD\n- Training Budget: 1500"}
+    leave = {"title": "Leave Policy", "span_text": "- Egypt (EG): 21 days per year."}
+    question = "How much training money do employees get per year in EGP?"
+    assert without_absent_currency(question, [benefits, leave]) == (
+        "How much training money do employees get per year?"
+    )
+    contract = {"title": "Contract", "span_text": "Fee: EGP 20,000"}
+    assert without_absent_currency("What is the fee in EGP?", [contract]) == (
+        "What is the fee in EGP?"
+    )
