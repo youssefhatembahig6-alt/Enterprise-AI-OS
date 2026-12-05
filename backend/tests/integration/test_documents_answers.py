@@ -793,6 +793,35 @@ def test_one_repair_then_published(corpus: Any, documents_db: DbHarness, model: 
     assert retry and retry[0].data["attempt"] == 2
 
 
+def test_the_last_draft_shows_only_its_checked_sentences(
+    corpus: Any, documents_db: DbHarness, model: Any
+) -> None:
+    client, _, _ = corpus
+    quote = "370 open invoices were already past their due date at the reference date."
+    answer = json.dumps(
+        {
+            "answerable": True,
+            "sentences": [
+                {
+                    "text": "370 open invoices were past their due date.",
+                    "cites": ["s1"],
+                    "quote": quote,
+                },
+                {"text": "This was likely planned.", "cites": ["s1"], "quote": quote},
+                {"text": "It cost 999 dollars.", "cites": ["s1"], "quote": quote},
+            ],
+        }
+    )
+    guess = lambda p, h: CheckResult(0.01 if "likely" in h else 0.99, 0.0, 0.0)  # noqa: E731
+    model(FakeModelClient({"answer": [answer] * 3}, checker=guess))
+    stream = ask_docs(client, documents_db, "niletech/finance-reader", FINANCE_Q)
+    assert stream.done["outcome"] == "published", stream.raw[-500:]
+    shown = " ".join(payload for _, _, payload in _normalize(stream))
+    assert "past their due date" in shown
+    assert "likely" not in shown and "999" not in shown
+    assert len([f for f in stream.of("status") if f.data["state"] == "retrying"]) == 2
+
+
 def test_checker_rejection_and_unavailability_abstain(
     corpus: Any, documents_db: DbHarness, model: Any
 ) -> None:

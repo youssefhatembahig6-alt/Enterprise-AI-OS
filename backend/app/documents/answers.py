@@ -30,6 +30,9 @@ import operator
 import re
 import uuid
 from collections.abc import Callable
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
+from itertools import combinations
 from typing import Any, TypedDict
 from uuid import UUID
 
@@ -250,15 +253,36 @@ def unsupported_number(
     known = stated_numbers(passage, quote)
     asked = {m.group(0).replace(",", "") for m in NUMBER_PATTERN.finditer(question)}
     cases = [m.span() for m in _OWN_CASE.finditer(sentence)]
+    worked = _worked_out(known)
     for m in NUMBER_PATTERN.finditer(sentence):
         number = m.group(0).replace(",", "")
         own = number in asked and any(a <= m.start() < b for a, b in cases)
-        if number not in known and not own:
+        if number not in known and not own and _decimal(number) not in worked:
             return m.group(0)
     return None
 
 
-_UNIT = r"(years?|months?|weeks?|days?|hours?|characters?)"
+def _decimal(number: str) -> Decimal | None:
+    try:
+        return Decimal(number.rstrip("%"))
+    except InvalidOperation:
+        return None
+
+
+def _worked_out(known: set[str]) -> set[Decimal]:
+    """The difference and the sum of two of the quote's own amounts: "USD 33,750 less than the
+    budget" when the quote has 95,000 and 61,250. Percentages and small numbers (years, days,
+    quarters) are left out, so "Q1 2026" does not allow 2027."""
+
+    values = sorted(
+        {v for n in known if "%" not in n and (v := _decimal(n)) is not None and abs(v) >= 100}
+    )
+    pairs = list(combinations(values, 2))
+    return {a + b for a, b in pairs} | {b - a for a, b in pairs}
+
+
+# Units as employees type them too: "charecters", "yeras".
+_UNIT = r"(y(?:ea|ae|e)rs?|yrs?|months?|weeks?|days?|hours?|char[a-z]{0,3}ters?)"
 _COUNT = rf"(\d+|{'|'.join(_NUMBER_WORDS)})"
 # A rule's condition on an amount: "after ten years", "at least 14 characters", "up to five
 # unused days". Each maps to how the employee's amount must compare with it.
@@ -288,33 +312,66 @@ _CASE = re.compile(rf"\b{_COUNT}\s+(?:[a-z-]+\s+)?{_UNIT}\b", re.I)
 _VERDICT = re.compile(r"^\W*(yes|no)\b", re.I)
 
 
+def _unit(word: str) -> str:
+    word = word.lower()
+    if word.startswith("char"):
+        return "characters"
+    if word.startswith("y"):
+        return "years"
+    return word if word.endswith("s") else word + "s"
+
+
 def _amounts(pattern: re.Pattern[str], text: str) -> list[tuple[str, int, str]]:
     found = []
     for m in pattern.finditer(text):
         *words, count, unit = m.groups()
         value = int(count) if count.isdigit() else int(_NUMBER_WORDS[count.lower()])
-        found.append((" ".join(words[0].lower().split()) if words else "", value, unit.lower()))
+        found.append((" ".join(words[0].lower().split()) if words else "", value, _unit(unit)))
     return found
+
+
+@dataclass(frozen=True)
+class Decision:
+    """What the fixed rules make of the employee's own amount against a rule of the quote:
+    ``meets`` is None when the question gives several amounts of that unit ("3 years in Dubai
+    and 8 in Cairo, 11 in total"), and which one the rule counts is not for a rule to say."""
+
+    meets: bool | None
+    reason: str
+
+
+def decision(quote: str, question: str) -> Decision | None:
+    """The answer to "does my amount meet the rule?", when the quote has a condition on an
+    amount ("after ten years") and the question gives the employee's own amount in the same
+    unit. Fixed rules: the checker cannot compare numbers, so it accepted "Yes" for 9 years
+    against "after ten"."""
+
+    if _NEGATION_WORDS.search(question):
+        return None
+    cases = _amounts(_CASE, question)
+    for test, limit, unit in _amounts(_CONDITION, quote):
+        values = sorted({value for _, value, asked in cases if asked == unit})
+        if len(values) > 1:
+            said = ", ".join(map(str, values))
+            return Decision(None, f"the question gives several amounts ({said} {unit})")
+        if values:
+            meets = _TESTS[test](values[0], limit)
+            answer = "Yes" if meets else "No"
+            return Decision(meets, f'{answer}: {values[0]} {unit} against "{test} {limit} {unit}"')
+    return None
 
 
 def _verdict(sentence: str, quote: str, question: str) -> tuple[bool, str] | None:
     """(whether the sentence's "Yes" or "No" is right, the right answer with its reason), when
-    the employee's own amount meets or misses a condition of the quote. Fixed rules: the
-    checker cannot compare numbers, so it accepted "Yes" for 9 years against "after ten"."""
+    the fixed rules decide it."""
 
     verdict = _VERDICT.match(sentence)
-    if verdict is None or _NEGATION_WORDS.search(question):
+    found = decision(quote, question) if verdict else None
+    if verdict is None or found is None:
         return None
-    cases = _amounts(_CASE, question)
-    for test, limit, unit in _amounts(_CONDITION, quote):
-        for _, value, asked in cases:
-            if asked.rstrip("s") != unit.rstrip("s"):
-                continue
-            meets = _TESTS[test](value, limit)
-            answer = "Yes" if meets else "No"
-            right = meets == (verdict.group(1).lower() == "yes")
-            return right, f'{answer}: {value} {asked} against "{test} {limit} {unit}"'
-    return None
+    if found.meets is None:
+        return False, f"not Yes or No: {found.reason}, so give the rule without deciding"
+    return found.meets == (verdict.group(1).lower() == "yes"), found.reason
 
 
 _AUXILIARY = re.compile(
@@ -348,6 +405,23 @@ def wrong_verdict(sentence: str, quote: str, question: str) -> str | None:
         return "not Yes or No: the question does not ask that, so do not start with either"
     found = _verdict(sentence, quote, question)
     return found[1] if found and not found[0] else None
+
+
+def decided(sentence: str, quote: str, question: str) -> str | None:
+    """The sentence to show when the fixed rules decide the answer and the sentence agrees
+    with them or gives none: their "Yes" or "No", then the source's own words. The checker
+    cannot judge a rule applied to the employee ("your password is fine"), so the model's
+    own wording of it was refused even when its answer was right."""
+
+    if not yes_or_no(question):
+        return None
+    found = decision(quote, question)
+    if found is None or found.meets is None:
+        return None
+    verdict = _VERDICT.match(sentence)
+    if verdict and (verdict.group(1).lower() == "yes") != found.meets:
+        return None
+    return f"{'Yes' if found.meets else 'No'}. {quote}"
 
 
 def checked_claim(sentence: str, quote: str, question: str) -> str:
@@ -398,8 +472,10 @@ def answer_messages(
         '("No. Employees get 30 days after ten years of service."). When asked for the '
         "most, highest or "
         "lowest, compare the figures in the sources and state the figure of the one you found "
-        '("Printing went over budget by 4.2% in Q1 2026."), not that it is the most. If the '
-        'sources do not answer the question, answer {"answerable": false}.\n\n'
+        '("Printing went over budget by 4.2% in Q1 2026."), not that it is the most. Never guess: '
+        "leave out any part of the question the sources do not answer, and never say what is "
+        "likely or probable. If the "
+        'sources do not answer the question at all, answer {"answerable": false}.\n\n'
         f"Question: {question}\n\nSources:\n{sources}\n\n"
         'Answer with JSON only: {"answerable": true, "sentences": [{"text": "...", '
         '"cites": ["s1"], "quote": "exact text from s1"}]}'
@@ -474,6 +550,65 @@ def parse_answer(text_: str) -> tuple[bool, list[dict[str, Any]]]:
             raise MalformedOutput("invalid_quote")
         out.append({"text": sentence.strip(), "cites": list(dict.fromkeys(cites)), "quote": quote})
     return True, out
+
+
+def _located(
+    sentence: dict[str, Any], by_id: dict[str, dict[str, Any]]
+) -> tuple[dict[str, Any], tuple[int, int]] | None:
+    """The cited passage and span of the sentence's quote: an exact quote in any cited source
+    first, then one copied with a slip."""
+
+    quote = sentence["quote"].strip()
+    for find in (locate_quote, near_quote):
+        for cite in sentence["cites"]:
+            span = find(by_id[cite]["span_text"], quote)
+            if span is not None:
+                return by_id[cite], span
+    return None
+
+
+def _check_sentence(
+    sentence: dict[str, Any],
+    by_id: dict[str, dict[str, Any]],
+    question: str,
+    verified: list[dict[str, Any]],
+) -> dict[str, Any] | str | None:
+    """The sentence ready for the checker, why the fixed rules refuse it, or None when an
+    earlier sentence already says it."""
+
+    if any(c not in by_id for c in sentence["cites"]):
+        return "unknown source id"
+    if not MIN_QUOTE_CHARS <= len(sentence["quote"].strip()) <= MAX_QUOTE_CHARS:
+        return "quote length out of range"
+    located = _located(sentence, by_id)
+    if located is None:
+        return "quote is not an exact passage of a cited source"
+    passage, (start, end) = located
+    quote = passage["span_text"][start:end]
+    verdict = wrong_verdict(sentence["text"], quote, question)
+    if verdict is not None:
+        hint = "" if verdict.startswith("not") else " (start with it and give the rule)"
+        return f"the answer is {verdict}{hint}"
+    shown = decided(sentence["text"], quote, question)
+    answered = any(_VERDICT.match(v["text"]) for v in verified)
+    if shown and not _VERDICT.match(sentence["text"]) and answered:
+        shown = None  # one Yes or No per answer
+    if shown and any(v["text"] == shown for v in verified):
+        return None  # two sentences of the same rule: it is said once
+    number = None if shown else unsupported_number(sentence["text"], passage, quote, question)
+    if number is not None:
+        return (
+            f"number {number} is not in the quote"
+            " (state the rule in the source's own words, without it)"
+        )
+    return {
+        **sentence,
+        "text": shown or sentence["text"],
+        "passage": passage,
+        "quote": quote,
+        "char_start": passage["char_start"] + start,
+        "char_end": passage["char_start"] + end,
+    }
 
 
 class DocumentAnswerWorkflow(ReportWorkflow):
@@ -720,57 +855,19 @@ class DocumentAnswerWorkflow(ReportWorkflow):
         feedback: list[str] = []
         verified: list[dict[str, Any]] = []
         for index, sentence in enumerate(state["sentences"], start=1):
-            unknown = [c for c in sentence["cites"] if c not in by_id]
-            if unknown:
-                feedback.append(f"sentence {index}: unknown source id")
-                continue
-            quote = sentence["quote"].strip()
-            if not MIN_QUOTE_CHARS <= len(quote) <= MAX_QUOTE_CHARS:
-                feedback.append(f"sentence {index}: quote length out of range")
-                continue
-            located = None
-            for find in (locate_quote, near_quote):  # an exact quote in any cited source first
-                for cite in sentence["cites"]:
-                    passage = by_id[cite]
-                    span = find(passage["span_text"], quote)
-                    if span is not None:
-                        located = (passage, span)
-                        break
-                if located is not None:
-                    break
-            if located is None:
-                feedback.append(
-                    f"sentence {index}: quote is not an exact passage of a cited source"
-                )
-                continue
-            passage, (start, end) = located
-            exact_quote = passage["span_text"][start:end]
-            number = unsupported_number(sentence["text"], passage, exact_quote, state["question"])
-            verdict = wrong_verdict(sentence["text"], exact_quote, state["question"])
-            if verdict is not None:
-                feedback.append(
-                    f"sentence {index}: the answer is {verdict}"
-                    + ("" if verdict.startswith("not") else " (start with it and give the rule)")
-                )
-            elif number is not None:
-                feedback.append(
-                    f"sentence {index}: number {number} is not in the quote"
-                    " (state the rule in the source's own words, without it)"
-                )
-            else:
-                verified.append(
-                    {
-                        **sentence,
-                        "passage": passage,
-                        "quote": exact_quote,
-                        "char_start": passage["char_start"] + start,
-                        "char_end": passage["char_start"] + end,
-                    }
-                )
+            checked = _check_sentence(sentence, by_id, state["question"], verified)
+            if isinstance(checked, str):
+                feedback.append(f"sentence {index}: {checked}")
+            elif checked is not None:
+                verified.append(checked)
+        last = state.get("answer_attempt", 0) >= self.max_drafts
         if feedback:
             for item in feedback:
                 self._stat(state, "rejections", "answer:" + item.split(": ", 1)[1])
-            return {"answer_feedback": feedback}
+            if not (last and verified):
+                return {"answer_feedback": feedback}
+            # The last draft: the sentences that passed are shown, the others left out.
+            self._stat(state, "sentences_left_out", len(feedback))
         pairs = [
             (
                 checker_premise([by_id[c] for c in v["cites"]]),
@@ -791,6 +888,13 @@ class DocumentAnswerWorkflow(ReportWorkflow):
         self._stats_for(state)["checker_scores"] = values
         threshold = self.deps.settings.checker_entailment_threshold
         weak = [i for i, s in enumerate(scores, start=1) if s.entailment < threshold]
+        if weak and last and len(weak) < len(verified):
+            self._stat(state, "sentences_left_out", len(weak))
+            for _ in weak:
+                self._stat(state, "rejections", "answer:claim_not_supported")
+            verified = [v for i, v in enumerate(verified, start=1) if i not in weak]
+            values = [v for i, v in enumerate(values, start=1) if i not in weak]
+            weak = []
         if weak:
             for _ in weak:
                 self._stat(state, "rejections", "answer:claim_not_supported")

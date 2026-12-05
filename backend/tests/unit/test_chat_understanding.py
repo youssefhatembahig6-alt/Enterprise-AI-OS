@@ -169,6 +169,11 @@ def test_an_uncertain_period_is_asked_for_and_never_guessed(typed: str, periods:
             "Were gross fulfilled sales 33.3 million in June 2026?",
         ),
         (
+            "my colleuge says we made like 100 milion in Q2 2026 with tax included, is he right",
+            {"want": "check", "periods": ["Q2 2026"], "claim": "100 milion"},
+            "Were gross fulfilled sales 100 million in Q2 2026?",
+        ),
+        (
             "we got 291 orders in Q1 2026 right?",
             {"want": "check", "periods": ["Q1 2026"], "claim": "291"},
             "Were there 291 fulfilled orders in Q1 2026?",
@@ -184,6 +189,21 @@ def test_comparisons_averages_and_stated_amounts_have_fixed_questions(
     assert decision.form == fields.get("want", "compare")
     assert (decision.compared is not None) == (decision.form == "compare")
     assert (decision.claim is not None) == (decision.form == "check")
+
+
+def test_sales_with_the_average_order_get_the_average_which_gives_both() -> None:
+    typed = "I want to know the sales in Q2 2026, and the average order value in the same quarter"
+    fields: dict[str, Any] = {"want": "total", "periods": ["Q2 2026"]}
+    asked = "What was the average order value in Q2 2026?"
+    assert ask(typed, says("sales", **fields)) == ("report", asked)
+    assert route(asked, PROFILE, REFERENCE).form == "average"
+    # The model may split it in two parts instead: one answer still gives both.
+    parts = ["What were total sales in Q2 2026?", "What was the average order value in Q2 2026?"]
+    fields = {"want": "other", "periods": ["Q2 2026"], "parts": parts}
+    assert ask(typed, says("sales", **fields)) == ("report", asked)
+    # Or call it a comparison, with one period.
+    fields = {"want": "compare", "periods": ["Q2 2026"]}
+    assert ask(typed, says("sales", **fields)) == ("report", asked)
 
 
 @pytest.mark.parametrize(

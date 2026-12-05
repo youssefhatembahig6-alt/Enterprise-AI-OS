@@ -12,6 +12,7 @@ from app.chat.translation import (
     check_translation,
     named_periods,
     needs_translation,
+    sales_words,
     to_english,
 )
 from app.reporting.model_client import FakeModelClient, GatewayUnavailable
@@ -134,3 +135,12 @@ def test_no_usable_translation_is_a_typed_failure(step: str | Exception, code: s
 def test_the_fake_double_never_pretends_to_translate() -> None:
     with pytest.raises(TranslationFailed):
         to_english(FakeModelClient(), LEAVE_AR)
+
+
+def test_the_average_order_is_not_read_as_demand() -> None:
+    original = "عايز أعرف المبيعات في الربع التاني ٢٠٢٦، ومتوسط الطلب في نفس الربع"
+    english = "I want to know the sales in Q2 2026, and the average demand in the same quarter"
+    assert sales_words(original, english) == (
+        "I want to know the sales in Q2 2026, and the average order value in the same quarter"
+    )
+    assert sales_words("ما هو الطلب على المنتج؟", "What is the demand?") == "What is the demand?"
