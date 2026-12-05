@@ -109,6 +109,38 @@ def test_a_stated_amount_is_confirmed_or_corrected(claim: str, said: str) -> Non
     assert said in text("check", asked.claim, Q1)
 
 
+@pytest.mark.parametrize(
+    ("claim", "said"),
+    [
+        # Round 4: "was it over 5 million?" was answered "No ... not 5 million: more".
+        ("Were fulfilled sales over 90 in Q1 2026?", "Yes. Net sales (without tax) in Q1 2026"),
+        ("Were fulfilled sales over 90 in Q1 2026?", "USD 100.00: USD 10.00 above 90."),
+        ("Were fulfilled sales over 110 in Q1 2026?", "No. Net sales (without tax) in Q1 2026"),
+        ("Were gross fulfilled sales over 110 in Q1 2026?", "Yes. Gross sales (with tax)"),
+        ("Were fulfilled sales under 110 in Q1 2026?", "Yes. Net sales"),
+        ("Were fulfilled sales under 90 in Q1 2026?", "No. Net sales"),
+        (
+            "Were fulfilled sales over 100 in Q1 2026?",
+            "No. Net sales (without tax) in Q1 2026 were",
+        ),
+        ("Were there over 3 fulfilled orders in Q1 2026?", "Yes. There were 4 fulfilled orders"),
+        ("Were there under 3 fulfilled orders in Q1 2026?", "No. There were 4 fulfilled orders"),
+    ],
+)
+def test_a_limit_is_checked_as_above_or_below(claim: str, said: str) -> None:
+    asked = read_fixed(claim)
+    assert asked is not None and asked.claim is not None
+    assert asked.question() == claim
+    assert said in text("check", asked.claim, Q1)
+
+
+def test_the_arabic_limit_answer_says_above_or_below() -> None:
+    asked = read_fixed("Were fulfilled sales over 90 in Q1 2026?")
+    assert asked and asked.claim
+    said = calculated_summary("check", asked.claim, [Q1])
+    assert said and said.startswith("نعم،") and "أعلى من" in said and "وليس" not in said
+
+
 def test_fixed_questions_are_read_back_exactly() -> None:
     for asked in (
         Asked("total", ("the latest full quarter",)),

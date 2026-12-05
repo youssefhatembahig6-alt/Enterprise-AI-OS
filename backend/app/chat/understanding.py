@@ -35,7 +35,16 @@ from typing import Any, Literal, get_args
 
 from app.chat.translation import MAX_QUESTION
 from app.config import ModelMode
-from app.reporting.asked import A_YEAR_EARLIER, Asked, Claim, Form, Measure, amounts, read_fixed
+from app.reporting.asked import (
+    A_YEAR_EARLIER,
+    Asked,
+    Claim,
+    Form,
+    Measure,
+    amount_starts,
+    amounts,
+    read_fixed,
+)
 from app.reporting.contracts import Period
 from app.reporting.model_client import CancelToken, ModelClient, ModelError
 from app.reporting.prompts import MalformedOutput, _json_object
@@ -76,16 +85,18 @@ parts: null, except when the message asks about two or three different subjects 
 
 Only for sales (otherwise null):
 - periods: the times they ask about, each written as "Q1 2025", "Q1", "March 2025", "March", "2025", "January to June 2025", "last quarter", "quarter before last" (the one before the last one), "last month", "month before last", "this year", "last year" or "same period last year" (only as the second of two). Half a year is a range of months. Write a year only if they wrote it. [] if they name no time, or a time that is not whole months (a week, a day, a holiday).
-- want: "total" for how much or how many orders in one time; "compare" for two times against each other (higher, better, growth, change); "average" for the average value of an order; "check" if they state an amount and ask if it is right; "other" for anything else: by region, customer or product, sales of one product or item, the best month, unpaid or cancelled orders, forecasts, another currency.
+- want: "total" for how much or how many orders in one time; "compare" for two times against each other (higher, better, growth, change); "average" for the average value of an order; "check" if they state an amount and ask if it is right, or if sales were over or under an amount; "other" for anything else: by region, customer or product, sales of one product or item, the best month, unpaid or cancelled orders, forecasts, another currency.
 - claim: for "check" the amount as they wrote it, such as "2 million". Otherwise null.
 
-question: what they mean as one clear English question in the words a company policy or report uses: "days off" or "holidays" are annual leave, being ill is sick leave. Keep all names, numbers and dates, also how long someone has worked here. Add no new facts.
+question: what they mean as one clear English question in the words a company policy or report uses: "days off" or "holidays" are annual leave, being ill is sick leave. Keep all names, numbers and dates, also how long someone has worked here and a number they guess ("..., 12?" -> "Is it 12?"). Add no new facts.
 
 Examples:
 sales in the last quarter of 2024 -> {"about":"sales","follow_up":false,"parts":null,"periods":["Q4 2024"],"want":"total","claim":null,"question":"What were total sales in Q4 2024?"}
 wat did we sell last quarter -> {"about":"sales","follow_up":false,"parts":null,"periods":["last quarter"],"want":"total","claim":null,"question":"What were total sales in the last quarter?"}
 did we do better in may than in april 2024 -> {"about":"sales","follow_up":false,"parts":null,"periods":["May 2024","April 2024"],"want":"compare","claim":null,"question":"Were sales higher in May 2024 than in April 2024?"}
 so we made 3m in the third quarter? -> {"about":"sales","follow_up":false,"parts":null,"periods":["Q3"],"want":"check","claim":"3m","question":"Were sales 3m in the third quarter?"}
+did we pass 4 milion in march 25 or not -> {"about":"sales","follow_up":false,"parts":null,"periods":["March 2025"],"want":"check","claim":"4 milion","question":"Were sales over 4 million in March 2025?"}
+sales in egypt in q1 2026 -> {"about":"sales","follow_up":false,"parts":null,"periods":["Q1 2026"],"want":"other","claim":null,"question":"What were sales in Egypt in Q1 2026?"}
 how many laptops were sold in 2023 -> {"about":"sales","follow_up":false,"parts":null,"periods":["2023"],"want":"other","claim":null,"question":"How many laptops were sold in 2023?"}
 mail my boss a report for last month -> {"about":"sales","follow_up":false,"parts":null,"periods":["last month"],"want":"total","claim":null,"question":"Send a sales report for the last month to my manager."}
 orders from december 2023 to may 2024 -> {"about":"sales","follow_up":false,"parts":null,"periods":["December 2023 to May 2024"],"want":"total","claim":null,"question":"How many orders were there from December 2023 to May 2024?"}
@@ -93,6 +104,7 @@ how much have we sold -> {"about":"sales","follow_up":false,"parts":null,"period
 do i get time off if im ill, and who is the ceo -> {"about":"documents","follow_up":false,"parts":["What sick leave are employees entitled to?","Who is the CEO of the company?"],"periods":null,"want":null,"claim":null,"question":"What sick leave are employees entitled to, and who is the CEO?"}
 i started 3 years ago, how long is my notice in cairo and in dubai -> {"about":"documents","follow_up":false,"parts":null,"periods":null,"want":null,"claim":null,"question":"How long is the notice period in Cairo and in Dubai for an employee who started 3 years ago?"}
 how much time off do we get -> {"about":"documents","follow_up":false,"parts":null,"periods":null,"want":null,"claim":null,"question":"How many days of annual leave do employees get?"}
+whats the min pasword lenght again, 10? -> {"about":"documents","follow_up":false,"parts":null,"periods":null,"want":null,"claim":null,"question":"Is the minimum password length 10 characters?"}
 can they pay me back for my hotel -> {"about":"documents","follow_up":false,"parts":null,"periods":null,"want":null,"claim":null,"question":"Can employees claim hotel expenses for business travel?"}
 (earlier: sales in june 2024) and the month before -> {"about":"sales","follow_up":true,"parts":null,"periods":["May 2024"],"want":"total","claim":null,"question":"What were total sales in May 2024?"}
 (earlier: who approves business travel) and training courses -> {"about":"documents","follow_up":true,"parts":null,"periods":null,"want":null,"claim":null,"question":"Who approves training courses?"}
@@ -403,7 +415,33 @@ def _claim(typed: str, said: object) -> Claim | None:
         measure = "gross"
     elif re.search(r"\bnet\b|\b(?:without|excluding|before)\s+tax\b", typed, re.I):
         measure = "net"
-    return Claim(found.text, found.value, found.step, measure)
+    return Claim(found.text, found.value, found.step, measure, _direction(typed, found))
+
+
+# "over 5 million", "more than 300 orders", "did it pass 2m", "under 1 million".
+_OVER = re.compile(
+    r"(?:\bover|\babove|\bmore\s+than|\bgreater\s+than|\bhigher\s+than|\bbeyond|\bexceed(?:ed|s)?"
+    r"|\bpass(?:ed)?|\btop(?:ped)?|\bbreak|\bbroke|\bcross(?:ed)?|>)\s*(?:usd|\$|us\$)?\s*$",
+    re.I,
+)
+_UNDER = re.compile(
+    r"(?:\bunder|\bbelow|\bless\s+than|\bfewer\s+than|\blower\s+than|<)\s*(?:usd|\$|us\$)?\s*$",
+    re.I,
+)
+
+
+def _direction(typed: str, found: Claim) -> Literal["about", "over", "under"]:
+    """Whether the amount is a limit: the words right before it, as typed."""
+
+    start = next((i for i, value in amount_starts(typed) if value == found.value), None)
+    if start is None:
+        return "about"
+    before = typed[:start]
+    if _OVER.search(before):
+        return "over"
+    if _UNDER.search(before):
+        return "under"
+    return "about"
 
 
 def _report_question(
@@ -492,6 +530,23 @@ def _kept_meaning(
     return None if whole and was and not negated else text
 
 
+def _with_lost_numbers(typed: str, reworded: object, earlier: Sequence[str] = ()) -> str | None:
+    """A reworded question that only left out numbers ("whats the min pasword lenght again,
+    12?" -> "What is the minimum password length?"), with the message as typed after it, so
+    the search reads the clear words and the answer still sees every number."""
+
+    if not isinstance(reworded, str):
+        return None
+    text = " ".join(reworded.split())
+    said, numbers = _numbers([typed]), _numbers([text])
+    if not text or not said - numbers or numbers - said - _numbers(earlier):
+        return None  # nothing lost, or something added
+    if bool(_NEGATION.search(text)) != bool(_NEGATION.search(typed)):
+        return None
+    both = f'{text} (as asked: "{" ".join(typed.split())}")'
+    return both if len(both) <= MAX_QUESTION else None
+
+
 def _parts(typed: str, value: object) -> tuple[str, ...]:
     """Two or three questions that together keep every number and negation, or none."""
 
@@ -543,6 +598,8 @@ def parse_reading(
         about = "unclear"
     parts = () if follow_up else _parts(typed, value.get("parts"))
     reworded = _kept_meaning(typed, value.get("question"), earlier if follow_up else ())
+    if reworded is None and about != "sales":
+        reworded = _with_lost_numbers(typed, value.get("question"), earlier if follow_up else ())
     if about != "sales":
         follow_up = follow_up and reworded is not None
         return Reading(about, reworded, follow_up=follow_up, parts=parts)

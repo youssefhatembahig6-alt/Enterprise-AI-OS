@@ -116,6 +116,26 @@ _UNSUPPORTED = (
             re.I,
         ),
     ),
+    # One region, country, city or office: "was EMEA over 5 million", "Gulf vs Europe".
+    # The report has company totals only; it must not answer them for a place.
+    (
+        "place",
+        re.compile(
+            r"\b(emea|gulf|gcc|europe|european|north\s+africa|n\.?\s?africa|mena|middle\s+east"
+            r"|apac|asia|americas?|regions?|regional|egypt|uae|emirates|saudi(?:\s+arabia)?|ksa"
+            r"|cairo|alexandria|alex|dubai|abu\s+dhabi|riyadh|countr(?:y|ies)|branch(?:es)?"
+            r"|offices?)\b",
+            re.I,
+        ),
+    ),
+)
+# "all regions together", "across every country": the company total, not one place.
+_ALL_PLACES = re.compile(
+    r"\b(?:all|every|each\s+and\s+every|across(?:\s+all)?(?:\s+the)?|both)\s+"
+    r"(?:of\s+the\s+|the\s+|our\s+)?(?:regions?|countr(?:y|ies)|offices?|branch(?:es)?)\b"
+    r"(?:\s+(?:together|combined|in\s+total))?"
+    r"|\b(?:regions?|countr(?:y|ies)|offices?)\s+(?:together|combined)\b",
+    re.I,
 )
 _NEGATION = re.compile(
     r"\b(excluding|exclude|excludes|excluded|without|except|not|no|ignoring|ignore"
@@ -300,6 +320,9 @@ def unsupported_reason(text: str, answered: Container[str] = ()) -> str | None:
         if reason == "payment_basis":
             if _unnegated(pattern, text):
                 return reason
+        elif reason == "place":
+            if pattern.search(_ALL_PLACES.sub(" ", text)):
+                return "grain"
         elif pattern.search(text):
             return reason
     if _unnegated(_STATUS_WORDS, text):
