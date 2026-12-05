@@ -48,6 +48,7 @@ GENERALIZATION = tomllib.loads(
 )
 Q1_QUESTION = CASES["cases"][0]["question"]
 FINANCE = "niletech/finance-reader"
+AUDITOR = "niletech/access-admin"
 
 GOOD_SQL = json.dumps(
     {
@@ -590,6 +591,63 @@ def test_replay_and_evidence_after_revocation_expose_nothing(
     run = client.get(f"/api/v1/runs/{live.run_id}", headers=auth(token)).json()
     assert run["result"] is None and run["outcome_code"] == "access_revoked"
     assert_no_figures(json.dumps(run))
+
+
+def replay_denials(client: TestClient, db: DbHarness, run_id: str) -> list[dict[str, Any]]:
+    """The run's ``report.replay`` events as a tenant-wide auditor reads them: another
+    user's request, so another connection and transaction than the stream's."""
+
+    page = client.get(
+        "/api/v1/admin/audit",
+        params={"event_type": "report.replay", "limit": 200},
+        headers=auth(token_for(client, db, AUDITOR)),
+    )
+    assert page.status_code == 200, page.text
+    return [e for e in page.json()["events"] if e["details"].get("run_id") == run_id]
+
+
+def test_revoked_replay_denial_is_committed_for_auditors(
+    make_client: Callable[..., TestClient],
+    report_db: DbHarness,
+    revoke_finance_team: Callable[[], None],
+) -> None:
+    client = make_client(FakeModelClient({"sql": [GOOD_SQL], "report": [GOOD_REPORT]}))
+    token = token_for(client, report_db, FINANCE)
+    live = ask(client, token, Q1_QUESTION)
+    assert_published_q1(live)
+    run_id = str(live.run_id)
+    assert not [f for f in replay(client, token, run_id).frames if f.event == "error"]
+    assert replay_denials(client, report_db, run_id) == []  # allowed replays are not denials
+
+    # Revoke after the first content frame, then pull one frame at a time.
+    frames, _ = _replay_until(client, token, run_id, lambda f: "event: token\n" in f)
+    revoke_finance_team()
+    refusal = next(frames)
+    assert '"access_revoked"' in refusal and "id:" not in refusal
+    assert_no_figures(refusal)
+
+    # The stream generator is still suspended on that frame: the row is already committed.
+    (denial,) = replay_denials(client, report_db, run_id)
+    assert denial["decision"] == "deny" and denial["action"] == "dataset.query"
+    assert denial["reason"] == "deny.no_grant"
+    assert denial["actor"].startswith("finance.reader@")
+    assert denial["resource_id"]
+    assert_no_figures(json.dumps(denial))
+    assert list(frames) == []  # nothing follows the refusal
+
+    # The employee whose access was removed cannot read the audit trail.
+    assert client.get("/api/v1/admin/audit", headers=auth(token)).status_code == 403
+
+    # Over HTTP a new replay is refused before any content and is audited as well.
+    again = replay(client, token, run_id)
+    assert again.status_code == 200 and not again.of("token") and not again.of("citation")
+    assert again.of("error")[-1].data["code"] == "access_revoked"
+    assert len(replay_denials(client, report_db, run_id)) == 2
+
+    # Foreign runs stay a uniform 404 and say nothing about the run in the audit trail.
+    for ref in ("niletech/sales-reader", "isolation-test/finance-reader"):
+        assert replay(client, token_for(client, report_db, ref), run_id).status_code == 404
+    assert len(replay_denials(client, report_db, run_id)) == 2
 
 
 def test_foreign_and_unknown_ids_are_not_found(

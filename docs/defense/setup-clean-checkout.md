@@ -105,7 +105,7 @@ The verification run hit finding 1 and recovered with the commands above. Every 
 | Live Google Drive | Service-account JSON in `var/connectors/`, `DRIVE_CONNECTOR_CONFIG`, a second Google account as reader, and someone to remove the share during the run | Not set up on 27 Nov. Last live pass 21 Nov ([M4 evidence](../evidence/m4/README.md)) |
 | Live GitHub | A fine-grained read-only token for the test repository in `var/connectors/github-token`, and `GITHUB_CONNECTOR_CONFIG` | Token absent on 27 Nov. Last live pass 24 Nov ([M5 evidence](../evidence/m5/README.md)) |
 | Real model | Colab T4 gateway ([ml/model-gateway/README.md](../../ml/model-gateway/README.md)) | Reused evidence only; see [architecture-and-evidence.md](architecture-and-evidence.md) |
-| Electron desktop | Node 20.19+, `npm install` (downloads about 110 MB) | Runbook M5 section |
+| Electron desktop | Node 22.12+, `npm install`, then the first start (downloads about 110 MB) | Runbook M5 section |
 
 ## Tear down
 

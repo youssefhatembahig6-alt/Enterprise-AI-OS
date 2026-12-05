@@ -5,7 +5,7 @@ One root URL, four routes (docs/contracts/model-gateway.md):
     GET  /health                 served models, pinned revisions and engine settings
     GET  /ready                  (token) the chat server itself: vLLM /health and /v1/models
     POST /v1/chat/completions    streamed proxy to the local vLLM (Qwen3-8B-AWQ)
-    POST /v1/embeddings          BGE-M3 dense query embeddings (not used by M2 reports)
+    POST /v1/embeddings          BGE-M3 vectors with the served model and revision
     POST /check                  NLI claim checker (public DeBERTa baseline, development only)
     POST /parse                  Docling PDF conversion to canonical elements (M3)
 
@@ -38,9 +38,19 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-# Measured M1 target configuration (ml/gpu-feasibility/reports/2026-11-20-target-t4.md).
+# Chat models this gateway may serve, each at one exact revision. The 8B model on a T4 is the
+# measured M1 configuration (ml/gpu-feasibility/reports/2026-11-20-target-t4.md) and the
+# default; 14B needs about 24 GB of GPU memory (L4) and 32B about 40 GB (A100).
+CHAT_MODELS = {
+    "Qwen/Qwen3-8B-AWQ": "4da05a8edb55c6046cce958586c33b61da07bb79",
+    "Qwen/Qwen3-14B-AWQ": "31c69efc29464b6bb0aee1398b5a7b50a99340c3",
+    "Qwen/Qwen3-32B-AWQ": "0499c3ac83fdef8810b907a23894ba91e95eddd8",
+}
+CHAT_MODEL = os.environ.get("GATEWAY_CHAT_MODEL") or "Qwen/Qwen3-8B-AWQ"
+if CHAT_MODEL not in CHAT_MODELS:
+    raise ValueError(f"GATEWAY_CHAT_MODEL must be one of {', '.join(CHAT_MODELS)}")
 PINNED = {
-    "chat": {"model": "Qwen/Qwen3-8B-AWQ", "revision": "4da05a8edb55c6046cce958586c33b61da07bb79"},
+    "chat": {"model": CHAT_MODEL, "revision": CHAT_MODELS[CHAT_MODEL]},
     "embed": {"model": "BAAI/bge-m3", "revision": "5617a9f61b028005a4858fdac845db406aefb181"},
     "checker": {
         "model": "MoritzLaurer/DeBERTa-v3-base-mnli-fever-anli",
@@ -49,7 +59,9 @@ PINNED = {
     },
 }
 VLLM_ARGS = {
-    "quantization": "awq",
+    # Naming "awq" forces vLLM's slow AWQ path. The 8B keeps it because it was measured that way;
+    # on an L4 the 14B went from 3.3 to about 28 tokens/s with "awq_marlin" (2026-12-04).
+    "quantization": "awq" if CHAT_MODEL == "Qwen/Qwen3-8B-AWQ" else "awq_marlin",
     "dtype": "half",
     "max_model_len": 4096,
     "max_num_seqs": 8,
@@ -112,6 +124,51 @@ def _error(status: int, code: str) -> JSONResponse:
     return JSONResponse(status_code=status, content={"error": {"code": code}})
 
 
+class BadRequest(Exception):
+    """A request refused with HTTP 400 and this error code, before any model runs."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+async def _json_object(request: Request) -> dict[str, Any]:
+    """The request body as a JSON object. ``json.loads`` also accepts values that no
+    tokenizer or JSON encoder takes (NaN, 1e999, lone surrogates); refuse those here."""
+
+    try:
+        body = json.loads(await request.body())
+        json.dumps(body, ensure_ascii=False, allow_nan=False).encode()
+    except (ValueError, RecursionError) as exc:
+        raise BadRequest("invalid_json") from exc
+    if not isinstance(body, dict):
+        raise BadRequest("invalid_body")
+    return body
+
+
+def _require_model(body: dict[str, Any], served: dict[str, str]) -> None:
+    """Refuse a request for another model. A request without ``model`` is accepted on the
+    embedding and checker routes, as before: their response names what was served."""
+
+    if "model" in body and body["model"] != served["model"]:
+        raise BadRequest("model_mismatch")
+
+
+def _check_pairs(body: dict[str, Any]) -> list[tuple[str, str]]:
+    pairs = body.get("pairs")
+    if not isinstance(pairs, list) or not 0 < len(pairs) <= MAX_CHECK_PAIRS:
+        raise BadRequest("invalid_pairs")
+    out = []
+    for pair in pairs:
+        if not isinstance(pair, dict):
+            raise BadRequest("invalid_pairs")
+        premise, hypothesis = pair.get("premise"), pair.get("hypothesis")
+        if not isinstance(premise, str) or not isinstance(hypothesis, str):
+            raise BadRequest("invalid_pairs")
+        out.append((premise, hypothesis))
+    return out
+
+
 def create_app(
     config: GatewayConfig,
     *,
@@ -141,6 +198,10 @@ def create_app(
         openapi_url=None,
         lifespan=lifespan,
     )
+
+    @app.exception_handler(BadRequest)
+    async def bad_request(_: Request, exc: BadRequest) -> JSONResponse:
+        return _error(400, exc.code)
 
     def authorized(request: Request) -> bool:
         header = request.headers.get("authorization", "")
@@ -199,9 +260,24 @@ def create_app(
 
     @app.post("/v1/chat/completions")
     async def chat(request: Request) -> Any:
-        body = await request.json()
-        if body.get("model") != config.served["chat"]["model"] or not body.get("stream"):
+        body = await _json_object(request)
+        if body.get("model") != config.served["chat"]["model"]:
+            return _error(400, "model_mismatch")
+        if body.get("stream") is not True:
             return _error(400, "unsupported_request")
+        messages = body.get("messages")
+        if (
+            not isinstance(messages, list)
+            or not messages
+            # Text only: the served model takes no images, and the backend sends no tool calls.
+            or not all(
+                isinstance(m, dict)
+                and isinstance(m.get("role"), str)
+                and isinstance(m.get("content"), str)
+                for m in messages
+            )
+        ):
+            return _error(400, "invalid_messages")
         if chat_slots.locked():
             return _error(429, "busy")
 
@@ -222,14 +298,22 @@ def create_app(
     async def embeddings(request: Request) -> Any:
         if embedder is None:
             return _error(503, "embedder_not_loaded")
-        body = await request.json()
-        inputs = body.get("input")
-        if isinstance(inputs, str):
-            inputs = [inputs]
-        if not isinstance(inputs, list) or not inputs or len(inputs) > MAX_EMBED_INPUTS:
+        served = config.served["embed"]
+        body = await _json_object(request)
+        _require_model(body, served)
+        texts = body.get("input")
+        if isinstance(texts, str):
+            texts = [texts]
+        if (
+            not isinstance(texts, list)
+            or not 0 < len(texts) <= MAX_EMBED_INPUTS
+            or not all(isinstance(t, str) for t in texts)
+        ):
             return _error(400, "invalid_input")
-        texts = [str(i) for i in inputs]
-        if body.get("return_sparse"):
+        return_sparse = body.get("return_sparse", False)
+        if not isinstance(return_sparse, bool):
+            return _error(400, "invalid_input")
+        if return_sparse:
             # BGE-M3 dense CLS vector plus its sparse lexical head (M3 hybrid retrieval).
             pairs = await asyncio.to_thread(embedder.encode_with_sparse, texts)
             data = [
@@ -246,19 +330,19 @@ def create_app(
             data = [
                 {"object": "embedding", "index": i, "embedding": v} for i, v in enumerate(vectors)
             ]
-        return {"object": "list", "model": config.served["embed"]["model"], "data": data}
+        # The backend stores vectors under this identity and refuses a response without it.
+        return {"object": "list", "model": served["model"], "revision": served["revision"],
+                "data": data}
 
     @app.post("/check")
     async def check(request: Request) -> Any:
         if checker is None:
             return _error(503, "checker_not_loaded")
-        body = await request.json()
-        pairs = body.get("pairs")
-        if not isinstance(pairs, list) or not pairs or len(pairs) > MAX_CHECK_PAIRS:
-            return _error(400, "invalid_pairs")
+        checker_info = config.served["checker"]
+        body = await _json_object(request)
+        _require_model(body, checker_info)
         results = []
-        for pair in pairs:
-            premise, hypothesis = str(pair.get("premise", "")), str(pair.get("hypothesis", ""))
+        for premise, hypothesis in _check_pairs(body):
             scored = await asyncio.to_thread(checker.score, premise, hypothesis)
             if scored.get("status") != "ok":
                 # Never truncate silently: an over-long pair is an error, not a score.
@@ -272,7 +356,6 @@ def create_app(
                     "tokens": scored.get("tokens"),
                 }
             )
-        checker_info = config.served["checker"]
         return {"results": results, "model": checker_info["model"],
                 "revision": checker_info["revision"], "status": checker_info.get("status")}
 
@@ -280,10 +363,17 @@ def create_app(
     async def parse(request: Request) -> Any:
         if parser is None:
             return _error(503, "parser_not_loaded")
-        body = await request.json()
-        filename = str(body.get("filename") or "document.pdf")
+        body = await _json_object(request)
+        filename = body.get("filename")
+        if filename is None or filename == "":
+            filename = "document.pdf"
+        if not isinstance(filename, str) or "\0" in filename:
+            return _error(400, "invalid_filename")
+        content = body.get("content_base64")
+        if not isinstance(content, str):
+            return _error(400, "invalid_content")
         try:
-            data = base64.b64decode(str(body.get("content_base64") or ""), validate=True)
+            data = base64.b64decode(content, validate=True)
         except ValueError:
             return _error(400, "invalid_content")
         if not data or len(data) > MAX_PARSE_BYTES:

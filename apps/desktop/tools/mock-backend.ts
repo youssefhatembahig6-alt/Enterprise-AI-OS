@@ -7,6 +7,8 @@
  * Debian run uses the real backend (scripts/m5_desktop_smoke.py).
  *
  *   node dist/tools/mock-backend.js --run-smoke <report.json>
+ *
+ * Set EAIOS_DESKTOP_APP to a packaged executable to check that instead of the source tree.
  */
 
 import { spawn } from "node:child_process";
@@ -118,16 +120,22 @@ export function startMock(): Promise<{ server: Server; url: string; users: MockU
   );
 }
 
+/** A run takes seconds. The Electron process cannot time itself out: a modal error dialog
+ * stops its main thread. */
+const SMOKE_LIMIT_MS = 3 * 60_000;
+
 async function runSmoke(reportPath: string): Promise<number> {
   const { server, url, users } = await startMock();
   const [owner, other] = users as [MockUser, MockUser];
   // In plain Node, require("electron") returns the path of the Electron binary.
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const electron = require("electron") as unknown as string;
+  const packaged = process.env.EAIOS_DESKTOP_APP ? path.resolve(process.env.EAIOS_DESKTOP_APP) : null;
   const appDir = path.resolve(__dirname, "..", "..");
   const electronReport = `${reportPath}.electron.json`;
+  let timedOut = false;
   const code = await new Promise<number>((resolve) => {
-    const child = spawn(electron, [appDir, "--smoke"], {
+    const child = spawn(packaged ?? electron, packaged ? ["--smoke"] : [appDir, "--smoke"], {
       stdio: "inherit",
       env: {
         ...process.env,
@@ -140,7 +148,15 @@ async function runSmoke(reportPath: string): Promise<number> {
         EAIOS_SMOKE_REPORT: electronReport,
       },
     });
-    child.on("exit", (c) => resolve(c ?? 1));
+    const limit = setTimeout(() => {
+      timedOut = true;
+      process.stderr.write(`desktop smoke stopped: no result after ${SMOKE_LIMIT_MS / 1000} s\n`);
+      child.kill("SIGKILL");
+    }, SMOKE_LIMIT_MS);
+    child.on("exit", (c) => {
+      clearTimeout(limit);
+      resolve(c ?? 1);
+    });
   });
   server.close();
   let electronResult: unknown = null;
@@ -154,8 +170,10 @@ async function runSmoke(reportPath: string): Promise<number> {
     JSON.stringify(
       {
         kind: "m5_desktop_smoke_mocked_backend",
+        packaged: packaged !== null,
         backend: "mock (apps/desktop/tools/mock-backend.ts): no authorization, ingestion or answers",
         exit_code: code,
+        timed_out: timedOut,
         electron: electronResult,
       },
       null,

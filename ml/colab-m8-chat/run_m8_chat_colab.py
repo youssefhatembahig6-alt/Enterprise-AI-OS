@@ -21,7 +21,7 @@ Everything runs inside the runtime and talks over 127.0.0.1; no tunnel is opened
             restricted question refused, and saved chats reloaded, reopened and deleted
   bundle    /content/m8-chat-evidence-<stamp>.zip after a secret scan
 
-Private preview (``preview`` step, notebook cell 7): the same app, built with a relative
+Private preview (``preview`` step, run from a cell you add to the notebook): the same app, built with a relative
 API base and served with its API on ONE loopback port (127.0.0.1:13100, preview_proxy.py),
 which the notebook shows only to its owner with Colab's serve_kernel_port_as_window. The
 step reuses the running services and API (or starts them), checks the status badge, a

@@ -18,7 +18,15 @@ from app.api.errors import ApiError
 from app.chat.history import ChatHistory, ConversationNotFound, ConversationRow
 from app.chat.routing import HANDLER_LABELS
 from app.schemas.auth import ErrorResponse
-from app.schemas.reports import ConversationDetail, ConversationList, ConversationOut, TurnOut
+from app.schemas.reports import (
+    ConversationDetail,
+    ConversationList,
+    ConversationOut,
+    ConversationSearch,
+    FoundConversation,
+    FoundConversations,
+    TurnOut,
+)
 
 router = APIRouter(prefix="/api/v1/conversations", tags=["chat history"])
 _ERRORS: dict[int | str, dict[str, object]] = {
@@ -56,6 +64,21 @@ def list_conversations(ctx: CurrentContext, history: History) -> ConversationLis
     return ConversationList(conversations=[_out(r) for r in history.conversations(ctx)])
 
 
+@router.post("/search", response_model=FoundConversations, responses=_ERRORS)
+def search_conversations(
+    body: ConversationSearch, ctx: CurrentContext, history: History
+) -> FoundConversations:
+    """The caller's own conversations with a question containing every searched word, most
+    recently used first. A POST, so the searched words stay out of URLs and access logs."""
+
+    return FoundConversations(
+        conversations=[
+            FoundConversation(**_out(row).model_dump(), question=question)
+            for row, question in history.search(ctx, body.query)
+        ]
+    )
+
+
 @router.get("/{conversation_id}", response_model=ConversationDetail, responses=_ERRORS)
 def get_conversation(
     conversation_id: UUID, ctx: CurrentContext, history: History
@@ -74,6 +97,7 @@ def get_conversation(
                 handler_label=HANDLER_LABELS[t.handler],
                 run_id=t.run_id,
                 reply=t.reply,
+                quote=t.quote,
                 created_at=t.created_at,
             )
             for t in turns

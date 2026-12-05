@@ -6,13 +6,18 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from app.schemas.auth import StrictModel
 
 
 class ChatRequest(StrictModel):
-    question: str = Field(min_length=1, max_length=1000)
+    question: str = Field(
+        min_length=1,
+        max_length=1000,
+        description="Must contain more than whitespace; a blank question is refused with 422 "
+        "and creates nothing.",
+    )
     mode: Literal["auto", "report", "documents", "legal", "code", "general"] = Field(
         default="auto",
         description="auto (the chat, M8): the server's orchestrator picks one handler: "
@@ -23,10 +28,18 @@ class ChatRequest(StrictModel):
         "permission checks, verification and citations. An explicit mode (API clients and "
         "tests) runs that handler directly.",
     )
+    quote: str | None = Field(
+        default=None,
+        max_length=2000,
+        description="Text the employee selected in the chat and quoted (Quote): the question is "
+        "read with it, like an earlier question, and it is saved with the turn. It is text the "
+        "employee chose to send, so it cannot widen what they may see.",
+    )
     client_request_id: str | None = Field(
         default=None,
         pattern=r"^[A-Za-z0-9_-]{8,64}$",
-        description="Idempotency key: retrying with the same key returns the same run.",
+        description="Idempotency key: retrying with the same key returns the same run and "
+        "the conversation the first request was saved to, and saves no second exchange.",
     )
     conversation_id: UUID | None = Field(
         default=None,
@@ -34,6 +47,13 @@ class ChatRequest(StrictModel):
         "to start a new one. The conversation id is returned in X-Conversation-ID. A "
         "conversation that is not the caller's returns 404 and creates no run.",
     )
+
+    @field_validator("question")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("question must not be blank")
+        return value
 
 
 class ConversationOut(StrictModel):
@@ -47,6 +67,18 @@ class ConversationList(StrictModel):
     conversations: list[ConversationOut]
 
 
+class ConversationSearch(StrictModel):
+    query: str = Field(min_length=1, max_length=200)
+
+
+class FoundConversation(ConversationOut):
+    question: str = Field(description="The newest question in the conversation that matches.")
+
+
+class FoundConversations(StrictModel):
+    conversations: list[FoundConversation]
+
+
 class TurnOut(StrictModel):
     turn_id: UUID
     question: str
@@ -57,6 +89,7 @@ class TurnOut(StrictModel):
         "is re-authorized for the caller at that moment. Null for a clarifying question."
     )
     reply: str | None = Field(description="The clarifying question's text; null otherwise.")
+    quote: str | None = Field(default=None, description="The text the question quoted, if any.")
     created_at: datetime
 
 

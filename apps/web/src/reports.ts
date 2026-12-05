@@ -7,6 +7,7 @@
  */
 
 import { API_BASE_URL, ApiError, type ApiErrorBody, FETCH_CREDENTIALS } from "./api.js";
+import { bearer } from "./sessionToken.js";
 
 export type ReportEventType =
   | "status"
@@ -33,6 +34,8 @@ export interface TableCell {
 export interface ReportTable {
   columns: { key: string; label: string; type: "integer" | "money" }[];
   rows: TableCell[][];
+  /** The period of each row, when there are several (a comparison). */
+  row_labels?: string[];
 }
 
 export interface Citation {
@@ -66,6 +69,8 @@ export interface DocumentCitation {
   current_version: number;
   is_current_version: boolean;
   filename: string;
+  media_type: string;
+  byte_size: number;
   char_start: number;
   char_end: number;
   offset_unit: "unicode_code_point";
@@ -172,18 +177,30 @@ async function errorFrom(response: Response): Promise<ApiError> {
   return new ApiError(response.status, error);
 }
 
+/**
+ * Feeds the events of one response to ``onEvent``. "dropped" means the connection ended
+ * before the run did, cleanly or with a read error, so the caller may resume it. An HTTP
+ * error, a user abort and an error thrown by ``onEvent`` are thrown: they are not retried.
+ */
 async function readStream(
   response: Response,
   onEvent: (event: ReportEvent) => void,
+  signal: AbortSignal,
 ): Promise<"done" | "dropped"> {
   if (!response.ok) throw await errorFrom(response);
   if (!response.body) return "dropped";
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
   const parser = new SseParser();
   for (;;) {
-    const { value, done } = await reader.read();
-    if (done) return "dropped";
-    for (const event of parser.push(value)) {
+    let chunk: ReadableStreamReadResult<string>;
+    try {
+      chunk = await reader.read();
+    } catch (err) {
+      if (signal.aborted) throw err;
+      return "dropped";
+    }
+    if (chunk.done) return "dropped";
+    for (const event of parser.push(chunk.value)) {
       onEvent(event);
       if (event.event === "done") return "done";
       if (event.event === "error" && event.id === null) return "done"; // stream-level refusal
@@ -192,7 +209,7 @@ async function readStream(
 }
 
 function headers(token: string): HeadersInit {
-  return { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+  return { Authorization: bearer(token), "Content-Type": "application/json" };
 }
 
 /** What the server decided before the first event: run, handler and conversation (M8). */
@@ -200,6 +217,22 @@ export interface ChatStart {
   runId: string | null;
   conversationId: string | null;
   handler: string | null;
+  /** The other questions of the same message, to be asked next in the same chat. */
+  next: string[];
+}
+
+const MAX_NEXT = 2;
+
+/** ``X-Next-Questions``: percent-encoded JSON. Anything else means there are none. */
+export function nextQuestions(header: string | null): string[] {
+  if (!header) return [];
+  try {
+    const value: unknown = JSON.parse(decodeURIComponent(header));
+    if (!Array.isArray(value)) return [];
+    return value.filter((q): q is string => typeof q === "string" && q.trim() !== "" && q.length <= 1000).slice(0, MAX_NEXT);
+  } catch {
+    return [];
+  }
 }
 
 export async function startReport(
@@ -211,6 +244,7 @@ export async function startReport(
   mode: AskMode = "auto",
   conversationId: string | null = null,
   onStart?: (start: ChatStart) => void,
+  quote: string | null = null,
 ): Promise<{ runId: string | null; ended: "done" | "dropped" }> {
   const response = await fetch(`${API_BASE_URL}/api/v1/chat`, {
     method: "POST",
@@ -220,6 +254,7 @@ export async function startReport(
       client_request_id: clientRequestId,
       mode,
       ...(conversationId ? { conversation_id: conversationId } : {}),
+      ...(quote ? { quote } : {}),
     }),
     credentials: FETCH_CREDENTIALS,
     cache: "no-store",
@@ -231,11 +266,13 @@ export async function startReport(
       runId,
       conversationId: response.headers.get("X-Conversation-ID"),
       handler: response.headers.get("X-Handler"),
+      next: nextQuestions(response.headers.get("X-Next-Questions")),
     });
   }
-  return { runId, ended: await readStream(response, onEvent) };
+  return { runId, ended: await readStream(response, onEvent, signal) };
 }
 
+/** Reads a run's events after id ``after``. A network failure is "dropped", as above. */
 export async function resumeReport(
   token: string,
   runId: string,
@@ -243,11 +280,17 @@ export async function resumeReport(
   onEvent: (event: ReportEvent) => void,
   signal: AbortSignal,
 ): Promise<"done" | "dropped"> {
-  const response = await fetch(
-    `${API_BASE_URL}/api/v1/runs/${encodeURIComponent(runId)}/events?after=${after}`,
-    { headers: headers(token), credentials: FETCH_CREDENTIALS, cache: "no-store", signal },
-  );
-  return readStream(response, onEvent);
+  let response: Response;
+  try {
+    response = await fetch(
+      `${API_BASE_URL}/api/v1/runs/${encodeURIComponent(runId)}/events?after=${after}`,
+      { headers: headers(token), credentials: FETCH_CREDENTIALS, cache: "no-store", signal },
+    );
+  } catch (err) {
+    if (signal.aborted) throw err;
+    return "dropped";
+  }
+  return readStream(response, onEvent, signal);
 }
 
 export async function cancelReport(token: string, runId: string): Promise<void> {
@@ -275,13 +318,24 @@ export async function fetchDocumentCitation(
   token: string,
   runId: string,
   citationId: string,
+  whole = false,
 ): Promise<DocumentCitation> {
   const response = await fetch(
-    `${API_BASE_URL}/api/v1/runs/${encodeURIComponent(runId)}/citations/${encodeURIComponent(citationId)}`,
+    `${API_BASE_URL}/api/v1/runs/${encodeURIComponent(runId)}/citations/${encodeURIComponent(citationId)}${whole ? "?whole=true" : ""}`,
     { headers: headers(token), credentials: FETCH_CREDENTIALS, cache: "no-store" },
   );
   if (!response.ok) throw await errorFrom(response);
   return (await response.json()) as DocumentCitation;
+}
+
+/** The original file of the version a citation quotes; access is checked on every call. */
+export async function fetchCitationFile(token: string, runId: string, citationId: string): Promise<Blob> {
+  const response = await fetch(
+    `${API_BASE_URL}/api/v1/runs/${encodeURIComponent(runId)}/citations/${encodeURIComponent(citationId)}/file`,
+    { headers: headers(token), credentials: FETCH_CREDENTIALS, cache: "no-store" },
+  );
+  if (!response.ok) throw await errorFrom(response);
+  return response.blob();
 }
 
 export interface DocumentSummary {

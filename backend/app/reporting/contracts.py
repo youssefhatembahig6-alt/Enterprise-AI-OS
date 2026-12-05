@@ -60,9 +60,12 @@ class ReportProfile(BaseModel):
 
 
 class Period(BaseModel):
+    """A whole number of consecutive calendar months. ``range`` is any that is not one month
+    or one quarter: a half year, a year, January to May."""
+
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    kind: Literal["quarter", "month"]
+    kind: Literal["quarter", "month", "range"]
     start: date  # inclusive
     end: date  # inclusive
     label: str
@@ -127,6 +130,8 @@ CONTENT_EVENTS = frozenset({EventType.TOKEN, EventType.CITATION})
 
 class Step(StrEnum):
     ACCEPTED = "accepted"
+    TRANSLATION = "translation"  # M8: an Arabic chat question, put into English
+    READING = "reading"  # the model's reading of a freely worded chat question
     AUTHORIZATION = "authorization"
     ROUTING = "routing"
     SQL_GENERATION = "sql_generation"
@@ -140,11 +145,14 @@ class Step(StrEnum):
     ANSWER_VERIFICATION = "answer_verification"
     # M8: General mode (model only; no documents, data or actions).
     GENERAL_ANSWER = "general_answer"
+    ANSWER_TRANSLATION = "answer_translation"  # M8: the verified answer, put into Arabic
     PUBLICATION = "publication"
 
 
 STEP_LABELS: dict[Step, str] = {
     Step.ACCEPTED: "Request accepted",
+    Step.TRANSLATION: "Read in English as",
+    Step.READING: "Understood as",
     Step.AUTHORIZATION: "Checked your access",
     Step.ROUTING: "Understood the request",
     Step.SQL_GENERATION: "Drafted a read-only query",
@@ -157,6 +165,7 @@ STEP_LABELS: dict[Step, str] = {
     Step.ANSWER_DRAFTING: "Drafted the answer",
     Step.ANSWER_VERIFICATION: "Checked the answer against its sources",
     Step.GENERAL_ANSWER: "Asked the model (general knowledge, no company data)",
+    Step.ANSWER_TRANSLATION: "Translated the checked answer into Arabic",
     Step.PUBLICATION: "Published the verified result",
 }
 
@@ -187,10 +196,14 @@ ABSTENTION_MESSAGES: dict[AbstentionCode, str] = {
     ),
     AbstentionCode.UNSUPPORTED_REQUEST: (
         "This request is outside the supported report. I can report fulfilled sales "
-        "(order count, net, tax and gross) for one calendar quarter or month."
+        "(order count, net, tax and gross) for whole months, quarters or years, compare two of "
+        "them, or give the average order value. I cannot split them by product, customer or "
+        "region, or forecast them."
     ),
     AbstentionCode.CLARIFICATION_NEEDED: (
-        "Please name one calendar quarter or month, for example “Q1 2026” or “February 2026”."
+        "Which month or quarter? I can report total fulfilled sales for whole months, quarters "
+        "or years, not individual transactions. Please ask again with the period, for example "
+        "“What were fulfilled sales in Q1 2026?”. To email the report, use Send email under it."
     ),
     AbstentionCode.PERIOD_UNAVAILABLE: (
         "The requested period is not fully covered by the available data."
@@ -229,6 +242,9 @@ class VerificationLabel(StrEnum):
     # Figures verified deterministically AND narrative sentences scored by the
     # development NLI checker (public baseline, not the M7 trained checker).
     VERIFIED_DEV_CHECKER = "figures_verified_narrative_dev_checked"
+    # Figures verified deterministically; the sentences that compare, divide or confirm them
+    # were calculated from those figures by fixed rules, not written by the model.
+    CALCULATED = "figures_verified_sentences_calculated"
     # Figures verified deterministically; no model narrative is shown.
     STRUCTURED_ONLY = "figures_verified_structured_only"
     # M3 document answers: every sentence quotes an exact span of a cited, currently

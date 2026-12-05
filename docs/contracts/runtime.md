@@ -15,17 +15,18 @@ Recorded 2026-11-20. Image digests are the ones pulled for the local acceptance 
 | Backend base | `python:3.13.7-slim-bookworm` | Python 3.13 also matches Debian 13 hosts |
 | Frontend build | `node:22.19.0-alpine3.22` | local development also verified on Node 20.19.2 |
 | Frontend serve | `nginx:1.28.0-alpine` | |
-| FastAPI / Starlette | 0.116.1 / 0.47.3 | full hashed set in `backend/requirements.lock` |
+| FastAPI / Starlette | 0.141.1 / 1.3.1 | full hashed set in `backend/requirements.lock`. Starlette is a direct pin because FastAPI sets only a lower bound. A JSON body now needs a JSON `Content-Type`; without one the API answers `422 invalid_request` |
 | SQLAlchemy / Alembic | 2.0.43 / 1.16.5 | |
 | psycopg (binary) | 3.2.10 | |
 | Pydantic / pydantic-settings | 2.11.9 / 2.10.1 | |
 | Celery / kombu / redis-py | 5.5.3 / 5.5.4 / 5.2.1 | |
-| PyJWT / argon2-cffi | 2.10.1 / 25.1.0 | |
+| PyJWT / argon2-cffi | 2.15.1 / 25.1.0 | |
 | pytest / Ruff / Mypy | 8.4.2 / 0.13.0 / 1.18.1 | `backend/requirements-dev.lock` |
 | React / React DOM | 19.1.1 | `package-lock.json` |
-| Vite / plugin-react | 7.1.5 / 5.0.2 | Vite 7 requires Node ≥ 20.19 |
-| Tailwind CSS (+ Vite plugin) | 4.1.13 | |
-| TypeScript / ESLint / typescript-eslint | 5.9.2 / 9.35.0 / 8.43.0 | npm reports ESLint 9.35 as out of support; upgrade is a follow-up |
+| Vite / plugin-react | 7.3.8 / 5.0.2 | Vite 7 requires Node ≥ 20.19 |
+| Electron (desktop) | 45.6.1 | requires Node ≥ 22.12 to install and start; supported until 2027-04-27 |
+| Tailwind CSS (+ Vite plugin) | 4.1.18 | |
+| TypeScript / ESLint / typescript-eslint | 5.9.2 / 9.35.0 / 8.74.0 | npm reports ESLint 9.35 as out of support; upgrade is a follow-up |
 | LangGraph (M2) | 1.2.19 | released 2026-10-30; pulls langchain-core 1.8.4 and langsmith 0.15.1 (tracing stays off unless LANGSMITH_TRACING is set) |
 | pglast (M2) | 7.22 | PostgreSQL 17 parser (libpg_query), released 2026-10-31 |
 | pdfplumber / pdfminer.six (M3) | 0.11.10 / 20260107 | text-layer PDFs (M1 pins); no model runtime |
@@ -53,6 +54,27 @@ The steady total is about 2.4 GB, or 2.6 GB while `migrate` runs. The optional `
 ## External model boundary
 
 No model service runs in this stack, and no GPU or paid API key is needed to start it. M2 reports call the external gateway (`LLM_BASE_URL` root + explicit paths, bearer `MODEL_GATEWAY_TOKEN`; [model-gateway.md](model-gateway.md), `ml/model-gateway/`). Without it, runs end with `model_unavailable`. `MODEL_MODE=fake` selects a labelled deterministic double for development and tests. `/ready` reports `model_inference` as `not_configured`, `external_unchecked` or `fake`, never as available.
+
+## Readiness budget
+
+`GET /ready` answers `200` or `503` within `READINESS_TIMEOUT_SECONDS` (default 2, above 0 and at most 10), measured from the start of the request handler. Network transfer and event-loop scheduling come on top. The budget covers all four components together, not each one. The setting is also the socket timeout of the API's Redis client and Celery publishes. Compose does not pass it through, so the stack uses the default.
+
+The response never waits for a probe beyond the budget. A probe that is still running then ends at its own limits:
+
+| Probe step | Limit |
+| --- | --- |
+| PostgreSQL: wait for a free pool connection | one budget from the start of the probe |
+| PostgreSQL: connect | the time left, in whole seconds and at least 2 (driver minimum), per address |
+| PostgreSQL: schema query | cancelled by the server after one budget (`statement_timeout`) |
+| PostgreSQL: pre-ping, query and cleanup if the server does not answer | socket closed 0.5 s after the budget; the pool slot is freed |
+| Redis | one budget per socket operation (connect, handshake, PING) |
+| Qdrant, S3 | one budget per HTTP phase (connect, write, each read); the body is not read |
+| Name resolution | the system resolver's own limits |
+
+- **Concurrency.** At most one probe per component runs at a time, in a daemon thread. Requests that arrive meanwhile share it. So at most four checks run and at most one connection of the application pool is used, whatever the number of requests. `/ready` waits on the event loop and does not need a slot in the request thread pool.
+- **Recovery.** A probe that outlives its budget is not used as a verdict. A request waiting for it starts a new probe with the rest of its own budget.
+- **Exhausted pool.** If every application connection stays in use for a whole budget, `postgres` is `unavailable`.
+- **Shutdown.** The API waits up to one budget plus 0.5 s for running probes, then closes the engine. A probe that is still stuck does not keep the process alive.
 
 ## Report query role (M2)
 

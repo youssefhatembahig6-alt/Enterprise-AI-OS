@@ -205,14 +205,38 @@ def audit(
     ctx: CurrentContext,
     admin: Admin,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
-    before: Annotated[str | None, Query(max_length=40)] = None,
+    cursor: Annotated[
+        str | None,
+        Query(
+            max_length=200,
+            description="`next_cursor` of the previous page, unchanged. Not with `before`.",
+        ),
+    ] = None,
+    before: Annotated[
+        str | None,
+        Query(
+            max_length=40,
+            description="Only events strictly older than this timestamp (`next_before`). Kept for"
+            " existing clients: it can skip events that share the boundary timestamp."
+            " Prefer `cursor`.",
+        ),
+    ] = None,
     event_type: Annotated[str | None, Query(max_length=80)] = None,
     resource_id: UUID | None = None,
 ) -> dict[str, Any]:
-    """Audit activity in the caller's ``audit.read`` scope, newest first."""
+    """Audit activity in the caller's ``audit.read`` scope, newest first.
+
+    Returns ``events``, ``next_cursor`` and ``next_before``; both are null on the last page.
+    Pass ``next_cursor`` back as ``cursor``, with the same filters, to read every event
+    exactly once. A malformed cursor is 422 ``invalid_cursor``."""
 
     return _call(
         lambda: admin.audit(
-            ctx, limit=limit, before=before, event_type=event_type, resource_id=resource_id
+            ctx,
+            limit=limit,
+            before=before,
+            cursor=cursor,
+            event_type=event_type,
+            resource_id=resource_id,
         )
     )

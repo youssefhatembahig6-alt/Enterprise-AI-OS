@@ -26,6 +26,11 @@
   --soft-crit: color-mix(in srgb, var(--crit) 15%, var(--bg));
 }
 body { font-family: var(--font); font-size: 14px; line-height: 1.5; background: var(--bg); color: var(--fg); }
+/* Native dropdown lists: a select with a transparent background and the theme's text colour
+   otherwise opens a white list with white (unreadable) options in dark mode. Give every
+   list the theme's own colours, so it follows light, dark and custom themes. */
+select option, select optgroup { background-color: var(--bg); color: var(--fg); }
+select option:checked { background-color: var(--surface-2); color: var(--fg); }
 
 .eaios-shell svg.i { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .eaios-shell :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -49,6 +54,7 @@ body { font-family: var(--font); font-size: 14px; line-height: 1.5; background: 
 .eaios-shell .brand { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 15.5px; padding: 4px 6px; border-radius: 8px; white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .eaios-shell .side-head .sp { flex: 1; }
 .eaios-shell .iconbtn { width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; color: var(--muted); flex: none; background: none; border: 0; cursor: pointer; }
+.eaios-shell .topbar .iconbtn:disabled { opacity: .35; cursor: default; background: none; color: var(--muted); }
 .eaios-shell .iconbtn:hover { background: var(--surface-2); color: var(--fg); }
 .eaios-shell .side-scroll { overflow: auto; padding: 0 8px 12px; flex: 1; }
 .eaios-shell .row { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; padding: 7px 10px; border-radius: 8px; font-size: 13.5px; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: none; border: 0; cursor: pointer; }
@@ -74,12 +80,10 @@ body { font-family: var(--font); font-size: 14px; line-height: 1.5; background: 
 .eaios-shell .emailform .acts { display: flex; gap: 8px; }
 /* M8: which handler answered. */
 .eaios-shell .a .chip.handler { align-self: flex-start; font-size: 11.5px; padding: 1px 8px; }
-.eaios-shell .a p.clarify { color: var(--fg); }
+.eaios-shell .a p.clarify { color: var(--fg); white-space: pre-line; unicode-bidi: plaintext; }
 .eaios-shell .row:hover { background: var(--surface-2); }
 .eaios-shell .row[aria-current="page"] { background: var(--surface-2); font-weight: 500; }
 .eaios-shell .label { font-size: 12.5px; color: var(--muted); padding: 14px 10px 5px; }
-.eaios-shell .side-search { margin: 4px 8px 6px; display: flex; align-items: center; gap: 8px; background: var(--surface-2); border-radius: 10px; padding: 7px 10px; color: var(--muted); }
-.eaios-shell .side-search input { border: 0; background: none; outline: none; flex: 1; min-width: 0; color: var(--fg); font: inherit; }
 .eaios-shell .side-empty { font-size: 12.5px; color: var(--muted); padding: 4px 10px; white-space: normal; }
 
 .eaios-shell main.canvas { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
@@ -113,7 +117,6 @@ body { font-family: var(--font); font-size: 14px; line-height: 1.5; background: 
   background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%);
   background-position: calc(100% - 7px) 55%, calc(100% - 3px) 55%; background-size: 4px 4px; background-repeat: no-repeat; }
 .eaios-shell .composer .srcsel select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
-.eaios-shell .composer .srcsel option { color: initial; }
 .eaios-shell .send { width: 32px; height: 32px; border-radius: 50%; background: var(--accent); color: var(--accent-fg); display: grid; place-items: center; flex: none; border: 0; cursor: pointer; }
 .eaios-shell .send:disabled { opacity: .45; cursor: default; }
 .eaios-shell .asknote { width: min(680px, 100%); text-align: center; font-size: 12px; color: var(--muted); margin: -12px 0 0; }
@@ -132,7 +135,7 @@ body { font-family: var(--font); font-size: 14px; line-height: 1.5; background: 
 .eaios-shell .step.warn { color: var(--warn); }
 .eaios-shell .step.warn::before { content: "↻ "; color: var(--warn); }
 .eaios-shell .step.run::before { content: ""; display: inline-block; width: 8px; height: 8px; border: 2px solid var(--accent); border-right-color: transparent; border-radius: 50%; animation: eaios-spin .8s linear infinite; margin-right: 5px; }
-.eaios-shell .steps .linkish { background: none; border: 0; padding: 0; color: var(--muted); text-decoration: underline; cursor: pointer; font: inherit; }
+.eaios-shell .steps .linkish, .eaios-shell .original-quote .linkish { background: none; border: 0; padding: 0; color: var(--muted); text-decoration: underline; cursor: pointer; font: inherit; }
 @keyframes eaios-spin { to { transform: rotate(360deg); } }
 .eaios-shell .cite { display: inline-grid; place-items: center; min-width: 20px; height: 18px; padding: 0 5px; border-radius: 6px; background: var(--soft-accent); color: var(--accent-text); font-size: 11px; font-weight: 600; vertical-align: 1px; border: 0; cursor: pointer; margin: 0 1px; }
 .eaios-shell .cite[aria-expanded="true"] { background: var(--accent); color: var(--accent-fg); }
@@ -141,7 +144,10 @@ body { font-family: var(--font); font-size: 14px; line-height: 1.5; background: 
 .eaios-shell .vpill { border-radius: 999px; padding: 1px 9px; background: var(--soft-ok); color: var(--ok); font-weight: 500; }
 .eaios-shell .vpill.w { background: var(--soft-warn); color: var(--warn); }
 .eaios-shell .note { color: var(--muted); font-size: 12.5px; margin: 0; }
-.eaios-shell .refuse { margin: 0; }
+.eaios-shell .refuse { margin: 0; white-space: pre-line; unicode-bidi: plaintext; }
+.eaios-shell .original-quote { margin: 0; padding: 8px 12px; border-left: 3px solid var(--line); background: var(--surface); border-radius: 0 8px 8px 0; }
+.eaios-shell .original-quote blockquote { margin: 0; max-height: 30vh; overflow: auto; white-space: pre-line; }
+.eaios-shell .original-quote figcaption { margin-top: 6px; color: var(--muted); font-size: 12.5px; }
 .eaios-shell .errbox { border: 1px solid var(--crit); color: var(--crit); background: var(--soft-crit); border-radius: var(--r); padding: 10px 14px; font-size: 13px; }
 .eaios-shell table.res { border-collapse: collapse; font-size: 13px; width: 100%; font-variant-numeric: tabular-nums; }
 .eaios-shell table.res th, .eaios-shell table.res td { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
@@ -177,10 +183,26 @@ body { font-family: var(--font); font-size: 14px; line-height: 1.5; background: 
 .eaios-shell .pcard .name { font-weight: 600; font-size: 13px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .eaios-shell .pcard .meta { font-size: 11.5px; color: var(--muted); display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .eaios-shell .pcard blockquote { margin: 0; font-size: 12.5px; line-height: 1.55; background: var(--surface); border-radius: 8px; padding: 8px 10px; }
+.eaios-shell .pcard iframe.original { width: 100%; height: 65vh; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.eaios-shell .pcard blockquote.doctext { max-height: 60vh; overflow: auto; }
 .eaios-shell .pcard pre { margin: 0; font-family: var(--mono); font-size: 11.5px; white-space: pre-wrap; background: var(--surface); border-radius: 8px; padding: 8px 10px; overflow-x: auto; }
 .eaios-shell .pcard .acts { display: flex; gap: 6px; flex-wrap: wrap; }
 .eaios-shell .pempty { color: var(--muted); font-size: 13px; text-align: center; padding: 40px 12px; }
 .eaios-shell .scrim { display: none; }
+.eaios-shell .searchbox { position: fixed; inset: 0; margin: auto; width: min(640px, calc(100vw - 24px)); height: min(560px, calc(100dvh - 48px)); padding: 0; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); color: var(--fg); overflow: hidden; box-shadow: 0 24px 80px -20px #000a; }
+.eaios-shell .searchbox::backdrop { background: #0006; }
+.eaios-shell .searchbox .inner { height: 100%; display: flex; flex-direction: column; }
+.eaios-shell .searchbox input { flex: none; border: 0; border-bottom: 1px solid var(--line); outline: none; background: none; color: var(--fg); font: inherit; font-size: 15px; padding: 14px 16px; }
+.eaios-shell .searchbox input::placeholder { color: var(--muted); }
+.eaios-shell .searchbox ul { list-style: none; margin: 0; padding: 6px; overflow-y: auto; flex: 1; min-height: 0; }
+.eaios-shell .searchbox li { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 8px; cursor: pointer; font-size: 14px; }
+.eaios-shell .searchbox li[aria-selected="true"] { background: var(--surface-2); }
+.eaios-shell .searchbox li .i { width: 16px; height: 16px; flex: none; color: var(--muted); }
+.eaios-shell .searchbox li .t, .eaios-shell .searchbox li .q { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.eaios-shell .searchbox li .t { flex: 0 1 auto; min-width: 0; }
+.eaios-shell .searchbox li .q { flex: 0 3 auto; min-width: 0; color: var(--muted); font-size: 12.5px; }
+.eaios-shell .searchbox li .sp { flex: 1; }
+.eaios-shell .searchbox li time { flex: none; color: var(--muted); font-size: 12px; }
 
 @media (max-width: 1180px) {
   .eaios-shell.app.with-panel { grid-template-columns: 56px 264px minmax(0, 1fr); }
@@ -192,12 +214,13 @@ body { font-family: var(--font); font-size: 14px; line-height: 1.5; background: 
   .eaios-shell.app.open .side { transform: none; }
   .eaios-shell.app.open .scrim { display: block; position: absolute; inset: 0; z-index: 20; background: color-mix(in srgb, var(--fg) 25%, transparent); }
   .eaios-shell .menu-btn { display: grid !important; }
+  .eaios-shell .topbar { padding-left: 116px; }
 }
 @media (max-width: 600px) {
   .eaios-shell.app, .eaios-shell.app.with-panel { grid-template-columns: minmax(0, 1fr); }
   .eaios-shell .rail { position: absolute; left: 0; top: 0; bottom: 0; z-index: 31; background: var(--bg); transform: translateX(-130%); transition: transform .2s; }
   .eaios-shell.app.open .rail { transform: none; }
-  .eaios-shell .topbar { padding-inline: 46px; }
+  .eaios-shell .topbar { padding-right: 80px; }
   .eaios-shell .scope .chip { white-space: normal; }
 }
 @media (prefers-reduced-motion: reduce) { .eaios-shell * { transition: none !important; animation: none !important; } }
@@ -214,6 +237,18 @@ body { font-family: var(--font); font-size: 14px; line-height: 1.5; background: 
 .eaios-signin .fld input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .eaios-signin .btn { border: 1px solid var(--accent); background: var(--accent); color: var(--accent-fg); border-radius: 10px; padding: 8px 14px; font: inherit; font-size: 13.5px; font-weight: 500; cursor: pointer; }
 .eaios-signin .btn:disabled { opacity: .5; cursor: default; }
+.eaios-signin .remember { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
+.eaios-signin .saved { display: flex; flex-direction: column; gap: 8px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.eaios-signin .saved ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 240px; overflow-y: auto; }
+.eaios-signin .saved li { display: flex; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
+.eaios-signin .saved button { background: none; border: 0; border-radius: 10px; color: var(--fg); font: inherit; cursor: pointer; }
+.eaios-signin .saved button:hover:not(:disabled) { background: var(--surface); }
+.eaios-signin .saved button:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+.eaios-signin .saved button:disabled { opacity: .5; cursor: default; }
+.eaios-signin .saved .pick { flex: 1; min-width: 0; padding: 7px 10px; text-align: start; display: flex; flex-direction: column; }
+.eaios-signin .saved .pick b { font-size: 13.5px; font-weight: 500; }
+.eaios-signin .saved .pick span { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.eaios-signin .saved .forget { width: 34px; flex: none; color: var(--muted); font-size: 16px; }
 .eaios-signin .err { color: var(--crit); font-size: 12.5px; font-weight: 500; margin: 0; }
 .eaios-signin .status { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; color: var(--muted); }
 
@@ -258,3 +293,19 @@ body { font-family: var(--font); font-size: 14px; line-height: 1.5; background: 
 :root.compact .eaios-shell .thread { gap: 14px; }
 :root.compact .eaios-shell .row { padding-block: 5px; }
 :root.compact .eaios-shell .pcard { padding: 8px 10px; }
+
+/* Quote: chat text the next question quotes; the button by a selection and its right-click menu. */
+.eaios-shell .composer .quoting { display: flex; align-items: flex-start; gap: 8px; margin: 2px 0 4px; padding: 6px 4px 6px 10px; border-left: 3px solid var(--accent); background: var(--surface-2); border-radius: 6px; color: var(--muted); font-size: 13px; }
+.eaios-shell .composer .quoting > .i { flex: none; margin-top: 2px; color: var(--accent-text); }
+.eaios-shell .composer .quoting > span { flex: 1; min-width: 0; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+.eaios-shell .composer .quoting .iconbtn, .eaios-shell .composer .queued .iconbtn { width: 22px; height: 22px; }
+.eaios-shell .u .uquote { margin: 0 0 6px; padding: 2px 0 2px 10px; border-left: 3px solid var(--accent); color: var(--muted); font-size: 13px; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.eaios-shell .pick { position: fixed; z-index: 60; display: flex; flex-direction: column; gap: 2px; padding: 4px; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 12px 30px -12px color-mix(in srgb, var(--fg) 45%, transparent); transform: translate(-50%, calc(-100% - 8px)); }
+.eaios-shell .pick.at-cursor { transform: none; min-width: 130px; }
+.eaios-shell .pick button { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border: 0; border-radius: 7px; background: none; color: var(--fg); font: inherit; font-size: 13px; cursor: pointer; text-align: left; }
+.eaios-shell .pick button:hover, .eaios-shell .pick button:focus-visible { background: var(--surface-2); }
+/* Queue: questions typed while an answer is coming, in grey until they are asked. */
+.eaios-shell .composer .queued { list-style: none; margin: 0 0 2px; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.eaios-shell .composer .queued li { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 14px; padding: 2px 4px; }
+.eaios-shell .composer .queued .qtext { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.eaios-shell .composer .queued .qtext em { font-style: normal; opacity: .8; }

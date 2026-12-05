@@ -58,6 +58,24 @@ def revoke_session(conn: Connection, session_id: UUID) -> bool:
     return result.rowcount == 1
 
 
+def renew_session(
+    conn: Connection, session_id: UUID, *, ttl_seconds: int, max_seconds: int
+) -> datetime | None:
+    """Move a live session's expiry forward, never past ``max_seconds`` after sign-in."""
+
+    expires_at: datetime | None = conn.execute(
+        text(
+            "UPDATE sessions SET expires_at = least("
+            "       greatest(expires_at, now() + make_interval(secs => :ttl)),"
+            "       issued_at + make_interval(secs => :max))"
+            " WHERE id = :id AND revoked_at IS NULL AND expires_at > now()"
+            " RETURNING expires_at"
+        ),
+        {"id": session_id, "ttl": ttl_seconds, "max": max_seconds},
+    ).scalar_one_or_none()
+    return expires_at
+
+
 @dataclass(frozen=True, slots=True)
 class SessionRow:
     session_id: UUID

@@ -207,3 +207,47 @@ def test_a_request_naming_a_company_record_goes_to_its_handler(question: str, ro
 def test_standalone_help_greetings_and_plain_definitions_stay_general(question: str) -> None:
     decision = route_chat(question, EVERY)
     assert decision.route == "general", decision
+
+
+# --- Requests for a report without a sales word ------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        # As typed by a user: "manager" is who it is for, not the subject.
+        "send a report for the manager by the details of the transactions last montsh",
+        "Send the manager a report of last month's transactions",
+        "Show me our transactions for last month",
+        "transactions in March 2026",
+        "Please email a report to my manager for last quarter",
+        "Hi, send a report to the manager for Q1 2026",
+    ],
+)
+def test_a_report_request_goes_to_the_sales_report_not_documents(question: str) -> None:
+    decision = route_chat(question, EVERY)
+    assert (decision.route, decision.reason) == ("report", "report_request")
+
+
+@pytest.mark.parametrize(
+    ("question", "route"),
+    [
+        ("Who is the manager of the finance department?", "documents"),
+        ("Send the leave report to my manager for last month", "documents"),
+        ("What does the expense policy say about reporting transactions?", "documents"),
+        ("Why did transactions fall last month?", "general"),
+        ("How do I report slow SQL transactions?", "general"),
+        ("What is a transaction?", "general"),
+        ("Write a report about the moon landing in 1969", "general"),
+        ("Give me tips for sending a report", "general"),
+        ("Show me the report", "clarify"),
+    ],
+)
+def test_report_words_alone_do_not_take_other_questions(question: str, route: str) -> None:
+    decision = route_chat(question, EVERY)
+    assert decision.route == route, decision
+
+
+def test_a_report_request_without_the_sales_pack_falls_back_to_documents() -> None:
+    question = "Send the manager a report of last month's transactions"
+    assert route_chat(question, frozenset({"documents", "general"})).route == "documents"

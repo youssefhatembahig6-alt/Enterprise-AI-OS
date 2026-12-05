@@ -12,6 +12,8 @@
   "include": [
     "src/modelStatusView.ts",
     "src/verification.ts",
+    "src/trail.ts",
+    "src/chatSearch.ts",
     "src/runView.ts",
     "src/chatState.ts",
     "src/appearance.ts",
@@ -19,7 +21,10 @@
     "src/reports.ts",
     "src/emailDraft.ts",
     "src/actions.ts",
+    "src/admin.ts",
+    "src/auditPager.ts",
     "src/fetchPolicy.ts",
+    "src/sessionToken.ts",
     "src/api.ts",
     "test"
   ]

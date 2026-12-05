@@ -34,7 +34,9 @@ import httpx
 
 from app.config import ModelMode, Settings
 
-Purpose = Literal["router", "sql", "report", "answer", "general"]
+Purpose = Literal["router", "sql", "report", "answer", "general", "translate", "understand"]
+
+RETRY_PAUSE_SECONDS = 0.5
 
 
 class ModelError(Exception):
@@ -66,6 +68,9 @@ class GatewayProtocolError(ModelError):
 
 
 class GatewayRevisionMismatch(ModelError):
+    """The gateway serves another model or revision than the pinned one, or does not say
+    which. Never used for a malformed response (``GatewayProtocolError``)."""
+
     code = "revision_mismatch"
 
 
@@ -186,6 +191,47 @@ def _json_body(response: httpx.Response) -> Any:
         raise GatewayProtocolError("response is not JSON") from exc
 
 
+_FLOAT32_MAX = 3.4028234663852886e38  # Qdrant stores float32
+_UINT32_MAX = 2**32 - 1  # Qdrant sparse index
+
+
+def _float_array(value: Any) -> list[float]:
+    """A JSON array of finite numbers. ``float()`` alone would also take booleans, numeric
+    strings and NaN, and iterating would take a string or an object's keys."""
+
+    if not isinstance(value, list) or not all(
+        # The comparison is false for NaN and the infinities, and safe for huge integers.
+        type(v) in (int, float) and abs(v) <= _FLOAT32_MAX
+        for v in value
+    ):
+        raise GatewayProtocolError("malformed embeddings")
+    return [float(v) for v in value]
+
+
+def _sparse_weights(value: Any) -> dict[int, float]:
+    if not isinstance(value, dict):
+        raise GatewayProtocolError("malformed embeddings")
+    indices, weights = value.get("indices"), _float_array(value.get("values"))
+    if (
+        not isinstance(indices, list)
+        or not all(type(i) is int and 0 <= i <= _UINT32_MAX for i in indices)
+        or len(indices) != len(weights)
+        or len(set(indices)) != len(indices)
+    ):
+        raise GatewayProtocolError("malformed embeddings")
+    return dict(zip(indices, weights, strict=True))
+
+
+def _error_code(response: httpx.Response) -> str | None:
+    """The gateway's ``{"error": {"code"}}``, if the body has one; also reads a stream's."""
+
+    try:
+        code = json.loads(response.read())["error"]["code"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    return code if isinstance(code, str) and re.fullmatch(r"[a-z_]{1,40}", code) else None
+
+
 class GatewayModelClient:
     mode = ModelMode.GATEWAY
 
@@ -240,6 +286,24 @@ class GatewayModelClient:
         except httpx.TransportError as exc:
             raise GatewayUnavailable(type(exc).__name__) from exc
 
+    def _get(self, path: str) -> httpx.Response:
+        """A read-only check, tried once more after a brief tunnel failure. A dropped idle
+        connection or one 502/504 from the tunnel does not mean the model is gone."""
+
+        for last in (False, True):
+            try:
+                response = self._client.get(self.url(path))
+            except httpx.TimeoutException:
+                raise  # already waited for the whole timeout
+            except httpx.TransportError:
+                if last:
+                    raise
+            else:
+                if last or response.status_code not in (502, 504):
+                    return response
+            time.sleep(RETRY_PAUSE_SECONDS)
+        raise AssertionError("unreachable")
+
     def _raise_for_status(self, response: httpx.Response) -> None:
         if 300 <= response.status_code < 400:
             # Never follow (the client has follow_redirects=False): a redirect could send
@@ -250,7 +314,10 @@ class GatewayModelClient:
         if response.status_code >= 500 or response.status_code in (404, 429):
             raise GatewayUnavailable(str(response.status_code))
         if response.status_code >= 400:
-            raise GatewayProtocolError(str(response.status_code))
+            code = _error_code(response)
+            if code == "model_mismatch":
+                raise GatewayRevisionMismatch("the gateway does not serve the requested model")
+            raise GatewayProtocolError(f"{response.status_code} {code or ''}".rstrip())
 
     def _post(self, path: str, body: dict[str, Any], cancel: CancelToken | None) -> Any:
         if cancel:
@@ -268,7 +335,7 @@ class GatewayModelClient:
         if cancel:
             cancel.raise_if_cancelled()
         with self._errors():
-            response = self._client.get(self.url(self._s.model_health_path))
+            response = self._get(self._s.model_health_path)
         self._raise_for_status(response)
         body = _json_body(response)
         if not isinstance(body, dict) or not isinstance(body.get("models"), dict):
@@ -307,7 +374,7 @@ class GatewayModelClient:
         if cancel:
             cancel.raise_if_cancelled()
         with self._errors():
-            response = self._client.get(self.url(self._s.model_ready_path))
+            response = self._get(self._s.model_ready_path)
         if response.status_code == 503:
             body = _json_body(response) if response.content else {}
             code = ((body or {}).get("error") or {}).get("code", "not_ready")
@@ -392,14 +459,44 @@ class GatewayModelClient:
             total_seconds=time.monotonic() - started,
         )
 
+    def _embedding_items(
+        self, texts: list[str], options: dict[str, Any], cancel: CancelToken | None
+    ) -> Iterator[tuple[dict[str, Any], list[float]]]:
+        """Response items and their dense vectors, batch by batch. Every response must state
+        the pinned embedding model and revision: the vectors are stored and searched under
+        that identity, and another model's can have the same size. Identity is checked
+        first, so a wrong model is never reported as a malformed response."""
+
+        name, revision = self._s.model_embed_name, self._s.model_embed_revision
+        for start in range(0, len(texts), EMBED_BATCH):
+            batch = texts[start : start + EMBED_BATCH]
+            body = self._post(
+                self._s.model_embed_path, {"model": name, "input": batch, **options}, cancel
+            )
+            if not isinstance(body, dict):
+                raise GatewayProtocolError("malformed embeddings")
+            if body.get("model") is None or body.get("revision") is None:
+                raise GatewayRevisionMismatch(
+                    "the embedding response does not state its model and revision"
+                    " (update the gateway)"
+                )
+            if (body["model"], body["revision"]) != (name, revision):
+                raise GatewayRevisionMismatch(f"embed response is not {name}@{revision[:12]}")
+            items = body.get("data")
+            if not isinstance(items, list):
+                raise GatewayProtocolError("malformed embeddings")
+            if len(items) != len(batch):
+                raise GatewayProtocolError("embedding count mismatch")
+            for item in items:
+                if not isinstance(item, dict):
+                    raise GatewayProtocolError("malformed embeddings")
+                dense = _float_array(item.get("embedding"))
+                if len(dense) != BGE_M3_DENSE_SIZE:
+                    raise GatewayProtocolError("unexpected embedding size")
+                yield item, dense
+
     def embed(self, texts: list[str], *, cancel: CancelToken | None = None) -> list[list[float]]:
-        body = self._post(
-            self._s.model_embed_path, {"model": self._s.model_embed_name, "input": texts}, cancel
-        )
-        try:
-            return [list(map(float, item["embedding"])) for item in body["data"]]
-        except (KeyError, TypeError, ValueError) as exc:
-            raise GatewayProtocolError("malformed embeddings") from exc
+        return [dense for _, dense in self._embedding_items(texts, {}, cancel)]
 
     def embedding_space(self) -> EmbeddingSpace:
         return EmbeddingSpace(
@@ -411,31 +508,10 @@ class GatewayModelClient:
     ) -> list[TextEmbedding]:
         """BGE-M3 dense and sparse vectors in one call (``return_sparse``)."""
 
-        out: list[TextEmbedding] = []
-        for start in range(0, len(texts), EMBED_BATCH):
-            batch = texts[start : start + EMBED_BATCH]
-            body = self._post(
-                self._s.model_embed_path,
-                {"model": self._s.model_embed_name, "input": batch, "return_sparse": True},
-                cancel,
-            )
-            try:
-                items = body["data"]
-                for item in items:
-                    dense = [float(v) for v in item["embedding"]]
-                    sparse_raw = item["sparse"]
-                    sparse = {
-                        int(i): float(w)
-                        for i, w in zip(sparse_raw["indices"], sparse_raw["values"], strict=True)
-                    }
-                    if len(dense) != BGE_M3_DENSE_SIZE:
-                        raise GatewayProtocolError("unexpected embedding size")
-                    out.append(TextEmbedding(dense, sparse))
-            except (KeyError, TypeError, ValueError) as exc:
-                raise GatewayProtocolError("malformed embeddings") from exc
-            if len(items) != len(batch):
-                raise GatewayProtocolError("embedding count mismatch")
-        return out
+        return [
+            TextEmbedding(dense, _sparse_weights(item.get("sparse")))
+            for item, dense in self._embedding_items(texts, {"return_sparse": True}, cancel)
+        ]
 
     def check(
         self, pairs: list[tuple[str, str]], *, cancel: CancelToken | None = None
@@ -657,6 +733,10 @@ def _default_fake(purpose: Purpose, messages: list[dict[str, str]]) -> str:
         )
     if purpose == "answer":
         return _fake_answer(prompt)
+    if purpose == "translate":
+        return "{}"  # the double cannot translate: the chat asks the employee to rephrase
+    if purpose == "understand":
+        return "{}"  # the double cannot read questions: the fixed rules decide
     if purpose == "router":
         return json.dumps({"route": "sales_report"})
     if purpose == "sql":

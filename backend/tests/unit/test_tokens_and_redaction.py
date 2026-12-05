@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import uuid
@@ -101,6 +102,31 @@ def test_alg_none_rejected() -> None:
 def test_garbage_rejected() -> None:
     with pytest.raises(InvalidTokenError):
         _decode("not.a.jwt")
+
+
+def test_deeply_nested_header_is_a_rejected_token() -> None:
+    """The header is parsed before the signature check, so anyone can send this. PyJWT
+    2.10.1 let the parser's RecursionError escape (a 500 instead of a 401)."""
+
+    nested = b'{"alg":"HS256","x":' + b"[" * 100_000 + b"]" * 100_000 + b"}"
+    header = base64.urlsafe_b64encode(nested).rstrip(b"=").decode()
+    with pytest.raises(InvalidTokenError) as info:
+        _decode(f"{header}.e30.AAAA")
+    assert info.value.reason == "malformed"
+
+
+def test_unknown_critical_header_rejected() -> None:
+    token = jwt.encode(
+        _claims(), SECRET, algorithm="HS256", headers={"crit": ["x-policy"], "x-policy": "1"}
+    )
+    with pytest.raises(InvalidTokenError):
+        _decode(token)
+
+
+def test_non_base64url_signature_rejected() -> None:
+    token = jwt.encode(_claims(), SECRET, algorithm="HS256")
+    with pytest.raises(InvalidTokenError):
+        _decode(token + "!!!!")
 
 
 def test_redaction_of_bearer_jwt_and_url_passwords() -> None:

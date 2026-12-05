@@ -21,7 +21,9 @@
  *  9. an unreadable subtree keeps its files on the server (POSIX permissions; on Windows
  *     the engine tests cover this with an injected scan);
  * 10. "remove from organization" survives a failed request and an app restart, and
- *     completes once the server confirms.
+ *     completes once the server confirms;
+ * 11. the folder's state file is deleted while the app is closed: after a restart an edit
+ *     and a deletion made meanwhile still reach the server.
  *
  * Environment: EAIOS_API_BASE_URL, EAIOS_SMOKE_TENANT, EAIOS_SMOKE_EMAIL,
  * EAIOS_SMOKE_PASSWORD, EAIOS_SMOKE_EMAIL2, EAIOS_SMOKE_PASSWORD2 (development or test
@@ -30,6 +32,7 @@
  */
 
 import type { BrowserWindow } from "electron";
+import { createHash } from "node:crypto";
 import { chmod, mkdtemp, mkdir, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -57,6 +60,10 @@ class FlakyTransport implements Transport {
       return { kind: "retry", reason: "simulated_network_outage" };
     }
     return this.inner.send(sourceId, events);
+  }
+
+  inventory(sourceId: string) {
+    return this.inner.inventory(sourceId);
   }
 
   register(folderId: string, name: string, device: string) {
@@ -92,6 +99,7 @@ function flakyFactory(apiBase: string, shared: { failures: number; deleteFailure
         shared.sentIds.push(...t.sentIds.splice(0));
         return out;
       },
+      inventory: (id) => t.inventory(id),
       register: (a, b, c) => t.register(a, b, c),
       identity: () => t.identity(),
       ownedSources: () => t.ownedSources(),
@@ -129,7 +137,10 @@ export async function runSmoke(opts: {
 }): Promise<number> {
   const steps: Step[] = [];
   const started = new Date().toISOString();
-  const record = (name: string, ok: boolean, detail?: unknown) => steps.push({ name, ok, detail });
+  const record = (name: string, ok: boolean, detail?: unknown) => {
+    steps.push({ name, ok, detail });
+    process.stdout.write(`smoke step ${steps.length}: ${name} ${ok ? "ok" : "FAILED"}\n`); // shows where a hang began
+  };
   const reportPath = process.env.EAIOS_SMOKE_REPORT ?? path.join(os.tmpdir(), "eaios-desktop-smoke.json");
   const work = await mkdtemp(path.join(os.tmpdir(), "eaios-smoke-"));
   const folder = path.join(work, "Shared notes");
@@ -222,7 +233,13 @@ export async function runSmoke(opts: {
       const r = await fetch(`${opts.apiBase}/api/v1/local-folders/${entry.sourceId}/items`, {
         headers: { Authorization: `Bearer ${token}` },
       });
-      return (await r.json()) as { path: string; state: string; reason: string | null }[];
+      return (await r.json()) as {
+        path: string;
+        state: string;
+        reason: string | null;
+        sha256: string | null;
+        last_seq: number;
+      }[];
     };
     const idle = () => (engine?.snapshot.outbox.length ?? 1) === 0;
 
@@ -362,6 +379,36 @@ export async function runSmoke(opts: {
       removed_after_restart: goneLocally,
       server_status_after: server.status,
       simulated: "first delete request returned a network failure",
+    });
+
+    // 11. Local state loss: the server's inventory restores the sequence and the records.
+    await manager.stopAll();
+    await rm(path.join(dataDir, "sync", `${entry.folderId}.json`));
+    const edited = "# Travel\n\nTrain tickets above 60 USD need approval.\n";
+    await writeFile(path.join(folder, "travel.md"), edited);
+    await unlink(path.join(folder, "offline.md"));
+    const heldBefore = await items();
+    const highest = Math.max(...heldBefore.map((i) => i.last_seq));
+    manager = makeManager();
+    await manager.load();
+    await manager.signIn(token);
+    const recovered = await waitFor(async () => {
+      const now = await items();
+      return (
+        now.find((i) => i.path === "travel.md")?.sha256 === createHash("sha256").update(edited).digest("hex") &&
+        now.find((i) => i.path === "offline.md")?.state === "removed"
+      );
+    }, 20000);
+    const heldAfter = await items();
+    const untouched = ["projects/notes.txt", "while-switched.md"].every((p) => {
+      const was = heldBefore.find((i) => i.path === p);
+      const is = heldAfter.find((i) => i.path === p);
+      return was?.state === "active" && is?.state === "active" && is.last_seq === was.last_seq;
+    });
+    record("state_loss_recovery", recovered && untouched, {
+      highest_server_sequence_before: highest,
+      highest_server_sequence_after: Math.max(...heldAfter.map((i) => i.last_seq)),
+      unchanged_files_not_sent_again: untouched,
     });
   } catch (err) {
     record("unexpected_error", false, { message: err instanceof Error ? err.message : String(err) });

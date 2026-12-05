@@ -2,7 +2,8 @@
  * Admin console and tenant settings API (M4). The backend enforces every scope and
  * capability; the UI only hides controls the caller cannot use.
  */
-import { API_BASE_URL, ApiError, type ApiErrorBody, FETCH_CREDENTIALS } from "./api";
+import { API_BASE_URL, ApiError, type ApiErrorBody, FETCH_CREDENTIALS } from "./api.js";
+import { bearer } from "./sessionToken.js";
 
 export interface TenantSettings {
   enabled_packs: string[];
@@ -119,7 +120,7 @@ export interface AuditEvent {
 
 async function call<T>(token: string, path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
-  headers.set("Authorization", `Bearer ${token}`);
+  headers.set("Authorization", bearer(token));
   if (init.body) headers.set("Content-Type", "application/json");
   const response = await fetch(`${API_BASE_URL}/api/v1${path}`, {
     ...init,
@@ -169,9 +170,10 @@ export const admin = {
       `/admin/sources/${id}/sync`,
       { method: "POST" },
     ),
-  audit: (t: string, before?: string) =>
-    call<{ events: AuditEvent[]; next_before: string | null }>(
+  /** One page, newest first. `cursor` is the previous page's `next_cursor`, unchanged. */
+  audit: (t: string, cursor?: string) =>
+    call<{ events: AuditEvent[]; next_cursor: string | null }>(
       t,
-      `/admin/audit?limit=50${before ? `&before=${encodeURIComponent(before)}` : ""}`,
+      `/admin/audit?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
     ),
 };

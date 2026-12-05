@@ -4,14 +4,19 @@ waits, Qdrant request capture and leak assertions."""
 from __future__ import annotations
 
 import base64
+import json
 import time
 import tomllib
 from pathlib import Path
 from typing import Any
 
+import httpx
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 from sqlalchemy import text
 
+from app.config import Settings
+from app.reporting.model_client import GatewayModelClient, fake_embedding
 from tests.integration.conftest import DbHarness, login
 
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "documents"
@@ -92,3 +97,54 @@ def seed_corpus(client: TestClient, db: DbHarness) -> dict[str, str]:
     for doc in CORPUS["documents"]:
         wait_status(db, ids[doc["key"]], {doc.get("expect_status", "ready")})
     return ids
+
+
+class EmbeddingGateway:
+    """An in-process model gateway for embeddings (httpx.MockTransport) behind the real
+    ``GatewayModelClient``. Vectors are deterministic and always have BGE-M3's size; tests
+    change the identity, or fields of the last vector, in responses from batch
+    ``wrong_from`` on."""
+
+    def __init__(self, settings: Settings) -> None:
+        self.identity: dict[str, str] = {
+            "model": settings.model_embed_name,
+            "revision": settings.model_embed_revision,
+        }
+        self.wrong: dict[str, Any] = {}  # a None value removes the field
+        self.wrong_from = 0
+        self.damage: dict[str, Any] = {}
+        self.batches = 0
+        self._health = {
+            "models": {
+                "chat": {
+                    "model": settings.model_chat_name,
+                    "revision": settings.model_chat_revision,
+                }
+            }
+        }
+        self.client = GatewayModelClient(
+            settings.model_copy(
+                update={
+                    "model_gateway_url": "https://gpu-gateway.example.test",
+                    "model_gateway_token": SecretStr("service-token-for-tests-only"),
+                }
+            ),
+            transport=httpx.MockTransport(self),
+        )
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/health":
+            return httpx.Response(200, json=self._health)
+        assert request.url.path == "/v1/embeddings", request.url.path
+        data: list[dict[str, Any]] = []
+        for i, item in enumerate(json.loads(request.content)["input"]):
+            vector = fake_embedding(item)
+            sparse = {"indices": list(vector.sparse), "values": list(vector.sparse.values())}
+            data.append({"index": i, "embedding": vector.dense * 4, "sparse": sparse})
+        body: dict[str, Any] = {"object": "list", **self.identity, "data": data}
+        if self.batches >= self.wrong_from:
+            body = {k: v for k, v in {**body, **self.wrong}.items() if v is not None}
+            data[-1].update(self.damage)
+        self.batches += 1
+        # json.dumps, unlike httpx, also writes NaN, as a faulty server could.
+        return httpx.Response(200, content=json.dumps(body).encode())

@@ -298,6 +298,49 @@ class IdentityService:
             subject=subject,
         )
 
+    # -- renewal -----------------------------------------------------------------
+
+    def renew(self, ctx: AccessContext) -> LoginResult:
+        """A later expiry and a new token for the same, still valid, session.
+
+        ``ctx`` proves the session, user and tenant are valid now. The session keeps its id,
+        so sign-out ends every token issued for it.
+        """
+
+        with tenant_transaction(self._engine, ctx.tenant_id, ctx.user_id) as conn:
+            expires_at = repo.renew_session(
+                conn,
+                ctx.session_id,
+                ttl_seconds=self._settings.access_token_ttl_seconds,
+                max_seconds=self._settings.session_max_seconds,
+            )
+            now = datetime.now(UTC)
+            remaining = int((expires_at - now).total_seconds()) if expires_at else 0
+            if remaining <= 0:  # signed out, expired or at the limit meanwhile
+                raise AuthenticationFailed("session_expired")
+            record_audit_event(
+                conn,
+                request_id=ctx.request_id,
+                tenant_id=ctx.tenant_id,
+                user_id=ctx.user_id,
+                event_type="auth.renew",
+                action="auth.renew",
+                decision="allow",
+                reason="session_renewed",
+                details={"session_id": str(ctx.session_id)},
+            )
+        token, token_expires_at = issue_access_token(
+            secret=self._settings.jwt_secret.get_secret_value(),
+            issuer=self._settings.jwt_issuer,
+            audience=self._settings.jwt_audience,
+            user_id=ctx.user_id,
+            tenant_id=ctx.tenant_id,
+            session_id=ctx.session_id,
+            ttl_seconds=remaining,
+            now=now,
+        )
+        return LoginResult(access_token=token, expires_at=token_expires_at)
+
     # -- logout ------------------------------------------------------------------
 
     def logout(self, ctx: AccessContext) -> None:

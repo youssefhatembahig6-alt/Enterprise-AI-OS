@@ -1,6 +1,14 @@
 #!/usr/bin/env python3
-"""Connect the disposable chat stack (eaios-m7acc: web :13000, API :18000) to a model
-gateway, or back to the labelled fake model. Standard library only.
+"""Connect a local stack to a model gateway, or disconnect it. Standard library only.
+
+Two stacks (``--stack``):
+
+* ``main``: the everyday app (web http://localhost:3000, desktop app, API :8000, ``.env``).
+  Use the short forms ``python3 scripts/dev.py model-connect --url …``, ``model-status``,
+  ``model-reindex`` and ``model-disconnect``. Disconnected means no gateway: the app keeps
+  running and shows "Real model offline". It never uses the fake model.
+* ``acceptance`` (default): the disposable test stack (eaios-m7acc: web :13000, API :18000),
+  which disconnects back to the labelled fake model.
 
     python3 scripts/m8_connect_gateway.py connect --url https://<gateway host>
     python3 scripts/m8_connect_gateway.py reindex      # once per embedding space (see below)
@@ -10,11 +18,12 @@ gateway, or back to the labelled fake model. Standard library only.
 ``connect`` reads the gateway token from ``EAIOS_GATEWAY_TOKEN`` or asks for it without
 echo, checks the gateway's public ``/health`` (pinned model) and one authenticated call,
 then writes ``MODEL_MODE=gateway``, ``LLM_BASE_URL``, ``MODEL_GATEWAY_TOKEN`` and the
-longer remote timeouts into ``var/m7-acceptance/.env`` (0600, git-ignored), restarts only
-the disposable API, worker and scheduler (pinned to ``-p eaios-m7acc`` by
-``m7_acceptance.py``; the owner's ``eaios`` stack is never touched), and finally asks the
+longer remote timeouts into the selected stack's env file (0600, git-ignored), restarts only
+that stack's API, worker and scheduler (``acceptance`` is pinned to ``-p eaios-m7acc`` by
+``m7_acceptance.py``), and finally asks the
 backend's own ``GET /api/v1/model/status?refresh=true``, the check behind the chat
-header's status button. The token is never printed and never reaches the browser.
+header's status button. A token saved by an earlier ``connect`` is reused, so after a Colab
+restart only a changed URL has to be given. The token is never printed and never reaches the browser.
 
 ``reindex``: documents are embedded per embedding space. Documents indexed with the fake
 model are not searchable with BGE-M3 (and the other way round), so after switching modes
@@ -40,6 +49,7 @@ import hashlib
 import ipaddress
 import json
 import os
+import shlex
 import subprocess
 import sys
 import time
@@ -47,16 +57,55 @@ import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
-STATE = ROOT / "var" / "m7-acceptance"
-ENV = STATE / ".env"
-CREDS = STATE / "dev-credentials.json"
-API = "http://localhost:18000"
+
+
+@dataclass(frozen=True)
+class Stack:
+    env: Path
+    creds: Path
+    api: str
+    web: str
+    label: str
+    init: str  # how to create a missing env file
+    command: str  # what the user types for the subcommands
+    offline_mode: str  # MODEL_MODE after disconnect
+
+
+STACKS = {
+    "main": Stack(
+        env=ROOT / ".env",
+        creds=ROOT / "var" / "dev-credentials.json",
+        api="http://localhost:8000",
+        web="http://localhost:3000",
+        label="local app",
+        init="python3 scripts/dev.py init-env",
+        command="python3 scripts/dev.py model-",
+        offline_mode="gateway",  # no gateway configured: "Real model offline", never fake
+    ),
+    "acceptance": Stack(
+        env=ROOT / "var" / "m7-acceptance" / ".env",
+        creds=ROOT / "var" / "m7-acceptance" / "dev-credentials.json",
+        api="http://localhost:18000",
+        web="http://localhost:13000",
+        label="disposable eaios-m7acc",
+        init="python3 scripts/m7_acceptance.py init-env",
+        command="python3 scripts/m8_connect_gateway.py ",
+        offline_mode="fake",
+    ),
+}
+STACK = STACKS["acceptance"]  # selected in main()
 ADMIN = "access.admin@niletech.example"
-PINNED = ("Qwen/Qwen3-8B-AWQ", "4da05a8edb55c6046cce958586c33b61da07bb79")
+# The chat models the gateway may serve, at their pinned revisions (ml/model-gateway/gateway.py).
+CHAT_MODELS = {
+    "Qwen/Qwen3-8B-AWQ": "4da05a8edb55c6046cce958586c33b61da07bb79",
+    "Qwen/Qwen3-14B-AWQ": "31c69efc29464b6bb0aee1398b5a7b50a99340c3",
+    "Qwen/Qwen3-32B-AWQ": "0499c3ac83fdef8810b907a23894ba91e95eddd8",
+}
 REMOTE_TIMEOUTS = {"MODEL_READ_TIMEOUT_SECONDS": "180", "MODEL_CALL_DEADLINE_SECONDS": "360"}
 
 
@@ -115,9 +164,18 @@ def local_host(host: str) -> bool:
 
 
 def read_env() -> list[str]:
-    if not ENV.exists():
-        sys.exit(f"{ENV} is missing; run python3 scripts/m7_acceptance.py init-env first")
-    return ENV.read_text().splitlines()
+    if not STACK.env.exists():
+        sys.exit(f"{STACK.env} is missing; run {STACK.init} first")
+    return STACK.env.read_text().splitlines()
+
+
+def saved_token() -> str:
+    """The token written by an earlier ``connect`` ("" if none)."""
+
+    for line in read_env():
+        if line.startswith("MODEL_GATEWAY_TOKEN="):
+            return line.split("=", 1)[1].strip()
+    return ""
 
 
 def write_env(values: dict[str, str]) -> None:
@@ -132,55 +190,71 @@ def write_env(values: dict[str, str]) -> None:
         else:
             out.append(line)
     out += [f"{k}={v}" for k, v in values.items() if k not in seen]
-    fd = os.open(ENV, os.O_WRONLY | os.O_TRUNC | os.O_CREAT, 0o600)
+    fd = os.open(STACK.env, os.O_WRONLY | os.O_TRUNC | os.O_CREAT, 0o600)
     with os.fdopen(fd, "w") as handle:
         handle.write("\n".join(out) + "\n")
-    os.chmod(ENV, 0o600)
+    os.chmod(STACK.env, 0o600)
+
+
+def restart_command() -> list[str]:
+    if STACK is STACKS["main"]:
+        base = shlex.split(os.environ.get("DOCKER_COMPOSE", "docker compose"))
+    else:
+        base = [sys.executable, str(ROOT / "scripts" / "m7_acceptance.py"), "compose", "--"]
+    return [*base, "up", "-d", "--no-deps", "--wait", "api", "worker", "scheduler"]
+
+
+def require_running_stack() -> None:
+    """Refuse when this stack's API is not in the Docker engine the CLI points at (for example
+    after Docker Desktop made itself the default): ``up`` would create a second, empty stack."""
+
+    if STACK is not STACKS["main"]:
+        return  # m7_acceptance.py checks its own project
+    base = shlex.split(os.environ.get("DOCKER_COMPOSE", "docker compose"))
+    done = subprocess.run(  # noqa: S603
+        [*base, "ps", "--status", "running", "-q", "api"],
+        cwd=ROOT, check=False, capture_output=True, text=True,
+    )
+    if done.returncode or not done.stdout.strip():
+        sys.exit(
+            "the app's API is not running in the current Docker engine. Start it with "
+            "`python3 scripts/dev.py up`, or, if it runs in another engine (see `docker context "
+            "ls`), run this again with DOCKER_CONTEXT=<name>, e.g. DOCKER_CONTEXT=default"
+        )
 
 
 def restart() -> None:
-    cmd = [
-        sys.executable,
-        str(ROOT / "scripts" / "m7_acceptance.py"),
-        "compose",
-        "--",
-        "up",
-        "-d",
-        "--no-deps",
-        "--wait",
-        "api",
-        "worker",
-        "scheduler",
-    ]
-    print("restarting the disposable API, worker and scheduler (eaios-m7acc only)…", flush=True)
-    done = subprocess.run(cmd, cwd=ROOT, check=False, capture_output=True, text=True)  # noqa: S603
+    print(f"restarting the API, worker and scheduler ({STACK.label})…", flush=True)
+    done = subprocess.run(  # noqa: S603
+        restart_command(), cwd=ROOT, check=False, capture_output=True, text=True
+    )
     if done.returncode:
         sys.exit(f"restart failed:\n{done.stdout[-1500:]}{done.stderr[-1500:]}")
 
 
 def admin_token() -> str:
-    creds = json.loads(CREDS.read_text())["niletech"]
+    creds = json.loads(STACK.creds.read_text())["niletech"]
     status, body = http(
         "POST",
-        f"{API}/api/v1/auth/login",
+        f"{STACK.api}/api/v1/auth/login",
         body={"tenant": "niletech", "email": ADMIN, "password": creds[ADMIN]},
     )
     if status != 200:
-        sys.exit(f"could not sign in to the disposable API as {ADMIN} (HTTP {status})")
+        sys.exit(f"could not sign in to the API as {ADMIN} (HTTP {status})")
     return str(body["access_token"])
 
 
 def backend_status() -> dict[str, Any]:
     for _ in range(60):
         try:
-            if http("GET", f"{API}/health")[0] == 200:
+            if http("GET", f"{STACK.api}/health")[0] == 200:
                 break
         except OSError:
             pass
         time.sleep(2)
     else:
-        sys.exit("the disposable API did not come up on :18000")
-    status, body = http("GET", f"{API}/api/v1/model/status?refresh=true", admin_token(), timeout=60)
+        sys.exit(f"the API did not come up on {STACK.api}")
+    status, body = http("GET", f"{STACK.api}/api/v1/model/status?refresh=true", admin_token(), timeout=60)
     if status != 200:
         sys.exit(f"model status failed (HTTP {status})")
     return dict(body)
@@ -195,9 +269,14 @@ def describe(s: dict[str, Any]) -> str:
     return f"Model offline ({s.get('error')})"
 
 
-def connect(url: str) -> None:
+def connect(url: str, new_token: bool = False) -> None:
+    require_running_stack()
     root = gateway_root(url)
-    token = os.environ.get("EAIOS_GATEWAY_TOKEN") or getpass.getpass("Gateway token: ")
+    token = (
+        os.environ.get("EAIOS_GATEWAY_TOKEN")
+        or (not new_token and saved_token())
+        or getpass.getpass("Gateway token: ")
+    )
     if len(token) < 16:
         sys.exit("the gateway token looks too short")
     try:
@@ -205,14 +284,17 @@ def connect(url: str) -> None:
     except OSError as exc:
         sys.exit(f"gateway unreachable from the laptop: {type(exc).__name__}")
     chat = ((health or {}).get("models") or {}).get("chat") or {}
-    if status != 200 or (chat.get("model"), chat.get("revision")) != PINNED:
+    name, revision = str(chat.get("model")), str(chat.get("revision"))
+    if status != 200 or CHAT_MODELS.get(name) != revision:
         sys.exit(
-            f"gateway /health is not serving the pinned {PINNED[0]}@{PINNED[1][:7]} "
-            f"(HTTP {status}, chat {chat})"
+            f"gateway /health is not serving a known pinned chat model (HTTP {status}, chat {chat})"
         )
     status, ready = http("GET", f"{root}/ready", token, timeout=30)
     if status in (401, 403):
-        sys.exit("the gateway rejected the token (Colab restarted with another token?)")
+        sys.exit(
+            "the gateway rejected the token (Colab restarted with another token?); "
+            "add --new-token to type the current one"
+        )
     if status == 503:
         sys.exit("the gateway is up but its Qwen chat server is not ready (cell 3 still loading?)")
     if status != 200 or not ((ready or {}).get("chat") or {}).get("ready"):
@@ -226,6 +308,8 @@ def connect(url: str) -> None:
             "MODEL_MODE": "gateway",
             "LLM_BASE_URL": root,
             "MODEL_GATEWAY_TOKEN": token,
+            "MODEL_CHAT_NAME": name,
+            "MODEL_CHAT_REVISION": revision,
             **REMOTE_TIMEOUTS,
         }
     )
@@ -235,13 +319,15 @@ def connect(url: str) -> None:
     if not (state.get("verified") and state.get("authenticated")):
         sys.exit(1)
     print(
-        "Open http://localhost:13000 and sign in. Run `reindex` once if Documents answers "
-        "say nothing was found (documents are still in the fake embedding space)."
+        f"Open {STACK.web} or the desktop app and sign in. Run `{STACK.command}reindex` once if "
+        "Documents answers say nothing was found (documents are not in the real model's "
+        "embedding space yet)."
     )
 
 
 def disconnect() -> None:
-    write_env({"MODEL_MODE": "fake", "LLM_BASE_URL": "", "MODEL_GATEWAY_TOKEN": ""})
+    require_running_stack()
+    write_env({"MODEL_MODE": STACK.offline_mode, "LLM_BASE_URL": "", "MODEL_GATEWAY_TOKEN": ""})
     restart()
     print("backend model status:", describe(backend_status()))
 
@@ -396,7 +482,7 @@ def reindex(timeout: float = 1800, poll: float = 5.0) -> None:  # noqa: PLR0915 
     timeout; a document that only looks searchable (old generation) is not enough."""
 
     token = admin_token()
-    status, docs = http("GET", f"{API}/api/v1/documents", token)
+    status, docs = http("GET", f"{STACK.api}/api/v1/documents", token)
     if status != 200:
         sys.exit(f"could not list documents (HTTP {status})")
     manifest = fixture_manifest()
@@ -414,7 +500,7 @@ def reindex(timeout: float = 1800, poll: float = 5.0) -> None:  # noqa: PLR0915 
         try:
             code, body = http(
                 "POST",
-                f"{API}/api/v1/documents/{doc['document_id']}/reindex",
+                f"{STACK.api}/api/v1/documents/{doc['document_id']}/reindex",
                 token,
                 {
                     "expected_version": doc["current_version"],
@@ -437,7 +523,7 @@ def reindex(timeout: float = 1800, poll: float = 5.0) -> None:  # noqa: PLR0915 
         for job_id, entry in jobs.items():
             if entry["state"] and entry["state"].get("outcome") != "pending":
                 continue
-            url = f"{API}/api/v1/documents/{entry['doc']['document_id']}/jobs/{job_id}"
+            url = f"{STACK.api}/api/v1/documents/{entry['doc']['document_id']}/jobs/{job_id}"
             try:
                 code, state = http("GET", url, token)
             except OSError:
@@ -454,7 +540,7 @@ def reindex(timeout: float = 1800, poll: float = 5.0) -> None:  # noqa: PLR0915 
         print(f"waiting for {pending} job(s)…", flush=True)
         _sleep(poll)
     try:
-        _, docs = http("GET", f"{API}/api/v1/documents", token)
+        _, docs = http("GET", f"{STACK.api}/api/v1/documents", token)
     except OSError:
         docs = []
     by_id = {d["document_id"]: d for d in docs or []}
@@ -485,20 +571,24 @@ def reindex(timeout: float = 1800, poll: float = 5.0) -> None:  # noqa: PLR0915 
         sys.exit("reindex FAILED:\n  " + "\n  ".join(problems))
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
+    global STACK  # noqa: PLW0603 - one stack per process
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
+    ap.add_argument("--stack", choices=sorted(STACKS), default="acceptance")
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("connect")
     c.add_argument("--url", required=True, help="gateway root, e.g. https://<host> (no /v1)")
+    c.add_argument("--new-token", action="store_true", help="ask again instead of the saved token")
     sub.add_parser("disconnect")
     sub.add_parser("status")
     r = sub.add_parser("reindex")
     r.add_argument("--timeout", type=float, default=1800, help="seconds to wait for the jobs")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
+    STACK = STACKS[args.stack]
     if args.cmd == "connect":
-        connect(args.url)
+        connect(args.url, args.new_token)
     elif args.cmd == "disconnect":
         disconnect()
     elif args.cmd == "reindex":

@@ -64,20 +64,26 @@ def render_report(result: dict[str, Any], sender_name: str) -> tuple[str, str]:
     try:
         title = str(result["title"])
         columns = result["table"]["columns"]
-        (cells,) = result["table"]["rows"]
+        rows = result["table"]["rows"]
+        periods = result["table"].get("row_labels") or [None] * len(rows)
         definition = result["definition"]
         verification = result["verification"]
-        evidence = result["evidence"]
+        evidence = [result["evidence"], *(result.get("more_evidence") or [])]
+        if not rows or len(periods) != len(rows):
+            raise ValueError("no rows")
     except (KeyError, TypeError, ValueError) as exc:
         raise UnsupportedSource("not a verified report result") from exc
 
     labels = {c["key"]: c["label"] for c in columns}
     width = max(len(label) for label in labels.values())
     lines = [f"{title}", "", "Verified figures:"]
-    for cell in cells:
-        lines.append(
-            f"  {labels.get(cell['column'], cell['column']).ljust(width)}  {cell['display']}"
-        )
+    for period, cells in zip(periods, rows, strict=True):
+        if period:
+            lines.append(f"  {period}")
+        for cell in cells:
+            lines.append(
+                f"  {labels.get(cell['column'], cell['column']).ljust(width)}  {cell['display']}"
+            )
     narrative = [s["text"] for s in result.get("narrative") or [] if s.get("text")]
     if narrative:
         lines += ["", "Summary:"]
@@ -95,8 +101,11 @@ def render_report(result: dict[str, Any], sender_name: str) -> tuple[str, str]:
     if verification.get("inference_label"):
         lines.append(f"  {verification['inference_label']}")
     lines += [
-        f"Evidence: {evidence.get('evidence_id')} (result sha256 {evidence.get('result_sha256')})",
-        f"Dataset: {evidence.get('dataset_fingerprint')}",
+        *(
+            f"Evidence: {e.get('evidence_id')} (result sha256 {e.get('result_sha256')})"
+            for e in evidence
+        ),
+        f"Dataset: {evidence[0].get('dataset_fingerprint')}",
         "",
         f"Prepared by Enterprise AI OS for {sender_name}. Sent only after their approval.",
     ]

@@ -61,6 +61,8 @@ class CitationOut(StrictModel):
     current_version: int
     is_current_version: bool
     filename: str
+    media_type: str
+    byte_size: int
     char_start: int
     char_end: int
     offset_unit: Literal["unicode_code_point"]

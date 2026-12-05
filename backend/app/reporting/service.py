@@ -9,11 +9,12 @@ import logging
 import time
 from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 from uuid import UUID
 
-from sqlalchemy import Engine, text
+from sqlalchemy import Connection, Engine, text
 
 from app.chat.routing import HANDLER_LABELS
 from app.config import ModelMode, ReportDispatch, Settings
@@ -35,7 +36,10 @@ from app.reporting.workflow import ReportWorkflow
 from app.repositories.audit import record_audit_event
 from app.security.context import AccessContext
 from app.security.policy import Decision, Reason
-from app.tenancy.config import DOCUMENT_RUN_KINDS, RUN_KIND_PACK, load_settings, require_pack
+from app.tenancy.config import DOCUMENT_RUN_KINDS, RUN_KIND_PACK, require_pack
+
+if TYPE_CHECKING:
+    from app.documents.store import DocumentRow, SourceRow, VersionRow
 
 logger = logging.getLogger("eaios.reports")
 
@@ -46,6 +50,19 @@ class RunNotFound(Exception):
 
 class AccessLost(Exception):
     """Authentication or authorization failed during a stream."""
+
+
+@dataclass
+class Submission:
+    """One chat request inside its transaction (``ReportService.submission``)."""
+
+    conn: Connection
+    existing: store.RunRow | None
+    """The run an earlier request with the same key created; nothing may be added then."""
+    create: Callable[[str, str, str | None, Step | None], tuple[store.RunRow, bool]]
+    """(question, kind, route_reason, reading) -> (run, created). Refuses a disabled
+    pack. ``reading``: how the question differs from the typed one (``Step.TRANSLATION`` for
+    an Arabic question in English, ``Step.READING`` for the model's reading), or None."""
 
 
 class Dispatcher(Protocol):
@@ -257,9 +274,51 @@ class ReportService:
     def inference_mode(self) -> str:
         return self._settings.model_mode.value
 
-    def enabled_packs(self, ctx: AccessContext) -> frozenset[str]:
+    @contextmanager
+    def submission(self, ctx: AccessContext, client_request_id: str) -> Iterator[Submission]:
+        """One transaction for a whole chat request: find the run of an earlier request
+        with this key, or else route the question and save the outcome (run and turn, or a
+        clarification). A created run is dispatched after the commit.
+
+        Requests with the same owner and key take turns, from before the lookup until the
+        commit. A retry therefore sees the first request's run even when the two overlap,
+        and is never routed again by settings that have changed since."""
+
+        created_run: store.RunRow | None = None
         with tenant_transaction(self._engine, ctx.tenant_id, ctx.user_id) as conn:
-            return load_settings(conn).enabled_packs
+            store.lock_request_key(conn, ctx.tenant_id, ctx.user_id, client_request_id)
+
+            def create(
+                question: str, kind: str, route_reason: str | None, reading: Step | None
+            ) -> tuple[store.RunRow, bool]:
+                nonlocal created_run
+                run, created = self._insert_run(
+                    conn,
+                    ctx.tenant_id,
+                    ctx.user_id,
+                    ctx.policy_epoch,
+                    question,
+                    client_request_id,
+                    kind,
+                    request_id=ctx.request_id,
+                    route_reason=route_reason,
+                    reading=reading,
+                )
+                if created:
+                    created_run = run
+                return run, created
+
+            existing = store.load_run_by_key(conn, ctx.tenant_id, ctx.user_id, client_request_id)
+            yield Submission(conn, existing, create)
+        if created_run is not None and self._dispatcher is not None:
+            self._dispatcher.dispatch(created_run.id, ctx.tenant_id)
+
+    def has_run(self, ctx: AccessContext, client_request_id: str) -> bool:
+        """Whether an earlier request with this key already created a run."""
+
+        with tenant_transaction(self._engine, ctx.tenant_id, ctx.user_id) as conn:
+            run = store.load_run_by_key(conn, ctx.tenant_id, ctx.user_id, client_request_id)
+        return run is not None
 
     def create_run(
         self,
@@ -301,51 +360,95 @@ class ReportService:
         when it is replayed; ``route_reason`` is the chat orchestrator's rule, if any."""
 
         with tenant_transaction(self._engine, tenant_id, user_id) as conn:
-            require_pack(conn, RUN_KIND_PACK[kind])  # M4: backend-enforced tenant packs
-            run, created = store.create_run(
+            run, created = self._insert_run(
                 conn,
-                tenant_id=tenant_id,
-                owner_user_id=user_id,
-                question=question,
-                client_request_id=client_request_id,
-                inference_mode=self.inference_mode,
-                policy_epoch=policy_epoch,
-                kind=kind,
+                tenant_id,
+                user_id,
+                policy_epoch,
+                question,
+                client_request_id,
+                kind,
+                request_id=request_id,
+                route_reason=route_reason,
             )
-            if created:
-                payload: dict[str, Any] = {
-                    "step": Step.ACCEPTED.value,
-                    "state": "completed",
-                    "label": STEP_LABELS[Step.ACCEPTED],
-                    "run_id": str(run.id),
-                    "inference": self.inference_mode,
-                    "handler": kind,
-                    "handler_label": HANDLER_LABELS[kind],
-                }
-                if route_reason is not None:
-                    payload["route_reason"] = route_reason
-                if self.inference_mode == ModelMode.FAKE.value:
-                    payload["inference_label"] = FAKE_LABEL
-                store.append_event(conn, run.id, tenant_id, EventType.STATUS, payload)
-                record_audit_event(
-                    conn,
-                    request_id=request_id,
-                    tenant_id=tenant_id,
-                    user_id=user_id,
-                    event_type="report.run",
-                    action="report.create",
-                    decision="info",
-                    reason="run_created",
-                    details={
-                        "run_id": str(run.id),
-                        "inference": self.inference_mode,
-                        "kind": kind,
-                        **({"route_reason": route_reason} if route_reason else {}),
-                    },
-                )
         if created and self._dispatcher is not None:
             self._dispatcher.dispatch(run.id, tenant_id)
         return run
+
+    def _insert_run(
+        self,
+        conn: Connection,
+        tenant_id: UUID,
+        user_id: UUID,
+        policy_epoch: int,
+        question: str,
+        client_request_id: str,
+        kind: str,
+        *,
+        request_id: str | None,
+        route_reason: str | None,
+        reading: Step | None = None,
+    ) -> tuple[store.RunRow, bool]:
+        """Insert the run, its job, first event and audit row in the caller's transaction."""
+
+        require_pack(conn, RUN_KIND_PACK[kind])  # M4: backend-enforced tenant packs
+        run, created = store.create_run(
+            conn,
+            tenant_id=tenant_id,
+            owner_user_id=user_id,
+            question=question,
+            client_request_id=client_request_id,
+            inference_mode=self.inference_mode,
+            policy_epoch=policy_epoch,
+            kind=kind,
+        )
+        if created:
+            payload: dict[str, Any] = {
+                "step": Step.ACCEPTED.value,
+                "state": "completed",
+                "label": STEP_LABELS[Step.ACCEPTED],
+                "run_id": str(run.id),
+                "inference": self.inference_mode,
+                "handler": kind,
+                "handler_label": HANDLER_LABELS[kind],
+            }
+            if route_reason is not None:
+                payload["route_reason"] = route_reason
+            if self.inference_mode == ModelMode.FAKE.value:
+                payload["inference_label"] = FAKE_LABEL
+            store.append_event(conn, run.id, tenant_id, EventType.STATUS, payload)
+            if reading is not None:
+                # Shown with the answer, so the employee can see what was searched for.
+                store.append_event(
+                    conn,
+                    run.id,
+                    tenant_id,
+                    EventType.STATUS,
+                    {
+                        "step": reading.value,
+                        "state": "completed",
+                        "label": f"{STEP_LABELS[reading]} \u201c{question}\u201d",
+                        "inference": self.inference_mode,
+                    },
+                )
+            record_audit_event(
+                conn,
+                request_id=request_id,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                event_type="report.run",
+                action="report.create",
+                decision="info",
+                reason="run_created",
+                details={
+                    "run_id": str(run.id),
+                    "inference": self.inference_mode,
+                    "kind": kind,
+                    **({"route_reason": route_reason} if route_reason else {}),
+                    **({"reading": reading.value} if reading else {}),
+                },
+            )
+        return run, created
 
     def get_run(self, ctx: AccessContext, run_id: UUID) -> tuple[store.RunRow, bool]:
         """Return the owner's run and whether its published content may be shown now."""
@@ -391,12 +494,17 @@ class ReportService:
     # -- streaming -----------------------------------------------------------------
 
     def _check_access(self, token: str, run_id: UUID, content: bool) -> AccessContext:
-        """Fresh authentication and, for content, fresh dataset authorization."""
+        """Fresh authentication and, for content, fresh authorization of the content.
+
+        A refusal raises only after its transaction has committed, so the denial audit
+        row survives the exception and is stored before the stream ends.
+        """
 
         try:
             ctx = self._reauthenticate(token)
         except Exception as exc:
             raise AccessLost("session") from exc
+        decision = Decision.allow()
         with tenant_transaction(self._engine, ctx.tenant_id, ctx.user_id) as conn:
             run = store.load_run(conn, run_id, ctx.user_id)
             if run is None:
@@ -410,13 +518,16 @@ class ReportService:
                         tenant_id=ctx.tenant_id,
                         user_id=ctx.user_id,
                         event_type="report.replay",
-                        action="dataset.query",
+                        action=(
+                            "resource.read" if run.kind in DOCUMENT_RUN_KINDS else "dataset.query"
+                        ),
                         resource_id=run.resource_id,
                         decision="deny",
                         reason=decision.reason.value,
                         details={"run_id": str(run_id)},
                     )
-                    raise AccessLost(decision.reason.value)
+        if not decision.allowed:
+            raise AccessLost(decision.reason.value)
         return ctx
 
     def open_stream(self, token: str, run_id: UUID) -> AccessContext:
@@ -493,18 +604,15 @@ class ReportService:
 
     # -- document citations ------------------------------------------------------
 
-    def citation(self, ctx: AccessContext, run_id: UUID, citation_id: str) -> dict[str, Any]:
-        """Open a cited passage in the exact document version the answer used.
-
-        Owner only, published runs only, document not deleted, and ``resource.read``
-        re-evaluated now. The passage is sliced by code points on the server, so the
-        browser never converts offsets (JavaScript strings index UTF-16 units).
-        """
+    def _open_source(
+        self, ctx: AccessContext, run_id: UUID, citation_id: str, **audit: bool
+    ) -> tuple[SourceRow, DocumentRow, VersionRow]:
+        """The cited source, or ``RunNotFound``: owner only, published runs only, document
+        not deleted, and ``resource.read`` re-evaluated now. Every attempt is audited."""
 
         from app.documents import access as doc_access  # noqa: PLC0415 - avoid cycle
         from app.documents import store as doc_store  # noqa: PLC0415
 
-        context_chars = 240
         with tenant_transaction(self._engine, ctx.tenant_id, ctx.user_id) as conn:
             run = store.load_run(conn, run_id, ctx.user_id)
             source = doc_store.load_source(conn, run_id, citation_id) if run else None
@@ -528,10 +636,36 @@ class ReportService:
                 resource_id=source.document_id if source and allowed else None,
                 decision="allow" if allowed else "deny",
                 reason=reason,
-                details={"run_id": str(run_id), "citation_id": citation_id},
+                details={
+                    "run_id": str(run_id),
+                    "citation_id": citation_id,
+                    **{key: True for key, on in audit.items() if on},
+                },
             )
         if not allowed or source is None or doc is None or version is None:
             raise RunNotFound
+        return source, doc, version
+
+    def cited_version(self, ctx: AccessContext, run_id: UUID, citation_id: str) -> VersionRow:
+        """The exact document version a citation quotes, for reading its original file.
+        The same checks and audit row as opening the passage."""
+
+        return self._open_source(ctx, run_id, citation_id, original_file=True)[2]
+
+    def citation(
+        self, ctx: AccessContext, run_id: UUID, citation_id: str, *, whole: bool = False
+    ) -> dict[str, Any]:
+        """Open a cited passage in the exact document version the answer used
+        (``_open_source`` checks access). The passage is sliced by code points on the
+        server, so the browser never converts offsets (JavaScript strings index UTF-16
+        units).
+
+        ``whole`` returns the rest of that version's text around the passage instead of a
+        short context. Permission is per document, so it is the same check.
+        """
+
+        source, doc, version = self._open_source(ctx, run_id, citation_id, whole_document=whole)
+        context_chars = 240
         canonical = version.canonical_text or ""
         quote = canonical[source.char_start : source.char_end]
         located = source_location(version, canonical, source.char_start, source.char_end)
@@ -541,8 +675,8 @@ class ReportService:
             == version.text_sha256
             and hashlib.sha256(quote.encode()).hexdigest() == source.quote_sha256
         )
-        before_start = max(0, source.char_start - context_chars)
-        after_end = min(len(canonical), source.char_end + context_chars)
+        before_start = 0 if whole else max(0, source.char_start - context_chars)
+        after_end = len(canonical) if whole else source.char_end + context_chars
         return {
             "run_id": str(run_id),
             "citation_id": citation_id,
@@ -552,6 +686,8 @@ class ReportService:
             "current_version": doc.current_version,
             "is_current_version": source.version == doc.current_version,
             "filename": version.filename,
+            "media_type": version.media_type,
+            "byte_size": version.byte_size,
             "char_start": source.char_start,
             "char_end": source.char_end,
             "offset_unit": "unicode_code_point",

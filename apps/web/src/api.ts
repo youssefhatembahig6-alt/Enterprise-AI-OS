@@ -5,6 +5,7 @@
  */
 
 import { fetchCredentials } from "./fetchPolicy.js";
+import { bearer } from "./sessionToken.js";
 
 // `?.`: node:test loads this module without Vite, where import.meta.env is undefined.
 export const API_BASE_URL: string = (import.meta.env?.VITE_API_BASE_URL ?? "http://localhost:8000")
@@ -67,7 +68,7 @@ export interface Readiness {
 async function request<T>(path: string, init: RequestInit = {}, token?: string): Promise<T> {
   const headers = new Headers(init.headers);
   if (init.body) headers.set("Content-Type", "application/json");
-  if (token) headers.set("Authorization", `Bearer ${token}`);
+  if (token) headers.set("Authorization", bearer(token));
   const response = await fetch(`${API_BASE_URL}${path}`, {
     ...init,
     headers,
@@ -127,6 +128,7 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ tenant, email, password }),
     }),
+  renew: (token: string) => request<TokenResponse>("/api/v1/auth/renew", { method: "POST" }, token),
   me: (token: string) => request<Identity>("/api/v1/me", {}, token),
   modelStatus: (token: string, refresh = false) =>
     request<ModelStatus>(`/api/v1/model/status${refresh ? "?refresh=true" : ""}`, {}, token),

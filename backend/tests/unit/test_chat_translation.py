@@ -1,0 +1,146 @@
+"""M8 Arabic chat questions: what is translated, and which translations are refused."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from app.chat.routing import route_chat
+from app.chat.translation import (
+    TranslationFailed,
+    check_translation,
+    named_periods,
+    needs_translation,
+    sales_words,
+    to_english,
+)
+from app.reporting.model_client import FakeModelClient, GatewayUnavailable
+
+LEAVE_AR = "ما هي سياسة الإجازات السنوية لدينا؟"
+LEAVE_EN = "What is our annual leave policy?"
+
+
+def answering(english: str) -> FakeModelClient:
+    return FakeModelClient({"translate": [json.dumps({"english": english})]})
+
+
+@pytest.mark.parametrize(
+    ("question", "expected"),
+    [
+        (LEAVE_AR, True),
+        ("مرحبا", True),
+        ("كم إجمالي المبيعات في Q1 2026؟", True),
+        (LEAVE_EN, False),
+        ("Which customer is located in القاهرة?", False),
+        ("Quelle est la politique de congés ?", False),
+        ("2026?", False),
+    ],
+)
+def test_only_mostly_arabic_questions_are_translated(question: str, expected: bool) -> None:
+    assert needs_translation(question) is expected
+
+
+def test_an_arabic_policy_question_routes_to_documents() -> None:
+    assert route_chat(LEAVE_AR, None).route == "general"  # the gap this closes
+    model = answering(LEAVE_EN)
+    english = to_english(model, LEAVE_AR)
+    assert english == LEAVE_EN
+    assert route_chat(english, None).route == "documents"
+    [(purpose, messages)] = model.calls
+    assert purpose == "translate"
+    assert messages[-1] == {"role": "user", "content": LEAVE_AR}
+
+
+@pytest.mark.parametrize(
+    ("original", "expected"),
+    [
+        ("المبيعات في الربع الأول من 2026", {("quarter", 1)}),
+        ("مبيعات أول ربع في ٢٠٢٦", {("quarter", 1)}),
+        ("مبيعات الربع التاني 2026", {("quarter", 2)}),
+        ("المبيعات للربع الرابع 2025", {("quarter", 4)}),
+        ("كم إجمالي المبيعات في Q3 2026؟", {("quarter", 3)}),
+        ("مبيعات مارس ٢٠٢٦", {("month", 3)}),
+        ("المبيعات لأبريل 2026", {("month", 4)}),
+        ("مبيعات شهر 3 سنة 2026", {("month", 3)}),
+        ("مبيعات 12/2025", {("month", 12)}),
+        ("مبيعات تشرين الثاني 2025", {("month", 11)}),
+        ("قارن بين الربع الأول والربع الثاني 2026", {("quarter", 1), ("quarter", 2)}),
+        (LEAVE_AR, set()),
+    ],
+)
+def test_periods_are_read_from_the_arabic_without_the_model(
+    original: str, expected: set[tuple[str, int]]
+) -> None:
+    assert named_periods(original) == expected
+
+
+@pytest.mark.parametrize(
+    ("original", "english"),
+    [
+        (LEAVE_AR, LEAVE_EN),
+        ("كم المبيعات في الربع الأول من عام ٢٠٢٦؟", "What were the sales in Q1 2026?"),
+        ("كم المبيعات في مارس 2026؟", "What were the sales in March 2026?"),
+        ("كم يوم إجازة بعد عشر سنوات؟", "How many leave days after 10 years?"),
+        ("أين يقع عميلنا شركة النيل؟", "Where is our customer شركة النيل located?"),
+        ("قارن مبيعات الربع الأول ٢٠٢٦ بالربع الثاني", "Compare Q1 2026 sales with Q2"),
+    ],
+)
+def test_faithful_translations_pass(original: str, english: str) -> None:
+    assert check_translation(original, english) is None
+
+
+@pytest.mark.parametrize(
+    ("original", "english", "problem"),
+    [
+        (LEAVE_AR, LEAVE_AR, "not_english"),
+        ("المبيعات في الربع الأول 2026", "Sales in Q1 2025", "numbers_changed"),
+        ("المبيعات في الربع الأول", "Sales in Q1 2026", "numbers_changed"),
+        ("كم عدد الطلبات فوق 500؟", "How many orders are there?", "numbers_changed"),
+        ("المبيعات في الربع الأول 2026", "Sales in Q2 2026", "period_changed"),
+        ("المبيعات في عام 2026", "Sales in March 2026", "period_changed"),
+        ("مبيعات الربع الأول والربع الثاني 2026", "Sales in Q1 2026", "period_changed"),
+        (
+            "قارن مبيعات الربع الأول ٢٠٢٦ بالربع الثاني",
+            "Compare Q1 2026 sales with Q3",
+            "period_changed",
+        ),
+    ],
+)
+def test_a_translation_that_shifts_the_question_is_refused(
+    original: str, english: str, problem: str
+) -> None:
+    assert check_translation(original, english) == problem
+    with pytest.raises(TranslationFailed) as failure:
+        to_english(answering(english), original)
+    assert failure.value.code == problem
+
+
+@pytest.mark.parametrize(
+    ("step", "code"),
+    [
+        (GatewayUnavailable("down"), "unavailable"),
+        ("What is our annual leave policy?", "no_json_object"),
+        ('{"english": ""}', "missing_english"),
+        ('{"english": 5}', "missing_english"),
+        (json.dumps({"english": "leave " * 300}), "too_long"),
+    ],
+)
+def test_no_usable_translation_is_a_typed_failure(step: str | Exception, code: str) -> None:
+    with pytest.raises(TranslationFailed) as failure:
+        to_english(FakeModelClient({"translate": [step]}), LEAVE_AR)
+    assert failure.value.code == code
+
+
+def test_the_fake_double_never_pretends_to_translate() -> None:
+    with pytest.raises(TranslationFailed):
+        to_english(FakeModelClient(), LEAVE_AR)
+
+
+def test_the_average_order_is_not_read_as_demand() -> None:
+    original = "عايز أعرف المبيعات في الربع التاني ٢٠٢٦، ومتوسط الطلب في نفس الربع"
+    english = "I want to know the sales in Q2 2026, and the average demand in the same quarter"
+    assert sales_words(original, english) == (
+        "I want to know the sales in Q2 2026, and the average order value in the same quarter"
+    )
+    assert sales_words("ما هو الطلب على المنتج؟", "What is the demand?") == "What is the demand?"

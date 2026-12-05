@@ -84,7 +84,7 @@ One full rehearsal on the disposable `eaios-m8def` stack, built from a fresh clo
 
 | # | Risk | Likelihood | Mitigation |
 | --- | --- | --- | --- |
-| R1 | **Session expires after 15 minutes** (`ACCESS_TOKEN_TTL_SECONDS=900`), and the web app has no token refresh | Medium, if you sign in early or talk long | Sign in at the start of each section. If a step fails, sign out and back in. For the recording only, you may raise `ACCESS_TOKEN_TTL_SECONDS` in `var/m7-acceptance/.env` and run `up` (this is configuration, not a product change) |
+| R1 | **Session ends** after the computer sleeps for more than 15 minutes, a page reload, or 12 hours (`SESSION_MAX_SECONDS`) | Low | Keep the computer awake and the app open. If it happens, sign in again; saved chats stay |
 | R2 | **Approval expires after 15 minutes** (`ACTION_APPROVAL_TTL_SECONDS=900`) | Low | Do 3.3–3.7 without long pauses; if it expires, approve again |
 | R3 | **The M7 demo's §1 question no longer refuses** once the contracts are seeded (see results) | Certain, with the old question | This script uses the replacement question. The M7 DEMO.md text is unchanged in this PR. Related tooling gap: `m3_demo.py capture` exits 0 even when the "no access" reader receives an answer |
 | R4 | **Leftover Mailpit messages** break "exactly one" | Medium after rehearsals or runners | Full reset right before presenting; check that Mailpit shows 0 |

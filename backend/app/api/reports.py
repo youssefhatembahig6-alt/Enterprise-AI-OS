@@ -6,10 +6,14 @@ Foreign, unknown and no-longer-authorized runs and evidence all return the same 
 
 from __future__ import annotations
 
+import json
+import logging
 import re
 import secrets
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
 from typing import Annotated, Any
+from urllib.parse import quote
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Request, status
@@ -19,17 +23,32 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from app.api.admin import capability_disabled
 from app.api.deps import CurrentContext
 from app.api.errors import ApiError, unauthenticated
+from app.chat.arabic import CLARIFY, to_arabic, with_arabic
 from app.chat.history import ChatHistory, ConversationNotFound
-from app.chat.routing import ChatRoute, clarifying_question, route_chat
-from app.reporting.contracts import EventType
-from app.reporting.router import _TOPIC, _YEAR_ONLY, extract_periods
+from app.chat.routing import ChatRoute, clarifying_question, is_settled, route_chat
+from app.chat.translation import (
+    UNREADABLE_MESSAGE,
+    TranslationFailed,
+    needs_translation,
+    to_english,
+)
+from app.chat.understanding import Reading, read_question
+from app.reporting.contracts import (
+    ABSTENTION_MESSAGES,
+    AbstentionCode,
+    EventType,
+    Step,
+)
+from app.reporting.model_client import ModelClient
+from app.reporting.router import _TOPIC, _YEAR_ONLY, extract_periods, unsupported_reason
 from app.reporting.service import ReportService, RunNotFound, sse_frame
 from app.schemas.auth import ErrorResponse
 from app.schemas.reports import ChatRequest, EvidenceOut, RunOut
-from app.tenancy.config import RUN_KIND_PACK, CapabilityDisabled
+from app.tenancy.config import RUN_KIND_PACK, CapabilityDisabled, load_settings
 
 router = APIRouter(prefix="/api/v1", tags=["reports"])
 _bearer = HTTPBearer(auto_error=False)
+logger = logging.getLogger("eaios.chat")
 
 SSE_HEADERS = {
     "Cache-Control": "no-store",
@@ -121,6 +140,105 @@ def get_chat_history(request: Request) -> ChatHistory:
 History = Annotated[ChatHistory, Depends(get_chat_history)]
 
 
+def get_model(request: Request) -> ModelClient:
+    model: ModelClient = request.app.state.model
+    return model
+
+
+Model = Annotated[ModelClient, Depends(get_model)]
+
+
+@dataclass(frozen=True, slots=True)
+class _Read:
+    """The question in English (None: the model could not translate it) and its meaning."""
+
+    english: str | None
+    reading: Reading | None = None
+    rest: tuple[str, ...] = ()  # the other questions of the same message, in order
+
+
+def _read(
+    model: ModelClient,
+    question: str,
+    arabic: bool,
+    earlier: Sequence[str] = (),
+    quote: str | None = None,
+) -> _Read:
+    english = question
+    if arabic:
+        try:
+            english = to_english(model, question)
+        except TranslationFailed as exc:
+            logger.warning("question_translation_failed", extra={"reason": exc.code})
+            return _Read(None)
+    if is_settled(english) and not quote:
+        return _Read(english)
+    reading = read_question(model, english, earlier, quoted=quote)
+    if reading is None or not reading.parts:
+        return _Read(english, reading)
+    first, *rest = reading.parts
+    if arabic:
+        # The client asks the other parts next, so they go back in Arabic: answered in English
+        # otherwise. Checked like every Arabic answer; when that fails the message stays whole.
+        back = to_arabic(model, rest)
+        if back is None:
+            return _Read(english, reading)
+        rest = back
+    return _Read(first, None if is_settled(first) else read_question(model, first), tuple(rest))
+
+
+def _choose(typed: str, read: _Read, enabled: frozenset[str] | None) -> tuple[ChatRoute, str, str]:
+    """(handler, the question it gets, the reply when the handler is ``clarify``)."""
+
+    if read.english is None:
+        return ChatRoute("clarify", "translation_failed"), typed, UNREADABLE_MESSAGE
+    arabic = needs_translation(typed)
+    english, reading = read.english, read.reading
+    if reading and reading.follow_up and reading.about == "unclear":
+        # "and in Q1 2026?" after a policy question: sales or the policy? Ask, never guess.
+        route = ChatRoute("clarify", "model_unclear_follow_up")
+        message = clarifying_question(enabled)
+        return route, typed, f"{CLARIFY}\n{message}" if arabic else message
+    if reading and reading.follow_up and reading.about != "sales":
+        english = reading.question or english  # "and in the UAE?" says nothing alone
+    route = route_chat(english, enabled, reading)
+    asked = _asked(route, typed, english, read)
+    if asked is None:
+        code = AbstentionCode.UNSUPPORTED_REQUEST
+        message = ABSTENTION_MESSAGES[code]
+        route = ChatRoute("clarify", "model_not_a_total")
+        return route, typed, with_arabic(code, message) if arabic else message
+    message = clarifying_question(enabled)
+    return route, asked, f"{CLARIFY}\n{message}" if arabic else message
+
+
+def _asked(route: ChatRoute, typed: str, english: str, read: _Read) -> str | None:
+    """The question the handler gets. None for a split, ranking or forecast of sales, which
+    the report does not have: never a total in its place."""
+
+    reading = read.reading
+    if route.route in ("general", "clarify"):
+        if reading is None or not reading.follow_up:
+            return english if read.rest else typed
+        return f"{english} Answer in Arabic." if needs_translation(typed) else english
+    if reading is None:
+        return english
+    if route.route == "report" and reading.about == "sales":
+        if reading.report:
+            return reading.report
+        return english if reading.total or unsupported_reason(english) else None
+    if route.reason == "model_documents":
+        # Informal words ("days off") that the rules do not know: search with the usual ones.
+        return reading.question or english
+    return english
+
+
+def _next_questions(rest: Sequence[str]) -> dict[str, str]:
+    """The other questions of the message, which the client asks next in the same chat."""
+
+    return {"X-Next-Questions": quote(json.dumps(list(rest)))} if rest else {}
+
+
 def _clarify_stream(route: ChatRoute, message: str) -> Iterator[str]:
     """A clarifying question is not a run: two events in the run stream's own format."""
 
@@ -150,69 +268,97 @@ def _clarify_stream(route: ChatRoute, message: str) -> Iterator[str]:
     )
 
 
+def _clarify_response(
+    route: ChatRoute, message: str, conversation: UUID | None, rest: Sequence[str] = ()
+) -> StreamingResponse:
+    return StreamingResponse(
+        _clarify_stream(route, message),
+        media_type="text/event-stream",
+        headers={
+            **SSE_HEADERS,
+            "X-Handler": "clarify",
+            **_next_questions(rest),
+            **({"X-Conversation-ID": str(conversation)} if conversation else {}),
+        },
+    )
+
+
 @router.post("/chat", response_class=StreamingResponse, responses=_SSE_DOC)
 def chat(
     body: ChatRequest,
     ctx: CurrentContext,
     service: Service,
     history: History,
+    model: Model,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
 ) -> StreamingResponse:
     """Route the question, create the handler's run and stream its events. Only status
     events are sent before the result passes verification. The exchange is saved to the
-    caller's own conversation (X-Conversation-ID)."""
+    caller's own conversation (X-Conversation-ID) in the transaction that creates the run;
+    a retry with the same ``client_request_id`` gets the first request's run, handler and
+    conversation and saves nothing, also when the enabled packs have changed since.
+
+    A mostly Arabic question is first put into English by the model. The model then reads
+    what the question means (``app.chat.understanding``), also with the last questions of the
+    conversation, and fixed rules check the reading and choose the handler; a General reply
+    still gets the original question. When one message asks several things, this run answers
+    the first and ``X-Next-Questions`` (percent-encoded JSON) names the others, which the
+    client asks next as questions of their own."""
 
     _require_available(service)
     token = _token(credentials)
     question = body.question.strip()
+    quote = " ".join((body.quote or "").split()) or None
+    earlier: list[str] = []
     if body.conversation_id is not None:
         try:
-            history.require_owned(ctx, body.conversation_id)
+            earlier = history.earlier_questions(ctx, body.conversation_id)
         except ConversationNotFound as exc:
             raise _not_found() from exc
-    enabled = service.enabled_packs(ctx)
-    route_reason: str | None = None
-    kind: str
-    if body.mode == "auto":
-        route = route_chat(question, enabled)
-        if route.route == "clarify":
-            message = clarifying_question(enabled)
-            conversation = history.record_turn(
-                ctx, body.conversation_id, question, "clarify", reply=message
-            )
-            return StreamingResponse(
-                _clarify_stream(route, message),
-                media_type="text/event-stream",
-                headers={
-                    **SSE_HEADERS,
-                    "X-Handler": "clarify",
-                    **({"X-Conversation-ID": str(conversation)} if conversation else {}),
-                },
-            )
-        kind, route_reason = route.route, route.reason
-    else:
-        try:
-            kind = choose_kind(question, body.mode, enabled)
-        except CapabilityDisabled as exc:
-            raise capability_disabled(exc) from exc
+    key = body.client_request_id or secrets.token_urlsafe(16)
+    arabic = needs_translation(question)
+    read = _Read(question)
+    # Before the transaction below, which must not stay open during a model call.
+    if body.mode == "auto" and not service.has_run(ctx, key):
+        read = _read(model, question, arabic, earlier, quote)
     try:
-        run = service.create_run(
-            ctx,
-            question,
-            body.client_request_id or secrets.token_urlsafe(16),
-            kind,
-            route_reason=route_reason,
-        )
+        with service.submission(ctx, key) as submission:
+            conn = submission.conn
+            run, created = submission.existing, False
+            if run is None:
+                enabled = load_settings(conn).enabled_packs
+                route_reason: str | None = None
+                kind: str
+                asked = question
+                if body.mode == "auto":
+                    route, asked, message = _choose(question, read, enabled)
+                    if route.route == "clarify":
+                        conversation = history.record_clarification(
+                            conn, ctx, body.conversation_id, question, message, quote
+                        )
+                        return _clarify_response(route, message, conversation, read.rest)
+                    kind, route_reason = route.route, route.reason
+                else:
+                    kind = choose_kind(question, body.mode, enabled)
+                shown = Step.TRANSLATION if arabic else Step.READING
+                run, created = submission.create(
+                    asked, kind, route_reason, shown if asked != question else None
+                )
+            conversation = history.record_run(
+                conn, ctx, body.conversation_id, run, question, created=created, quote=quote
+            )
     except CapabilityDisabled as exc:
         raise capability_disabled(exc) from exc
-    conversation = history.record_turn(ctx, body.conversation_id, question, kind, run_id=run.id)
+    except ConversationNotFound as exc:  # deleted since the check above: no run either
+        raise _not_found() from exc
     return StreamingResponse(
         service.stream(token, ctx, run.id, 0),
         media_type="text/event-stream",
         headers={
             **SSE_HEADERS,
             "X-Run-ID": str(run.id),
-            "X-Handler": kind,
+            "X-Handler": run.kind,
+            **(_next_questions(read.rest) if created else {}),
             **({"X-Conversation-ID": str(conversation)} if conversation else {}),
         },
     )

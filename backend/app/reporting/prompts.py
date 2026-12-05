@@ -16,6 +16,10 @@ from app.reporting.contracts import COLUMN_LABELS, OUTPUT_COLUMNS, ReportProfile
 PROMPT_VERSION = "m2-prompts-v1"
 
 
+# The prompt asks for three sentences; one figure each is as good.
+MAX_SUMMARY_SENTENCES = 5
+
+
 class MalformedOutput(ValueError):
     def __init__(self, code: str) -> None:
         super().__init__(code)
@@ -85,7 +89,7 @@ def router_messages(question: str) -> list[dict[str, str]]:
             "role": "system",
             "content": (
                 "You route requests for an enterprise assistant. The only supported route is "
-                '"sales_report": total fulfilled sales for one calendar quarter or month. '
+                '"sales_report": total fulfilled sales for whole calendar months. '
                 'Answer with JSON only: {"route": "sales_report"} or {"route": "unsupported"}.'
             ),
         },
@@ -141,9 +145,9 @@ def report_messages(
         f"Verified figures ({labels}):\n{figures}\n\n"
         f"Definition: only {', '.join(intent.included_statuses)} orders by order date; "
         f"{profile.tax_treatment}.\n"
-        "Write 1 to 3 short sentences summarising these figures. Copy figures exactly as "
-        "written above, with no other numbers, percentages, rounding or estimates. Cite the "
-        "figure keys each sentence uses.\n"
+        "Write 2 or 3 short sentences (never more) summarising these figures. Copy figures "
+        "exactly as written above, with no other numbers, percentages, rounding or estimates. "
+        "Cite the figure keys each sentence uses.\n"
         'Answer with JSON only: {"sentences": [{"text": "...", "cites": ["net_sales"]}]}'
     )
     messages = [
@@ -199,7 +203,7 @@ def parse_sql(text: str) -> str:
 
 def parse_sentences(text: str) -> list[dict[str, Any]]:
     sentences = _json_object(text).get("sentences")
-    if not isinstance(sentences, list) or not 1 <= len(sentences) <= 3:
+    if not isinstance(sentences, list) or not 1 <= len(sentences) <= MAX_SUMMARY_SENTENCES:
         raise MalformedOutput("invalid_sentences")
     out = []
     for item in sentences:

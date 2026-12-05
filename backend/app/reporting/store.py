@@ -94,7 +94,11 @@ def dataset_info(conn: Connection) -> dict[str, Any] | None:
     """The tenant's imported business dataset, if any (fingerprint and coverage)."""
 
     row = conn.execute(
-        text("SELECT dataset, normalized_fingerprint, reference_date FROM business_dataset_imports")
+        text(
+            "SELECT dataset, normalized_fingerprint, reference_date,"
+            " (SELECT min(order_date) FROM sales_orders) AS first_date"
+            " FROM business_dataset_imports"
+        )
     ).one_or_none()
     if row is None:
         return None
@@ -102,6 +106,7 @@ def dataset_info(conn: Connection) -> dict[str, Any] | None:
         "dataset": row.dataset,
         "fingerprint": row.normalized_fingerprint,
         "reference_date": row.reference_date,
+        "first_date": row.first_date,
     }
 
 
@@ -154,6 +159,31 @@ def create_run(
         {"u": owner_user_id, "crid": client_request_id},
     ).one()
     return _run(row), inserted is not None
+
+
+def lock_request_key(
+    conn: Connection, tenant_id: UUID, owner_user_id: UUID, client_request_id: str
+) -> None:
+    """Make requests with one owner and key take turns until this transaction ends. Needed
+    besides the unique key because a request may end without a run (a clarification)."""
+
+    conn.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+        {"key": f"chat-request:{tenant_id}:{owner_user_id}:{client_request_id}"},
+    )
+
+
+def load_run_by_key(
+    conn: Connection, tenant_id: UUID, owner_user_id: UUID, client_request_id: str
+) -> RunRow | None:
+    row = conn.execute(
+        text(
+            f"SELECT {_RUN_COLUMNS} FROM report_runs"  # noqa: S608 - constant column list
+            " WHERE tenant_id = :t AND owner_user_id = :u AND client_request_id = :crid"
+        ),
+        {"t": tenant_id, "u": owner_user_id, "crid": client_request_id},
+    ).one_or_none()
+    return _run(row) if row is not None else None
 
 
 def load_run(conn: Connection, run_id: UUID, owner_user_id: UUID | None = None) -> RunRow | None:
@@ -218,6 +248,20 @@ def events_after(conn: Connection, run_id: UUID, after: int, limit: int = 200) -
         {"r": run_id, "after": after, "limit": limit},
     ).all()
     return [EventRow(r.seq, EventType(r.event_type), r.version, r.payload) for r in rows]
+
+
+def asked_in_arabic(conn: Connection, run_id: UUID) -> bool:
+    """Whether the run's question is the English reading of an Arabic one."""
+
+    return bool(
+        conn.execute(
+            text(
+                "SELECT EXISTS (SELECT 1 FROM report_run_events WHERE run_id = :r"
+                " AND event_type = 'status' AND payload->>'step' = 'translation')"
+            ),
+            {"r": run_id},
+        ).scalar_one()
+    )
 
 
 def update_run(conn: Connection, run_id: UUID, **fields: Any) -> None:

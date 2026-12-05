@@ -5,7 +5,8 @@
  * privileged ``app://eaios`` scheme with a strict Content-Security-Policy. The renderer
  * is sandboxed with context isolation; ``preload.ts`` exposes a handful of calls.
  * The main process owns the local-folder watchers (``FolderManager``). The session
- * token comes from the renderer after sign-in and is kept in memory only. Folders are
+ * token comes from the renderer after sign-in and is kept in memory only. Passwords the user
+ * chose to remember are encrypted by the system's password storage (``accounts.ts``). Folders are
  * bound to the account that added them: only that account's watchers run while it is
  * signed in; after a restart or an account switch, a catch-up scan on its next sign-in
  * finds what changed meanwhile and its queued events resume.
@@ -14,10 +15,12 @@
  * JSON report (see ``smoke.ts``).
  */
 
-import { app, BrowserWindow, dialog, ipcMain, net, protocol, session } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, safeStorage, session, type MessageBoxOptions } from "electron";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { AccountStore, type Vault } from "./accounts";
+import { editMenu } from "./editMenu";
 import { FolderManager } from "./folders";
 import { runSmoke } from "./smoke";
 import { HttpTransport } from "./sync/transport";
@@ -25,7 +28,12 @@ import { HttpTransport } from "./sync/transport";
 const SCHEME = "app";
 const HOST = "eaios";
 const API_BASE = (process.env.EAIOS_API_BASE_URL ?? "http://localhost:8000").replace(/\/+$/, "");
-const WEB_DIST = process.env.EAIOS_WEB_DIST ?? path.resolve(__dirname, "..", "..", "..", "web", "dist");
+// Installed app (scripts/package_desktop.py): the web build is next to it in resources/.
+const WEB_DIST =
+  process.env.EAIOS_WEB_DIST ??
+  (app.isPackaged
+    ? path.join(process.resourcesPath, "web")
+    : path.resolve(__dirname, "..", "..", "..", "web", "dist"));
 const SMOKE = process.argv.includes("--smoke");
 
 protocol.registerSchemesAsPrivileged([
@@ -43,6 +51,7 @@ export const CSP = [
   "img-src 'self' data:",
   "font-src 'self' data:",
   "object-src 'none'",
+  "frame-src blob:", // an original PDF in Media, from bytes the app fetched itself
   "base-uri 'none'",
   "frame-ancestors 'none'",
   "form-action 'none'",
@@ -77,11 +86,16 @@ function createWindow(show: boolean): BrowserWindow {
       nodeIntegration: false,
       webSecurity: true,
       spellcheck: false,
+      plugins: true, // Chromium's own PDF viewer (Media, "View original")
     },
   });
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", (event, target) => {
     if (!target.startsWith(`${SCHEME}://${HOST}/`)) event.preventDefault();
+  });
+  win.webContents.on("context-menu", (_event, params) => {
+    const items = editMenu(params);
+    if (items.length) Menu.buildFromTemplate(items).popup({ window: win });
   });
   void win.loadURL(`${SCHEME}://${HOST}/index.html`);
   return win;
@@ -91,6 +105,22 @@ function broadcast(status: unknown): void {
   window?.webContents.send("eaios:status", status);
 }
 
+const vault: Vault = {
+  // On Linux without a keyring, Electron only obscures the text ("basic_text"): not enough.
+  available: () =>
+    safeStorage.isEncryptionAvailable() &&
+    (process.platform !== "linux" || !["basic_text", "unknown"].includes(safeStorage.getSelectedStorageBackend())),
+  encrypt: (text) => safeStorage.encryptString(text),
+  decrypt: (data) => safeStorage.decryptString(data),
+};
+
+function registerAccounts(accounts: AccountStore): void {
+  ipcMain.handle("eaios:saved-accounts", () => accounts.list());
+  ipcMain.handle("eaios:save-account", (_e, account: unknown, password: unknown) => accounts.save(account, password));
+  ipcMain.handle("eaios:forget-account", (_e, id: unknown) => accounts.forget(id));
+  ipcMain.handle("eaios:sign-in-saved", (_e, id: unknown) => accounts.signIn(id));
+}
+
 function registerIpc(folders: FolderManager): void {
   // Folders belong to the signed-in account (tenant and user): sign-in starts only its
   // watchers and resumes its queue; sign-out or another account stops them.
@@ -98,6 +128,9 @@ function registerIpc(folders: FolderManager): void {
     const token = typeof value === "string" && value.length < 4096 ? value : null;
     if (token) await folders.signIn(token);
     else await folders.signOut();
+  });
+  ipcMain.handle("eaios:renew-session", (_e, token: unknown) => {
+    if (typeof token === "string" && token.length < 4096) folders.renew(token);
   });
   ipcMain.handle("eaios:choose-folder", async () => {
     const result = await dialog.showOpenDialog({ properties: ["openDirectory"] });
@@ -111,6 +144,31 @@ function registerIpc(folders: FolderManager): void {
     if (typeof folderId !== "string") throw new Error("invalid_folder");
     return folders.remove(folderId, fromServer === true);
   });
+  // The question is asked here, not in the renderer: approving decides what is uploaded and
+  // which files the organization loses.
+  ipcMain.handle("eaios:reapprove-folder", async (_e, folderId: unknown) => {
+    if (typeof folderId !== "string") throw new Error("invalid_folder");
+    return folders.reapprove(folderId, async ({ name, root, real, empty }) => {
+      const options: MessageBoxOptions = {
+        type: "warning",
+        buttons: ["Cancel", "Approve and sync"],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+        title: "Approve folder again",
+        message: `Is this still the folder you want to sync as "${name}"?`,
+        detail: [
+          real === root ? root : `${root}\n(leads to ${real})`,
+          empty ? "This folder is empty now. If it is on a drive that is not connected, cancel and connect it first." : "",
+          "Its files will be uploaded. Files that are not in it will be removed from the organization.",
+        ]
+          .filter(Boolean)
+          .join("\n\n"),
+      };
+      const answer = await (window ? dialog.showMessageBox(window, options) : dialog.showMessageBox(options));
+      return answer.response === 1;
+    });
+  });
   ipcMain.handle("eaios:list-folders", async () => folders.list());
   ipcMain.handle("eaios:sync-now", async (_e, folderId: unknown) => {
     if (typeof folderId === "string") await folders.syncNow(folderId);
@@ -121,12 +179,22 @@ app.on("web-contents-created", (_event, contents) => {
   contents.on("will-attach-webview", (event) => event.preventDefault());
 });
 
+// One running app per user: two would both write the local-folder sync state.
+const FIRST = SMOKE || app.requestSingleInstanceLock();
+if (!FIRST) app.quit();
+app.on("second-instance", () => {
+  if (window?.isMinimized()) window.restore();
+  window?.focus();
+});
+
 void app.whenReady().then(async () => {
+  if (!FIRST) return;
   serveWebApp();
   session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
   if (SMOKE) {
     // The smoke drives its own folder manager; the renderer's session call is a no-op.
     ipcMain.handle("eaios:session", () => undefined);
+    ipcMain.handle("eaios:saved-accounts", () => ({ available: false, accounts: [] }));
     const code = await runSmoke({ apiBase: API_BASE, createWindow: () => createWindow(false) });
     app.exit(code);
     return;
@@ -137,6 +205,9 @@ void app.whenReady().then(async () => {
     onStatus: broadcast,
   });
   registerIpc(manager);
+  registerAccounts(
+    new AccountStore({ file: path.join(app.getPath("userData"), "accounts.json"), apiBase: API_BASE, vault }),
+  );
   await manager.load();
   window = createWindow(true);
 });

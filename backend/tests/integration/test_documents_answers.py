@@ -17,11 +17,17 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from app.cli import BACKEND_ROOT
 from app.config import RetrievalMode
 from app.main import create_app
 from app.reporting.model_client import CheckResult, FakeModelClient, GatewayUnavailable
 from tests.integration.conftest import DbHarness, document_settings, login, owner_exec
-from tests.integration.document_support import NILETECH_MARKERS, auth, seed_corpus
+from tests.integration.document_support import (
+    NILETECH_MARKERS,
+    EmbeddingGateway,
+    auth,
+    seed_corpus,
+)
 from tests.integration.report_support import Stream, ask
 
 FINANCE_Q = "How many invoices were overdue at the reference date?"
@@ -79,6 +85,85 @@ def open_citation(client: TestClient, token: str, run_id: str, cid: str) -> Any:
     return client.get(f"/api/v1/runs/{run_id}/citations/{cid}", headers=auth(token))
 
 
+# -- Arabic questions -----------------------------------------------------------------------
+
+LEAVE_AR = "كم عدد أيام الإجازة السنوية للموظفين في مصر؟"
+LEAVE_EN = "How many annual leave days do employees in Egypt get?"
+
+
+def ask_in_arabic(
+    corpus: Any,
+    db: DbHarness,
+    model: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    answers: list[Any],
+    english: str = LEAVE_EN,
+) -> Stream:
+    client = corpus[0]
+    quote = "Employees in Egypt receive 21 working days of annual leave per year"
+    fake = FakeModelClient(
+        {
+            "translate": [json.dumps({"english": english}), *answers],
+            "answer": [_quote_answer("Employees in Egypt receive 21 working days.", quote)],
+        }
+    )
+    model(fake)
+    monkeypatch.setattr(client.app.state, "model", fake)
+    return ask(client, login(client, db, "niletech/sales-reader"), LEAVE_AR, mode="auto")
+
+
+def test_an_arabic_question_gets_arabic_beside_the_exact_english_quote(
+    corpus: Any, documents_db: DbHarness, model: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    changed = json.dumps({"arabic": ["يحصل الموظفون في مصر على 30 يوم عمل."]})
+    arabic = "يحصل الموظفون في مصر على 21 يوم عمل."
+    good = json.dumps({"arabic": [arabic]})
+    stream = ask_in_arabic(corpus, documents_db, model, monkeypatch, [changed, good])
+    assert stream.done["outcome"] == "published", stream.raw[-800:]
+    [answer] = [f.data for f in stream.of("token")]
+    assert answer["arabic"] == arabic  # the first one changed the number and was refused
+    assert answer["text"] == "Employees in Egypt receive 21 working days."
+    [citation] = [f.data for f in stream.of("citation")]
+    assert citation["document_id"] == corpus[1]["hr-leave-policy"]
+    assert "21 working days of annual leave" in citation["quote"]
+
+
+@pytest.mark.parametrize(
+    "failure", [json.dumps({"arabic": ["على 30 يوم عمل."]}), GatewayUnavailable("down")]
+)
+def test_an_answer_without_a_reliable_translation_stays_in_english(
+    corpus: Any,
+    documents_db: DbHarness,
+    model: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: Any,
+) -> None:
+    stream = ask_in_arabic(corpus, documents_db, model, monkeypatch, [failure, failure])
+    assert stream.done["outcome"] == "published"
+    [answer] = [f.data for f in stream.of("token")]
+    assert "arabic" not in answer and "21 working days" in answer["text"]
+
+
+def test_an_arabic_question_is_refused_in_both_languages(
+    corpus: Any, documents_db: DbHarness, model: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = corpus[0]
+    fake = FakeModelClient(
+        {
+            "translate": [json.dumps({"english": LEAVE_EN})],
+            "answer": [json.dumps({"answerable": False})],
+        }
+    )
+    model(fake)
+    monkeypatch.setattr(client.app.state, "model", fake)
+    token = login(client, documents_db, "niletech/sales-reader")
+    done = ask(client, token, LEAVE_AR, mode="auto").done
+    assert done["abstention"]["code"] == "no_sources"
+    arabic, english = done["abstention"]["message"].split("\n")
+    assert arabic.startswith("لم أجد") and english.startswith("I couldn't find")
+    assert [purpose for purpose, _ in fake.calls] == ["translate", "understand", "answer"]
+
+
 # -- T1 and citations ---------------------------------------------------------------------
 
 
@@ -110,6 +195,73 @@ def test_t1_authorized_answer_with_exact_citation(corpus: Any, documents_db: DbH
     ).scalar_one()
     assert canonical[body["char_start"] : body["char_end"]] == body["quote"]
     assert canonical[body["context_start"] : body["char_start"]] == body["before"]
+    # The Media tab: the same passage inside the whole text of that version.
+    path = f"/api/v1/runs/{stream.run_id}/citations/{citation['citation_id']}?whole=true"
+    document = client.get(path, headers=auth(token)).json()
+    assert document["before"] + document["quote"] + document["after"] == canonical
+    assert document["integrity"] == "verified" and document["context_start"] == 0
+
+
+@pytest.mark.parametrize(
+    ("question", "key", "file", "media_type"),
+    [
+        (
+            "Is work delivered in two-week increments, each with a demonstration?",
+            "company-overview-pdf",
+            "digital-company-overview.pdf",
+            "application/pdf",
+        ),
+        # Only a PDF keeps its type: anything else is bytes to save, never a page to run.
+        (
+            FINANCE_Q,
+            "finance-q1-commentary",
+            "finance-q1-commentary.md",
+            "application/octet-stream",
+        ),
+    ],
+)
+def test_the_original_file_of_a_cited_version_can_be_opened(
+    corpus: Any, documents_db: DbHarness, question: str, key: str, file: str, media_type: str
+) -> None:
+    client, ids, _ = corpus
+    token = login(client, documents_db, "niletech/finance-reader")
+    stream = ask(client, token, question, mode="documents")
+    citation = stream.of("citation")[0].data
+    assert citation["document_id"] == ids[key]
+    path = f"/api/v1/runs/{stream.run_id}/citations/{citation['citation_id']}"
+    opened = client.get(f"{path}/file", headers=auth(token))
+    assert opened.status_code == 200
+    original = (BACKEND_ROOT / "fixtures/documents/files" / file).read_bytes()
+    assert opened.content == original
+    assert opened.headers["content-type"] == media_type
+    assert opened.headers["content-disposition"] == f"attachment; filename*=UTF-8''{file}"
+    assert opened.headers["cache-control"] == "no-store"
+    assert opened.headers["x-content-type-options"] == "nosniff"
+    assert client.get(path, headers=auth(token)).json()["byte_size"] == len(original)
+    audited = owner_exec(
+        documents_db,
+        "SELECT count(*) FROM audit_events WHERE event_type = 'document.citation'"
+        " AND decision = 'allow' AND details->>'run_id' = :r"
+        " AND details->>'original_file' = 'true'",
+        {"r": str(stream.run_id)},
+    ).scalar_one()
+    assert audited == 1
+
+
+def test_changed_stored_bytes_are_never_served(
+    corpus: Any, documents_db: DbHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, _, _ = corpus
+    token = login(client, documents_db, "niletech/finance-reader")
+    stream = ask(client, token, FINANCE_Q, mode="documents")
+    cid = stream.of("citation")[0].data["citation_id"]
+    objects = client.app.state.documents._objects
+    monkeypatch.setattr(objects, "get", lambda key: b"tampered")
+    path = f"/api/v1/runs/{stream.run_id}/citations/{cid}/file"
+    opened = client.get(path, headers=auth(token))
+    assert opened.status_code == 503
+    assert opened.json()["error"]["code"] == "file_unavailable"
+    assert b"tampered" not in opened.content
 
 
 @pytest.mark.parametrize(
@@ -366,6 +518,7 @@ def test_t4_t5_citation_and_replay_after_revocation_expose_nothing(
     cid = stream.of("citation")[0].data["citation_id"]
     revoke_finance_team()
     assert open_citation(client, token, str(stream.run_id), cid).status_code == 404
+    assert open_citation(client, token, str(stream.run_id), f"{cid}/file").status_code == 404
     from tests.integration.report_support import replay
 
     again = replay(client, token, str(stream.run_id))
@@ -389,6 +542,8 @@ def test_t5_guessed_document_and_citation_ids_are_not_found(
             f"/api/v1/documents/{ids['finance-q1-commentary']}",
             f"/api/v1/documents/{ids['board-minutes']}",
             f"/api/v1/runs/{stream.run_id}/citations/{cid}",
+            f"/api/v1/runs/{stream.run_id}/citations/{cid}?whole=true",
+            f"/api/v1/runs/{stream.run_id}/citations/{cid}/file",
             f"/api/v1/documents/{uuid.uuid4()}",
         ):
             response = client.get(path, headers=auth(other))
@@ -638,6 +793,35 @@ def test_one_repair_then_published(corpus: Any, documents_db: DbHarness, model: 
     assert retry and retry[0].data["attempt"] == 2
 
 
+def test_the_last_draft_shows_only_its_checked_sentences(
+    corpus: Any, documents_db: DbHarness, model: Any
+) -> None:
+    client, _, _ = corpus
+    quote = "370 open invoices were already past their due date at the reference date."
+    answer = json.dumps(
+        {
+            "answerable": True,
+            "sentences": [
+                {
+                    "text": "370 open invoices were past their due date.",
+                    "cites": ["s1"],
+                    "quote": quote,
+                },
+                {"text": "This was likely planned.", "cites": ["s1"], "quote": quote},
+                {"text": "It cost 999 dollars.", "cites": ["s1"], "quote": quote},
+            ],
+        }
+    )
+    guess = lambda p, h: CheckResult(0.01 if "likely" in h else 0.99, 0.0, 0.0)  # noqa: E731
+    model(FakeModelClient({"answer": [answer] * 3}, checker=guess))
+    stream = ask_docs(client, documents_db, "niletech/finance-reader", FINANCE_Q)
+    assert stream.done["outcome"] == "published", stream.raw[-500:]
+    shown = " ".join(payload for _, _, payload in _normalize(stream))
+    assert "past their due date" in shown
+    assert "likely" not in shown and "999" not in shown
+    assert len([f for f in stream.of("status") if f.data["state"] == "retrying"]) == 2
+
+
 def test_checker_rejection_and_unavailability_abstain(
     corpus: Any, documents_db: DbHarness, model: Any
 ) -> None:
@@ -667,6 +851,25 @@ def test_embedding_unavailable_fails_clearly(
     model(FakeModelClient(embed_error=GatewayUnavailable("down")))
     stream = ask_docs(client, documents_db, "niletech/finance-reader", FINANCE_Q)
     assert stream.of("error")[0].data["code"] == "model_unavailable"
+    assert_no_markers(stream.raw)
+
+
+@pytest.mark.parametrize("mode", [RetrievalMode.DENSE, RetrievalMode.HYBRID])
+def test_question_vector_of_another_embedder_is_never_searched(
+    corpus: Any, documents_db: DbHarness, model: Any, monkeypatch: pytest.MonkeyPatch, mode: Any
+) -> None:
+    client, _, settings = corpus
+    wf = workflow(client)
+    gateway = EmbeddingGateway(settings)
+    gateway.wrong = {"revision": "0" * 40}
+    model(gateway.client)
+    monkeypatch.setattr(wf.deps, "settings", settings.model_copy(update={"retrieval_mode": mode}))
+    searches: list[str] = []
+    monkeypatch.setattr(wf.qdrant, "on_request", lambda _, path, __: searches.append(path))
+    stream = ask_docs(client, documents_db, "niletech/finance-reader", FINANCE_Q)
+    (error,) = [f.data for f in stream.of("error")]
+    assert (error["code"], error["detail"]) == ("model_unavailable", "revision_mismatch")
+    assert gateway.batches == 1 and searches == []
     assert_no_markers(stream.raw)
 
 

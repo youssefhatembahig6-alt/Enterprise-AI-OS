@@ -8,8 +8,11 @@ on:
 permissions:
   contents: read
 
+# Only a newer commit of the same PR cancels a run. Every push to main gets its own group:
+# each run compares with its own `before` SHA, so a cancelled run would leave that push's
+# frozen evaluation data unchecked (the next push starts from the unchecked commit).
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'push' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -62,7 +65,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0  # M7: freeze-before-pilot order and base-branch freeze comparison
+          fetch-depth: 0  # M7: freeze-before-pilot order and event-baseline comparison
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13.7"
@@ -77,11 +80,11 @@ jobs:
       - name: M7 evaluation smoke (reviewed freeze, provenance, leakage, determinism)
         # Deterministic: no database or model. Fails on any family, evidence source or
         # derived example crossing splits; a manifest, lock or snapshot that differs from
-        # the reviewed snapshot or from main; a pilot not derived after the freeze; or a
-        # non-reproducible build.
-        run: |
-          git fetch --no-tags origin main
-          .venv/bin/python -m app.evaluation check --base origin/main --git-history
+        # the reviewed snapshot or from the event's baseline; a pilot not derived after the
+        # freeze; or a non-reproducible build. --ci-base reads the GitHub event: a push is
+        # compared with its `before` SHA, a pull request with its target's base SHA. It
+        # fetches a missing SHA and fails if there is none (docs/evaluation/m7-foundation.md).
+        run: .venv/bin/python -m app.evaluation check --ci-base --git-history
       - name: Pytest (unit + real PostgreSQL/Redis/Mailpit integration)
         # The receipt-persistence test restarts the Mailpit service container (the
         # job context is only available at step level).
@@ -92,8 +95,6 @@ jobs:
 
   frontend:
     runs-on: ubuntu-24.04
-    env:
-      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"  # lint/typecheck only need Electron's types
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -131,12 +132,30 @@ jobs:
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Electron smoke, mock backend (Linux, virtual display)
         if: runner.os == 'Linux'
+        timeout-minutes: 6  # the runner stops a hung app after 3 and still writes the report
         working-directory: apps/desktop
         run: xvfb-run -a node dist/tools/mock-backend.js --run-smoke smoke-report-${{ runner.os }}.json
       - name: Electron smoke, mock backend (Windows)
         if: runner.os == 'Windows'
+        timeout-minutes: 6
         working-directory: apps/desktop
         run: node dist/tools/mock-backend.js --run-smoke smoke-report-${{ runner.os }}.json
+      - name: Package the desktop app
+        run: python scripts/dev.py desktop-build
+      - name: Packaged app smoke, mock backend (Linux, virtual display)
+        if: runner.os == 'Linux'
+        timeout-minutes: 6
+        working-directory: apps/desktop
+        env:
+          EAIOS_DESKTOP_APP: release/enterprise-ai-os-linux/enterprise-ai-os
+        run: xvfb-run -a node dist/tools/mock-backend.js --run-smoke smoke-report-${{ runner.os }}-packaged.json
+      - name: Packaged app smoke, mock backend (Windows)
+        if: runner.os == 'Windows'
+        timeout-minutes: 6
+        working-directory: apps/desktop
+        env:
+          EAIOS_DESKTOP_APP: release/enterprise-ai-os-windows/enterprise-ai-os.exe
+        run: node dist/tools/mock-backend.js --run-smoke smoke-report-${{ runner.os }}-packaged.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:

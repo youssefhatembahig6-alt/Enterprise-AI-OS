@@ -10,18 +10,26 @@
  *   a batch whose response was lost is safely re-sent. Network errors, timeouts, 429
  *   and 5xx keep the events queued with exponential backoff (offline retry); 401
  *   pauses until the user signs in again; 404 means the folder is gone.
- * start(): recursive fs.watch where the platform supports it, debounced, plus a
+ * recovery: when the durable state was lost, or the server called an event stale, the
+ *   local sequence and records prove nothing. Nothing is queued or sent until the server's
+ *   inventory is read; it then becomes the records the next scan is compared with, and
+ *   the sequence continues above its highest. Uploads, deletes and the unreadable rule
+ *   are the ordinary ones above. Old queued events are discarded, so whatever is still
+ *   needed goes out with a fresh sequence and event id.
+ *   Without a trusted root identity the folder stays paused (``folder_unconfirmed``) until
+ *   its owner approves it again: an empty mount point would otherwise read as deletions.
+ * start(): a watcher on the whole tree (``watch.ts``), debounced, plus a
  *   periodic full rescan (watchers can drop events, and deletes made while the app
  *   was closed are found by the first rescan).
  */
 
 import { createHash, randomUUID } from "node:crypto";
-import { watch, type FSWatcher } from "node:fs";
-import { MAX_FILE_BYTES } from "./rules";
+import { canonicalPath, MAX_FILE_BYTES, validRelative } from "./rules";
 import { ApprovedRootError, assertApprovedRoot, OutsideFolder, readInside, rootIdentity, sameRoot, type RootIdentity } from "./boundary";
-import { isGone, scanFolder, under, type ScanResult } from "./scan";
-import { loadState, saveState, type FileRecord, type FolderState, type OutboxEvent } from "./state";
-import type { SendOutcome, Transport, WireEvent } from "./transport";
+import { isGone, scanFolder, under, type FileStat, type ScanResult } from "./scan";
+import { loadState, lostState, saveState, type FileRecord, type FolderState, type OutboxEvent } from "./state";
+import type { EventResult, InventoryItem, SendOutcome, Transport, WireEvent } from "./transport";
+import { TreeWatcher } from "./watch";
 
 export type SyncPhase = "idle" | "syncing" | "offline" | "signed_out" | "folder_gone" | "error";
 
@@ -40,6 +48,9 @@ export interface SyncStatus {
 export interface EngineOptions {
   folderId: string;
   root: string;
+  /** Root identity recorded outside the state file when the folder was approved. It takes
+   * precedence over the state's copy, so losing the state cannot re-approve another folder. */
+  approvedRoot?: RootIdentity;
   stateFile: string;
   transport: Transport;
   now?: () => number;
@@ -49,7 +60,7 @@ export interface EngineOptions {
   batchBytes?: number;
   onStatus?: (status: SyncStatus) => void;
   /** Test seam: replaces the file-system scan. */
-  scan?: (root: RootIdentity) => Promise<ScanResult>;
+  scan?: (root: RootIdentity, onDirectory?: (dir: string) => void) => Promise<ScanResult>;
 }
 
 const BACKOFF_BASE_MS = 1000;
@@ -63,6 +74,21 @@ export function backoff(attempts: number): number {
   return Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** Math.max(0, attempts - 1));
 }
 
+/** One file per server path, read by its spelling on disk. If a folder holds both spellings
+ * of a name, the canonical one is used, so the two never compete for the server's item. */
+function byServerPath(scan: ScanResult): Map<string, { rel: string; stat: FileStat }> {
+  const present = new Map<string, { rel: string; stat: FileStat }>();
+  for (const [rel, stat] of scan.files) {
+    const name = canonicalPath(rel);
+    if (validRelative(name) && (rel === name || !present.has(name))) present.set(name, { rel, stat });
+  }
+  return present;
+}
+
+function isStale(r: EventResult): boolean {
+  return r.result === "stale" || (r.result === "duplicate" && r.first_result === "stale");
+}
+
 export class FolderSync {
   private state!: FolderState;
   private readonly now: () => number;
@@ -72,10 +98,12 @@ export class FolderSync {
   private detail: string | null = null;
   private lastSyncAt: number | null = null;
   private chain: Promise<unknown> = Promise.resolve();
-  private watcher: FSWatcher | null = null;
+  private watcher: TreeWatcher | null = null;
   private debounce: NodeJS.Timeout | null = null;
   private timer: NodeJS.Timeout | null = null;
   private stopped = false;
+  /** Consecutive recoveries caused by stale results; the first retries at once, then backoff. */
+  private staleRounds = 0;
   readonly watcherMode: { recursive: boolean } = { recursive: false };
 
   constructor(private readonly opts: EngineOptions) {
@@ -86,12 +114,37 @@ export class FolderSync {
     return this.state;
   }
 
-  async load(): Promise<void> {
+  /** ``registered``: the folder was registered just now, so the server holds nothing yet and
+   * the first sync may pin its root. Any other folder needs a root identity recorded earlier,
+   * whatever its sequence: without one, its records may describe a different directory. */
+  async load(options: { registered?: boolean } = {}): Promise<void> {
     this.state = await loadState(this.opts.stateFile, this.opts.folderId);
+    if (this.state.seq === 0 && !options.registered) {
+      this.state.recovery ??= { attempts: 0, next_at: 0 };
+      // Older versions replaced a lost state by an empty one and pinned whatever was there.
+      delete this.state.root;
+    }
+    if (this.opts.approvedRoot) this.state.root = this.opts.approvedRoot;
+    if (!this.state.root && !options.registered) {
+      this.state.recovery ??= { attempts: 0, next_at: 0 };
+      // On disk before any approval, so that the inventory is read first even if the app
+      // stops right after the owner approves.
+      await this.persist();
+    }
+  }
+
+  /** No trusted root identity is recorded for this existing folder: only its owner can tell
+   * whether the directory there now is the approved one (``FolderManager.reapprove``). */
+  get needsApproval(): boolean {
+    return Boolean(this.state.recovery && !this.state.root);
   }
 
   setSource(sourceId: string): Promise<void> {
     return this.serial(async () => {
+      // Records made for another source say nothing about this one.
+      if (this.state.sourceId !== null && this.state.sourceId !== sourceId) {
+        this.state = { ...lostState(this.opts.folderId), root: this.opts.approvedRoot };
+      }
       this.state.sourceId = sourceId;
       await this.persist();
     });
@@ -146,6 +199,11 @@ export class FolderSync {
       this.detail = err instanceof OutsideFolder ? "folder_changed" : isGone(err) ? "folder_unavailable" : "folder_unreadable";
       return null;
     }
+    if (this.needsApproval) {
+      this.phase = "error";
+      this.detail = "folder_unconfirmed";
+      return null;
+    }
     if (!this.state.root) {
       this.state.root = current;
       await this.persist();
@@ -155,6 +213,78 @@ export class FolderSync {
       return null;
     }
     return current;
+  }
+
+  /** Resolve a pending recovery from the server's inventory. Returns false, changing no
+   * record and queueing nothing, until a complete and valid inventory has been read. */
+  private async recover(): Promise<boolean> {
+    const pending = this.state.recovery;
+    if (!pending) return true;
+    const sourceId = this.state.sourceId;
+    if (!sourceId || pending.next_at > this.now()) return false;
+    this.phase = "syncing";
+    this.emit();
+    const outcome = await this.opts.transport.inventory(sourceId);
+    if (this.stopped) return false;
+    if (outcome.kind === "ok") {
+      this.adopt(outcome.items);
+      this.phase = "idle";
+      this.detail = null;
+      await this.persist();
+      return true;
+    }
+    if (outcome.kind === "auth") {
+      this.phase = "signed_out";
+      this.detail = "Sign in to resume syncing.";
+    } else {
+      const attempts = pending.attempts + 1;
+      this.state.recovery = { attempts, next_at: this.now() + backoff(attempts) };
+      if (outcome.kind === "retry") {
+        this.phase = "offline";
+        this.detail = outcome.reason;
+      } else if (outcome.kind === "gone") {
+        this.phase = "folder_gone";
+        this.detail = "The folder was removed on the server.";
+      } else {
+        this.phase = "error";
+        this.detail = outcome.code;
+      }
+    }
+    await this.persist();
+    return false;
+  }
+
+  /** Make the server's inventory the records the next scan is compared with. Tombstones
+   * only raise the sequence; every other path the server holds gets a record. */
+  private adopt(items: InventoryItem[]): void {
+    const local = new Map(Object.entries(this.state.files));
+    let seq = this.state.seq;
+    const files: [string, FileRecord][] = [];
+    for (const item of items) {
+      seq = Math.max(seq, item.last_seq ?? 0);
+      if (item.state === "removed") continue;
+      const sha256 = item.state === "active" ? (item.sha256 ?? "") : "";
+      const name = canonicalPath(item.path);
+      const known = local.get(name);
+      // An empty mtime forces a re-hash; a record the server confirms needs none.
+      const record = known && sha256 && known.sha256 === sha256 ? known : { sha256, size: 0, mtime: "" };
+      files.push([name, record]);
+    }
+    this.state.files = Object.fromEntries(files);
+    this.state.seq = seq;
+    this.state.outbox = [];
+    delete this.state.recovery;
+  }
+
+  /** The server called an event stale: its sequence for that path is ahead of ours. */
+  private requireRecovery(): void {
+    this.staleRounds += 1;
+    const wait = this.staleRounds === 1 ? 0 : backoff(this.staleRounds - 1);
+    this.state.recovery = { attempts: 0, next_at: wait ? this.now() + wait : 0 };
+    if (wait) {
+      this.phase = "error";
+      this.detail = "updates_out_of_order";
+    }
   }
 
   private reportRootError(error: unknown): void {
@@ -171,28 +301,42 @@ export class FolderSync {
         this.emit();
         return { upserts: 0, deletes: 0 };
       }
+      if (!(await this.recover())) {
+        this.emit();
+        return { upserts: 0, deletes: 0 };
+      }
       let scan: ScanResult;
+      let present: ReturnType<typeof byServerPath>;
       const updates = new Map<string, { record: FileRecord; changed: boolean }>();
       const missing = new Set<string>();
       const unreadable: string[] = [];
       const wall = Date.now();
       try {
-        scan = await (this.opts.scan ?? scanFolder)(root);
+        const visited = new Set<string>();
+        scan = await (this.opts.scan ?? scanFolder)(root, (dir) => {
+          visited.add(dir);
+          this.watcher?.add(dir);
+        });
+        this.watcher?.keep(visited);
         unreadable.push(...scan.unreadable);
-        for (const [rel, stat] of scan.files) {
-          const known = this.state.files[rel];
+        present = byServerPath(scan);
+        for (const [name, { rel, stat }] of present) {
+          const known = this.state.files[name];
           const racy = stat.mtimeMs > wall - RACY_WINDOW_MS;
           if (known && !racy && known.size === stat.size && known.mtime === stat.mtime) continue;
           try {
             const data = await readInside(root, rel, MAX_FILE_BYTES);
             const sha = createHash("sha256").update(data).digest("hex");
-            updates.set(rel, {
+            updates.set(name, {
               record: { sha256: sha, size: data.length, mtime: racy ? "" : stat.mtime },
               changed: known?.sha256 !== sha,
             });
           } catch (err) {
             if (err instanceof ApprovedRootError) throw err;
-            if (err instanceof OutsideFolder || isGone(err)) missing.add(rel);
+            // A name with two spellings may have been renamed from one to the other since it
+            // was listed: only the next scan can tell whether it is gone.
+            const respelled = isGone(err) && name.normalize("NFD") !== name;
+            if ((err instanceof OutsideFolder || isGone(err)) && !respelled) missing.add(name);
             else unreadable.push(rel);
           }
         }
@@ -205,22 +349,36 @@ export class FolderSync {
       }
       this.skipped = scan.skipped.length;
       let upserts = 0;
-      for (const [rel, { record, changed }] of updates) {
-        this.state.files[rel] = record;
+      const onDisk = (name: string) => {
+        const rel = present.get(name)?.rel ?? name;
+        return rel === name ? undefined : rel;
+      };
+      for (const [name, { record, changed }] of updates) {
+        this.state.files[name] = record;
         if (changed) {
-          this.enqueue({ op: "upsert", path: rel, sha256: record.sha256, size: record.size });
+          this.enqueue({ op: "upsert", path: name, disk: onDisk(name), sha256: record.sha256, size: record.size });
           upserts += 1;
         }
       }
-      // A file is deleted only when the scan confirmed it is gone (or is no longer
-      // inside the folder); anything under an unreadable directory keeps its record.
-      const kept = (rel: string) =>
-        (scan.files.has(rel) && !missing.has(rel)) || unreadable.some((u) => under(rel, u));
+      // An upload queued earlier is read by the spelling the file has now.
+      for (const event of this.state.outbox) {
+        if (event.op === "upsert" && present.has(event.path)) event.disk = onDisk(event.path);
+      }
+      // A file is deleted only when the scan confirmed it is gone (or is no longer inside the
+      // folder). Anything under an unreadable directory keeps its record, and so does a file
+      // that is there but was left out because the folder holds too many.
+      const overCap = new Set(
+        scan.skipped.filter((s) => s.reason === "too_many_files").map((s) => canonicalPath(s.path)),
+      );
+      const blocked = unreadable.map(canonicalPath);
+      const kept = (name: string) =>
+        (present.has(name) && !missing.has(name)) || overCap.has(name) || blocked.some((u) => under(name, u));
       const gone = Object.keys(this.state.files).filter((rel) => !kept(rel));
       this.state.files = Object.fromEntries(Object.entries(this.state.files).filter(([rel]) => kept(rel)));
       for (const rel of gone) {
         this.enqueue({ op: "delete", path: rel });
       }
+      if (!this.state.outbox.length) this.staleRounds = 0; // the server already agrees
       this.unreadable = unreadable.length;
       if (unreadable.length) {
         this.phase = "error";
@@ -244,6 +402,8 @@ export class FolderSync {
         this.emit();
         return "waiting";
       }
+      // Until the inventory is read, queued sequences are unproven: hold them.
+      if (this.state.recovery) return "waiting";
       let last: SendOutcome["kind"] | "nothing" | "waiting" = "nothing";
       for (;;) {
         const due = this.state.outbox.filter((e) => e.next_at <= this.now());
@@ -297,6 +457,12 @@ export class FolderSync {
             await this.persist();
             break;
           }
+          if (outcome.results.some(isStale)) {
+            this.requireRecovery(); // the rest of the queue is rebuilt after the inventory
+            await this.persist();
+            break;
+          }
+          if (!this.state.outbox.length) this.staleRounds = 0;
           // An unreadable subtree stays reported (and retried) until a scan reads it.
           this.phase = this.unreadable ? "error" : "idle";
           if (!this.unreadable) this.detail = null;
@@ -356,7 +522,7 @@ export class FolderSync {
       }
       let data: Buffer;
       try {
-        data = await readInside(root, event.path, MAX_FILE_BYTES);
+        data = await readInside(root, event.disk ?? event.path, MAX_FILE_BYTES);
       } catch (err) {
         if (err instanceof ApprovedRootError) throw err;
         if (err instanceof OutsideFolder || isGone(err)) dropped.push(event);
@@ -388,15 +554,20 @@ export class FolderSync {
   retryNow(): Promise<void> {
     return this.serial(async () => {
       for (const event of this.state.outbox) event.next_at = 0;
+      if (this.state.recovery) this.state.recovery.next_at = 0;
       await this.persist();
     });
   }
 
-  /** Reconcile then flush. */
+  /** Reconcile then flush; once more if a stale result made a recovery due at once. Later
+   * rounds wait for their backoff, so a server that keeps saying stale is never hammered. */
   async sync(): Promise<void> {
-    if (this.stopped) return;
-    await this.reconcile();
-    if (!this.stopped) await this.flush();
+    for (let round = 0; round < 2 && !this.stopped; round += 1) {
+      await this.reconcile();
+      if (this.stopped) return;
+      await this.flush();
+      if (!this.state.recovery || this.staleRounds !== 1 || this.state.recovery.next_at > this.now()) return;
+    }
   }
 
   start(options: { retryNow?: boolean } = {}): void {
@@ -407,13 +578,12 @@ export class FolderSync {
       this.debounce = setTimeout(() => void this.sync().catch(() => undefined), this.opts.debounceMs ?? 400);
     };
     try {
-      this.watcher = watch(this.opts.root, { recursive: true }, trigger);
+      this.watcher = new TreeWatcher(this.opts.root, trigger);
       this.watcherMode.recursive = true;
     } catch {
-      // Recursive watching unavailable on this platform: rely on periodic rescans.
+      // The root cannot be watched: rely on periodic rescans.
       this.watcher = null;
     }
-    this.watcher?.on("error", () => undefined);
     const tick = () => void this.sync().catch(() => undefined);
     this.timer = setInterval(tick, this.opts.rescanMs ?? 60_000);
     tick();

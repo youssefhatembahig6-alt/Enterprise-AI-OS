@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import io
 import logging
 import uuid
@@ -194,6 +195,11 @@ def _forge(
     return jwt.encode(claims, secret, algorithm=alg)
 
 
+def _nested_header_token() -> str:
+    nested = b'{"alg":"HS256","x":' + b"[" * 100_000 + b"]" * 100_000 + b"}"
+    return base64.urlsafe_b64encode(nested).rstrip(b"=").decode() + ".e30.AAAA"
+
+
 def _decoded(token: str) -> dict[str, object]:
     return dict(jwt.decode(token, options={"verify_signature": False}))
 
@@ -212,6 +218,7 @@ def _decoded(token: str) -> dict[str, object]:
         "missing_tenant",
         "missing_jti",
         "unknown_session",
+        "nested_header",
     ],
 )
 def test_invalid_tokens_rejected(client: TestClient, test_db: DbHarness, variant: str) -> None:
@@ -232,6 +239,8 @@ def test_invalid_tokens_rejected(client: TestClient, test_db: DbHarness, variant
         "missing_jti": lambda: _forge(test_db, ref, jti=None),
         # Correctly signed but not backed by a server-side session.
         "unknown_session": lambda: _forge(test_db, ref),
+        # Needs no key: the header is parsed before the signature check.
+        "nested_header": _nested_header_token,
     }
     response = client.get("/api/v1/me", headers=auth(tokens[variant]()))
     assert response.status_code == 401
@@ -296,6 +305,57 @@ def test_logout_revokes_session(client: TestClient, test_db: DbHarness) -> None:
     assert client.post("/api/v1/auth/logout", headers=auth(token)).status_code == 204
     assert client.get("/api/v1/me", headers=auth(token)).status_code == 401
     assert client.post("/api/v1/auth/logout", headers=auth(token)).status_code == 401
+
+
+def test_renewal_keeps_the_session_going(
+    client: TestClient, test_db: DbHarness, app_engine: Engine
+) -> None:
+    first = login(client, test_db, "niletech/finance-reader")
+    claims = jwt.decode(first, options={"verify_signature": False})
+    owner_exec(
+        test_db,
+        "UPDATE sessions SET expires_at = now() + interval '60 seconds' WHERE id = :id",
+        {"id": claims["jti"]},
+    )
+    renewed = client.post("/api/v1/auth/renew", headers=auth(first))
+    assert renewed.status_code == 200
+    second = renewed.json()["access_token"]
+    after = jwt.decode(second, options={"verify_signature": False})
+    same = ("jti", "sub", "tenant_id", "iss", "aud")
+    assert {k: after[k] for k in same} == {k: claims[k] for k in same}
+    left = datetime.fromisoformat(renewed.json()["expires_at"]) - datetime.now(UTC)
+    assert timedelta(seconds=880) < left <= timedelta(seconds=900)
+    assert client.get("/api/v1/me", headers=auth(second)).status_code == 200
+    # Signing out ends every token of the session, and it cannot be renewed again.
+    assert client.post("/api/v1/auth/logout", headers=auth(second)).status_code == 204
+    for token in (first, second):
+        assert client.get("/api/v1/me", headers=auth(token)).status_code == 401
+        assert client.post("/api/v1/auth/renew", headers=auth(token)).status_code == 401
+
+
+def test_renewal_stops_at_the_limit_and_after_expiry(
+    client: TestClient, test_db: DbHarness
+) -> None:
+    token = login(client, test_db, "niletech/finance-reader")
+    sid = jwt.decode(token, options={"verify_signature": False})["jti"]
+    # 5 minutes before the 12-hour limit: only those 5 minutes are given.
+    owner_exec(
+        test_db,
+        "UPDATE sessions SET issued_at = now() - interval '11 hours 55 minutes' WHERE id = :id",
+        {"id": sid},
+    )
+    renewed = client.post("/api/v1/auth/renew", headers=auth(token))
+    assert renewed.status_code == 200
+    left = datetime.fromisoformat(renewed.json()["expires_at"]) - datetime.now(UTC)
+    assert timedelta(seconds=280) < left <= timedelta(seconds=300)
+    owner_exec(
+        test_db,
+        "UPDATE sessions SET issued_at = now() - interval '13 hours',"
+        " expires_at = now() - interval '1 second' WHERE id = :id",
+        {"id": sid},
+    )
+    assert client.post("/api/v1/auth/renew", headers=auth(token)).status_code == 401
+    assert client.post("/api/v1/auth/renew").status_code == 401
 
 
 def test_logout_revokes_only_that_session(client: TestClient, test_db: DbHarness) -> None:

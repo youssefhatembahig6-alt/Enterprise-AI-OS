@@ -5,9 +5,10 @@
  */
 
 import { Alert, StatusPill } from "@eaios/ui";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ApiError } from "./api";
 import {
+  fetchCitationFile,
   fetchDocumentCitation,
   fetchEvidence,
   type Citation,
@@ -124,21 +125,111 @@ export function EvidenceDetail({
   );
 }
 
-export function PassageDetail({
+function fileSize(bytes: number): string {
+  return bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/**
+ * The original file under a document's text: a PDF opens here at the cited page, and every
+ * file can be downloaded. The bytes are fetched on each click, so access is checked again.
+ */
+function OriginalFile({
   token,
   runId,
   citation,
+  passage,
 }: {
   token: string;
   runId: string;
   citation: Citation;
+  passage: DocumentCitation;
 }) {
+  const [url, setUrl] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => () => void (url && URL.revokeObjectURL(url)), [url]);
+  const pdf = passage.media_type === "application/pdf";
+
+  const load = async (show: (file: Blob) => void) => {
+    setBusy(true);
+    setError(null);
+    try {
+      show(await fetchCitationFile(token, runId, citation.citation_id));
+    } catch (err) {
+      setError(
+        err instanceof ApiError && err.status === 404
+          ? "This file is not available to you (your access may have changed or the document was removed)."
+          : "Could not load the original file.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+  const view = (file: Blob) => setUrl(URL.createObjectURL(new Blob([file], { type: "application/pdf" })));
+  const download = (file: Blob) => {
+    const href = URL.createObjectURL(file);
+    const link = document.createElement("a");
+    link.href = href;
+    link.download = passage.filename;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(href), 60_000);
+  };
+
+  return (
+    <div className="flex flex-col gap-2">
+      <p className="text-muted-fg">
+        Original file: {passage.filename} ({fileSize(passage.byte_size)})
+      </p>
+      <div className="acts">
+        {pdf ? (
+          <button
+            type="button"
+            className="btn small"
+            aria-expanded={url !== null}
+            disabled={busy}
+            onClick={() => (url ? setUrl(null) : void load(view))}
+          >
+            {url ? "Hide original" : "View original"}
+          </button>
+        ) : null}
+        <button type="button" className="btn small" disabled={busy} onClick={() => void load(download)}>
+          Download original
+        </button>
+      </div>
+      {error ? <Alert>{error}</Alert> : null}
+      {url ? (
+        <iframe
+          className="original"
+          title={`Original file: ${passage.filename}`}
+          src={`${url}#page=${citation.page ?? 1}&view=FitH`}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+export function PassageDetail({
+  token,
+  runId,
+  citation,
+  whole = false,
+}: {
+  token: string;
+  runId: string;
+  citation: Citation;
+  /** Show the whole document, scrolled to the passage, instead of a short context. */
+  whole?: boolean;
+}) {
+  const mark = useRef<HTMLElement | null>(null);
   const [passage, error] = useFetched<DocumentCitation>(
-    () => fetchDocumentCitation(token, runId, citation.citation_id),
-    [token, runId, citation.citation_id],
+    () => fetchDocumentCitation(token, runId, citation.citation_id, whole),
+    [token, runId, citation.citation_id, whole],
     "This source is not available to you (your access may have changed or the document was removed).",
     "Could not load the source.",
   );
+  useEffect(() => {
+    if (whole && passage) mark.current?.scrollIntoView({ block: "center" });
+  }, [whole, passage]);
   return (
     <>
       {error ? <Alert>{error}</Alert> : null}
@@ -157,10 +248,20 @@ export function PassageDetail({
               {passage.line_start ? ` · lines ${passage.line_start}–${passage.line_end}` : ""}
             </p>
           ) : null}
-          <blockquote className="rounded-md bg-muted p-3 whitespace-pre-wrap break-words">
-            <span className="text-muted-fg">…{passage.before}</span>
-            <mark className="bg-warn-bg text-warn-fg">{passage.quote}</mark>
-            <span className="text-muted-fg">{passage.after}…</span>
+          <blockquote
+            className={`rounded-md bg-muted p-3 whitespace-pre-wrap break-words${whole ? " doctext" : ""}`}
+            tabIndex={whole ? 0 : undefined}
+            aria-label={whole ? `Text of ${passage.title}` : undefined}
+          >
+            <span className="text-muted-fg">
+              {whole ? "" : "…"}
+              {passage.before}
+            </span>
+            <mark ref={mark} className="bg-warn-bg text-warn-fg">{passage.quote}</mark>
+            <span className="text-muted-fg">
+              {passage.after}
+              {whole ? "" : "…"}
+            </span>
           </blockquote>
           <p className="text-xs text-muted-fg">
             Characters {passage.char_start}–{passage.char_end} (Unicode code points) ·{" "}
@@ -168,6 +269,7 @@ export function PassageDetail({
               {passage.integrity === "verified" ? "text hash verified" : "text hash mismatch"}
             </StatusPill>
           </p>
+          {whole ? <OriginalFile token={token} runId={runId} citation={citation} passage={passage} /> : null}
         </>
       ) : null}
     </>

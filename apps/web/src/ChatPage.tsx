@@ -16,42 +16,61 @@
  * chat after confirmation.
  */
 
-import { useCallback, useEffect, useReducer, useRef, useState, type FormEvent, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useReducer,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+} from "react";
 import { api, ApiError, modelFailureText, TEST_ALLOW_FAKE_MODEL, type Identity, type ModelStatus } from "./api";
-import { canSend, statusButton, type CheckOutcome } from "./modelStatusView";
+import { canSend, mayBeBrief, statusButton, type CheckOutcome } from "./modelStatusView";
 import {
   activeConversation,
   canRevalidate,
   chatReducer,
   isLive,
   INITIAL_CHAT,
+  unopened,
   type Conversation,
   type Turn,
 } from "./chatState";
 import { actions, type Recipient } from "./actions";
 import { prepareEmailDraft } from "./emailDraft";
 import { history } from "./history";
-import { cancelReport, type Citation } from "./reports";
-import { executeChatTurn, replayRun } from "./runStream";
+import { cancelReport, type ChatStart, type Citation } from "./reports";
+import { askNext, executeChatTurn, replayRun } from "./runStream";
 import {
+  answerDocuments,
   citationKind,
   citationNumber,
   clarifyView,
   EMPTY_RUN,
   HANDLER_LABELS,
   newRequestId,
+  quotedPassages,
   runKind,
+  type AnswerDocument,
   type RunView,
 } from "./runView";
 import { EvidenceDetail, PassageDetail } from "./sourceViews";
+import { composerKey, nextQueued, quoteFrom, withoutChat, type Queued } from "./quoteQueue";
+import { SearchDialog } from "./SearchDialog";
+import { startTrail, stepTo, visit, type Place, type Trail } from "./trail";
+import type { SearchRow } from "./chatSearch";
 import { GENERAL_LABEL, LEGAL_LABEL, verificationText } from "./verification";
 
 export type ShellView = "chat" | "files" | "approvals" | "activity" | "settings";
 
 const EMPTY_TURNS: Turn[] = [];
+const CONFIRM_OFFLINE_MS = 5_000;
 
 const INDEPENDENT_NOTE =
-  "The assistant picks the right source for each question. Chats are saved to your account; each question is answered on its own (earlier messages are not sent to the assistant).";
+  "The assistant picks the right source for each question. Chats are saved to your account. A question may continue the last ones in the same chat (\"and the month before?\"); earlier answers are not sent to the assistant unless you quote them.";
 
 // The prototype's icon set (stroke paths, 24×24).
 const ICONS = {
@@ -66,8 +85,12 @@ const ICONS = {
   menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
   panel: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/>',
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
+  quote: '<path d="M7 7h4v4c0 3-1.5 5-4 6"/><path d="M14 7h4v4c0 3-1.5 5-4 6"/>',
+  copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/>',
   trash: '<path d="M4 7h16"/><path d="M10 11v6M14 11v6"/><path d="M6 7l1 13h10l1-13"/><path d="M9 7V4h6v3"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  back: '<path d="M15 5l-7 7 7 7"/>',
+  forward: '<path d="M9 5l7 7-7 7"/>',
   up: '<path d="M12 19V5M5 12l7-7 7 7"/>',
   theme: '<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"/>',
 } as const;
@@ -117,8 +140,7 @@ function verifyPills(view: RunView, served: ModelStatus | null): { text: string;
   const v = view.done?.verification;
   if (v) {
     if (v.label === GENERAL_LABEL) {
-      pills.push({ text: "General reply · no company data", warn: false });
-      pills.push({ text: "Not checked against sources", warn: true });
+      // Only the General badge, unless the reply is not from the real model (below).
     } else if (v.label === LEGAL_LABEL) {
       pills.push({ text: "Exact contract passages", warn: false });
       pills.push({ text: "Dates re-derived by fixed rules · no model", warn: false });
@@ -127,7 +149,9 @@ function verifyPills(view: RunView, served: ModelStatus | null): { text: string;
       pills.push(
         v.narrative === "verified"
           ? { text: "Summary checked (development checker)", warn: false }
-          : { text: "Summary withheld", warn: true },
+          : v.narrative === "calculated"
+            ? { text: "Answer calculated from those numbers", warn: false }
+            : { text: "Summary withheld", warn: true },
       );
     } else if (v.label === "answer_quotes_verified_dev_checked") {
       pills.push({ text: "Every sentence quotes a source you can open", warn: false });
@@ -147,7 +171,7 @@ function verifyPills(view: RunView, served: ModelStatus | null): { text: string;
     // An old answer from the development double (normal builds never send new ones).
     pills.push({ text: TEST_ALLOW_FAKE_MODEL ? "FAKE inference — not a model" : "Not from the real model", warn: true });
   }
-  if (view.done?.inference === "gateway" && view.done.outcome === "published") {
+  if (view.done?.inference === "gateway" && view.done.outcome === "published" && v?.label !== GENERAL_LABEL) {
     const m = v?.model ?? (served?.verified ? { name: served.chat?.model, revision: served.chat?.revision } : null);
     pills.push({ text: `Real model · ${m ? shortModel(m.name, m.revision) : "gateway"}`, warn: false });
   }
@@ -188,6 +212,12 @@ function Composer({
   disabled,
   onSubmit,
   onUpload,
+  busy = false,
+  onQueue,
+  queued = [],
+  onUnqueue,
+  quote = null,
+  onClearQuote,
 }: {
   id: string;
   placeholder: string;
@@ -196,22 +226,63 @@ function Composer({
   disabled: boolean;
   onSubmit: () => void;
   onUpload: () => void;
+  /** An answer is still coming: Ctrl+Enter queues the question instead. */
+  busy?: boolean;
+  onQueue?: () => void;
+  queued?: readonly Queued[];
+  onUnqueue?: (id: string) => void;
+  quote?: string | null;
+  onClearQuote?: () => void;
 }) {
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (!disabled && value.trim()) onSubmit();
   };
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
+    const action = composerKey({ ...e, isComposing: e.nativeEvent.isComposing }, busy);
+    if (action === null || !(e.ctrlKey || e.metaKey)) return; // Enter alone submits the form
+    e.preventDefault();
+    if (!value.trim()) return;
+    if (action === "queue") onQueue?.();
+    else if (!disabled) onSubmit();
+  };
   return (
     <form className="composer" onSubmit={submit}>
+      {queued.length > 0 ? (
+        <ul className="queued" aria-label="Queued questions">
+          {queued.map((q) => (
+            <li key={q.id}>
+              <span className="qtext" dir="auto">
+                {q.quote ? <em>“{q.quote}” </em> : null}
+                {q.question}
+              </span>
+              <button type="button" className="iconbtn" aria-label="Remove from the queue" title="Remove from the queue" onClick={() => onUnqueue?.(q.id)}>
+                <Svg k="close" size={12} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {quote ? (
+        <div className="quoting" aria-label="Quoted text">
+          <Svg k="quote" size={14} />
+          <span dir="auto">{quote}</span>
+          <button type="button" className="iconbtn" aria-label="Remove the quote" title="Remove the quote" onClick={onClearQuote}>
+            <Svg k="close" size={12} />
+          </button>
+        </div>
+      ) : null}
       <input
         id={id}
         className="ask"
         value={value}
         maxLength={1000}
-        placeholder={placeholder}
+        placeholder={busy ? "Type the next question, then Ctrl+Enter to queue it" : placeholder}
         autoComplete="off"
         aria-label="Your question"
+        aria-keyshortcuts="Control+Enter"
         onChange={(e) => onChange(e.target.value)}
+        onKeyDown={onKeyDown}
       />
       <div className="bar">
         <button type="button" className="iconbtn" aria-label="Upload a document" title="Upload a document" onClick={onUpload}>
@@ -345,10 +416,38 @@ function Answer({
     );
   };
   const sentences = view.sentences.map((s, i) => (
-    <p key={i}>
+    <p key={i} dir="auto">
       {s.text} {s.citations.map(cite)}
     </p>
   ));
+  // An Arabic question: the Arabic reply first, then the exact English it stands for.
+  const calculated = view.done?.verification?.narrative === "calculated";
+  const arabic = view.sentences.length > 0 && view.sentences.every((s) => s.arabic);
+  const askedInArabic = view.steps.some((s) => s.step === "translation");
+  const arabicAnswer = (
+    <>
+      {view.sentences.map((s, i) => (
+        <p key={i} dir="rtl" lang="ar">
+          {s.arabic} {s.citations.map(cite)}
+        </p>
+      ))}
+      <p className="note" dir="rtl" lang="ar">
+        ترجمة آلية. المرجع هو النص الإنجليزي الأصلي أدناه.
+      </p>
+      {quotedPassages(view).map((c) => (
+        <figure key={c.citation_id} className="original-quote">
+          <blockquote dir="auto">{c.quote}</blockquote>
+          <figcaption>
+            {cite(c.citation_id)}{" "}
+            <button type="button" className="linkish" onClick={() => onCite(c.citation_id)}>
+              {citationName(c)}
+            </button>{" "}
+            · {citationMeta(c)}
+          </figcaption>
+        </figure>
+      ))}
+    </>
+  );
   const names = [...new Map(view.citations.map((c) => [citationName(c), c])).keys()];
   const finished = kind !== "running";
   const handler = view.handler ?? view.done?.handler ?? null;
@@ -391,36 +490,55 @@ function Answer({
             {view.error?.code ? ` (${view.error.code}${view.error.detail ? ` · ${view.error.detail}` : ""})` : ""}
           </div>
         ) : null}
-        {kind === "clarify" && view.done?.abstention ? <p className="clarify">{view.done.abstention.message}</p> : null}
-        {kind === "refusal" && view.done?.abstention ? <p className="refuse">{view.done.abstention.message}</p> : null}
+        {kind === "clarify" && view.done?.abstention ? <p className="clarify" dir="auto">{view.done.abstention.message}</p> : null}
+        {kind === "refusal" && view.done?.abstention ? <p className="refuse" dir="auto">{view.done.abstention.message}</p> : null}
         {kind === "empty" ? <p className="note">The run ended without an answer ({view.done?.outcome}).</p> : null}
 
         {kind === "report" && view.table ? (
           <>
+            {view.arabicSummary ? (
+              <p dir="rtl" lang="ar">
+                {view.arabicSummary}
+              </p>
+            ) : null}
             <p>
               <b>{view.title ?? "Verified result"}</b>
             </p>
+            {calculated ? sentences : null}
             <div className="tw">
               <table className="res">
                 <thead>
                   <tr>
                     <th>Figure</th>
-                    <th className="n">Value</th>
+                    {view.table.rows.map((_, i) => (
+                      <th key={i} className="n">
+                        {view.table?.row_labels?.[i] ?? "Value"}
+                      </th>
+                    ))}
                   </tr>
                 </thead>
                 <tbody>
-                  {view.table.rows[0]?.map((cell) => (
-                    <tr key={cell.column}>
-                      <td>{view.table?.columns.find((c) => c.key === cell.column)?.label ?? cell.column}</td>
-                      <td className="n">
-                        {cell.display} {cite(cell.citation_id)}
-                      </td>
+                  {view.table.columns.map((column) => (
+                    <tr key={column.key}>
+                      <td>{column.label}</td>
+                      {view.table?.rows.map((cells, i) => {
+                        const cell = cells.find((c) => c.column === column.key);
+                        return (
+                          <td key={i} className="n">
+                            {cell ? (
+                              <>
+                                {cell.display} {cite(cell.citation_id)}
+                              </>
+                            ) : null}
+                          </td>
+                        );
+                      })}
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
-            {sentences}
+            {calculated ? null : sentences}
             {view.definition ? (
               <p className="note">
                 Definition: order date basis; included statuses {(view.definition.included_statuses as string[]).join(", ")}{" "}
@@ -431,7 +549,12 @@ function Answer({
           </>
         ) : null}
 
-        {kind === "answer" ? sentences : null}
+        {kind === "answer" ? (arabic ? arabicAnswer : sentences) : null}
+        {kind === "answer" && askedInArabic && !arabic ? (
+          <p className="note" dir="rtl" lang="ar">
+            هذه الإجابة متاحة بالإنجليزية فقط.
+          </p>
+        ) : null}
 
         {finished ? (
           <div className="verify">
@@ -443,7 +566,7 @@ function Answer({
           </div>
         ) : null}
         {verification && (kind === "report" || kind === "answer") ? <p className="note">{verification.text}</p> : null}
-        {names.length && finished ? (
+        {names.length && finished && !arabic ? (
           <div className="srcrow">
             {names.map((n) => (
               <span key={n} className="chip">
@@ -515,6 +638,45 @@ function SourceCard({
   );
 }
 
+/** Media tab: one document an answer used, with its text and the quoted passage marked. */
+function DocumentCard({
+  token,
+  document,
+  open,
+  onToggle,
+}: {
+  token: string;
+  document: AnswerDocument;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  const { citation, runId, numbers } = document;
+  return (
+    <div className={`pcard${open ? " on" : ""}`}>
+      <div className="top">
+        <span className="name" title={citationName(citation)}>
+          {citationName(citation)}
+        </span>
+      </div>
+      <div className="meta">
+        <span>
+          version {citation.version} · cited as {numbers.join(", ")}
+        </span>
+      </div>
+      {open ? (
+        <div key={`${runId}/${citation.citation_id}`} className="flex flex-col gap-2 text-[12.5px]">
+          <PassageDetail token={token} runId={runId} citation={citation} whole />
+        </div>
+      ) : null}
+      <div className="acts">
+        <button type="button" className="btn small" aria-expanded={open} onClick={onToggle}>
+          {open ? "Close document" : "Open document"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function ChatPage({
   token,
   identity,
@@ -526,6 +688,7 @@ export function ChatPage({
   pages,
   onDraftPrepared,
   onSignOut,
+  onSessionEnded,
 }: {
   token: string;
   identity: Identity;
@@ -539,24 +702,36 @@ export function ChatPage({
   /** "Send email" prepared a draft for that exact report: show it in Approvals. */
   onDraftPrepared: (draftId: string) => void;
   onSignOut: () => void;
+  /** The server refused the session. Must be stable (it is an effect dependency). */
+  onSessionEnded: () => void;
 }) {
   const [state, dispatch] = useReducer(chatReducer, INITIAL_CHAT);
   // The latest state for callbacks that resolve later (a chat's history loading).
   const stateRef = useRef(state);
   stateRef.current = state;
   const [draft, setDraft] = useState("");
+  // Quote: chat text the next question quotes. Queue: questions typed while an answer was
+  // still coming (Ctrl+Enter), asked in order when the chat is free.
+  const [quote, setQuote] = useState<string | null>(null);
+  const [queue, setQueue] = useState<Queued[]>([]);
+  const [chains, setChains] = useState(0); // messages whose questions are still being asked
+  // Selected chat text, offered by a button beside it or by the right-click menu (``menu``).
+  const [picked, setPicked] = useState<{ text: string; x: number; y: number; menu: boolean } | null>(null);
+  const threadRef = useRef<HTMLDivElement | null>(null);
   // Recents: the server's list of this employee's chats, and the row awaiting a Delete confirmation.
   const [historyNote, setHistoryNote] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
   const [open, setOpen] = useState(false); // narrow screens: rail + sidebar drawer
   const [menuOpen, setMenuOpen] = useState(false);
-  const [search, setSearch] = useState<string | null>(null);
+  const [searching, setSearching] = useState(false);
   const [panelOpen, setPanelOpen] = useState(false);
   const [ptab, setPtab] = useState<"sources" | "media">("sources");
   const [focus, setFocus] = useState<{ turnId: string; citationId: string } | null>(null);
   // Each explicit open bumps the counter, remounting the detail view so it fetches again
   // (and the server re-checks access). 0 / missing = collapsed.
   const [opens, setOpens] = useState<Record<string, number>>({});
+  const [openDocument, setOpenDocument] = useState<string | null>(null); // Media tab
+  const shownDocuments = useRef(new Set<string>()); // turns whose document was opened once
   const controllers = useRef(new Map<string, AbortController>());
   // M8: the model status button. Checked on sign-in, every 30 s and when clicked (a click
   // skips the server's short cache). "Connected" only after the backend confirmed the
@@ -564,28 +739,36 @@ export function ChatPage({
   const [served, setServed] = useState<ModelStatus | null>(null);
   const [check, setCheck] = useState<CheckOutcome>({ kind: "checking" });
   const checkSeq = useRef(0);
+  // The last result shown, and whether one failure after it is being checked again.
+  const settled = useRef<CheckOutcome>({ kind: "checking" });
+  const held = useRef(false);
+  const again = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const recheck = useCallback(
     (refresh: boolean) => {
       const seq = ++checkSeq.current;
+      clearTimeout(again.current);
       if (refresh) setCheck({ kind: "checking" });
-      api.modelStatus(token, refresh).then(
-        (s) => {
-          if (seq !== checkSeq.current) return;
-          setServed(s);
-          setCheck({ kind: "status", status: s });
-        },
-        (err: unknown) => {
-          if (seq !== checkSeq.current) return;
-          setServed(null);
-          setCheck(
-            err instanceof ApiError && err.status === 401
-              ? { kind: "session_ended" }
-              : { kind: "backend_offline" },
-          );
-        },
+      const settle = (outcome: CheckOutcome) => {
+        if (seq !== checkSeq.current) return;
+        if (!refresh && !held.current && mayBeBrief(settled.current, outcome, TEST_ALLOW_FAKE_MODEL)) {
+          held.current = true;
+          again.current = setTimeout(() => recheck(false), CONFIRM_OFFLINE_MS);
+          return;
+        }
+        held.current = false;
+        settled.current = outcome;
+        setServed(outcome.kind === "status" ? outcome.status : null);
+        setCheck(outcome);
+        if (outcome.kind === "session_ended") onSessionEnded();
+      };
+      // Checking a failure again must not read the server's cached answer.
+      api.modelStatus(token, refresh || held.current).then(
+        (s) => settle({ kind: "status", status: s }),
+        (err: unknown) =>
+          settle({ kind: err instanceof ApiError && err.status === 401 ? "session_ended" : "backend_offline" }),
       );
     },
-    [token],
+    [token, onSessionEnded],
   );
   useEffect(() => {
     const seq = checkSeq; // the ref object (not a rendered node); bumping it drops late replies
@@ -594,6 +777,7 @@ export function ChatPage({
     return () => {
       seq.current++;
       clearInterval(timer);
+      clearTimeout(again.current);
     };
   }, [recheck]);
   const button = statusButton(check, TEST_ALLOW_FAKE_MODEL);
@@ -616,7 +800,7 @@ export function ChatPage({
         setHistoryNote(null);
         dispatch({
           type: "saved",
-          items: items.map((c) => ({ serverId: c.conversation_id, title: c.title })),
+          items: items.map((c) => ({ serverId: c.conversation_id, title: c.title, updatedAt: c.updated_at })),
         });
       },
       () => live && setHistoryNote("Saved chats could not be loaded."),
@@ -630,6 +814,20 @@ export function ChatPage({
   const turns = conversation?.turns ?? EMPTY_TURNS;
   const lastTurn = turns[turns.length - 1] ?? null;
   const sourceCount = turns.reduce((n, t) => n + t.view.citations.length, 0);
+  const documents = answerDocuments(turns);
+
+  // A new answer that quotes a document shows that document beside it. Not for a reopened
+  // chat, and not where the panel would cover the answer (the width used in shell.css).
+  const newest = documents[0];
+  useEffect(() => {
+    if (!newest || newest.turnId !== lastTurn?.id || newest.turnId.startsWith("s-")) return;
+    if (shownDocuments.current.has(newest.turnId)) return;
+    shownDocuments.current.add(newest.turnId);
+    if (!window.matchMedia("(min-width: 1181px)").matches) return;
+    setOpenDocument(newest.key);
+    setPtab("media");
+    setPanelOpen(true);
+  }, [newest, lastTurn?.id]);
 
   useEffect(() => {
     threadEnd.current?.scrollIntoView({ block: "end" });
@@ -642,31 +840,66 @@ export function ChatPage({
   };
 
   const ask = useCallback(
-    (question: string) => {
+    (question: string, quoted: string | null = null) => {
       const text = question.trim();
       if (!text || !sendable) return;
       const current = activeConversation(state);
       const conversationId = current?.id ?? `local-${newRequestId()}`;
-      const turnId = `t-${newRequestId()}`;
-      dispatch({ type: "ask", conversationId, turnId, question: text, view: EMPTY_RUN });
-      setDraft("");
-      const controller = new AbortController();
-      controllers.current.set(turnId, controller);
-      void executeChatTurn(
-        token,
-        text,
-        current?.serverId ?? null,
-        controller.signal,
-        (next) => dispatch({ type: "view", conversationId, turnId, view: next }),
-        () => {}, // drafts are prepared explicitly with "Send email" under the report
-        (start) => {
-          if (start.conversationId) dispatch({ type: "bind", conversationId, serverId: start.conversationId });
-        },
-      ).then((failure) => {
+      let serverId = current?.serverId ?? null;
+      // One message may hold several questions: the server answers the first and names the
+      // others, which are asked here one after another in the same chat.
+      const turn = async (asked: string, quiet: boolean, cited: string | null = null): Promise<string[]> => {
+        const turnId = `t-${newRequestId()}`;
+        dispatch({
+          type: "ask",
+          conversationId,
+          turnId,
+          question: asked,
+          view: EMPTY_RUN,
+          at: new Date().toISOString(),
+          quiet,
+          quote: cited,
+        });
+        const controller = new AbortController();
+        controllers.current.set(turnId, controller);
+        let started: ChatStart | null = null;
+        let last: RunView | null = null;
+        const failure = await executeChatTurn(
+          token,
+          asked,
+          serverId,
+          controller.signal,
+          (next) => {
+            last = next;
+            dispatch({ type: "view", conversationId, turnId, view: next });
+          },
+          () => {}, // drafts are prepared explicitly with "Send email" under the report
+          (start) => {
+            started = start;
+            if (!start.conversationId) return;
+            serverId = start.conversationId;
+            dispatch({ type: "bind", conversationId, serverId });
+          },
+          cited,
+        );
         if (controllers.current.get(turnId) === controller) controllers.current.delete(turnId);
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted) return [];
         dispatch({ type: "finish", conversationId, turnId, failure });
-      });
+        return quiet ? [] : askNext(started, last, failure);
+      };
+      setDraft("");
+      setQuote(null);
+      setChains((n) => n + 1);
+      void (async () => {
+        try {
+          for (const next of await turn(text, false, quoted)) {
+            if (!stateRef.current.conversations.some((c) => c.id === conversationId)) return;
+            await turn(next, true);
+          }
+        } finally {
+          setChains((n) => n - 1);
+        }
+      })();
     },
     [state, token, sendable],
   );
@@ -689,6 +922,7 @@ export function ChatPage({
           const turns: Turn[] = detail.turns.map((t) => ({
             id: `s-${t.turn_id}`,
             question: t.question,
+            quote: t.quote ?? null,
             view: t.run_id
               ? { ...EMPTY_RUN, runId: t.run_id, handler: t.handler, handlerLabel: t.handler_label }
               : clarifyView(t.reply ?? ""),
@@ -728,6 +962,7 @@ export function ChatPage({
         (err: unknown) => {
           if (err instanceof ApiError && err.status === 404) {
             dispatch({ type: "removed", conversationId });
+            setQueue((q) => withoutChat(q, conversationId));
             setHistoryNote("That chat is no longer available.");
           } else {
             setHistoryNote("The chat could not be opened. Try again.");
@@ -752,6 +987,7 @@ export function ChatPage({
     }
     conversation.turns.forEach((t) => controllers.current.get(t.id)?.abort());
     dispatch({ type: "removed", conversationId: conversation.id });
+    setQueue((q) => withoutChat(q, conversation.id));
     setHistoryNote(null);
   };
 
@@ -777,7 +1013,22 @@ export function ChatPage({
   const closePanel = () => {
     setPanelOpen(false);
     setOpens({});
+    setOpenDocument(null);
     setFocus(null);
+  };
+
+  const openChat = (c: Conversation) => {
+    dispatch({ type: "select", id: c.id });
+    reopen(c);
+    setFocus(null);
+    go("chat");
+  };
+
+  const openFound = (row: SearchRow) => {
+    setSearching(false);
+    const item = { serverId: row.serverId, title: row.title, updatedAt: row.updatedAt };
+    dispatch({ type: "found", item }); // nothing changes when Recents already has it
+    openChat(state.conversations.find((c) => c.serverId === row.serverId) ?? unopened(item));
   };
 
   const newChat = () => {
@@ -786,12 +1037,136 @@ export function ChatPage({
     go("chat");
   };
 
+  // Back and forward (top bar, Alt+Left and Alt+Right) between the pages and chats opened
+  // since sign-in. The trail follows what is on screen, however it was opened.
+  const [trail, setTrail] = useState<Trail<ShellView>>(() => startTrail({ view, chat: null }));
+  const place: Place<ShellView> = { view, chat: view === "chat" ? state.activeId : null };
+  useEffect(() => {
+    setTrail((t) => visit(t, { view: place.view, chat: place.chat }));
+  }, [place.view, place.chat]);
+  const chatExists = (id: string) => state.conversations.some((c) => c.id === id);
+  const target = { back: stepTo(trail, -1, chatExists), forward: stepTo(trail, 1, chatExists) };
+  const travel = (way: "back" | "forward") => {
+    const at = target[way];
+    const to = at === null ? undefined : trail.places[at];
+    if (at === null || !to) return;
+    setTrail({ ...trail, at });
+    if (to.view === "chat") {
+      const chat = state.conversations.find((c) => c.id === to.chat);
+      if (chat) {
+        dispatch({ type: "select", id: chat.id });
+        reopen(chat); // access is checked again, as from Recents
+      } else {
+        dispatch({ type: "new" });
+      }
+      setFocus(null);
+    }
+    go(to.view);
+  };
+  const travelRef = useRef(travel);
+  travelRef.current = travel;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setSearching(true);
+        return;
+      }
+      // On a Mac, Option with an arrow moves the cursor by a word.
+      if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || navigator.platform.startsWith("Mac")) return;
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      e.preventDefault(); // a browser would leave the app, which signs the employee out
+      if (document.querySelector("dialog[open]")) return;
+      travelRef.current(e.key === "ArrowLeft" ? "back" : "forward");
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   const short = shortName(identity.display_name);
   const badge = (identity.tenant.name || "A").slice(0, 1).toUpperCase();
   const anyRunning = turns.some((t) => t.running);
-  const recents = state.conversations.filter(
-    (c) => !search || c.title.toLowerCase().includes(search.toLowerCase()),
-  );
+  const busy = anyRunning || chains > 0;
+  const activeId = state.activeId;
+
+  // The next queued question of this chat, as soon as it is free again.
+  useEffect(() => {
+    const found = nextQueued(queue, activeId, busy || !sendable);
+    if (!found) return;
+    setQueue(found.rest);
+    ask(found.next.question, found.next.quote);
+  }, [queue, activeId, busy, sendable, ask]);
+
+  const queueDraft = () => {
+    const text = draft.trim();
+    if (!text || !activeId) return;
+    setQueue((q) => [...q, { id: newRequestId(), conversationId: activeId, question: text, quote }]);
+    setDraft("");
+    setQuote(null);
+  };
+
+  /** Raw text selected inside the chat, or null (the browser's own menu is then shown). */
+  const selectedInThread = (): { text: string; rect: DOMRect } | null => {
+    const selection = window.getSelection();
+    const root = threadRef.current;
+    if (!selection || selection.isCollapsed || selection.rangeCount === 0 || !root) return null;
+    const range = selection.getRangeAt(0);
+    if (!root.contains(range.commonAncestorContainer)) return null;
+    const text = selection.toString();
+    return text.trim() ? { text, rect: range.getBoundingClientRect() } : null;
+  };
+  const onThreadMouseUp = (e: ReactMouseEvent) => {
+    if (e.button !== 0) return; // a right-click opens the menu instead
+    window.setTimeout(() => {
+      const found = selectedInThread();
+      setPicked((p) => (found ? { text: found.text, x: found.rect.left + found.rect.width / 2, y: found.rect.top, menu: false } : p?.menu ? p : null));
+    }, 0);
+  };
+  const onThreadContextMenu = (e: ReactMouseEvent) => {
+    const found = selectedInThread();
+    if (!found) return;
+    e.preventDefault(); // also keeps the desktop app's own menu closed
+    setPicked({ text: found.text, x: Math.min(e.clientX, window.innerWidth - 150), y: Math.min(e.clientY, window.innerHeight - 90), menu: true });
+  };
+  const quotePicked = () => {
+    const text = picked ? quoteFrom(picked.text) : null;
+    setPicked(null);
+    if (!text) return;
+    setQuote(text);
+    window.getSelection()?.removeAllRanges();
+    document.getElementById(activeId ? "dockAsk" : "homeAsk")?.focus();
+  };
+  const copyPicked = () => {
+    if (picked) void navigator.clipboard?.writeText(picked.text).catch(() => undefined);
+    setPicked(null);
+  };
+  useEffect(() => {
+    if (!picked) return;
+    const close = () => setPicked(null);
+    const onDown = (e: MouseEvent) => {
+      if (!(e.target instanceof Element && e.target.closest(".pick"))) close();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+    const onSelection = () => {
+      if (!picked.menu && window.getSelection()?.isCollapsed) close();
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
+    document.addEventListener("selectionchange", onSelection);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("resize", close);
+      document.removeEventListener("selectionchange", onSelection);
+    };
+  }, [picked]);
+  useEffect(() => setPicked(null), [activeId, view]);
+  const recents = state.conversations;
   const railButton = (v: ShellView, icon: keyof typeof ICONS, label: string) => (
     <button
       type="button"
@@ -855,24 +1230,13 @@ export function ChatPage({
             type="button"
             className="iconbtn"
             aria-label="Search chats"
-            aria-pressed={search !== null}
-            onClick={() => setSearch((s) => (s === null ? "" : null))}
+            title="Search chats (Ctrl+K)"
+            aria-haspopup="dialog"
+            onClick={() => setSearching(true)}
           >
             <Svg k="search" />
           </button>
         </div>
-        {search !== null ? (
-          <div className="side-search">
-            <Svg k="search" size={16} />
-            <input
-              autoFocus
-              value={search}
-              placeholder="Search chats"
-              aria-label="Search chats"
-              onChange={(e) => setSearch(e.target.value)}
-            />
-          </div>
-        ) : null}
         <div className="side-scroll">
           <button type="button" className="row" onClick={newChat}>
             <Svg k="pen" />
@@ -882,7 +1246,7 @@ export function ChatPage({
           {historyNote ? <p className="side-empty" role="status">{historyNote}</p> : null}
           {recents.length === 0 ? (
             <p className="side-empty">
-              {state.conversations.length === 0 ? "Your saved chats appear here." : "No chats match."}
+              Your saved chats appear here.
             </p>
           ) : (
             recents.map((c) =>
@@ -904,14 +1268,9 @@ export function ChatPage({
                     className="row"
                     aria-current={view === "chat" && c.id === state.activeId ? "page" : undefined}
                     disabled={!c.serverId && c.turns.some((t) => t.running)}
-                    onClick={() => {
-                      dispatch({ type: "select", id: c.id });
-                      reopen(c);
-                      setFocus(null);
-                      go("chat");
-                    }}
+                    onClick={() => openChat(c)}
                   >
-                    <span className="t">{c.title}</span>
+                    <span className="t" dir="auto">{c.title}</span>
                   </button>
                   <button
                     type="button"
@@ -929,6 +1288,14 @@ export function ChatPage({
           )}
         </div>
       </aside>
+      {searching ? (
+        <SearchDialog
+          token={token}
+          conversations={state.conversations}
+          onOpen={openFound}
+          onClose={() => setSearching(false)}
+        />
+      ) : null}
       <div className="scrim" aria-hidden onClick={() => setOpen(false)} />
 
       <main className="canvas">
@@ -937,6 +1304,19 @@ export function ChatPage({
             <button type="button" className="iconbtn menu-btn" aria-label="Open menu" onClick={() => setOpen(true)}>
               <Svg k="menu" />
             </button>
+            {(["back", "forward"] as const).map((way) => (
+              <button
+                key={way}
+                type="button"
+                className="iconbtn"
+                aria-label={way === "back" ? "Back" : "Forward"}
+                title={way === "back" ? "Back (Alt+Left)" : "Forward (Alt+Right)"}
+                disabled={target[way] === null}
+                onClick={() => travel(way)}
+              >
+                <Svg k={way} />
+              </button>
+            ))}
           </div>
           <div className="scope">
             <span>Limited to what</span>
@@ -984,8 +1364,10 @@ export function ChatPage({
               value={draft}
               onChange={setDraft}
               disabled={!sendable}
-              onSubmit={() => ask(draft)}
+              onSubmit={() => ask(draft, quote)}
               onUpload={() => go("files")}
+              quote={quote}
+              onClearQuote={() => setQuote(null)}
             />
             {sendable ? null : <OfflineNote />}
             <p className="asknote">{INDEPENDENT_NOTE}</p>
@@ -994,10 +1376,15 @@ export function ChatPage({
 
         {view === "chat" && conversation ? (
           <section className="view convo" aria-label="Conversation">
-            <div className="thread">
+            <div className="thread" ref={threadRef} onMouseUp={onThreadMouseUp} onContextMenu={onThreadContextMenu}>
               {turns.map((turn) => (
                 <div key={turn.id} style={{ display: "contents" }}>
-                  <div className="u">
+                  <div className="u" dir="auto">
+                    {turn.quote ? (
+                      <blockquote className="uquote" dir="auto">
+                        {turn.quote}
+                      </blockquote>
+                    ) : null}
                     {turn.question}
                   </div>
                   <Answer
@@ -1021,13 +1408,39 @@ export function ChatPage({
                 placeholder="Ask a follow-up…"
                 value={draft}
                 onChange={setDraft}
-                disabled={anyRunning || !sendable}
-                onSubmit={() => ask(draft)}
+                disabled={busy || !sendable}
+                onSubmit={() => ask(draft, quote)}
                 onUpload={() => go("files")}
+                busy={busy}
+                onQueue={queueDraft}
+                queued={queue.filter((q) => q.conversationId === activeId)}
+                onUnqueue={(id) => setQueue((q) => q.filter((item) => item.id !== id))}
+                quote={quote}
+                onClearQuote={() => setQuote(null)}
               />
               {sendable ? null : <OfflineNote />}
             <p className="asknote">{INDEPENDENT_NOTE}</p>
             </div>
+            {picked ? (
+              <div
+                className={picked.menu ? "pick at-cursor" : "pick"}
+                role="menu"
+                aria-label="Selected text"
+                style={{ left: picked.x, top: picked.y }}
+                onMouseDown={(e) => e.preventDefault()}
+              >
+                <button type="button" role="menuitem" onClick={quotePicked}>
+                  <Svg k="quote" size={14} />
+                  Quote
+                </button>
+                {picked.menu ? (
+                  <button type="button" role="menuitem" onClick={copyPicked}>
+                    <Svg k="copy" size={14} />
+                    Copy
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
           </section>
         ) : null}
 
@@ -1045,7 +1458,7 @@ export function ChatPage({
               Sources<b>{sourceCount}</b>
             </button>
             <button type="button" role="tab" aria-selected={ptab === "media"} onClick={() => setPtab("media")}>
-              Media<b>0</b>
+              Media<b>{documents.length}</b>
             </button>
           </div>
           <span className="sp" />
@@ -1055,7 +1468,19 @@ export function ChatPage({
         </div>
         <div className="panel-body" role="tabpanel">
           {ptab === "media" ? (
-            <p className="pempty">Charts, drafted reports and documents you open from a source appear here.</p>
+            documents.length === 0 ? (
+              <p className="pempty">Documents used in an answer appear here, with the quoted passage highlighted.</p>
+            ) : (
+              documents.map((d) => (
+                <DocumentCard
+                  key={d.key}
+                  token={token}
+                  document={d}
+                  open={openDocument === d.key}
+                  onToggle={() => setOpenDocument(openDocument === d.key ? null : d.key)}
+                />
+              ))
+            )
           ) : sourceCount === 0 ? (
             <p className="pempty">
               Sources used in this chat appear here. Click a numbered citation in an answer to jump to its passage.

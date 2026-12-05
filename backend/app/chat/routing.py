@@ -12,8 +12,11 @@ of the existing handlers, or asks one short clarifying question:
 * ``code``: the company's code repositories;
 * ``clarify``: the question is too vague to route (a short reply asks for detail; no run).
 
-The decision is made on the server by fixed rules, never by the client and never by model
-output, and only among the handlers the tenant has enabled. Each handler then applies its
+The decision is made on the server, never by the client, and only among the handlers the
+tenant has enabled. The model may have read the question first (``app.chat.understanding``),
+because people ask for the same thing in many words. The fixed rules below still decide
+greetings, definitions, contracts and explanations, keep a company question away from
+General, and decide alone when the model gives no usable reading. Each handler then applies its
 own permission checks, verification and citations unchanged, so routing can never widen
 what an employee may see: a question routed to documents the employee cannot open still
 ends with the documents handler's no-sources refusal.
@@ -26,10 +29,19 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
-from app.reporting.router import _TOPIC, _YEAR_ONLY, extract_periods
+from app.reporting.router import (
+    _MONTH_RE,
+    _TOPIC,
+    _YEAR_ONLY,
+    extract_periods,
+    unsupported_reason,
+)
 from app.tenancy.config import RUN_KIND_PACK
+
+if TYPE_CHECKING:
+    from app.chat.understanding import Reading
 
 Handler = Literal["general", "documents", "report", "legal", "code"]
 Route = Literal["general", "documents", "report", "legal", "code", "clarify"]
@@ -114,10 +126,49 @@ _BUSINESS = re.compile(
     r"how\s+did\s+we\s+do)\b",
     re.I,
 )
+# Requests for the figures themselves without a sales word: "send a report to the manager
+# about last month's transactions". The report handler asks for a calendar period when none
+# is named, so "last month" is enough to choose it; it is never guessed into a date.
+_TRANSACTIONS = re.compile(r"\btransactions?\b", re.I)
+_REPORT_WORD = re.compile(r"\breports?\b", re.I)
+_SEND_REPORT = re.compile(
+    r"\b(?:send|e-?mail|mail|forward|share)\b[\w\s,'\u2019-]{0,40}\breports?\b", re.I
+)
+_RELATIVE_PERIOD = re.compile(
+    r"\b(?:last|previous|past|this|current)\s+(?:\w+\s+)?(?:weeks?|months?|quarters?|years?)\b",
+    re.I,
+)
+# Who the report is for, and the company's own name, say nothing about its subject.
+_AUDIENCE = re.compile(
+    r"\b(?:(?:to|for)\s+)?(?:(?:the|my|our|a)\s+)?(?:managers?|team\s+lead|colleagues?|staff|"
+    r"department)\b|\b(?:our|niletech|company)(?:['\u2019]s)?(?=\W|$)",
+    re.I,
+)
+# Database transactions are a programming subject.
+_DATABASE = re.compile(r"\b(?:sql|databases?|db|postgres\w*)\b", re.I)
 # Vague requests that name no subject the rules can route.
 _VAGUE = re.compile(
     r"\b(it|that|this|those|these|them|the\s+(report|numbers|figures|data|results|file|"
     r"document|one)|numbers|figures|data|results|status|update|details|more|info)\b",
+    re.I,
+)
+
+
+# "Write me a polite email to a colleague": a text to write, not a question about colleagues.
+# Never when the text is to come from a company record or the sales figures.
+_WRITING = re.compile(
+    r"^\s*(?:(?:please|pls|can\s+you|could\s+you|help\s+me(?:\s+to)?|i\s+(?:want|need)\s+(?:you\s+)?to)"
+    r"\s+)*(?:write|draft|compose|rewrite|rephrase|reword|proofread|translate|correct)\b",
+    re.I,
+)
+_TEXT = re.compile(r"\b(?:e-?mails?|letters?|messages?|notes?|repl(?:y|ies)|texts?)\b", re.I)
+_READER = re.compile(
+    r"\b(?:managers?|colleagues?|staff|employees?|hr|team\s+lead|customers?|clients?|suppliers?)\b",
+    re.I,
+)
+_RECORD = re.compile(
+    r"\b(?:polic(?:y|ies)|handbook|memos?|minutes|guidelines?|procedures?|documents?|reports?|"
+    r"contracts?|agreements?|catalogue|catalog)\b",
     re.I,
 )
 
@@ -136,6 +187,19 @@ def _words(text: str) -> list[str]:
     return re.findall(r"[\w'\u2019-]+", text)
 
 
+def _asks_for_figures(text: str) -> bool:
+    """A request for a transactions report, or to send a report for a period."""
+
+    if _WHY.search(text) or _DATABASE.search(text):
+        return False
+    if _DOCUMENTS.search(_AUDIENCE.sub(" ", text)):
+        return False  # It names a document subject too ("the leave report"): documents.
+    period = bool(extract_periods(text) or _YEAR_ONLY.search(text) or _RELATIVE_PERIOD.search(text))
+    if _TRANSACTIONS.search(text):
+        return period or bool(_REPORT_WORD.search(text))
+    return period and bool(_SEND_REPORT.search(text))
+
+
 def _company_handler(text: str) -> tuple[Handler, str] | None:
     """The company handler the question names, or None when it names none."""
 
@@ -149,6 +213,8 @@ def _company_handler(text: str) -> tuple[Handler, str] | None:
         return "documents", "explanation_of_figures"
     if sales:
         return "report", "sales_terms"
+    if _asks_for_figures(text):
+        return "report", "report_request"
     if documents:
         return "documents", "company_terms"
     # A named quarter, month or year with business-figure words ("the numbers for Q1
@@ -158,7 +224,64 @@ def _company_handler(text: str) -> tuple[Handler, str] | None:
     return None
 
 
-def route_chat(question: str, enabled_packs: frozenset[str] | None) -> ChatRoute:
+_READ_AS: dict[str, Handler] = {
+    "sales": "report",
+    "documents": "documents",
+    "contracts": "legal",
+    "code": "code",
+}
+# Where the rules know better than the model: exact contract passages, reasons for figures
+# (the report has none), and "send my manager a report for March".
+_RULES_DECIDE = frozenset({"contract_terms", "explanation_of_figures", "report_request"})
+
+
+def company_handler(text: str, reading: Reading | None) -> tuple[Handler, str] | None:
+    """The rules' handler, corrected by the model's reading where that is safe."""
+
+    named = _company_handler(text)
+    read = _READ_AS.get(reading.about) if reading else None
+    if read is None or (named and (named[0] == read or named[1] in _RULES_DECIDE)):
+        return named
+    if reading and read == "report" and not reading.total and named:
+        return named  # "our best customer in Q1": the report has totals only
+    return read, f"model_{read}"
+
+
+# A sales request in plain report words needs no reading.
+_PLAIN = re.compile(
+    r"\b(?:what|how|much|many|is|was|were|did|we|our|the|a|an|total|net|gross|fulfilled|sales|"
+    r"sell|sold|revenue|niletech(?:['\u2019]s)?|tax[- ]exclusive|usd|"
+    r"orders?|in|for|of|during|show|give|me|please|report|figures|numbers|and)\b",
+    re.I,
+)
+
+
+_PERIOD_WORD = re.compile(
+    rf"q?[1-4]|q|\d{{4}}|{_MONTH_RE}|quarter|first|second|third|fourth|1st|2nd|3rd|4th", re.I
+)
+
+
+def is_settled(question: str) -> bool:
+    """Whether the rules alone are certain, so the model need not read the question."""
+
+    route = route_chat(question, None)
+    if route.reason in ("empty", "greeting", "small_talk", "definition"):
+        return True
+    periods = extract_periods(question)
+    if route.route != "report" or len(periods) != 1 or unsupported_reason(question):
+        return False
+    rest = _PLAIN.sub(" ", _GREETING_PREFIX.sub("", question, count=1))
+    # What is left must be the period itself: "q1 2026", "february 2026", "fourth quarter 2025".
+    return (
+        bool(_TOPIC.search(question))
+        and extract_periods(rest) == periods
+        and all(_PERIOD_WORD.fullmatch(word) for word in _words(rest))
+    )
+
+
+def route_chat(
+    question: str, enabled_packs: frozenset[str] | None, reading: Reading | None = None
+) -> ChatRoute:
     """Choose the handler for one chat question among the tenant's enabled packs."""
 
     def on(handler: str) -> bool:
@@ -184,8 +307,13 @@ def route_chat(question: str, enabled_packs: frozenset[str] | None) -> ChatRoute
         return general("greeting" if greeted or not words else "small_talk")
     if _DEFINITION.match(text) and not (_OWNED.search(text) or _RECORD_REF.search(text)):
         return general("definition")
+    if _WRITING.match(text) and not (_RECORD.search(text) or _TOPIC.search(text)):
+        if reading and reading.about == "general":
+            return general("model_writing")
+        if _TEXT.search(text) and not _DOCUMENTS.search(_READER.sub(" ", text)):
+            return general("writing")
 
-    company = _company_handler(text)
+    company = company_handler(text, reading)
     if company is not None:
         handler, reason = company
         if on(handler):
@@ -200,6 +328,10 @@ def route_chat(question: str, enabled_packs: frozenset[str] | None) -> ChatRoute
     if greeted:
         # "thanks, that helped": a greeting with no company request is small talk.
         return general("greeting")
+    if reading and reading.about == "general":
+        return general("model_general")
+    if reading and reading.about == "unclear":
+        return ChatRoute("clarify", "model_unclear")
     if len(words) <= 4 and _VAGUE.search(text):
         return ChatRoute("clarify", "vague")
     if len(words) <= 2 and not text.rstrip().endswith("?"):

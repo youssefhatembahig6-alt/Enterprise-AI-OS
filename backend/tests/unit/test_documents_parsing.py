@@ -5,10 +5,24 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from app.documents.answers import locate_quote, parse_answer, significant_terms
+from app.documents.answers import (
+    _other_words,
+    checked_claim,
+    checker_premise,
+    decided,
+    locate_quote,
+    near_quote,
+    parse_answer,
+    significant_terms,
+    stated_numbers,
+    unsupported_number,
+    wrong_verdict,
+    yes_or_no,
+)
 from app.documents.canonical import Element, build_canonical
 from app.documents.chunker import MAX_CHARS, chunk_document
 from app.documents.parsers import ParseFailed, detect, parse
@@ -171,3 +185,176 @@ def test_answer_parsing_and_terms() -> None:
         "Passwords must be long"
     )
     assert significant_terms("overdue invoices") & significant_terms("one overdue invoice")
+
+
+EGYPT = "Employees in Egypt receive 21 working days; after ten years of service this rises to 30."
+LEAVE = {"title": "Leave policy 2026", "prefix": "[Leave policy 2026]\n", "heading_path": []}
+VARIANCE = {"title": "Q1 finance notes 2026", "prefix": "", "heading_path": ["Budget"]}
+
+
+@pytest.mark.parametrize(
+    ("sentence", "passage", "quote", "question", "number"),
+    [
+        # A number written as a word, or standing in the document's own title.
+        ("After 10 years you get 30 days.", LEAVE, EGYPT, "how many days", None),
+        ("Cloud was 10.3% over in 2026.", VARIANCE, "| Cloud | +10.3% |", "which", None),
+        # The employee's own case said back to them.
+        ("If you joined 12 years ago, you get 30 days.", LEAVE, EGYPT, "joined 12 years ago", None),
+        ("You get 30 days because you have 12 years.", LEAVE, EGYPT, "i have 12 years", None),
+        # Never a figure of the answer, even if the question stated it.
+        ("Employees in Egypt receive 25 days.", LEAVE, EGYPT, "do we get 25 days?", "25"),
+        ("If you joined in Egypt, you get 25 days.", LEAVE, EGYPT, "do we get 25 days?", "25"),
+        ("You get 30 days after 12 years.", LEAVE, EGYPT, "i have 12 years", "12"),
+        ("If you joined 13 years ago, you get 30 days.", LEAVE, EGYPT, "12 years ago", "13"),
+    ],
+)
+def test_an_answer_uses_only_numbers_its_source_has(
+    sentence: str, passage: dict[str, Any], quote: str, question: str, number: str | None
+) -> None:
+    assert unsupported_number(sentence, passage, quote, question) == number
+
+
+def test_the_checker_reads_a_passage_under_its_title() -> None:
+    row = {**VARIANCE, "span_text": "| Cloud | +10.3% |"}
+    assert checker_premise([row]) == "Q1 finance notes 2026\n| Cloud | +10.3% |"
+    assert checker_premise([{**LEAVE, "span_text": EGYPT}]) == f"[Leave policy 2026]\n{EGYPT}"
+
+
+def test_only_the_last_hint_shows_the_refused_sentence() -> None:
+    refused = 'The "minimum" is 14 characters.'
+    assert "14" not in _other_words(refused, 1)
+    assert json.dumps(refused) in _other_words(refused, 2)
+
+
+RULE = (
+    "Employees in Egypt receive 21 working days of annual leave per year; after ten years of "
+    "service this rises to 30 days."
+)
+
+
+@pytest.mark.parametrize(
+    ("sentence", "quote", "question", "right"),
+    [
+        (
+            "Yes, after ten years you get 30 days.",
+            RULE,
+            "i worked 9 years in egypt, 30 days?",
+            "No",
+        ),
+        ("No. Employees get 30 days after ten years.", RULE, "i worked 12 years, 30 days?", "Yes"),
+        ("Yes, up to five days.", "Up to five unused days may be carried.", "carry 10 days?", "No"),
+        ("Yes.", "Passwords must be at least 14 characters.", "8 characters, right?", "No"),
+    ],
+)
+def test_a_yes_or_no_that_the_askers_own_amount_contradicts_is_refused(
+    sentence: str, quote: str, question: str, right: str
+) -> None:
+    assert (wrong_verdict(sentence, quote, question) or "").startswith(right + ":")
+
+
+def test_a_confirmed_yes_or_no_is_left_out_of_what_the_checker_judges() -> None:
+    question = "i have worked 9 years in egypt, do i get 30 days?"
+    said = "No. Employees get 30 days after ten years of service."
+    assert wrong_verdict(said, RULE, question) is None
+    assert (
+        checked_claim(said, RULE, question) == "Employees get 30 days after ten years of service."
+    )
+    # Without a condition the rules can compare, the checker judges the whole sentence.
+    assert checked_claim("Yes, you can.", RULE, "can i work from home?") == "Yes, you can."
+    assert checked_claim("Yes, you get them.", RULE, "don't i get 30 days after 9 years?") == (
+        "Yes, you get them."
+    )
+
+
+def test_a_quote_copied_with_a_slip_cites_the_source_text() -> None:
+    passage = (
+        "All accounts require multi-factor authentication. Passwords must be at least 14 "
+        "characters and are never shared over chat or email."
+    )
+    slip = "Password must be at least 14 characters and are never shared over chat or email."
+    start, end = near_quote(passage, slip) or (0, 0)
+    assert passage[start:end] == slip.replace("Password", "Passwords")
+    assert near_quote(passage, "Visitors must sign in at reception before nine.") is None
+
+
+def test_a_negative_variance_may_be_said_without_its_sign() -> None:
+    row = {"title": "Q1 finance notes 2026", "prefix": "", "heading_path": []}
+    assert "35.5" in stated_numbers(row, "| Travel | 95,000 | 61,250 | -35.5% |")
+
+
+@pytest.mark.parametrize(
+    ("question", "expected"),
+    [
+        ("i have worked 9 years in egypt, do i get 30 days?", True),
+        ("passwords must be 8 characters, right?", True),
+        ("can i carry over 10 days of leave?", True),
+        ("i worked 9 years in egypt, 30 days?", True),
+        ("i joined 12 years ago, how many days off do i get, and how many in the UAE?", False),
+        ("which cost centre was the most under budget in Q1 2026?", False),
+    ],
+)
+def test_only_a_yes_or_no_question_gets_a_yes_or_no(question: str, expected: bool) -> None:
+    assert yes_or_no(question) is expected
+    said = "Yes. Employees get 30 days after ten years of service."
+    assert (wrong_verdict(said, RULE, question) or "").startswith("not") is not expected
+
+
+CARRY = (
+    "Up to five unused days may be carried into the first quarter of the next year. Carried "
+    "days expire on 31 March."
+)
+PASSWORD = "Passwords must be at least 14 characters and are never shared over chat or email."
+
+
+@pytest.mark.parametrize(
+    ("sentence", "quote", "question", "shown"),
+    [
+        # The model's own wording of a right answer becomes the rule's answer and the source.
+        (
+            "Yes, you can still use the 4 days you didn't take.",
+            CARRY,
+            "i didnt take 4 days of my leave last year, can i still use them?",
+            f"Yes. {CARRY}",
+        ),
+        # A typed unit with a slip, and a draft that gave the rule without "Yes".
+        (PASSWORD, PASSWORD, "my password is 16 charecters long, is that ok?", f"Yes. {PASSWORD}"),
+        ("No, it is too short.", PASSWORD, "is 9 characters ok?", f"No. {PASSWORD}"),
+        # A wrong answer is refused, not corrected; other questions are left as written.
+        ("Yes, it is long enough.", PASSWORD, "is 9 characters ok?", None),
+        (PASSWORD, PASSWORD, "how long must my 16 character password be?", None),
+        (PASSWORD, PASSWORD, "can i share my password over chat?", None),
+    ],
+)
+def test_an_answer_the_rules_decide_shows_their_yes_or_no_and_the_source(
+    sentence: str, quote: str, question: str, shown: str | None
+) -> None:
+    assert decided(sentence, quote, question) == shown
+
+
+def test_several_amounts_of_the_unit_are_not_decided() -> None:
+    question = (
+        "i worked 3 years in dubai and 8 years in cairo, so 11 years total, do i get 30 days?"
+    )
+    assert decided(RULE, RULE, question) is None
+    for said in ("No. " + RULE, "Yes. " + RULE):
+        assert (wrong_verdict(said, RULE, question) or "").startswith("not Yes or No")
+    assert wrong_verdict(RULE, RULE, question) is None
+
+
+TRAVEL = {"title": "Q1 2026 Budget Variance", "prefix": "", "heading_path": []}
+
+
+@pytest.mark.parametrize(
+    ("sentence", "number"),
+    [
+        ("It was USD 61,250, USD 33,750 less than the USD 95,000 budget.", None),
+        ("Together they come to USD 156,250.", None),
+        ("It was USD 33,000 less than the budget.", "33,000"),
+        ("The next one is in Q1 2027.", "2027"),
+    ],
+)
+def test_a_difference_or_sum_of_the_quotes_amounts_is_allowed(
+    sentence: str, number: str | None
+) -> None:
+    quote = "Travel | 95,000 | 61,250 | -35.5%"
+    assert unsupported_number(sentence, TRAVEL, quote, "travel vs budget?") == number

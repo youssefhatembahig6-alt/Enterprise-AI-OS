@@ -23,13 +23,17 @@ Every change is audited in the same transaction.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import uuid
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
 from sqlalchemy import Connection, Engine, text
+from sqlalchemy.exc import DataError
 
 from app.connectors.drive import ConnectorConfig
 from app.connectors.github import GitHubConnectorConfig
@@ -94,6 +98,31 @@ def _in_scope(scope: frozenset[str] | None, department: str | None) -> bool:
 
 def _iso(value: Any) -> str | None:
     return value.isoformat() if value is not None else None
+
+
+def encode_audit_cursor(occurred_at: datetime, event_id: UUID) -> str:
+    """Position after one event in the ``(occurred_at, id)`` order, URL-safe and opaque.
+
+    It carries no authorization: tenant, scope and filters are applied to every page.
+    """
+
+    raw = f"{occurred_at.astimezone(UTC).isoformat()}|{event_id}"
+    return base64.urlsafe_b64encode(raw.encode()).decode().rstrip("=")
+
+
+def decode_audit_cursor(cursor: str) -> tuple[datetime, UUID]:
+    """Inverse of ``encode_audit_cursor``; anything it would not produce is refused."""
+
+    try:
+        padded = cursor + "=" * (-len(cursor) % 4)
+        raw = base64.b64decode(padded, altchars=b"-_", validate=True).decode()
+        stamp, _, event = raw.partition("|")
+        occurred_at, event_id = datetime.fromisoformat(stamp), UUID(event)
+        if encode_audit_cursor(occurred_at, event_id) == cursor:
+            return occurred_at, event_id
+    except (binascii.Error, ValueError, OverflowError):
+        pass
+    raise AdminInvalid("invalid_cursor", "Invalid 'cursor'. Use 'next_cursor' unchanged.")
 
 
 _USERS_ALL = (
@@ -955,7 +984,9 @@ class AdminService:
 
     def sync_source(self, ctx: AccessContext, source_id: UUID) -> dict[str, Any]:
         """Create a queued run row first, so the caller can wait for *this* run (a
-        previous success or an unrelated scheduled run never answers for it)."""
+        previous success or an unrelated scheduled run never answers for it). With Celery
+        the answer is ``queued`` with this run's id even if the broker is down: the
+        committed row is what the worker scan recovers."""
 
         scope = _require(ctx, Capability.RESOURCE_ADMIN)
         if self._run_sync is None:
@@ -1020,12 +1051,28 @@ class AdminService:
         *,
         limit: int,
         before: str | None,
+        cursor: str | None = None,
         event_type: str | None,
         resource_id: UUID | None,
     ) -> dict[str, Any]:
+        """One page, newest first by ``(occurred_at, id)``.
+
+        ``cursor`` resumes after the exact event that ended the previous page. ``before``
+        (older clients) is strictly older than a timestamp, so it skips the rest of a
+        group of equal timestamps that a page boundary splits.
+        """
+
         scope = _require(ctx, Capability.AUDIT_READ)
+        if cursor is not None and before:
+            raise AdminInvalid("invalid_cursor", "Send either 'cursor' or 'before', not both.")
         clauses = ["a.tenant_id = :t"]
         params: dict[str, Any] = {"t": ctx.tenant_id, "limit": limit + 1}
+        if cursor is not None:
+            clauses.append(
+                "(a.occurred_at, a.id)"
+                " < (CAST(:cursor_at AS timestamptz), CAST(:cursor_id AS uuid))"
+            )
+            params["cursor_at"], params["cursor_id"] = decode_audit_cursor(cursor)
         if before:
             clauses.append("a.occurred_at < CAST(:before AS timestamptz)")
             params["before"] = before
@@ -1061,11 +1108,12 @@ class AdminService:
                     ),
                     params,
                 ).all()
-        except Exception as exc:
+        except DataError as exc:
             if before:
                 raise AdminInvalid("invalid_cursor", "Invalid 'before' timestamp.") from exc
             raise
         page = rows[:limit]
+        last = page[-1] if len(rows) > limit else None
         return {
             "events": [
                 {
@@ -1084,5 +1132,6 @@ class AdminService:
                 }
                 for r in page
             ],
-            "next_before": _iso(page[-1].occurred_at) if len(rows) > limit and page else None,
+            "next_before": _iso(last.occurred_at) if last else None,
+            "next_cursor": encode_audit_cursor(last.occurred_at, last.id) if last else None,
         }

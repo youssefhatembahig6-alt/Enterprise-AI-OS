@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { activeConversation, canRevalidate, chatReducer, INITIAL_CHAT, titleFor, type ChatState } from "../src/chatState.js";
 import type { ReportEvent } from "../src/reports.js";
-import { applyEvent, citationKind, clarifyView, EMPTY_RUN, runKind, type RunView } from "../src/runView.js";
+import { answerDocuments, applyEvent, citationKind, clarifyView, EMPTY_RUN, quotedPassages, runKind, type RunView } from "../src/runView.js";
 
 function must<T>(value: T | null | undefined): T {
   assert.ok(value !== null && value !== undefined);
@@ -102,6 +102,18 @@ test("turn updates go to the right turn even when another conversation is active
   assert.equal(must(c1.turns[0]).view.steps.length, 1);
   assert.equal(must(c1.turns[0]).running, false);
   assert.equal(must(must(s.conversations.find((c) => c.id === "c2")).turns[0]).running, true);
+});
+
+test("a question the app asks itself opens no other chat and revives no deleted one", () => {
+  let s: ChatState = INITIAL_CHAT;
+  s = chatReducer(s, { type: "ask", conversationId: "c1", turnId: "t1", question: "Two things", view: EMPTY_RUN });
+  s = chatReducer(s, { type: "ask", conversationId: "c2", turnId: "t2", question: "Other", view: EMPTY_RUN });
+  s = chatReducer(s, { type: "ask", conversationId: "c1", turnId: "t3", question: "Second thing", view: EMPTY_RUN, quiet: true });
+  assert.equal(s.activeId, "c2");
+  assert.equal(must(s.conversations.find((c) => c.id === "c1")).turns.length, 2);
+  s = chatReducer(s, { type: "removed", conversationId: "c1" });
+  s = chatReducer(s, { type: "ask", conversationId: "c1", turnId: "t4", question: "Third", view: EMPTY_RUN, quiet: true });
+  assert.ok(!s.conversations.some((c) => c.id === "c1"));
 });
 
 test("long questions get a short title", () => {
@@ -382,4 +394,44 @@ test("a newer reply that finishes while the history is loading is kept, not left
   const hidden = must(must(activeConversation(s)).turns[1]);
   assert.equal(hidden.reopening, true);
   assert.deepEqual(hidden.view.sentences, []);
+});
+
+test("Media lists each document an answer used once, newest first", () => {
+  const view = (runId: string, ids: [string, string | undefined][], outcome = "published"): RunView => ({
+    ...EMPTY_RUN,
+    runId,
+    citations: ids.map(([citation_id, document_id]) =>
+      document_id ? { citation_id, document_id, version: 1 } : { citation_id, evidence_id: "e" },
+    ),
+    done: { outcome } as unknown as RunView["done"],
+  });
+  const found = answerDocuments([
+    { id: "t-1", view: view("r1", [["c1", "leave"], ["c2", "it"]]) },
+    { id: "t-2", view: view("r2", [["c1", undefined]]) }, // a sales report: SQL evidence only
+    { id: "t-3", view: view("r3", [["c1", "leave"], ["c2", "leave"]]) },
+    { id: "t-4", view: view("r4", [["c1", "secret"]], "failed") },
+  ]);
+  assert.deepEqual(
+    found.map((d) => [d.key, d.runId, d.numbers]),
+    [
+      ["leave/1", "r3", [1, 2]],
+      ["it/1", "r1", [2]],
+    ],
+  );
+});
+
+test("an Arabic question keeps the Arabic reply beside the exact English quote", () => {
+  const view = fold([
+    status(1, "accepted"),
+    status(2, "translation"),
+    { id: 3, event: "token", data: { part: "text", text: "Staff get 21 days.", arabic: "يحصل الموظفون على 21 يومًا.", citations: ["c1"] } },
+    { id: 4, event: "citation", data: { citation_id: "c1", document_id: "d1", title: "Leave policy", version: 1, quote: "21 working days" } },
+    { id: 5, event: "done", data: { outcome: "published", abstention: null, verification: null } },
+  ]);
+  assert.deepEqual(view.sentences, [{ text: "Staff get 21 days.", citations: ["c1"], arabic: "يحصل الموظفون على 21 يومًا." }]);
+  assert.deepEqual(quotedPassages(view).map((c) => c.quote), ["21 working days"]);
+  const report = fold([
+    { id: 1, event: "token", data: { part: "table", title: "Fulfilled sales", table: { columns: [], rows: [] }, definition: null, arabic: "المبيعات المنفذة" } },
+  ]);
+  assert.equal(report.arabicSummary, "المبيعات المنفذة");
 });

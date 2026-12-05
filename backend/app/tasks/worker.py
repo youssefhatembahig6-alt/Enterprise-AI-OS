@@ -67,6 +67,11 @@ celery_app.conf.update(
             "task": "app.tasks.connectors.dispatch_due_syncs",
             "schedule": 60.0,
         },
+        # Manual syncs whose publish failed or whose message was lost: same run id again.
+        "recover-manual-connector-syncs": {
+            "task": "app.tasks.connectors.recover_manual_syncs",
+            "schedule": 30.0,
+        },
         # M6: outbox re-dispatch, crash recovery (expired claims -> uncertain),
         # reconciliation against Mailpit, and scheduled briefings.
         "process-due-actions": {

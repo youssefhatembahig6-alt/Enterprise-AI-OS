@@ -6,10 +6,12 @@ from __future__ import annotations
 
 import base64
 import binascii
+import logging
 from typing import Annotated, Any
+from urllib.parse import quote
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, Path, Request, status
+from fastapi import APIRouter, Body, Depends, Path, Query, Request, status
 from fastapi.responses import Response
 
 from app.api.admin import capability_disabled
@@ -23,6 +25,7 @@ from app.documents.ingest import (
     InvalidRequest,
     PermissionSpec,
 )
+from app.documents.storage import StorageError
 from app.reporting.service import ReportService, RunNotFound
 from app.schemas.auth import ErrorResponse
 from app.schemas.documents import (
@@ -36,6 +39,7 @@ from app.schemas.documents import (
 from app.tenancy.config import CapabilityDisabled
 
 router = APIRouter(prefix="/api/v1", tags=["documents"])
+logger = logging.getLogger("eaios.documents")
 _ERRORS: dict[int | str, dict[str, Any]] = {
     401: {"model": ErrorResponse},
     403: {"model": ErrorResponse},
@@ -216,11 +220,59 @@ def open_citation(
     citation_id: Annotated[str, Path(pattern=r"^c[0-9]{1,3}$")],
     ctx: CurrentContext,
     reports: Annotated[ReportService, Depends(get_reports)],
+    whole: Annotated[
+        bool, Query(description="Return the whole document text around the passage.")
+    ] = False,
 ) -> CitationOut:
     """The exact cited passage of the version the answer used, sliced by Unicode code
     points on the server. Owner only; access is re-checked on every open."""
 
     try:
-        return CitationOut.model_validate(reports.citation(ctx, run_id, citation_id))
+        return CitationOut.model_validate(reports.citation(ctx, run_id, citation_id, whole=whole))
     except RunNotFound as exc:
         raise ApiError(404, "not_found", "Not found.") from exc
+
+
+@router.get(
+    "/runs/{run_id}/citations/{citation_id}/file",
+    response_class=Response,
+    responses={
+        **_ERRORS,
+        200: {
+            "description": "The original file of the cited version, as it was stored.",
+            "content": {"application/octet-stream": {}, "application/pdf": {}},
+        },
+        503: {"model": ErrorResponse},
+    },
+)
+def open_citation_file(
+    run_id: UUID,
+    citation_id: Annotated[str, Path(pattern=r"^c[0-9]{1,3}$")],
+    ctx: CurrentContext,
+    reports: Annotated[ReportService, Depends(get_reports)],
+    docs: Documents,
+) -> Response:
+    """The original file of the version the answer used, with the checks of the passage:
+    owner only, access re-checked on every open. Always an attachment, and only a PDF keeps
+    its type, so a stored file never runs as a page of this origin."""
+
+    try:
+        version = reports.cited_version(ctx, run_id, citation_id)
+    except RunNotFound as exc:
+        raise ApiError(404, "not_found", "Not found.") from exc
+    try:
+        data = docs.original(version)
+    except StorageError as exc:
+        logger.warning("original_file_unavailable", extra={"document_id": str(version.document_id)})
+        raise ApiError(503, "file_unavailable", "The original file cannot be read now.") from exc
+    pdf = version.media_type == "application/pdf"
+    filename = quote(version.filename, safe="")
+    return Response(
+        data,
+        media_type="application/pdf" if pdf else "application/octet-stream",
+        headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{filename}",
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )

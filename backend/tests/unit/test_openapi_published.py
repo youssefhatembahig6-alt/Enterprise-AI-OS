@@ -31,6 +31,7 @@ def test_published_openapi_matches_app() -> None:
         "/ready",
         "/api/v1/auth/login",
         "/api/v1/auth/logout",
+        "/api/v1/auth/renew",
         "/api/v1/me",
         "/api/v1/chat",
         "/api/v1/runs/{run_id}",
@@ -40,6 +41,7 @@ def test_published_openapi_matches_app() -> None:
         "/api/v1/model/status",
         # M8: private chat history
         "/api/v1/conversations",
+        "/api/v1/conversations/search",
         "/api/v1/conversations/{conversation_id}",
         "/api/v1/documents/{document_id}/jobs/{job_id}",
         "/api/v1/documents",
@@ -48,6 +50,7 @@ def test_published_openapi_matches_app() -> None:
         "/api/v1/documents/{document_id}/versions",
         "/api/v1/documents/{document_id}/reindex",
         "/api/v1/runs/{run_id}/citations/{citation_id}",
+        "/api/v1/runs/{run_id}/citations/{citation_id}/file",
         # M4
         "/api/v1/tenant/settings",
         "/api/v1/admin/tenant/settings",

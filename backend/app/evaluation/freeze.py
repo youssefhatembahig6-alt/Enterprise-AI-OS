@@ -6,10 +6,11 @@ Three independent anchors:
 1. ``frozen-snapshots.json``, the reviewed snapshot, pins every manifest and lock by SHA-256.
    No tool writes it: ``freeze`` only prints the entry for a reviewer to add by hand. A
    manifest edit followed by a regenerated lock and pilot still mismatches the snapshot.
-2. Against the base branch (CI: ``--base origin/main``), every frozen manifest, lock and
-   snapshot entry that already exists on ``main`` must be unchanged. The only allowed
-   transition is ``active`` -> ``superseded``. A PR cannot rewrite a reviewed snapshot
-   without the diff showing in review, and once merged it cannot rewrite it at all.
+2. Against a Git baseline, every frozen manifest, lock and snapshot entry that already
+   exists there must be unchanged. The only allowed transition is ``active`` ->
+   ``superseded``. CI (``--ci-base``) takes the baseline from the event: the target's
+   ``base.sha`` for a pull request, the ``before`` SHA for a push. ``origin/main`` would be
+   wrong on a push, because it already is the pushed commit. See ``ci_baseline``.
 3. In git history (CI: ``--git-history``), the commit that added the active lock must be a
    strict ancestor of the latest commit that changed the pilot index, so the freeze comes
    before the derived data.
@@ -19,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import subprocess
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -100,6 +102,50 @@ def check_snapshot(read: Reader) -> tuple[Manifest | None, list[str]]:
 # ------------------------------------------------------------------------ base branch
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
     return subprocess.run(["git", *args], cwd=repo, capture_output=True, check=False)  # noqa: S603, S607
+
+
+class BaselineError(Exception):
+    """CI has no usable baseline. The check must fail, never pass without comparing."""
+
+
+def ci_baseline(event_name: str, event: Mapping[str, Any], repo: Path = REPO) -> str:
+    """The commit a GitHub event must be compared with, present in ``repo``.
+
+    * ``pull_request``: ``pull_request.base.sha``, whatever branch the PR targets.
+    * ``push``: ``before``, the branch tip before the push. It covers every commit of a
+      multi-commit push, which ``HEAD^`` does not. After a force-push it is the replaced
+      tip, so dropping or rewriting frozen files is still caught.
+
+    A baseline that is not in the clone is fetched from ``origin`` by SHA (without
+    ``--depth``, which would cut the history the freeze-order check needs). There is no
+    fallback ref: a missing SHA, an all-zero ``before`` (the push created the branch) or a
+    commit that ``origin`` no longer serves raises ``BaselineError``.
+    """
+
+    if event_name == "pull_request":
+        field = "pull_request.base.sha"
+        sha = event.get("pull_request", {}).get("base", {}).get("sha")
+    elif event_name == "push":
+        field, sha = "before", event.get("before")
+    else:
+        raise BaselineError(f"no baseline rule for event {event_name!r}")
+    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha):
+        raise BaselineError(f"{event_name} event has no valid {field} SHA: {sha!r}")
+    if not sha.strip("0"):
+        raise BaselineError(
+            f"{event_name} event has an all-zero {field}: the branch was just created, so "
+            "nothing earlier proves the frozen files unchanged. Review them by hand with "
+            "`check --base <last trusted commit> --git-history`"
+        )
+    if _git(repo, "cat-file", "-e", f"{sha}^{{commit}}").returncode != 0:
+        fetched = _git(repo, "fetch", "--no-tags", "origin", sha)
+        if _git(repo, "cat-file", "-e", f"{sha}^{{commit}}").returncode != 0:
+            raise BaselineError(
+                f"{field} {sha} is not in the clone and cannot be fetched from origin "
+                f"({fetched.stderr.decode().strip()}). Review the frozen files by hand with "
+                "`check --base <last trusted commit> --git-history`"
+            )
+    return sha
 
 
 def check_against_base(base: str, repo: Path = REPO, m7_rel: str = M7_REL) -> list[str]:

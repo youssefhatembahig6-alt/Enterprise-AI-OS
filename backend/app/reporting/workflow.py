@@ -3,6 +3,10 @@
     prepare -> route -> generate_sql -> check_sql -> execute -> persist_evidence
             -> draft_report -> verify_report -> publish -> finish
 
+  A comparison runs the SQL part once per period. A comparison, an average or "is that
+  right?" skips the drafted summary: its sentences are calculated from the verified rows
+  (``app.reporting.asked``).
+
 * The graph is plain code (the orchestrator); the model only drafts router labels,
   SQL and narrative sentences. Access context comes from PostgreSQL, never the model.
 * Before verification only ``status`` events are written. Content (``token`` and
@@ -32,10 +36,12 @@ from uuid import UUID
 from langgraph.graph import END, START, StateGraph
 from sqlalchemy import Engine, text
 
+from app.chat.arabic import calculated_summary, period_unavailable, sales_summary, with_arabic
 from app.config import ModelMode, Settings
 from app.db.engine import tenant_transaction
 from app.reporting import store
 from app.reporting.access import authorize_dataset
+from app.reporting.asked import Claim, Form, Section, calculated_sentences
 from app.reporting.claims import check_sentences
 from app.reporting.contracts import (
     ABSTENTION_MESSAGES,
@@ -48,6 +54,7 @@ from app.reporting.contracts import (
     ErrorCode,
     EventType,
     Outcome,
+    Period,
     ReportProfile,
     RunStatus,
     SalesReportIntent,
@@ -74,7 +81,7 @@ from app.reporting.prompts import (
     router_messages,
     sql_messages,
 )
-from app.reporting.router import route
+from app.reporting.router import latest_period, route, span
 from app.reporting.semantics import QuerySemantics, SemanticVerifier, check_probe
 from app.reporting.sql_guard import SqlRejected, ValidatedSql, validate_sql
 from app.repositories.audit import record_audit_event
@@ -98,6 +105,10 @@ class RunState(TypedDict, total=False):
     inference_mode: str
     profile: ReportProfile
     intent: SalesReportIntent
+    form: Form
+    claim: Claim | None
+    waiting: list[SalesReportIntent]  # periods still to query
+    sections: list[Section]  # one per period, with its verified row
     dataset: dict[str, Any]
     sql_attempt: int
     sql_feedback: list[str]
@@ -107,8 +118,6 @@ class RunState(TypedDict, total=False):
     result: QueryResult
     probe: dict[str, Any]
     row: dict[str, Any]
-    evidence_id: UUID
-    evidence_sha256: str
     report_attempt: int
     report_feedback: list[str]
     sentences: list[dict[str, Any]]
@@ -130,6 +139,10 @@ class WorkflowDeps:
     settings: Settings
     # Test hook: called with the node name before each node runs.
     before_node: Callable[[str, RunState], None] | None = None
+
+
+def _day(value: date) -> str:
+    return f"{value.day} {value:%B %Y}"
 
 
 def _scale(value: Any) -> int:
@@ -173,7 +186,7 @@ class ReportWorkflow:
         graph.add_conditional_edges("generate_sql", self._after_sql_draft)
         graph.add_conditional_edges("check_sql", self._after_sql_check)
         graph.add_conditional_edges("execute", self._after_execute)
-        graph.add_conditional_edges("persist_evidence", self._next_or_finish("draft_report"))
+        graph.add_conditional_edges("persist_evidence", self._after_evidence)
         graph.add_conditional_edges("draft_report", self._after_report_draft)
         graph.add_conditional_edges("verify_report", self._after_report_check)
         graph.add_edge("publish", "finish")
@@ -202,6 +215,13 @@ class ReportWorkflow:
 
     def _after_execute(self, state: RunState) -> str:
         return self._sql_retry(state) or "persist_evidence"
+
+    def _after_evidence(self, state: RunState) -> str:
+        if state.get("terminal"):
+            return "finish"
+        if len(state["sections"]) < 1 + len(state.get("waiting", [])):
+            return "generate_sql"
+        return "draft_report" if state.get("form", "total") == "total" else "publish"
 
     def _after_report_draft(self, state: RunState) -> str:
         if state.get("terminal"):
@@ -346,7 +366,8 @@ class ReportWorkflow:
 
     def route(self, state: RunState) -> dict[str, Any]:
         profile = state["profile"]
-        decision = route(state["question"], profile)
+        reference: date = state["dataset"]["reference_date"]
+        decision = route(state["question"], profile, reference)
         self._stats_for(state)["route"] = {"kind": decision.kind, "reason": decision.reason}
         if decision.kind == "clarify":
             return {"terminal": self._abstain(AbstentionCode.CLARIFICATION_NEEDED, decision.reason)}
@@ -373,14 +394,53 @@ class ReportWorkflow:
                 return {
                     "terminal": self._abstain(AbstentionCode.UNSUPPORTED_REQUEST, "model_router")
                 }
-        intent = decision.intent
+        intents = [decision.intent, *([decision.compared] if decision.compared else [])]
+        for intent in intents:
+            if (terminal := self._unavailable(state, intent.period)) is not None:
+                return {"terminal": terminal}
+        label = STEP_LABELS[Step.ROUTING]
+        periods = " and ".join(i.period.label for i in intents)
+        if decision.relative:
+            label += f": {periods} (sales data up to {_day(reference)})"
+        self._status(state, Step.ROUTING, "completed", period=periods, label=label)
+        return {
+            "intent": intents[0],
+            "waiting": intents[1:],
+            "sections": [],
+            "form": decision.form,
+            "claim": decision.claim,
+        }
+
+    def _unavailable(self, state: RunState, period: Period) -> Terminal | None:
+        """The refusal for a period the data does not hold in full, naming one that it does."""
+
         reference: date = state["dataset"]["reference_date"]
-        if intent.period.end > reference:
-            return {
-                "terminal": self._abstain(AbstentionCode.PERIOD_UNAVAILABLE, "after_reference_date")
-            }
-        self._status(state, Step.ROUTING, "completed", period=intent.period.label)
-        return {"intent": intent}
+        first: date | None = state["dataset"].get("first_date")
+        early = first is not None and period.start < first.replace(day=1)
+        if not early and period.end <= reference:
+            return None
+        available: Period | None = None
+        if period.kind == "range":  # the part of it that the data holds
+            end = min(period.end, latest_period("month", reference).end)
+            start = max(period.start, first.replace(day=1)) if first else period.start
+            available = span((start.year, start.month), (end.year, end.month))
+        part = available is not None
+        if available is None:
+            available = latest_period("month" if period.kind == "month" else "quarter", reference)
+        private = "before_first_order" if early else "after_reference_date"
+        terminal = self._abstain(AbstentionCode.PERIOD_UNAVAILABLE, private)
+        since = f"from {_day(first)} " if early and first else ""
+        whole = f"latest full {available.kind}"
+        kind = "part that is complete" if part else whole
+        terminal["messages"] = (
+            f"Sales data is available {since}up to {_day(reference)}, so I can't report "
+            f"{period.label}{'' if early else ' yet'}. The {kind} is {available.label}: try "
+            f"\u201cWhat were fulfilled sales in {available.label}?\u201d",
+            period_unavailable(
+                period, available, reference, since=first if early else None, part=part
+            ),
+        )
+        return terminal
 
     def _token(self, state: Any) -> CancelToken:
         return self._cancel_tokens.setdefault(state["run_id"], CancelToken())
@@ -562,7 +622,14 @@ class ReportWorkflow:
                     "policy_epoch": int(epoch),
                 },
             )
-        return {"evidence_id": evidence_id, "evidence_sha256": digest}
+        sections = [
+            *state["sections"],
+            Section(state["intent"], state["row"], str(evidence_id), digest),
+        ]
+        update: dict[str, Any] = {"sections": sections}
+        if len(sections) <= len(state["waiting"]):  # the other period of a comparison
+            update |= {"intent": state["waiting"][len(sections) - 1], "sql_attempt": 0}
+        return update
 
     def draft_report(self, state: RunState) -> dict[str, Any]:
         attempt = state.get("report_attempt", 0) + 1
@@ -664,53 +731,55 @@ class ReportWorkflow:
     def _build_result(
         self, state: RunState, message_id: UUID
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-        intent, profile, row = state["intent"], state["profile"], state["row"]
-        evidence_id = str(state["evidence_id"])
+        profile, sections = state["profile"], state["sections"]
+        intent, form = sections[0].intent, state["form"]
+        many = len(sections) > 1
         narrative_status = state.get("narrative_status") or "withheld_failed_verification"
         citations: list[dict[str, Any]] = []
-        cite_ids: dict[str, str] = {}
-        for index, column in enumerate(OUTPUT_COLUMNS, start=1):
-            cite_ids[column] = f"c{index}"
-            citations.append(
-                {
-                    "citation_id": f"c{index}",
-                    "evidence_id": evidence_id,
-                    "row": 0,
-                    "column": column,
-                    "label": COLUMN_LABELS[column],
-                }
-            )
-        cells = []
-        for column in OUTPUT_COLUMNS:
-            value = row[column]
-            display = (
-                f"{int(value):,}"
-                if column == "order_count"
-                else _money_display(intent.currency, value)
-            )
-            cells.append(
-                {
-                    "column": column,
-                    "value": value,
-                    "display": display,
-                    "ref": {"evidence_id": evidence_id, "row": 0, "column": column},
-                    "citation_id": cite_ids[column],
-                }
-            )
-        narrative = []
-        if narrative_status == "verified":
-            for sentence in state["sentences"]:
-                narrative.append(
+        cite_ids: dict[tuple[int, str], str] = {}
+        rows = []
+        for index, section in enumerate(sections):
+            cells = []
+            for column in OUTPUT_COLUMNS:
+                cid = cite_ids[index, column] = f"c{len(citations) + 1}"
+                ref = {"evidence_id": section.evidence_id, "row": 0, "column": column}
+                label = COLUMN_LABELS[column] + (f", {section.label}" if many else "")
+                citations.append({"citation_id": cid, **ref, "label": label})
+                value = section.row[column]
+                display = (
+                    f"{int(value):,}"
+                    if column == "order_count"
+                    else _money_display(intent.currency, value)
+                )
+                cells.append(
                     {
-                        "text": sentence["text"],
-                        "citations": [cite_ids[c] for c in sentence["cites"] if c in cite_ids],
+                        "column": column,
+                        "value": value,
+                        "display": display,
+                        "ref": ref,
+                        "citation_id": cid,
                     }
                 )
-        label = (
-            VerificationLabel.VERIFIED_DEV_CHECKER
-            if narrative_status == "verified"
-            else VerificationLabel.STRUCTURED_ONLY
-        )
+            rows.append(cells)
+        narrative = []
+        if form != "total":
+            narrative_status = "calculated"
+            for sentence, cites in calculated_sentences(form, state["claim"], sections):
+                narrative.append({"text": sentence, "citations": [cite_ids[c] for c in cites]})
+        elif narrative_status == "verified":
+            for drafted in state["sentences"]:
+                narrative.append(
+                    {
+                        "text": drafted["text"],
+                        "citations": [
+                            cite_ids[0, c] for c in drafted["cites"] if (0, c) in cite_ids
+                        ],
+                    }
+                )
+        label = {
+            "verified": VerificationLabel.VERIFIED_DEV_CHECKER,
+            "calculated": VerificationLabel.CALCULATED,
+        }.get(narrative_status, VerificationLabel.STRUCTURED_ONLY)
         mode = state["inference_mode"]
         verification: dict[str, Any] = {
             "label": label.value,
@@ -736,7 +805,7 @@ class ReportWorkflow:
         result = {
             "message_id": str(message_id),
             "report_key": profile.report_key,
-            "title": f"{profile.title}, {intent.period.label}",
+            "title": f"{profile.title}, {' compared with '.join(x.label for x in sections)}",
             "period": intent.period.model_dump(mode="json"),
             "definition": {
                 "date_basis": intent.date_basis,
@@ -755,18 +824,37 @@ class ReportWorkflow:
                     }
                     for c in OUTPUT_COLUMNS
                 ],
-                "rows": [cells],
+                "rows": rows,
+                **({"row_labels": [x.label for x in sections]} if many else {}),
             },
             "narrative": narrative,
             "citations": citations,
             "verification": verification,
-            "evidence": {
-                "evidence_id": evidence_id,
-                "result_sha256": state["evidence_sha256"],
-                "dataset_fingerprint": self._fingerprint(state),
-            },
+            "evidence": self._evidence(state, sections[0]),
+            **({"more_evidence": [self._evidence(state, x) for x in sections[1:]]} if many else {}),
         }
         return result, citations
+
+    def _evidence(self, state: RunState, section: Section) -> dict[str, str]:
+        return {
+            "evidence_id": section.evidence_id,
+            "result_sha256": section.evidence_sha256,
+            "dataset_fingerprint": self._fingerprint(state),
+        }
+
+    @staticmethod
+    def _arabic_summary(
+        conn: Any, state: RunState, rows: list[list[dict[str, Any]]]
+    ) -> dict[str, str]:
+        if not store.asked_in_arabic(conn, state["run_id"]):
+            return {}
+        sections = state["sections"]
+        answer = calculated_summary(state["form"], state["claim"], sections)
+        lines = [
+            sales_summary(section.intent.period, {c["column"]: c["display"] for c in cells})
+            for section, cells in zip(sections, rows, strict=True)
+        ]
+        return {"arabic": " ".join([*([answer] if answer else []), *lines])}
 
     @staticmethod
     def _fingerprint(state: RunState) -> str:
@@ -825,6 +913,7 @@ class ReportWorkflow:
                     "title": result["title"],
                     "table": result["table"],
                     "definition": result["definition"],
+                    **self._arabic_summary(conn, state, result["table"]["rows"]),
                 },
             )
             for index, sentence in enumerate(result["narrative"]):
@@ -899,7 +988,10 @@ class ReportWorkflow:
             if kind == "abstain":
                 status, outcome = RunStatus.ABSTAINED, Outcome.ABSTAINED
                 assert isinstance(code, AbstentionCode)  # noqa: S101 - narrowed above
-                abstention = {"code": code.value, "message": ABSTENTION_MESSAGES[code]}
+                message, arabic = terminal.get("messages", (ABSTENTION_MESSAGES[code], None))
+                if store.asked_in_arabic(conn, rid):
+                    message = f"{arabic}\n{message}" if arabic else with_arabic(code, message)
+                abstention = {"code": code.value, "message": message}
             else:
                 status = RunStatus.CANCELLED if kind == "cancel" else RunStatus.FAILED
                 outcome = Outcome.CANCELLED if kind == "cancel" else Outcome.FAILED

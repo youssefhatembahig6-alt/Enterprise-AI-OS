@@ -8,6 +8,14 @@
     python scripts/dev.py business-data-report  verify source; print fingerprint, counts, anomalies
     python scripts/dev.py add-report-role     existing volumes only: add EAIOS_REPORT_DB_PASSWORD to
                                               .env if missing and create/update the M2 report role
+    python scripts/dev.py model-connect --url https://<gateway>
+                                              connect the running app to the Colab model
+    python scripts/dev.py model-status        is the model connected?
+    python scripts/dev.py model-reindex       first connection only: re-embed the demo documents
+    python scripts/dev.py model-disconnect    forget the gateway; the app keeps running
+    python scripts/dev.py desktop-install     build the desktop app and add it to the app menu
+                                              (Linux); on Windows it builds the app folder
+    python scripts/dev.py desktop-build       build the app folder only (apps/desktop/release)
     python scripts/dev.py status              docker compose ps
     python scripts/dev.py down                stop containers (data volumes are kept)
     python scripts/dev.py test-backend [pytest args]
@@ -137,6 +145,14 @@ def add_report_role() -> None:
     print("report role ready; now run: python3 scripts/dev.py up")
 
 
+def up() -> None:
+    # compose.yaml mounts ./var/connectors. If it is missing, Docker creates it and var/ as
+    # root, and `seed` then cannot write the credentials file.
+    (ROOT / "var" / "connectors").mkdir(parents=True, exist_ok=True)
+    compose("up", "--build", "-d", "--wait")
+    print("web app: http://localhost:3000 (no model needed; see model-connect)")
+
+
 def seed() -> None:
     (ROOT / "var").mkdir(exist_ok=True)
     user = []
@@ -169,6 +185,22 @@ def lock() -> None:
              "-o", out, src], cwd=BACKEND)
 
 
+def model(command: str, args: list[str]) -> None:
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import m8_connect_gateway
+
+    m8_connect_gateway.main(["--stack", "main", command, *args])
+
+
+def desktop(install: bool) -> None:
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import package_desktop
+
+    folder = package_desktop.build()
+    if install:
+        package_desktop.install(folder)
+
+
 def destroy(args: list[str]) -> None:
     if "--yes-delete-my-local-eaios-data" not in args:
         sys.exit("refused: this deletes all local EAIOS data volumes. Re-run with "
@@ -182,7 +214,7 @@ def main() -> None:
     command, rest = sys.argv[1], sys.argv[2:]
     actions = {
         "init-env": init_env,
-        "up": lambda: compose("up", "--build", "-d", "--wait"),
+        "up": up,
         "seed": seed,
         "status": lambda: compose("ps"),
         "add-report-role": add_report_role,
@@ -192,6 +224,12 @@ def main() -> None:
         "business-data-report": lambda: compose(
             "run", "--rm", "migrate", "python", "-m", "app.cli", "business-data-report"
         ),
+        "model-connect": lambda: model("connect", rest),
+        "model-status": lambda: model("status", rest),
+        "model-reindex": lambda: model("reindex", rest),
+        "model-disconnect": lambda: model("disconnect", rest),
+        "desktop-build": lambda: desktop(install=False),
+        "desktop-install": lambda: desktop(install=True),
         "down": lambda: compose("down"),
         "test-backend": lambda: test_backend(rest),
         "check": check,

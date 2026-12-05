@@ -5,16 +5,19 @@
   "description": "Enterprise AI OS desktop shell: the shared React app plus a local-folder connector",
   "main": "dist/src/main.js",
   "type": "commonjs",
+  "engines": {
+    "node": ">=22.12.0"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "tsc -p tsconfig.json && node --test --test-concurrency=1 dist/test/engine.test.js dist/test/review-fixes.test.js",
+    "test": "tsc -p tsconfig.json && node --test --test-concurrency=1 dist/test/engine.test.js dist/test/review-fixes.test.js dist/test/accounts.test.js dist/test/editMenu.test.js",
     "start": "npm run build && electron .",
     "smoke": "npm run build && electron . --smoke",
     "smoke:mock": "tsc -p tsconfig.json && node dist/tools/mock-backend.js --run-smoke smoke-report.json"
   },
   "devDependencies": {
     "@types/node": "20.19.43",
-    "electron": "39.8.10"
+    "electron": "45.6.1"
   }
 }

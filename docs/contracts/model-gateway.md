@@ -5,8 +5,9 @@ The backend knows one gateway **root** (`LLM_BASE_URL`, for example `https://<tu
 | Method | Setting (default) | Served by | Backend method |
 | --- | --- | --- | --- |
 | `POST` | `MODEL_CHAT_PATH` (`/v1/chat/completions`) | vLLM via the gateway relay, streamed | `chat(messages, purpose, max_tokens, cancel)` |
-| `POST` | `MODEL_EMBED_PATH` (`/v1/embeddings`) | BGE-M3 dense | `embed(texts, cancel)` (not called by M2) |
+| `POST` | `MODEL_EMBED_PATH` (`/v1/embeddings`) | BGE-M3 | `embed(texts, cancel)` (dense), `embed_text(texts, cancel)` (dense and sparse; documents) |
 | `POST` | `MODEL_CHECK_PATH` (`/check`) | NLI checker | `check(pairs, cancel)` |
+| `POST` | `MODEL_PARSE_PATH` (`/parse`) | Docling | `parse_document(filename, data)` |
 | `GET` | `MODEL_HEALTH_PATH` (`/health`) | gateway | `served_models()` |
 | `GET` | `MODEL_READY_PATH` (`/ready`) | gateway → vLLM `/health` + `/v1/models` (token required) | `ready()` (M8 model status) |
 
@@ -16,8 +17,67 @@ Implementation: `backend/app/reporting/model_client.py`; gateway: `ml/model-gate
 
 - **Chat**: OpenAI-compatible body with `model = MODEL_CHAT_NAME`, `temperature 0`, `stream true`, `chat_template_kwargs.enable_thinking = false`. The stream must end with a `finish_reason`; an `error` chunk or a missing finish reason is a failure. `finish_reason = length` is treated as malformed output.
 - **Check**: `{"model", "pairs": [{"premise", "hypothesis"}]}` → `{"results": [{"entailment", "neutral", "contradiction"}], "model", "revision", "status"}`. Over-long pairs (> 512 checker tokens) are refused with HTTP 422, never truncated.
-- **Embed**: `{"model", "input": [...]}` → OpenAI embedding list.
+- **Embed**: `{"model", "input": [...], "return_sparse"?}` → `{"object": "list", "model", "revision", "data": [{"index", "embedding", "sparse"?}]}`. At most 64 inputs; the backend sends 32 at a time. `model` and `revision` are required in the response (see [Embedding identity](#embedding-identity)).
+- **Parse**: `{"filename"?, "content_base64"}` → `{"parser", "elements", "notes"}`.
 - **Health**: `{"models": {"chat": {"model", "revision"}, "embed": {...}, "checker": {...}}, "engine": {"gpu_memory_utilization", "max_model_len", ...}}`. The backend refuses to run unless the chat model and revision equal `MODEL_CHAT_NAME`/`MODEL_CHAT_REVISION` and the engine reports utilization `0.75` and context `4096` when present; a checker, if listed, must be the pinned one. The served payload is recorded in the run's diagnostics.
+
+### Request errors
+
+The gateway checks the token first, then whether the capability is loaded (503), then the body. A refused request never reaches a model. The body is always `{"error": {"code": "<code>"}}`.
+
+| Status | Code | Routes | Cause |
+| --- | --- | --- | --- |
+| 400 | `invalid_json` | all `POST` | Not JSON, or a value no model input can hold (`NaN`, a number that overflows, a lone surrogate) |
+| 400 | `invalid_body` | all `POST` | JSON, but not an object |
+| 400 | `model_mismatch` | chat, embed, check | `model` is not the served model. Chat requires it. Embed and check accept a request without `model`, because their response names what was served |
+| 400 | `unsupported_request` | chat | `stream` is not `true` |
+| 400 | `invalid_messages` | chat | `messages` is not a non-empty list of objects with a string `role` and a string `content` (content parts, `null` and tool calls without text are not supported) |
+| 400 | `invalid_input` | embed | `input` is not a string or a list of 1 to 64 strings, or `return_sparse` is not a boolean |
+| 400 | `invalid_pairs` | check | `pairs` is not a list of 1 to 16 objects, each with a string `premise` and `hypothesis`. All pairs are checked before any is scored |
+| 400 | `invalid_content`, `invalid_filename` | parse | `content_base64` is missing, not base64, empty or over 10 MB; `filename` is not a string or contains a NUL |
+| 401 | `unauthorized` | all but `/health` | Missing or wrong token |
+| 413 | `body_too_large` | all `POST` | Over 256 KB (`/parse`: 14 MB) |
+| 422 | `over_token_limit` and other checker statuses | check | The checker refused the pair |
+| 429 | `busy` | chat | All chat slots in use |
+| 503 | `embedder_not_loaded`, `checker_not_loaded`, `parser_not_loaded` | embed, check, parse | Capability disabled |
+
+The backend raises `GatewayRevisionMismatch` for `model_mismatch` and `GatewayProtocolError` with the status and code (for example `400 invalid_pairs`) for the other 400s, 413 and 422.
+
+### Embedding identity
+
+Vectors are stored and searched per embedding space (`{prefix}__{model}_{revision}_{size}`), and two models can have the same vector size. So the backend checks the response that carries the vectors, not only `/health`:
+
+- Every embedding response must state `model` and `revision` equal to `MODEL_EMBED_NAME` and `MODEL_EMBED_REVISION`. The comparison is exact: an abbreviated commit or a branch name does not match.
+- `GatewayModelClient` checks this for each batch, dense and hybrid, before it looks at the vectors. One wrong batch fails the whole call, so no vector of that call is returned, and neither an upsert nor a search runs.
+- A different or absent identity is `GatewayRevisionMismatch` (`revision_mismatch`). The right identity with a wrong count, size or structure is `GatewayProtocolError` (`protocol_error`).
+- `embedding`, `sparse.indices` and `sparse.values` must be JSON arrays. Vector values and weights are finite numbers in float32 range. Indices are unique unsigned 32-bit integers, one per weight. Booleans, numeric strings, `null`, `NaN` and infinities are `protocol_error`, never converted.
+- **Ingestion**: the job is retried and the document shows `embedding_unavailable`, as for any model failure. The `retry_scheduled` audit event names the exception class in `details.error`. The active generation stays searchable.
+- **Document answers**: the run fails with `model_unavailable` and detail `revision_mismatch`.
+
+The identity is what the gateway declares: `colab_launch.py` downloads the pinned revision and `gateway.py` reports that pin. It is not a hash of the loaded weights.
+
+### Rollout of the embedding identity
+
+The request format did not change. `revision` is an added response field, which older backends ignore.
+
+| Gateway | Backend | Result |
+| --- | --- | --- |
+| old | old | Works, identity unchecked |
+| **new** | old | Works, identity unchecked. The intermediate step |
+| new | new | Works, identity enforced |
+| old | **new** | Embedding calls fail with `revision_mismatch`: documents wait, then end `failed` after `INGESTION_JOB_MAX_ATTEMPTS`, and document answers fail. Chat, reports, the checker and `/parse` still work |
+
+1. Restart the gateway from a commit with this contract. In the Colab notebooks that is cell 1's `REF`/`COMMIT`.
+2. Check the response, then check that the backend already running still indexes and answers a document:
+
+   ```bash
+   curl -sS "$LLM_BASE_URL/v1/embeddings" -H "Authorization: Bearer $MODEL_GATEWAY_TOKEN" -H "Content-Type: application/json" -d '{"model": "BAAI/bge-m3", "input": ["identity check"]}' | python3 -c 'import json, sys; r = json.load(sys.stdin); print(r["model"], r["revision"])'
+   ```
+
+   It must print `BAAI/bge-m3 5617a9f61b028005a4858fdac845db406aefb181`.
+3. Deploy the backend (API and worker).
+
+Roll back in the reverse order: the backend first, then the gateway. No stored data changes in either direction. If the order was wrong, restart the gateway from the new commit. Waiting documents recover on their next retry; those already `failed` need a reindex (`POST /api/v1/documents/{id}/reindex`).
 
 ## Transport (M8)
 
@@ -41,8 +101,8 @@ The workflow passes a `CancelToken`; a watcher thread sets it when `cancel_reque
 | `GatewayUnavailable` | Connect error, 5xx, 404, 429, engine error chunk | same; during drafting only the narrative is withheld |
 | `GatewayTimeout` | Connect/read timeout or deadline | same |
 | `GatewayAuthError` | 401/403 | same |
-| `GatewayProtocolError` | Malformed JSON, missing finish reason, wrong result count | same (checker: narrative withheld) |
-| `GatewayRevisionMismatch` | Served model/revision/engine differs from the pinned configuration | `failed`, `model_unavailable` |
+| `GatewayProtocolError` | Malformed JSON, missing finish reason, wrong result count or vector size, a request the gateway refused | same (checker: narrative withheld) |
+| `GatewayRevisionMismatch` | Served model/revision/engine differs from the pinned configuration; an embedding response states another identity or none; the gateway answers `model_mismatch` | `failed`, `model_unavailable` |
 | `InferenceCancelled` | User cancelled | `cancelled` |
 
 ## Fake mode
