@@ -29,7 +29,7 @@ One report kind, configured per tenant in `tenant_report_profiles` (`report_key 
 
 The **intent** (`SalesReportIntent`) is derived by rules from the question and the profile, never from model output: report key, period (`kind`, `start`, `end` inclusive, `label`), date basis, statuses, currency, `tax_basis = net_is_tax_exclusive`, `grain = period_total`, output columns `order_count, net_sales, tax_amount, gross_sales`.
 
-Routing outcomes: `sales_report`; `clarify` (no period, a year only, or more than one period); `unsupported` (other statuses, payment/invoice basis, breakdowns, comparisons, forecasts, other currencies, unsupported period kinds); `ask_model` (a period is named but no sales topic word: the model router may only answer `sales_report` or `unsupported`). Periods ending after the dataset's reference date abstain with `period_unavailable`.
+Routing outcomes: `sales_report`; `clarify` (no period, a year only, or more than one period); `unsupported` (other statuses, payment/invoice basis, breakdowns, comparisons, forecasts, other currencies, unsupported period kinds); `ask_model` (a period is named but no sales topic word: the model router may only answer `sales_report` or `unsupported`). Periods ending after the dataset's reference date abstain with `period_unavailable`; the message names the end of the data and the latest whole period. Two fixed forms without a year, "the latest full quarter" (or month) and "the most recent Q1" (or March), are resolved against that date, after authorization.
 
 ## Supported SQL surface
 
@@ -58,7 +58,7 @@ Six SSE events from the primary specification, section "Streaming", persisted pe
 
 | Event | M2 use | Payload | When |
 | --- | --- | --- | --- |
-| `status` | Progress steps only | `step` (`accepted, translation` (an Arabic chat question; the label holds its English reading)`, authorization, routing, sql_generation, sql_validation, query_execution, query_verification, report_drafting, report_verification, answer_translation` (the checked answer put into Arabic)`, publication`), `state` (`completed` or `retrying`), `label`, `inference`, optional `attempt`/`max_attempts`/`period`, `inference_label` in fake mode | Throughout |
+| `status` | Progress steps only | `step` (`accepted, translation` (an Arabic chat question; the label holds its English reading)`, reading` (a freely worded chat question; the label holds what it was understood as)`, authorization, routing, sql_generation, sql_validation, query_execution, query_verification, report_drafting, report_verification, answer_translation` (the checked answer put into Arabic)`, publication`), `state` (`completed` or `retrying`), `label`, `inference`, optional `attempt`/`max_attempts`/`period`, `inference_label` in fake mode | Throughout |
 | `token` | Pieces of the **verified** answer | `{message_id, part: "table", title, table, definition}` then `{message_id, part: "text", index, text, citations}` per verified sentence. For an Arabic chat question the table part also has `arabic` (its figures as one fixed Arabic sentence) | Publication transaction only |
 | `citation` | Evidence references | `{citation_id, evidence_id, row, column, label}` | Publication transaction only |
 | `approval_required` | Reserved for wave 3 | — | Never in M2 |

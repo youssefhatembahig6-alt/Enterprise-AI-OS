@@ -7,6 +7,7 @@ import type { DonePayload } from "./reports";
  * - `legal_facts_extracted_and_rechecked`: contracts (M5 legal pack, deterministic, no model).
  * - `figures_verified_*`: SQL sales reports (M2), with or without a checked summary.
  *
+ * A General reply has no checks to describe: only its **General** badge is shown.
  * An unrecognised label never borrows another workflow's wording. */
 export type VerificationLine = { tone: "ok" | "warn"; text: string };
 
@@ -24,12 +25,7 @@ export function verificationText(done: DonePayload): VerificationLine | null {
       text: "Every sentence quotes an exact passage of a document you can access (re-checked at publication); claims checked by the development baseline checker (not the final trained checker).",
     };
   }
-  if (v.label === GENERAL_LABEL) {
-    return {
-      tone: "warn",
-      text: "General reply from the model. It did not use your organization's documents, data or email, and it was not checked against any source.",
-    };
-  }
+  if (v.label === GENERAL_LABEL) return null;
   if (v.label === LEGAL_LABEL) {
     return {
       tone: "ok",

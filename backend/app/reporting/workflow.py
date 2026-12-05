@@ -32,7 +32,7 @@ from uuid import UUID
 from langgraph.graph import END, START, StateGraph
 from sqlalchemy import Engine, text
 
-from app.chat.arabic import sales_summary, with_arabic
+from app.chat.arabic import period_unavailable, sales_summary, with_arabic
 from app.config import ModelMode, Settings
 from app.db.engine import tenant_transaction
 from app.reporting import store
@@ -75,7 +75,7 @@ from app.reporting.prompts import (
     router_messages,
     sql_messages,
 )
-from app.reporting.router import route
+from app.reporting.router import latest_period, relative_period, route
 from app.reporting.semantics import QuerySemantics, SemanticVerifier, check_probe
 from app.reporting.sql_guard import SqlRejected, ValidatedSql, validate_sql
 from app.repositories.audit import record_audit_event
@@ -131,6 +131,10 @@ class WorkflowDeps:
     settings: Settings
     # Test hook: called with the node name before each node runs.
     before_node: Callable[[str, RunState], None] | None = None
+
+
+def _day(value: date) -> str:
+    return f"{value.day} {value:%B %Y}"
 
 
 def _scale(value: Any) -> int:
@@ -347,7 +351,8 @@ class ReportWorkflow:
 
     def route(self, state: RunState) -> dict[str, Any]:
         profile = state["profile"]
-        decision = route(state["question"], profile)
+        reference: date = state["dataset"]["reference_date"]
+        decision = route(state["question"], profile, reference)
         self._stats_for(state)["route"] = {"kind": decision.kind, "reason": decision.reason}
         if decision.kind == "clarify":
             return {"terminal": self._abstain(AbstentionCode.CLARIFICATION_NEEDED, decision.reason)}
@@ -375,12 +380,21 @@ class ReportWorkflow:
                     "terminal": self._abstain(AbstentionCode.UNSUPPORTED_REQUEST, "model_router")
                 }
         intent = decision.intent
-        reference: date = state["dataset"]["reference_date"]
-        if intent.period.end > reference:
-            return {
-                "terminal": self._abstain(AbstentionCode.PERIOD_UNAVAILABLE, "after_reference_date")
-            }
-        self._status(state, Step.ROUTING, "completed", period=intent.period.label)
+        period = intent.period
+        if period.end > reference:
+            terminal = self._abstain(AbstentionCode.PERIOD_UNAVAILABLE, "after_reference_date")
+            latest = latest_period(period.kind, reference)
+            terminal["messages"] = (
+                f"Sales data is available up to {_day(reference)}, so I can't report "
+                f"{period.label} yet. The latest full {period.kind} is {latest.label}: try "
+                f"\u201cWhat were fulfilled sales in {latest.label}?\u201d",
+                period_unavailable(period, latest, reference),
+            )
+            return {"terminal": terminal}
+        label = STEP_LABELS[Step.ROUTING]
+        if relative_period(state["question"], reference) == period:
+            label += f": {period.label} (sales data up to {_day(reference)})"
+        self._status(state, Step.ROUTING, "completed", period=period.label, label=label)
         return {"intent": intent}
 
     def _token(self, state: Any) -> CancelToken:
@@ -908,9 +922,9 @@ class ReportWorkflow:
             if kind == "abstain":
                 status, outcome = RunStatus.ABSTAINED, Outcome.ABSTAINED
                 assert isinstance(code, AbstentionCode)  # noqa: S101 - narrowed above
-                message = ABSTENTION_MESSAGES[code]
+                message, arabic = terminal.get("messages", (ABSTENTION_MESSAGES[code], None))
                 if store.asked_in_arabic(conn, rid):
-                    message = with_arabic(code, message)
+                    message = f"{arabic}\n{message}" if arabic else with_arabic(code, message)
                 abstention = {"code": code.value, "message": message}
             else:
                 status = RunStatus.CANCELLED if kind == "cancel" else RunStatus.FAILED

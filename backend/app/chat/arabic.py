@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable, Sequence
+from datetime import date
 
 from app.chat.translation import _fold, _letters, named_periods
 from app.config import ModelMode
@@ -228,13 +229,25 @@ _MONTH_NAMES = (
 _QUARTER_NAMES = ("الأول", "الثاني", "الثالث", "الرابع")
 
 
+def _period_name(period: Period) -> str:
+    if period.kind == "month":
+        return f"{_MONTH_NAMES[period.start.month - 1]} {period.start.year}"
+    return f"الربع {_QUARTER_NAMES[(period.start.month - 1) // 3]} من {period.start.year}"
+
+
+def period_unavailable(period: Period, latest: Period, reference: date) -> str:
+    until = f"{reference.day} {_MONTH_NAMES[reference.month - 1]} {reference.year}"
+    kind = "شهر" if latest.kind == "month" else "ربع سنة"
+    return (
+        f"بيانات المبيعات متاحة حتى {until}، لذلك لا يمكنني عرض {_period_name(period)} بعد. "
+        f"آخر {kind} مكتمل هو {_period_name(latest)}."
+    )
+
+
 def sales_summary(period: Period, shown: dict[str, str]) -> str:
     """One Arabic sentence with the report's verified figures exactly as displayed."""
 
-    if period.kind == "month":
-        name = f"{_MONTH_NAMES[period.start.month - 1]} {period.start.year}"
-    else:
-        name = f"الربع {_QUARTER_NAMES[(period.start.month - 1) // 3]} من {period.start.year}"
+    name = _period_name(period)
     # Isolated left to right, so "USD 1,200.00" is not reordered inside the Arabic line.
     value = {column: f"\u2066{display}\u2069" for column, display in shown.items()}
     return (
@@ -244,4 +257,11 @@ def sales_summary(period: Period, shown: dict[str, str]) -> str:
     )
 
 
-__all__ = ["CLARIFY", "check_arabic", "sales_summary", "to_arabic", "with_arabic"]
+__all__ = [
+    "CLARIFY",
+    "check_arabic",
+    "period_unavailable",
+    "sales_summary",
+    "to_arabic",
+    "with_arabic",
+]

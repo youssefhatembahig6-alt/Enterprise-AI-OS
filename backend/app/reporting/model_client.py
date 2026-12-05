@@ -34,7 +34,7 @@ import httpx
 
 from app.config import ModelMode, Settings
 
-Purpose = Literal["router", "sql", "report", "answer", "general", "translate"]
+Purpose = Literal["router", "sql", "report", "answer", "general", "translate", "understand"]
 
 RETRY_PAUSE_SECONDS = 0.5
 
@@ -735,6 +735,8 @@ def _default_fake(purpose: Purpose, messages: list[dict[str, str]]) -> str:
         return _fake_answer(prompt)
     if purpose == "translate":
         return "{}"  # the double cannot translate: the chat asks the employee to rephrase
+    if purpose == "understand":
+        return "{}"  # the double cannot read questions: the fixed rules decide
     if purpose == "router":
         return json.dumps({"route": "sales_report"})
     if purpose == "sql":

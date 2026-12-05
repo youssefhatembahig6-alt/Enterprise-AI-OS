@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { DonePayload, Verification } from "../src/reports.js";
-import { verificationText } from "../src/verification.js";
+import { GENERAL_LABEL, verificationText } from "../src/verification.js";
 
 function done(verification: Partial<Verification> & { label: string }): DonePayload {
   return {
@@ -79,4 +79,8 @@ test("an unknown label never borrows the SQL report wording", () => {
 
 test("no verification block shows no line", () => {
   assert.equal(verificationText({ ...done({ label: "x" }), verification: null }), null);
+});
+
+test("a general reply has no line under it", () => {
+  assert.equal(verificationText(done({ label: GENERAL_LABEL })), null);
 });

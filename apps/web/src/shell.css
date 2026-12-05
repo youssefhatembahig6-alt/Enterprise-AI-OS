@@ -49,6 +49,7 @@ body { font-family: var(--font); font-size: 14px; line-height: 1.5; background: 
 .eaios-shell .brand { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 15.5px; padding: 4px 6px; border-radius: 8px; white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .eaios-shell .side-head .sp { flex: 1; }
 .eaios-shell .iconbtn { width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; color: var(--muted); flex: none; background: none; border: 0; cursor: pointer; }
+.eaios-shell .topbar .iconbtn:disabled { opacity: .35; cursor: default; background: none; color: var(--muted); }
 .eaios-shell .iconbtn:hover { background: var(--surface-2); color: var(--fg); }
 .eaios-shell .side-scroll { overflow: auto; padding: 0 8px 12px; flex: 1; }
 .eaios-shell .row { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; padding: 7px 10px; border-radius: 8px; font-size: 13.5px; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: none; border: 0; cursor: pointer; }
@@ -197,12 +198,13 @@ body { font-family: var(--font); font-size: 14px; line-height: 1.5; background: 
   .eaios-shell.app.open .side { transform: none; }
   .eaios-shell.app.open .scrim { display: block; position: absolute; inset: 0; z-index: 20; background: color-mix(in srgb, var(--fg) 25%, transparent); }
   .eaios-shell .menu-btn { display: grid !important; }
+  .eaios-shell .topbar { padding-left: 116px; }
 }
 @media (max-width: 600px) {
   .eaios-shell.app, .eaios-shell.app.with-panel { grid-template-columns: minmax(0, 1fr); }
   .eaios-shell .rail { position: absolute; left: 0; top: 0; bottom: 0; z-index: 31; background: var(--bg); transform: translateX(-130%); transition: transform .2s; }
   .eaios-shell.app.open .rail { transform: none; }
-  .eaios-shell .topbar { padding-inline: 46px; }
+  .eaios-shell .topbar { padding-right: 80px; }
   .eaios-shell .scope .chip { white-space: normal; }
 }
 @media (prefers-reduced-motion: reduce) { .eaios-shell * { transition: none !important; animation: none !important; } }

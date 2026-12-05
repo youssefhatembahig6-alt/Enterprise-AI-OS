@@ -20,18 +20,24 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from app.api.admin import capability_disabled
 from app.api.deps import CurrentContext
 from app.api.errors import ApiError, unauthenticated
-from app.chat.arabic import CLARIFY
+from app.chat.arabic import CLARIFY, with_arabic
 from app.chat.history import ChatHistory, ConversationNotFound
-from app.chat.routing import ChatRoute, clarifying_question, route_chat
+from app.chat.routing import ChatRoute, clarifying_question, is_settled, route_chat
 from app.chat.translation import (
     UNREADABLE_MESSAGE,
     TranslationFailed,
     needs_translation,
     to_english,
 )
-from app.reporting.contracts import EventType
+from app.chat.understanding import Reading, read_question
+from app.reporting.contracts import (
+    ABSTENTION_MESSAGES,
+    AbstentionCode,
+    EventType,
+    Step,
+)
 from app.reporting.model_client import ModelClient
-from app.reporting.router import _TOPIC, _YEAR_ONLY, extract_periods
+from app.reporting.router import _TOPIC, _YEAR_ONLY, extract_periods, unsupported_reason
 from app.reporting.service import ReportService, RunNotFound, sse_frame
 from app.schemas.auth import ErrorResponse
 from app.schemas.reports import ChatRequest, EvidenceOut, RunOut
@@ -139,6 +145,54 @@ def get_model(request: Request) -> ModelClient:
 Model = Annotated[ModelClient, Depends(get_model)]
 
 
+def _read(model: ModelClient, question: str, arabic: bool) -> tuple[str | None, Reading | None]:
+    """The question in English (None: the model could not translate it) and its meaning."""
+
+    english = question
+    if arabic:
+        try:
+            english = to_english(model, question)
+        except TranslationFailed as exc:
+            logger.warning("question_translation_failed", extra={"reason": exc.code})
+            return None, None
+    return english, None if is_settled(english) else read_question(model, english)
+
+
+def _choose(
+    typed: str, english: str | None, reading: Reading | None, enabled: frozenset[str] | None
+) -> tuple[ChatRoute, str, str]:
+    """(handler, the question it gets, the reply when the handler is ``clarify``)."""
+
+    if english is None:
+        return ChatRoute("clarify", "translation_failed"), typed, UNREADABLE_MESSAGE
+    arabic = needs_translation(typed)
+    route = route_chat(english, enabled, reading)
+    asked = _asked(route, typed, english, reading)
+    if asked is None:
+        code = AbstentionCode.UNSUPPORTED_REQUEST
+        message = ABSTENTION_MESSAGES[code]
+        route = ChatRoute("clarify", "model_not_a_total")
+        return route, typed, with_arabic(code, message) if arabic else message
+    message = clarifying_question(enabled)
+    return route, asked, f"{CLARIFY}\n{message}" if arabic else message
+
+
+def _asked(route: ChatRoute, typed: str, english: str, reading: Reading | None) -> str | None:
+    """The question the handler gets. None for a split, ranking or comparison of sales, which
+    the report does not have: never a total in its place."""
+
+    if route.route in ("general", "clarify"):
+        return typed
+    if reading is None:
+        return english
+    if route.route == "report" and reading.about == "sales" and not unsupported_reason(english):
+        return (reading.report or english) if reading.total else None
+    if route.reason == "model_documents":
+        # Informal words ("days off") that the rules do not know: search with the usual ones.
+        return reading.question or english
+    return english
+
+
 def _clarify_stream(route: ChatRoute, message: str) -> Iterator[str]:
     """A clarifying question is not a run: two events in the run stream's own format."""
 
@@ -197,8 +251,9 @@ def chat(
     a retry with the same ``client_request_id`` gets the first request's run, handler and
     conversation and saves nothing, also when the enabled packs have changed since.
 
-    A mostly Arabic question is first put into English by the model, and the same fixed
-    rules route the English text; a General reply still gets the original question."""
+    A mostly Arabic question is first put into English by the model. The model then reads
+    what the question means (``app.chat.understanding``), and fixed rules check the reading
+    and choose the handler; a General reply still gets the original question."""
 
     _require_available(service)
     token = _token(credentials)
@@ -209,14 +264,12 @@ def chat(
         except ConversationNotFound as exc:
             raise _not_found() from exc
     key = body.client_request_id or secrets.token_urlsafe(16)
+    arabic = needs_translation(question)
     english: str | None = question
-    if body.mode == "auto" and needs_translation(question) and not service.has_run(ctx, key):
-        # Before the transaction below, which must not stay open during a model call.
-        try:
-            english = to_english(model, question)
-        except TranslationFailed as exc:
-            logger.warning("question_translation_failed", extra={"reason": exc.code})
-            english = None
+    reading: Reading | None = None
+    # Before the transaction below, which must not stay open during a model call.
+    if body.mode == "auto" and not service.has_run(ctx, key):
+        english, reading = _read(model, question, arabic)
     try:
         with service.submission(ctx, key) as submission:
             conn = submission.conn
@@ -225,15 +278,9 @@ def chat(
                 enabled = load_settings(conn).enabled_packs
                 route_reason: str | None = None
                 kind: str
+                asked = question
                 if body.mode == "auto":
-                    if english is None:
-                        route = ChatRoute("clarify", "translation_failed")
-                        message = UNREADABLE_MESSAGE
-                    else:
-                        route = route_chat(english, enabled)
-                        message = clarifying_question(enabled)
-                        if english != question:
-                            message = f"{CLARIFY}\n{message}"
+                    route, asked, message = _choose(question, english, reading, enabled)
                     if route.route == "clarify":
                         conversation = history.record_clarification(
                             conn, ctx, body.conversation_id, question, message
@@ -242,8 +289,10 @@ def chat(
                     kind, route_reason = route.route, route.reason
                 else:
                     kind = choose_kind(question, body.mode, enabled)
-                asked = question if english is None or kind == "general" else english
-                run, created = submission.create(asked, kind, route_reason, asked != question)
+                shown = Step.TRANSLATION if arabic else Step.READING
+                run, created = submission.create(
+                    asked, kind, route_reason, shown if asked != question else None
+                )
             conversation = history.record_run(
                 conn, ctx, body.conversation_id, run, question, created=created
             )
