@@ -30,4 +30,4 @@ meeting. Repository ADRs start at 0101 so they never collide with the source lis
 | [0602](0602-scheduled-briefings.md) | Scheduled briefings produce drafts for review | Accepted for M6 (pending planning review) | FR-08, roadmap scheduled monitoring |
 | [0701](0701-evaluation-splits-and-pilot.md) | Family-level frozen evaluation splits and a separate pilot | Proposed for M7, revised after PR #10 review; v3 corpus addendum (pending planning review) | FR-14, FR-09, roadmap M7 evaluation details |
 | [0801](0801-chat-routing-and-history.md) | Automatic chat routing and private, persistent chat history | Proposed for M8 (pending planning review) | M8 chat, ADR 0101, 0303/0304, 0601 |
-| [0901](0901-colab-l4-and-qwen35-candidate.md) | Colab L4 GPU, Qwen3.5-9B candidate and a reranker | Proposed (pending planning review); code stays on Qwen3-8B-AWQ until the L4 test passes | ADR 0105, 0303, M1 T4 report |
+| [0901](0901-colab-l4-and-qwen35-candidate.md) | Colab L4 GPU and a chat model chosen by GPU size (8B/14B/32B) | Accepted by the owner, revised 2026-12-05 (pending planning review); Qwen3.5-9B and the reranker not adopted | ADR 0105, 0303, M1 T4 report |
