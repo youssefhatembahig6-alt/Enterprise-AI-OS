@@ -577,3 +577,80 @@ def test_a_reworded_question_that_lost_a_guessed_number_keeps_the_typed_one() ->
     # Something added is still refused.
     added = says("documents", "Is the minimum password length 14 or 12?")
     assert parse_reading(typed, added).question is None
+
+
+@pytest.mark.parametrize(
+    ("typed", "periods", "question"),
+    [
+        (
+            "avg order size in q3 last yr",
+            ["Q3 last year"],
+            "What was the average order value in Q3 of the last calendar year?",
+        ),
+        (
+            "2nd half of last yr vs first half of last yr, how much did it grow",
+            ["second half of last year", "first half of last year"],
+            None,
+        ),
+        (
+            "march this year net sales",
+            ["March this year"],
+            "in March of this calendar year",
+        ),
+    ],
+)
+def test_a_part_of_last_or_this_year_is_read_as_that_calendar_year(
+    typed: str, periods: list[str], question: str | None
+) -> None:
+    want = "average" if "avg" in typed else "compare" if "vs" in typed else "total"
+    output = says("sales", typed, periods=periods, want=want)
+    handler, asked = ask(typed, output)
+    assert handler == "report"
+    if question:
+        assert question in asked
+    else:
+        assert "the second half of the last calendar year" in asked
+        assert "the first half of the last calendar year" in asked
+
+
+def test_part_of_year_resolves_against_the_data_reference_date() -> None:
+    q3 = relative_period("Q3 of the last calendar year", REFERENCE)
+    h1 = relative_period("the first half of this calendar year", REFERENCE)
+    assert q3 is not None and (q3.start, q3.end) == (date(2025, 7, 1), date(2025, 9, 30))
+    assert h1 is not None and (h1.start, h1.end) == (date(2026, 1, 1), date(2026, 6, 30))
+
+
+def test_a_year_the_model_added_is_not_taken() -> None:
+    output = says("sales", "q3", periods=["Q3 last year"], want="total")
+    _, asked = ask("sales in q3", output)
+    assert "last calendar year" not in asked
+
+
+def test_the_one_before_a_part_of_last_year_steps_back() -> None:
+    earlier = "avg order size in q3 last yr"
+    output = says("sales", "", periods=["Q2 last year"], want="average", follow_up=True)
+    handler, asked = ask("and the one before?", output, earlier)
+    assert (handler, asked) == (
+        "report",
+        "What was the average order value in Q2 of the last calendar year?",
+    )
+
+
+def test_what_the_company_offers_is_not_a_code_question() -> None:
+    typed = "do you guys do cloud migration and also mobile apps?"
+    handler, _ = ask(typed, says("code", "Does the company offer cloud migration and mobile apps?"))
+    assert handler == "documents"
+
+
+def test_a_code_reading_with_code_words_stays_code() -> None:
+    typed = "which function handles the login refresh"
+    handler, _ = ask(typed, says("code", "Which function handles the login refresh?"))
+    assert handler == "code"
+
+
+def test_the_reading_is_searched_when_another_word_already_chose_documents() -> None:
+    typed = "how long b4 the system kicks me out if im idle — 1 hr?"
+    output = says("documents", "Is the session timeout 1 hour if I am idle?")
+    handler, asked = ask(typed, output)
+    assert handler == "documents"
+    assert asked.startswith("Is the session timeout 1 hour if I am idle?")

@@ -70,6 +70,10 @@ _RECENT = re.compile(rf"\bmost recent (?:q([1-4])|({_MONTH_RE}))\b(?! to )", re.
 _BEFORE_LATEST = re.compile(r"the (quarter|month) before the latest full one", re.I)
 _YEAR_TO_DATE = re.compile(r"the year so far", re.I)
 _LAST_YEAR = re.compile(r"the last calendar year", re.I)
+# "Q3 last year", "the second half of this year": a part of a year named without its number.
+_PART_OF_CALENDAR_YEAR = re.compile(
+    rf"(?:q([1-4])|the (first|second) half|({_MONTH_RE})) of (the last|this) calendar year", re.I
+)
 _RECENT_SPAN = re.compile(rf"the most recent ({_MONTH_RE}) to ({_MONTH_RE})", re.I)
 # Written with years: "January to June 2026", "November 2025 to February 2026", "2025".
 _SPAN = re.compile(rf"({_MONTH_RE})(?: (\d{{4}}))? to ({_MONTH_RE}) (\d{{4}})", re.I)
@@ -285,6 +289,16 @@ def relative_period(question: str, reference: date) -> Period | None:
         return span((latest.year, 1), (latest.year, latest.month))
     if _LAST_YEAR.fullmatch(question):
         return span((reference.year - 1, 1), (reference.year - 1, 12))
+    if match := _PART_OF_CALENDAR_YEAR.fullmatch(question):
+        quarter, half, month, which = match.groups()
+        this = latest_period("month", reference).end.year
+        year = this if which.lower() == "this" else reference.year - 1
+        if quarter:
+            return _quarter(int(quarter), year)
+        if half:
+            first = 1 if half.lower() == "first" else 7
+            return span((year, first), (year, first + 5))
+        return _month(_MONTHS[month.lower()], year)
     if match := _RECENT_SPAN.fullmatch(question):
         first, last = (_MONTHS[m.lower()] for m in match.groups())
         for year in (reference.year, reference.year - 1):
