@@ -317,6 +317,35 @@ def relative_period(question: str, reference: date) -> Period | None:
     return None
 
 
+# "Actually scratch that, I need Q2 2026 only": the employee replaced a period they named.
+# Not "instead of", which names the period to drop after the marker.
+_CORRECTION = re.compile(
+    r"\b(?:scratch|strike|forget|ignore|disregard)\s+(?:that|it)\b|\bno,?\s+wait\b"
+    r"|\bcorrection\b|\b(?:sorry,?\s+)?i\s+meant?\b|\binstead\b(?!\s+of\b)"
+    r"|\bactually,?\s+(?:i|we|make\s+(?:it|that))\b|\bmake\s+(?:it|that)\b",
+    re.I,
+)
+_SENTENCE_END = re.compile(r"[.?!;]\s")
+
+
+def after_correction(text: str) -> str:
+    """The part of ``text`` after an explicit correction of its period, or ``text``.
+
+    Only when the corrected part still names a period itself: "Q1 2026. Actually scratch
+    that, I need Q2 2026 only" asks about Q2 2026; "Q1 or Q2 2026?" has no correction and
+    stays two periods (a clarifying question)."""
+
+    marks = list(_CORRECTION.finditer(text))
+    if not marks:
+        return text
+    last = marks[-1]
+    ends = [m.end() for m in _SENTENCE_END.finditer(text, 0, last.start())]
+    for rest in (text[last.start() :], text[ends[-1] if ends else 0 :]):
+        if extract_periods(rest):
+            return rest
+    return text
+
+
 def _unnegated(pattern: re.Pattern[str], question: str) -> bool:
     for match in pattern.finditer(question):
         if not _NEGATION.search(question[: match.start()]):
@@ -398,6 +427,7 @@ def route(question: str, profile: ReportProfile, reference: date | None = None) 
     if (reason := unsupported_reason(text)) is not None:
         return RouteDecision("unsupported", reason)
 
+    text = after_correction(text)
     periods = extract_periods(text)
     if not periods and reference is not None:
         relative = relative_period(text, reference)

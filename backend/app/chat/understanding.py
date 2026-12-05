@@ -51,6 +51,7 @@ from app.reporting.prompts import MalformedOutput, _json_object
 from app.reporting.router import (
     _MONTH_RE,
     _MONTHS,
+    after_correction,
     extract_periods,
     next_to,
     span,
@@ -86,7 +87,7 @@ parts: null, except when the message asks about two or three different subjects 
 
 Only for sales (otherwise null):
 - periods: the times they ask about, each written as "Q1 2025", "Q1", "March 2025", "March", "2025", "January to June 2025", "last quarter", "quarter before last" (the one before the last one), "last month", "month before last", "this year", "last year", "Q3 last year", "March this year", "first half of last year" or "same period last year" (only as the second of two). Half a year is a range of months. Write a year only if they wrote it. [] if they name no time, or a time that is not whole months (a week, a day, a holiday).
-- want: "total" for how much or how many orders in one time; "compare" for two times against each other (higher, better, growth, change); "average" for the average value of an order; "check" if they state an amount and ask if it is right, or if sales were over or under an amount; "other" for anything else: by region, customer or product, sales of one product or item, the best month, unpaid or cancelled orders, forecasts, another currency.
+- want: "total" for how much or how many orders in one time, also net (before tax), tax or gross sales, sales of fulfilled or completed orders, or several of these together; "compare" for two times against each other (higher, better, growth, change); "average" for the average value of an order; "check" if they state an amount and ask if it is right, or if sales were over or under an amount; "other" for anything else: by region, customer or product, sales of one product or item, the best month, unpaid or cancelled orders, forecasts, another currency.
 - claim: for "check" the amount as they wrote it, such as "2 million". Otherwise null.
 
 question: what they mean as one clear English question in the words a company policy or report uses: "days off" or "holidays" are annual leave, being ill is sick leave. Keep all names, numbers and dates, also how long someone has worked here and a number they guess ("..., 12?" -> "Is it 12?"). Add no new facts.
@@ -97,6 +98,7 @@ wat did we sell last quarter -> {"about":"sales","follow_up":false,"parts":null,
 did we do better in may than in april 2024 -> {"about":"sales","follow_up":false,"parts":null,"periods":["May 2024","April 2024"],"want":"compare","claim":null,"question":"Were sales higher in May 2024 than in April 2024?"}
 so we made 3m in the third quarter? -> {"about":"sales","follow_up":false,"parts":null,"periods":["Q3"],"want":"check","claim":"3m","question":"Were sales 3m in the third quarter?"}
 did we pass 4 milion in march 25 or not -> {"about":"sales","follow_up":false,"parts":null,"periods":["March 2025"],"want":"check","claim":"4 milion","question":"Were sales over 4 million in March 2025?"}
+net fulfilled sales for the first quarter of 2026 and how many orders was that -> {"about":"sales","follow_up":false,"parts":null,"periods":["Q1 2026"],"want":"total","claim":null,"question":"What were net fulfilled sales in Q1 2026 and how many orders were there?"}
 sales in egypt in q1 2026 -> {"about":"sales","follow_up":false,"parts":null,"periods":["Q1 2026"],"want":"other","claim":null,"question":"What were sales in Egypt in Q1 2026?"}
 how many laptops were sold in 2023 -> {"about":"sales","follow_up":false,"parts":null,"periods":["2023"],"want":"other","claim":null,"question":"How many laptops were sold in 2023?"}
 mail my boss a report for last month -> {"about":"sales","follow_up":false,"parts":null,"periods":["last month"],"want":"total","claim":null,"question":"Send a sales report for the last month to my manager."}
@@ -530,13 +532,55 @@ def _ranked_month(typed: str) -> str | None:
     return f"{month} {years.pop()}" if years else f"the most recent {month}"
 
 
+# The report's own words: what is left of a question asking only for its figures.
+_REPORT_WORDS = re.compile(
+    r"\b(?:what|how|much|many|is|was|were|did|do|does|we|our|us|the|a|an|total|totals|net|gross"
+    r"|fulfill?ed|fulfill?ment|completed?|sales?|sell|sold|revenue|turnover|niletech(?:['\u2019]s)?"
+    r"|tax|taxes|tax[- ](?:ex|in)clusive|before|after|excluding|including|without|with|usd"
+    r"|orders?|number|count|in|on|for|of|during|from|by|show|give|tell|me|please|report|figures"
+    r"|numbers|and|also|too|both|there|that|those|these|behind|it|amount|value|worth|made|make"
+    r"|get|got|have|had|what's|whats|q[1-4]|quarter|first|second|third|fourth|1st|2nd|3rd|4th"
+    rf"|half|year|month|{_MONTH_RE}|(?:19|20)\d{{2}})\b",
+    re.I,
+)
+# A capitalised word inside a sentence is a name ("sales to Boyd-Williams"), which the
+# report cannot filter by; the first word of a sentence and the report's own are not.
+_NAME = re.compile(r"(?<![.?!]\s)(?<!^)\b[A-Z][\w'-]*", re.M)
+_OWN_NAMES = re.compile(rf"^(?:I|Q[1-4]|H[12]|USD|NileTech(?:['\u2019]s)?|{_MONTH_RE})$", re.I)
+
+
+def _only_report_figures(typed: str, reworded: object) -> bool:
+    """Whether a question the model called "other" asks only for the report's own figures
+    (net, tax, gross, order count of fulfilled orders) for its periods. The model reads
+    "net fulfilled sales and how many orders" or "completed orders" as a different
+    definition; rules check that nothing else (a name, an amount, a status, a split) is
+    asked, in the typed words and in the model's reworded question."""
+
+    if not isinstance(reworded, str) or not _SALES_PART.search(reworded):
+        return False  # the model's own words must say what it read
+    if unsupported_reason(typed) or unsupported_reason(reworded):
+        return False
+    if _UNITS.search(typed) or _DAY.search(typed) or _ranked_month(typed):
+        return False
+    years = {str(y) for y in _years(typed)}
+    if any(a.text not in years for a in amounts(typed)):
+        return False  # "orders over USD 100,000", "order SO-001815"
+    if any(not _OWN_NAMES.fullmatch(n) for n in _NAME.findall(typed)):
+        return False
+    rest = _REPORT_WORDS.sub(" ", reworded)
+    return not re.search(r"[^\W\d_]", rest)
+
+
 def _report_question(
     typed: str, value: dict[str, Any], earlier: Sequence[str], follow_up: bool
 ) -> str | None:
     """The fixed sales question, or None when its periods or its amount are not certain."""
 
+    typed = after_correction(typed)
     definition = _NEXT.sub(" ", typed) if follow_up else typed
     said = value.get("want")
+    if said == "other" and _only_report_figures(typed, value.get("question")):
+        said = "total"  # "net fulfilled sales and how many orders": the report's own figures
     if said == "unranked":
         return None  # only the rule below asks this
     if said in ("other", "total", "check", None) and (ranked := _ranked_month(typed)):

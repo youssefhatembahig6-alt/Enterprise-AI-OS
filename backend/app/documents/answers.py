@@ -134,6 +134,7 @@ class DocState(TypedDict, total=False):
     checker_scores: list[float]
     planned: list[dict[str, Any]]  # legal pack: deterministic sentences from retrieval
     unverified: list[str]  # asked services no verified sentence addresses
+    unstated: list[str]  # asked parts the cited documents do not state, said as such
 
 
 def _stem(term: str) -> str:
@@ -768,6 +769,53 @@ def not_verified_sentence(item: str) -> str:
     return f"I couldn\u2019t verify {service} in the documents I checked."
 
 
+# "...and when do the carried days expire?": an expiry or deadline asked with another part.
+# The model leaves a part out when its sources do not answer it, which reads as a complete
+# answer; the rules say instead that the document does not state it.
+_EXPIRY_ASKED = re.compile(
+    r"\bwhen\s+(?:do|does|will|would|did|should|must|can)\s+(?P<subject>[\w\s'-]{1,60}?)\s+"
+    r"(?:expire|lapse|run\s+out|be\s+forfeited|get\s+forfeited)\b"
+    r"|\b(?:what|which)\s+(?:is|are)\s+the\s+(?:expiry|expiration)\s+dates?\b"
+    r"|\bwhen\s+(?:is|are)\s+the\s+(?:expiry|expiration)\b",
+    re.I,
+)
+# Wording by which a document could state when something expires; when the whole cited
+# document has any of it, the answer never says that the document does not state it.
+EXPIRY_TEXT = re.compile(
+    r"\b(?:expir\w*|laps\w*|forfeit\w*|deadline|valid\s+(?:for|until|through)|until"
+    r"|must\s+be\s+(?:used|taken)|(?:used|taken)\s+(?:by|within|before)|use\s+it\s+or\s+lose)\b",
+    re.I,
+)
+_PRONOUN_SUBJECT = re.compile(r"^(?:it|they|them|those|these|that|this)$", re.I)
+
+
+def unstated_expiry(question: str, verified: list[dict[str, Any]]) -> str | None:
+    """The sentence saying that the cited document does not state the expiry the question
+    asks about, or None: when nothing asks for one, no sentence was verified, a verified
+    sentence already speaks of it, or any cited document has expiry wording anywhere (the
+    model may have missed it; the answer then never claims the document is silent)."""
+
+    match = _EXPIRY_ASKED.search(question)
+    if match is None or not verified:
+        return None
+    if any(EXPIRY_TEXT.search(f"{v['text']} {v['quote']}") for v in verified):
+        return None
+    passages = [v["passage"] for v in verified]
+    if any(p.get("document_states_expiry", True) for p in passages):
+        return None
+    titles = sorted({str(p["title"]).strip() for p in passages})
+    where = (
+        "The documents I checked do not"
+        if len(titles) != 1
+        else f"{'' if titles[0].lower().startswith('the ') else 'The '}{titles[0]} does not"
+    )
+    subject = " ".join((match.group("subject") or "").split())
+    if subject and not _PRONOUN_SUBJECT.fullmatch(subject):
+        subject = re.sub(r"^(?:the|my|our|your)\s+", "", subject, flags=re.I)
+        return f"{where} specify an expiry date for the {subject}."
+    return f"{where} specify an expiry date."
+
+
 def _verdict(sentence: str, quote: str, question: str) -> tuple[bool, str] | None:
     """(whether the sentence's "Yes" or "No" is right, the right answer with its reason), when
     the fixed rules decide it."""
@@ -917,7 +965,8 @@ def answer_messages(
         "most, highest or "
         "lowest, compare the figures in the sources and state the figure of the one you found "
         '("Printing went over budget by 4.2% in Q1 2026."), not that it is the most. Never guess: '
-        "leave out any part of the question the sources do not answer, and never say what is "
+        "leave out any part of the question the sources do not answer, and "
+        "never say what is "
         "likely or probable. If the "
         'sources do not answer the question at all, answer {"answerable": false}.\n\n'
         f"Question: {question}\n\nSources:\n{sources}\n\n"
@@ -1250,6 +1299,11 @@ class DocumentAnswerWorkflow(ReportWorkflow):
                             # Source line of the passage's first code point (verbatim only).
                             "line_at_start": first_line
                             + version.canonical_text.count("\n", 0, chunk.char_start),
+                            # The whole version, not just this passage: may the answer say
+                            # that the document does not state an expiry?
+                            "document_states_expiry": bool(
+                                EXPIRY_TEXT.search(version.canonical_text)
+                            ),
                         }
                     )
         relevant = relevance_filter(
@@ -1398,11 +1452,14 @@ class DocumentAnswerWorkflow(ReportWorkflow):
         # A service no verified sentence addresses is said to be unverified, never denied:
         # not finding it in the documents checked does not show the company lacks it.
         unverified = unverified_services(state["question"], verified) if services else []
+        documents = self.kind == "documents"
+        unstated = unstated_expiry(state["question"], verified) if documents else None
         return {
             "sentences": verified,
             "checker_scores": values,
             "answer_feedback": [],
             "unverified": unverified,
+            "unstated": [unstated] if unstated else [],
         }
 
     def _without_unconfirmed_verdicts(
@@ -1480,6 +1537,8 @@ class DocumentAnswerWorkflow(ReportWorkflow):
             answer.append({"text": sentence["text"], "citations": [cid]})
         for item in state.get("unverified") or []:
             answer.append({"text": not_verified_sentence(item), "citations": []})
+        for said in state.get("unstated") or []:
+            answer.append({"text": said, "citations": []})
         return answer, cited
 
     def citation(self, cid: str, passage: dict[str, Any], start: int, end: int) -> dict[str, Any]:
@@ -1520,6 +1579,10 @@ class DocumentAnswerWorkflow(ReportWorkflow):
         }
         if mode == "fake":
             verification["inference_label"] = FAKE_LABEL
+        # Sentences with no quote: what the documents checked do not state or confirm.
+        uncited = len(state.get("unverified") or []) + len(state.get("unstated") or [])
+        if uncited:
+            verification["uncited_sentences"] = uncited
         return verification
 
     def _arabic(self, state: DocState, sentences: list[str]) -> list[str] | None:

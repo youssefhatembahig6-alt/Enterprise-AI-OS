@@ -73,6 +73,15 @@ test("document (and code) answer message is unchanged", () => {
   });
 });
 
+// QA 2026-12-05: an answer may end with a sentence saying what the policy does not state
+// ("... does not specify an expiry date ..."), which quotes nothing: not "every sentence".
+test("a document answer with an uncited sentence does not claim every sentence quotes", () => {
+  const line = verificationText(done({ label: "answer_quotes_verified_dev_checked", uncited_sentences: 1 }));
+  assert.ok(line);
+  assert.doesNotMatch(line.text, /^Every sentence quotes/);
+  assert.match(line.text, /Sentences without one say what those documents do not state\.$/);
+});
+
 test("an unknown label never borrows the SQL report wording", () => {
   const line = verificationText(done({ label: "some_future_pack_checked" }));
   assert.ok(line);

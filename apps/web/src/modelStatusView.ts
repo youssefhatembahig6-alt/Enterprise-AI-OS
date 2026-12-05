@@ -49,6 +49,14 @@ export function canSend(outcome: CheckOutcome, allowFake = false): boolean {
   return Boolean(s.verified && s.authenticated && s.chat?.model && s.chat.revision);
 }
 
+/** The note under the composer while a question cannot be sent. Before the first answer
+ * of the readiness check (or while a click re-checks), "checking", never "offline": the
+ * model is not known to be offline yet. */
+export function composerNotice(outcome: CheckOutcome, sendable: boolean): "checking" | "offline" | null {
+  if (sendable) return null;
+  return outcome.kind === "checking" ? "checking" : "offline";
+}
+
 const BRIEF = new Set(["unavailable", "timeout"]);
 
 /** One failed check right after a working connection is often a short break in the tunnel,
@@ -62,7 +70,7 @@ export function mayBeBrief(previous: CheckOutcome, next: CheckOutcome, allowFake
 export function statusButton(outcome: CheckOutcome, allowFake = false): StatusButton {
   switch (outcome.kind) {
     case "checking":
-      return { label: "Checking…", tone: "unknown", title: "Checking the model connection…" };
+      return { label: "Checking model connection…", tone: "unknown", title: "Checking the model connection…" };
     case "backend_offline":
       return {
         label: "Backend offline",

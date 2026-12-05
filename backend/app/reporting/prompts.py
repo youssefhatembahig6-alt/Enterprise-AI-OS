@@ -65,6 +65,22 @@ REPAIR_HINTS = {
 }
 
 
+# What a failed summary must change, by failure code; the model sees the hint, not only the code.
+REPORT_HINTS = {
+    "payment_claim_not_in_evidence": (
+        "These figures are order amounts. They do not say whether anything was collected, "
+        "paid, received or is outstanding: call tax_amount the tax on these orders."
+    ),
+    "rounded_or_scaled_figure": "Copy each figure exactly; no thousands or millions.",
+    "figure_not_exact": "Write money with its exact two decimals.",
+}
+
+
+def _report_feedback(item: str) -> str:
+    code = item.rsplit(": ", 1)[-1]
+    return f"{item} ({REPORT_HINTS[code]})" if code in REPORT_HINTS else item
+
+
 def _figure(value: Any, column: str, currency: str) -> str:
     if column == "order_count":
         return f"{int(value):,}"
@@ -144,7 +160,9 @@ def report_messages(
         f"Period: {intent.period.label}\n"
         f"Verified figures ({labels}):\n{figures}\n\n"
         f"Definition: only {', '.join(intent.included_statuses)} orders by order date; "
-        f"{profile.tax_treatment}.\n"
+        f"{profile.tax_treatment}. The figures are amounts on the orders: tax_amount is the "
+        "tax on these orders. Invoice and payment status is not part of them, so never say "
+        "that sales or tax were collected, paid, received, invoiced or outstanding.\n"
         "Write 2 or 3 short sentences (never more) summarising these figures. Copy figures "
         "exactly as written above, with no other numbers, percentages, rounding or estimates. "
         "Cite the figure keys each sentence uses.\n"
@@ -159,7 +177,7 @@ def report_messages(
             {
                 "role": "user",
                 "content": "The previous summary failed verification:\n"
-                + "\n".join(f"- {item}" for item in feedback)
+                + "\n".join(f"- {_report_feedback(item)}" for item in feedback)
                 + "\nReturn a corrected summary.",
             }
         )

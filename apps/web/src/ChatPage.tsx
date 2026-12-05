@@ -28,7 +28,8 @@ import {
   type ReactNode,
 } from "react";
 import { api, ApiError, modelFailureText, TEST_ALLOW_FAKE_MODEL, type Identity, type ModelStatus } from "./api";
-import { canSend, mayBeBrief, statusButton, type CheckOutcome } from "./modelStatusView";
+import { canSend, composerNotice, mayBeBrief, statusButton, type CheckOutcome } from "./modelStatusView";
+import { limitNote, overLimit } from "./questionLimit";
 import {
   activeConversation,
   canRevalidate,
@@ -154,7 +155,10 @@ function verifyPills(view: RunView, served: ModelStatus | null): { text: string;
             : { text: "Summary withheld", warn: true },
       );
     } else if (v.label === "answer_quotes_verified_dev_checked") {
-      pills.push({ text: "Every sentence quotes a source you can open", warn: false });
+      pills.push({
+        text: v.uncited_sentences ? "Cited sentences quote a source you can open" : "Every sentence quotes a source you can open",
+        warn: false,
+      });
       pills.push({ text: "Claims checked (development checker)", warn: false });
     } else {
       pills.push({ text: "Verification details unavailable", warn: true });
@@ -193,6 +197,22 @@ function citationMeta(c: Citation): string {
   ]
     .filter(Boolean)
     .join(" · ");
+}
+
+function CheckingNote() {
+  return (
+    <p className="offline-note checking-note" role="status">
+      Checking model connection…
+    </p>
+  );
+}
+
+/** Under the composer while a question cannot be sent: still checking, or offline. */
+function ModelNote({ check, sendable }: { check: CheckOutcome; sendable: boolean }) {
+  const notice = composerNotice(check, sendable);
+  if (notice === "checking") return <CheckingNote />;
+  if (notice === "offline") return <OfflineNote />;
+  return null;
 }
 
 function OfflineNote() {
@@ -234,15 +254,19 @@ function Composer({
   quote?: string | null;
   onClearQuote?: () => void;
 }) {
+  // The whole draft is kept (no maxLength, which cut a paste silently); past the API's
+  // limit it says so and nothing is sent or queued until it is shortened.
+  const limit = limitNote(value);
+  const tooLong = limit?.over ?? false;
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (!disabled && value.trim()) onSubmit();
+    if (!disabled && !tooLong && value.trim()) onSubmit();
   };
   const onKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
     const action = composerKey({ ...e, isComposing: e.nativeEvent.isComposing }, busy);
     if (action === null || !(e.ctrlKey || e.metaKey)) return; // Enter alone submits the form
     e.preventDefault();
-    if (!value.trim()) return;
+    if (!value.trim() || tooLong) return;
     if (action === "queue") onQueue?.();
     else if (!disabled) onSubmit();
   };
@@ -276,7 +300,8 @@ function Composer({
         id={id}
         className="ask"
         value={value}
-        maxLength={1000}
+        aria-invalid={tooLong || undefined}
+        aria-describedby={limit ? `${id}-limit` : undefined}
         placeholder={busy ? "Type the next question, then Ctrl+Enter to queue it" : placeholder}
         autoComplete="off"
         aria-label="Your question"
@@ -289,10 +314,15 @@ function Composer({
           <Svg k="plus" />
         </button>
         <span className="sp" />
-        <button type="submit" className="send" aria-label="Ask" disabled={disabled || !value.trim()}>
+        <button type="submit" className="send" aria-label="Ask" disabled={disabled || tooLong || !value.trim()}>
           <Svg k="up" />
         </button>
       </div>
+      {limit ? (
+        <p id={`${id}-limit`} className={limit.over ? "limit over" : "limit"} role={limit.over ? "alert" : undefined}>
+          {limit.text}
+        </p>
+      ) : null}
     </form>
   );
 }
@@ -842,7 +872,7 @@ export function ChatPage({
   const ask = useCallback(
     (question: string, quoted: string | null = null) => {
       const text = question.trim();
-      if (!text || !sendable) return;
+      if (!text || !sendable || overLimit(text)) return; // never sent shortened
       const current = activeConversation(state);
       const conversationId = current?.id ?? `local-${newRequestId()}`;
       let serverId = current?.serverId ?? null;
@@ -1099,7 +1129,7 @@ export function ChatPage({
 
   const queueDraft = () => {
     const text = draft.trim();
-    if (!text || !activeId) return;
+    if (!text || !activeId || overLimit(text)) return;
     setQueue((q) => [...q, { id: newRequestId(), conversationId: activeId, question: text, quote }]);
     setDraft("");
     setQuote(null);
@@ -1369,7 +1399,7 @@ export function ChatPage({
               quote={quote}
               onClearQuote={() => setQuote(null)}
             />
-            {sendable ? null : <OfflineNote />}
+            <ModelNote check={check} sendable={sendable} />
             <p className="asknote">{INDEPENDENT_NOTE}</p>
           </section>
         ) : null}
@@ -1418,7 +1448,7 @@ export function ChatPage({
                 quote={quote}
                 onClearQuote={() => setQuote(null)}
               />
-              {sendable ? null : <OfflineNote />}
+              <ModelNote check={check} sendable={sendable} />
             <p className="asknote">{INDEPENDENT_NOTE}</p>
             </div>
             {picked ? (
