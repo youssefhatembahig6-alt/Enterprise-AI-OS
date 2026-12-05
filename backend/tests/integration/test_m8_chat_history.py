@@ -924,3 +924,31 @@ def test_reopening_an_old_answer_rechecks_current_access(
     for evidence_id in evidence_ids:
         r = client.get(f"/api/v1/evidence/{evidence_id}", headers=auth(fresh))
         assert r.status_code == 404
+
+
+def test_a_quoted_text_is_read_with_the_question_and_saved_with_it(
+    report_db: DbHarness, stub_http_url: str
+) -> None:
+    quote = "In Q1 2026, there were 291 fulfilled orders."
+    app, model = reading_client(
+        report_db,
+        stub_http_url,
+        about="sales",
+        periods=["Q1 2026"],
+        want="average",
+        follow_up=True,
+    )
+    with app as client:
+        token = login(client, report_db, FINANCE)
+        reply = chat(client, token, "and what was the average order?", quote=f"  {quote}\n")
+        assert reply.done["outcome"] == "published"
+        conversation = reply.headers["x-conversation-id"]
+        detail = client.get(f"/api/v1/conversations/{conversation}", headers=auth(token)).json()
+        assert [(t["question"], t["quote"]) for t in detail["turns"]] == [
+            ("and what was the average order?", quote)
+        ]
+        too_long = chat(client, token, "and?", quote="x" * 2001)
+        assert too_long.status == 422
+    sent = [m[-1]["content"] for purpose, m in model.calls if purpose == "understand"]
+    assert f"<quote>{quote}</quote>" in sent[0]
+    assert sent[0].endswith("Message: and what was the average order?")

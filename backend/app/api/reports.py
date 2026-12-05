@@ -157,7 +157,13 @@ class _Read:
     rest: tuple[str, ...] = ()  # the other questions of the same message, in order
 
 
-def _read(model: ModelClient, question: str, arabic: bool, earlier: Sequence[str] = ()) -> _Read:
+def _read(
+    model: ModelClient,
+    question: str,
+    arabic: bool,
+    earlier: Sequence[str] = (),
+    quote: str | None = None,
+) -> _Read:
     english = question
     if arabic:
         try:
@@ -165,9 +171,9 @@ def _read(model: ModelClient, question: str, arabic: bool, earlier: Sequence[str
         except TranslationFailed as exc:
             logger.warning("question_translation_failed", extra={"reason": exc.code})
             return _Read(None)
-    if is_settled(english):
+    if is_settled(english) and not quote:
         return _Read(english)
-    reading = read_question(model, english, earlier)
+    reading = read_question(model, english, earlier, quoted=quote)
     if reading is None or not reading.parts:
         return _Read(english, reading)
     first, *rest = reading.parts
@@ -302,6 +308,7 @@ def chat(
     _require_available(service)
     token = _token(credentials)
     question = body.question.strip()
+    quote = " ".join((body.quote or "").split()) or None
     earlier: list[str] = []
     if body.conversation_id is not None:
         try:
@@ -313,7 +320,7 @@ def chat(
     read = _Read(question)
     # Before the transaction below, which must not stay open during a model call.
     if body.mode == "auto" and not service.has_run(ctx, key):
-        read = _read(model, question, arabic, earlier)
+        read = _read(model, question, arabic, earlier, quote)
     try:
         with service.submission(ctx, key) as submission:
             conn = submission.conn
@@ -327,7 +334,7 @@ def chat(
                     route, asked, message = _choose(question, read, enabled)
                     if route.route == "clarify":
                         conversation = history.record_clarification(
-                            conn, ctx, body.conversation_id, question, message
+                            conn, ctx, body.conversation_id, question, message, quote
                         )
                         return _clarify_response(route, message, conversation, read.rest)
                     kind, route_reason = route.route, route.reason
@@ -338,7 +345,7 @@ def chat(
                     asked, kind, route_reason, shown if asked != question else None
                 )
             conversation = history.record_run(
-                conn, ctx, body.conversation_id, run, question, created=created
+                conn, ctx, body.conversation_id, run, question, created=created, quote=quote
             )
     except CapabilityDisabled as exc:
         raise capability_disabled(exc) from exc
