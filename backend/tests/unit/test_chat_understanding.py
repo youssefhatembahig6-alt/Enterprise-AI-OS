@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from app.api.reports import _choose, _read
+from app.api.reports import _choose, _Read, _read
 from app.chat.routing import is_settled
 from app.chat.understanding import Reading, parse_reading, read_question
 from app.reporting.contracts import ReportProfile
@@ -37,78 +37,291 @@ PROFILE = ReportProfile(
 
 
 def says(about: str, question: str = "", **fields: Any) -> str:
-    empty = {"months": None, "year": None, "latest": None, "total": about == "sales" or None}
-    return json.dumps({"about": about, **empty, "question": question, **fields})
+    sales = about == "sales"
+    empty = {"follow_up": False, "parts": None, "claim": None}
+    time: dict[str, Any] = {"periods": [] if sales else None, "want": "total" if sales else None}
+    return json.dumps({"about": about, **empty, **time, "question": question, **fields})
 
 
-def ask(typed: str, output: str) -> tuple[str, str]:
+def ask(typed: str, output: str, *earlier: str) -> tuple[str, str]:
     """(handler, the question it gets) with one scripted reading."""
 
-    english, reading = _read(FakeModelClient({"understand": [output]}), typed, False)
-    chosen, asked, _ = _choose(typed, english, reading, None)
+    read = _read(FakeModelClient({"understand": [output]}), typed, False, earlier)
+    chosen, asked, _ = _choose(typed, read, None)
     return chosen.route, asked
 
 
 @pytest.mark.parametrize(
-    ("typed", "fields", "period"),
+    ("typed", "periods", "period"),
     [
-        ("what is the net sales in the last quarter of 2026", {}, "Q4 2026"),
-        ("net sales in first quarter", {"months": [1, 3]}, "the most recent Q1"),
-        ("first three months of 2026, what came in", {"months": [1, 3], "year": 2026}, "Q1 2026"),
-        ("give me sales in last quarter", {"latest": "quarter"}, "the latest full quarter"),
-        ("money from selling last month", {"latest": "month"}, "the latest full month"),
-        ("orders in the last month of 2025", {"months": [12, 12], "year": 2025}, "December 2025"),
-        ("total revenue for 3/2026", {"months": [3, 3], "year": 2026}, "March 2026"),
-        ("march 26 sales pls", {"months": [3, 3]}, "March 2026"),
-        ("sales march '25", {"months": [3, 3], "year": 2025}, "March 2025"),
+        ("what is the net sales in the last quarter of 2026", ["last quarter"], "Q4 2026"),
+        ("net sales in first quarter", ["Q1"], "the most recent Q1"),
+        ("first three months of 2026, what came in", ["January to March 2026"], "Q1 2026"),
+        ("give me sales in last quarter", ["last quarter"], "the latest full quarter"),
+        ("money from selling last month", ["last month"], "the latest full month"),
+        ("orders in the last month of 2025", ["December 2025"], "December 2025"),
+        ("total revenue for 3/2026", ["March 2026"], "March 2026"),
+        ("march 26 sales pls", ["March 26"], "March 2026"),
+        ("march 26 sales pls", ["March"], "March 2026"),
+        ("sales march '25", ["March 2025"], "March 2025"),
         # A year the employee did not write is dropped.
-        ("second quarter revenue", {"months": [4, 6], "year": 2024}, "the most recent Q2"),
-        ("sales between July and September 2025", {"months": [7, 9], "year": 2025}, "Q3 2025"),
+        ("second quarter revenue", ["Q2 2024"], "the most recent Q2"),
+        ("sales between July and September 2025", ["July 2025", "September 2025"], "Q3 2025"),
+        ("sales jan feb and march 2026", ["January", "February", "March"], "Q1 2026"),
+        # Half years, years and other whole months.
+        ("sales for the first half of 2026", ["January to June 2026"], "January to June 2026"),
+        ("sales for the first half of 2026", ["H1 2026"], "January to June 2026"),
+        ("sales for the first half of 2026", ["2026 H1"], "January to June 2026"),
+        ("sales from may to june", ["May to June"], "the most recent May to June"),
+        ("sales in 2025", ["2025"], "2025"),
+        ("orders nov 2025 to feb 2026", ["November 2025 to February 2026"], None),
+        ("sales this year", ["this year"], "the year so far"),
+        ("total sales last year", ["last year"], "the last calendar year"),
+        # "the quarter before the last one" is not the third quarter.
+        (
+            "how much did we sell in the quarter before the last one?",
+            ["Q3"],
+            "the quarter before the latest full one",
+        ),
+        (
+            "sales two months ago",
+            ["month before last"],
+            "the month before the latest full one",
+        ),
     ],
 )
 def test_a_sales_question_in_any_words_gets_its_period(
-    typed: str, fields: dict[str, Any], period: str
+    typed: str, periods: list[str], period: str | None
 ) -> None:
-    assert ask(typed, says("sales", **fields)) == (
-        "report",
-        f"What were fulfilled sales in {period}?",
-    )
+    period = period or periods[0]
+    asked = f"What were fulfilled sales in {period}?"
+    assert ask(typed, says("sales", periods=periods)) == ("report", asked)
+    assert route(asked, PROFILE, REFERENCE).intent is not None
 
 
 @pytest.mark.parametrize(
-    ("typed", "fields"),
+    ("typed", "periods"),
     [
-        ("second quarter revenue", {"months": [1, 3]}),  # another quarter than the one written
-        ("march sales", {"months": [4, 4]}),
-        ("march sales", {"months": [4, 6]}),
-        ("sales from may to june", {"months": [5, 6]}),  # not one month or quarter
-        ("sales in 2025", {"months": [1, 12], "year": 2025}),
-        ("sales in 2025", {"latest": "quarter"}),
-        ("sales in 2024 and 2025", {"months": [1, 3], "year": 2025}),
-        ("how much did we sell?", {}),
-        ("sales on 5 march", {"months": [3, 3]}),
-        ("sales on march 24", {"months": [3, 3]}),
-        ("sales in January and March 2026", {"months": [1, 3], "year": 2026}),
-        ("sales march", {"months": ["3", True]}),
+        ("second quarter revenue", ["Q1"]),  # another quarter than the one written
+        ("march sales", ["April"]),
+        ("march sales", ["Q2"]),
+        ("march sales", ["Q1"]),
+        ("sales in 2025", ["last quarter"]),
+        ("sales in 2025", ["2024"]),
+        ("sales in 2024 and 2025", ["Q1 2025"]),
+        ("how much did we sell?", []),
+        ("how much did we sell?", ["2024"]),
+        ("how much did we sell?", ["quarter before last"]),
+        ("sales on 5 march", ["March"]),
+        ("sales on march 24", ["March 2024"]),
+        ("sales in March last year", ["March"]),
+        ("sales in ramadan 2026", ["Ramadan 2026"]),
+        ("sales in January, March and June 2026", ["January 2026", "March 2026", "June 2026"]),
+        ("sales march", [3, True]),
+        ("sales march", "March"),
     ],
 )
-def test_an_uncertain_period_is_asked_for_and_never_guessed(
-    typed: str, fields: dict[str, Any]
-) -> None:
-    handler, asked = ask(typed, says("sales", **fields))
+def test_an_uncertain_period_is_asked_for_and_never_guessed(typed: str, periods: Any) -> None:
+    handler, asked = ask(typed, says("sales", periods=periods))
     assert (handler, asked) == ("report", typed)
     decision = route(asked, PROFILE, REFERENCE)
     assert decision.intent is None
     assert decision.kind in ("clarify", "unsupported")
 
 
+@pytest.mark.parametrize(
+    ("typed", "fields", "asked"),
+    [
+        (
+            "which was better, the first quarter of 2026 or the third quarter of 2025?",
+            {"want": "compare", "periods": ["Q1 2026", "Q3 2025"]},
+            "What were fulfilled sales in Q1 2026 compared with Q3 2025?",
+        ),
+        (
+            "how were sales last quarter versus the same quarter last year",
+            {"want": "compare", "periods": ["last quarter", "same quarter last year"]},
+            "What were fulfilled sales in the latest full quarter compared with the same period "
+            "a year earlier?",
+        ),
+        (
+            "did sales grow in Q2 2026 compared to the quarter before",
+            {"want": "compare", "periods": ["Q2 2026", "Q1 2026"]},
+            "What were fulfilled sales in Q2 2026 compared with Q1 2026?",
+        ),
+        (
+            "sales in may 2025 and july 2025",
+            {"periods": ["May 2025", "July 2025"]},
+            "What were fulfilled sales in May 2025 compared with July 2025?",
+        ),
+        (
+            "what was the average order value in Q1 2026?",
+            {"want": "average", "periods": ["Q1 2026"]},
+            "What was the average order value in Q1 2026?",
+        ),
+        (
+            "we sold 90 million in Q1 2026, right?",
+            {"want": "check", "periods": ["Q1 2026"], "claim": "90 million"},
+            "Were fulfilled sales 90 million in Q1 2026?",
+        ),
+        (
+            "is it true that gross sales were 33.3m in june 2026",
+            {"want": "check", "periods": ["June 2026"], "claim": "33.3 million"},
+            "Were gross fulfilled sales 33.3 million in June 2026?",
+        ),
+        (
+            "we got 291 orders in Q1 2026 right?",
+            {"want": "check", "periods": ["Q1 2026"], "claim": "291"},
+            "Were there 291 fulfilled orders in Q1 2026?",
+        ),
+    ],
+)
+def test_comparisons_averages_and_stated_amounts_have_fixed_questions(
+    typed: str, fields: dict[str, Any], asked: str
+) -> None:
+    assert ask(typed, says("sales", **fields)) == ("report", asked)
+    decision = route(asked, PROFILE, REFERENCE)
+    assert decision.kind == "sales_report"
+    assert decision.form == fields.get("want", "compare")
+    assert (decision.compared is not None) == (decision.form == "compare")
+    assert (decision.claim is not None) == (decision.form == "check")
+
+
+@pytest.mark.parametrize(
+    ("typed", "fields"),
+    [
+        ("which quarter was better, Q1 2026 or that one", {"periods": ["Q1 2026"]}),
+        # A year that the employee did not write and no word that leads to it.
+        ("did we do better in Q1 2026 than in Q3", {"periods": ["Q1 2026", "Q3 2025"]}),
+        ("was Q1 2026 better than Q1 2026", {"periods": ["Q1 2026", "Q1 2026"]}),
+    ],
+)
+def test_an_uncertain_comparison_is_never_one_total(typed: str, fields: dict[str, Any]) -> None:
+    assert ask(typed, says("sales", want="compare", **fields)) == ("clarify", typed)
+
+
 def test_a_split_or_ranking_is_never_answered_with_a_total() -> None:
-    reading = says("sales", months=[4, 6], year=2026, total=False)
-    typed = "did money from selling go up in the second quarter of 2026"
-    assert ask(typed, reading) == ("clarify", typed)
+    for typed in (
+        "did money from selling go up in the second quarter of 2026",
+        "how many holidays did we sell in Q1 2026?",
+    ):
+        assert ask(typed, says("sales", periods=["Q2 2026"], want="other")) == ("clarify", typed)
+    # Units of a product, even if the model takes them for a total.
+    typed = "how many holidays did we sell in Q1 2026?"
+    assert ask(typed, says("sales", periods=["Q1 2026"])) == ("clarify", typed)
     # The report itself refuses what the fixed rules know.
     typed = "sales by region in the first quarter of 2026"
-    assert ask(typed, says("sales", months=[1, 3], year=2026)) == ("report", typed)
+    assert ask(typed, says("sales", periods=["Q1 2026"])) == ("report", typed)
+
+
+def test_an_amount_that_is_not_in_the_question_is_not_confirmed() -> None:
+    typed = "we sold 90 million in Q1 2026, right?"
+    reading = says("sales", want="check", periods=["Q1 2026"], claim="80 million")
+    assert ask(typed, reading) == ("report", typed)  # the plain figures for Q1 2026
+
+
+@pytest.mark.parametrize(
+    ("typed", "fields", "asked"),
+    [
+        ("and the one after it?", {"periods": ["Q2 2026"]}, "in Q2 2026?"),
+        ("and in may?", {"periods": ["May"]}, "in May 2026?"),
+        (
+            "compare it with the quarter before",
+            {"periods": ["Q1 2026", "Q4 2025"], "want": "compare"},
+            "in Q1 2026 compared with Q4 2025?",
+        ),
+    ],
+)
+def test_a_follow_up_continues_the_earlier_question(
+    typed: str, fields: dict[str, Any], asked: str
+) -> None:
+    earlier = "What were fulfilled sales in Q1 2026?"
+    reading = says("sales", "What were total sales in Q2 2026?", follow_up=True, **fields)
+    assert ask(typed, reading, earlier) == ("report", f"What were fulfilled sales {asked}")
+    # Not without the earlier question, and not years away from it.
+    assert "2026" not in ask(typed, reading)[1]
+    far = says("sales", follow_up=True, periods=["Q2 2022"])
+    assert ask("and that other one?", far, earlier)[1] == "and that other one?"
+
+
+@pytest.mark.parametrize(
+    ("earlier", "typed", "period"),
+    [
+        ("What were fulfilled sales in June 2026?", "and the month before?", "May 2026"),
+        ("What were fulfilled sales in January 2026?", "the previous one", "December 2025"),
+        ("net sales in Q4 2025", "and the next quarter", "Q1 2026"),
+        ("What were fulfilled sales in 2025?", "and the year before", "2024"),
+    ],
+)
+def test_the_period_beside_the_earlier_one_is_counted_by_rule(
+    earlier: str, typed: str, period: str
+) -> None:
+    wrong = says("sales", follow_up=True, periods=["last month"])
+    assert ask(typed, wrong, earlier) == ("report", f"What were fulfilled sales in {period}?")
+
+
+def test_a_document_or_general_follow_up_gets_the_whole_question() -> None:
+    earlier = "How long is sick leave in Egypt?"
+    whole = "How long is sick leave in the UAE?"
+    reading = says("documents", whole, follow_up=True)
+    assert ask("and in the uae?", reading, earlier) == ("documents", whole)
+    earlier = "who won the world cup in 2022"
+    whole = "Who won the world cup in 2018?"
+    reading = says("general", whole, follow_up=True)
+    assert ask("and in 2018?", reading, earlier) == ("general", whole)
+    # A number from nowhere: the typed words are used.
+    reading = says("general", "Who won the world cup in 2014?", follow_up=True)
+    assert ask("and in 2018?", reading, earlier) == ("general", "and in 2018?")
+
+
+def test_the_model_sees_the_last_earlier_questions_and_nothing_else() -> None:
+    model = FakeModelClient({"understand": [says("general", "hello")]})
+    read_question(model, "and now?", ["one", "two", "three", "four"])
+    ((_, messages),) = model.calls
+    sent = messages[-1]["content"]
+    assert "- two\n- three\n- four\n\nMessage: and now?" in sent
+    assert "one" not in sent
+
+
+def test_two_questions_in_one_message_are_asked_one_after_the_other() -> None:
+    typed = "how many days off do i get, and what were sales in march 2026?"
+    parts = ["How many days of annual leave do I get?", "What were sales in March 2026?"]
+    first = says("documents", parts[0])
+    model = FakeModelClient({"understand": [says("documents", parts=parts), first]})
+    read = _read(model, typed, False)
+    chosen, asked, _ = _choose(typed, read, None)
+    assert (chosen.route, asked, read.rest) == ("documents", parts[0], (parts[1],))
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        ["How many days of leave do I get?", "What were sales in March?"],  # lost the year
+        ["How many days of leave do I get?", "What were sales in March 2026 and May 2025?"],
+        ["What were sales in March 2026?"],
+        ["What were sales in March 2026?"] * 2,
+        ["a 2026", "b", "c", "d"],
+        "What were sales in March 2026?",
+    ],
+)
+def test_parts_that_change_the_message_are_dropped(parts: Any) -> None:
+    typed = "how many days off do i get, and what were sales in march 2026?"
+    model = FakeModelClient({"understand": [says("documents", parts=parts)]})
+    assert _read(model, typed, False).rest == ()
+
+
+@pytest.mark.parametrize(
+    ("typed", "about", "handler"),
+    [
+        ("write me a polite email to a colleague", "general", "general"),
+        ("draft a letter to a supplier saying we will pay late", "documents", "general"),
+        ("write an email about our leave policy", "general", "documents"),
+        ("write an email with the Q1 2026 sales", "general", "report"),
+    ],
+)
+def test_a_text_to_write_is_not_a_question_about_colleagues(
+    typed: str, about: str, handler: str
+) -> None:
+    assert ask(typed, says(about, typed))[0] == handler
 
 
 def test_informal_words_reach_the_documents_in_the_usual_words() -> None:
@@ -158,7 +371,8 @@ def test_the_rules_keep_what_they_know_better(typed: str, about: str, handler: s
 def test_a_plain_question_needs_no_model_call(typed: str) -> None:
     assert is_settled(typed)
     model = FakeModelClient()
-    assert _read(model, typed, False) == (typed, None)
+    read = _read(model, typed, False)
+    assert (read.english, read.reading, read.rest) == (typed, None, ())
     assert model.calls == []
 
 
@@ -169,6 +383,7 @@ def test_a_plain_question_needs_no_model_call(typed: str) -> None:
         "what is our leave policy",
         "sales in Q1 2026 except the biggest order",
         "July and September 2025 sales",
+        "how many holidays did we sell in Q1 2026?",
     ],
 )
 def test_other_questions_are_read(typed: str) -> None:
@@ -196,7 +411,7 @@ def test_a_model_failure_leaves_the_rules_alone(monkeypatch: pytest.MonkeyPatch)
 
 def test_a_disabled_handler_stays_disabled() -> None:
     reading = Reading("sales", None, "What were fulfilled sales in Q1 2026?")
-    chosen, _, _ = _choose("what came in", "what came in", reading, frozenset({"documents"}))
+    chosen, _, _ = _choose("what came in", _Read("what came in", reading), frozenset({"documents"}))
     assert chosen.route != "report"
 
 
@@ -209,6 +424,12 @@ def test_a_disabled_handler_stays_disabled() -> None:
         ("the most recent Q4", "Q4 2025"),
         ("the most recent March", "March 2026"),
         ("the most recent December", "December 2025"),
+        ("the quarter before the latest full one", "Q1 2026"),
+        ("the month before the latest full one", "May 2026"),
+        ("the year so far", "January to June 2026"),
+        ("the last calendar year", "2025"),
+        ("the most recent January to June", "January to June 2026"),
+        ("the most recent July to December", "July to December 2025"),
     ],
 )
 def test_a_period_without_a_year_is_the_latest_in_the_data(phrase: str, label: str) -> None:

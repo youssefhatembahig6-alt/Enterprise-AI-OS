@@ -32,8 +32,8 @@ import {
 import { actions, type Recipient } from "./actions";
 import { prepareEmailDraft } from "./emailDraft";
 import { history } from "./history";
-import { cancelReport, type Citation } from "./reports";
-import { executeChatTurn, replayRun } from "./runStream";
+import { cancelReport, type ChatStart, type Citation } from "./reports";
+import { askNext, executeChatTurn, replayRun } from "./runStream";
 import {
   answerDocuments,
   citationKind,
@@ -59,7 +59,7 @@ const EMPTY_TURNS: Turn[] = [];
 const CONFIRM_OFFLINE_MS = 5_000;
 
 const INDEPENDENT_NOTE =
-  "The assistant picks the right source for each question. Chats are saved to your account; each question is answered on its own (earlier messages are not sent to the assistant).";
+  "The assistant picks the right source for each question. Chats are saved to your account. A question may continue the last ones in the same chat (\"and the month before?\"); earlier answers are not sent to the assistant.";
 
 // The prototype's icon set (stroke paths, 24×24).
 const ICONS = {
@@ -136,7 +136,9 @@ function verifyPills(view: RunView, served: ModelStatus | null): { text: string;
       pills.push(
         v.narrative === "verified"
           ? { text: "Summary checked (development checker)", warn: false }
-          : { text: "Summary withheld", warn: true },
+          : v.narrative === "calculated"
+            ? { text: "Answer calculated from those numbers", warn: false }
+            : { text: "Summary withheld", warn: true },
       );
     } else if (v.label === "answer_quotes_verified_dev_checked") {
       pills.push({ text: "Every sentence quotes a source you can open", warn: false });
@@ -359,6 +361,7 @@ function Answer({
     </p>
   ));
   // An Arabic question: the Arabic reply first, then the exact English it stands for.
+  const calculated = view.done?.verification?.narrative === "calculated";
   const arabic = view.sentences.length > 0 && view.sentences.every((s) => s.arabic);
   const askedInArabic = view.steps.some((s) => s.step === "translation");
   const arabicAnswer = (
@@ -441,27 +444,41 @@ function Answer({
             <p>
               <b>{view.title ?? "Verified result"}</b>
             </p>
+            {calculated ? sentences : null}
             <div className="tw">
               <table className="res">
                 <thead>
                   <tr>
                     <th>Figure</th>
-                    <th className="n">Value</th>
+                    {view.table.rows.map((_, i) => (
+                      <th key={i} className="n">
+                        {view.table?.row_labels?.[i] ?? "Value"}
+                      </th>
+                    ))}
                   </tr>
                 </thead>
                 <tbody>
-                  {view.table.rows[0]?.map((cell) => (
-                    <tr key={cell.column}>
-                      <td>{view.table?.columns.find((c) => c.key === cell.column)?.label ?? cell.column}</td>
-                      <td className="n">
-                        {cell.display} {cite(cell.citation_id)}
-                      </td>
+                  {view.table.columns.map((column) => (
+                    <tr key={column.key}>
+                      <td>{column.label}</td>
+                      {view.table?.rows.map((cells, i) => {
+                        const cell = cells.find((c) => c.column === column.key);
+                        return (
+                          <td key={i} className="n">
+                            {cell ? (
+                              <>
+                                {cell.display} {cite(cell.citation_id)}
+                              </>
+                            ) : null}
+                          </td>
+                        );
+                      })}
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
-            {sentences}
+            {calculated ? null : sentences}
             {view.definition ? (
               <p className="note">
                 Definition: order date basis; included statuses {(view.definition.included_statuses as string[]).join(", ")}{" "}
@@ -760,26 +777,45 @@ export function ChatPage({
       if (!text || !sendable) return;
       const current = activeConversation(state);
       const conversationId = current?.id ?? `local-${newRequestId()}`;
-      const turnId = `t-${newRequestId()}`;
-      dispatch({ type: "ask", conversationId, turnId, question: text, view: EMPTY_RUN, at: new Date().toISOString() });
-      setDraft("");
-      const controller = new AbortController();
-      controllers.current.set(turnId, controller);
-      void executeChatTurn(
-        token,
-        text,
-        current?.serverId ?? null,
-        controller.signal,
-        (next) => dispatch({ type: "view", conversationId, turnId, view: next }),
-        () => {}, // drafts are prepared explicitly with "Send email" under the report
-        (start) => {
-          if (start.conversationId) dispatch({ type: "bind", conversationId, serverId: start.conversationId });
-        },
-      ).then((failure) => {
+      let serverId = current?.serverId ?? null;
+      // One message may hold several questions: the server answers the first and names the
+      // others, which are asked here one after another in the same chat.
+      const turn = async (asked: string, quiet: boolean): Promise<string[]> => {
+        const turnId = `t-${newRequestId()}`;
+        dispatch({ type: "ask", conversationId, turnId, question: asked, view: EMPTY_RUN, at: new Date().toISOString(), quiet });
+        const controller = new AbortController();
+        controllers.current.set(turnId, controller);
+        let started: ChatStart | null = null;
+        let last: RunView | null = null;
+        const failure = await executeChatTurn(
+          token,
+          asked,
+          serverId,
+          controller.signal,
+          (next) => {
+            last = next;
+            dispatch({ type: "view", conversationId, turnId, view: next });
+          },
+          () => {}, // drafts are prepared explicitly with "Send email" under the report
+          (start) => {
+            started = start;
+            if (!start.conversationId) return;
+            serverId = start.conversationId;
+            dispatch({ type: "bind", conversationId, serverId });
+          },
+        );
         if (controllers.current.get(turnId) === controller) controllers.current.delete(turnId);
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted) return [];
         dispatch({ type: "finish", conversationId, turnId, failure });
-      });
+        return quiet ? [] : askNext(started, last, failure);
+      };
+      setDraft("");
+      void (async () => {
+        for (const next of await turn(text, false)) {
+          if (!stateRef.current.conversations.some((c) => c.id === conversationId)) return;
+          await turn(next, true);
+        }
+      })();
     },
     [state, token, sendable],
   );

@@ -10,18 +10,23 @@ Outcomes:
 * ``clarify`` when no single supported period is named;
 * ``unsupported`` when the request asks for a different definition or grain
   (statuses other than the profile's, invoice/payment basis, breakdowns, other
-  currencies, forecasts, comparisons);
+  currencies, forecasts);
 * ``ask_model`` when a period is present but the topic words are unrecognised.
+
+Comparisons, averages, stated amounts, half years and years are understood only in the fixed
+questions of ``app.reporting.asked``; in free words they are unsupported or clarified here.
 """
 
 from __future__ import annotations
 
 import calendar
 import re
+from collections.abc import Container
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Literal
 
+from app.reporting.asked import A_YEAR_EARLIER, Claim, Form, read_fixed
 from app.reporting.contracts import Period, ReportProfile, SalesReportIntent
 
 RouteKind = Literal["sales_report", "clarify", "unsupported", "ask_model"]
@@ -61,7 +66,14 @@ _JOINED = re.compile(
 # The fixed forms the chat writes for a question without a year ("net sales in the first
 # quarter", "last month"). They are resolved against the data's reference date.
 _LATEST = re.compile(r"\blatest full (quarter|month)\b", re.I)
-_RECENT = re.compile(rf"\bmost recent (?:q([1-4])|({_MONTH_RE}))\b", re.I)
+_RECENT = re.compile(rf"\bmost recent (?:q([1-4])|({_MONTH_RE}))\b(?! to )", re.I)
+_BEFORE_LATEST = re.compile(r"the (quarter|month) before the latest full one", re.I)
+_YEAR_TO_DATE = re.compile(r"the year so far", re.I)
+_LAST_YEAR = re.compile(r"the last calendar year", re.I)
+_RECENT_SPAN = re.compile(rf"the most recent ({_MONTH_RE}) to ({_MONTH_RE})", re.I)
+# Written with years: "January to June 2026", "November 2025 to February 2026", "2025".
+_SPAN = re.compile(rf"({_MONTH_RE})(?: (\d{{4}}))? to ({_MONTH_RE}) (\d{{4}})", re.I)
+_WHOLE_YEAR = re.compile(r"(?:19|20)\d{2}")
 _YEAR_ONLY = re.compile(r"\b(?:in|for|during)\s+(\d{4})\b", re.I)
 
 _TOPIC = re.compile(r"\b(sales|sold|sell|revenue|turnover|orders?|bookings?)\b", re.I)
@@ -76,7 +88,8 @@ _UNSUPPORTED = (
             re.I,
         ),
     ),
-    ("grain", re.compile(r"\b(top|bottom)\s+\d+\b|\branking\b|\baverage\b|\bmedian\b", re.I)),
+    ("grain", re.compile(r"\b(top|bottom)\s+\d+\b|\branking\b|\bmedian\b", re.I)),
+    ("average", re.compile(r"\baverage\b", re.I)),
     (
         "comparison",
         re.compile(
@@ -113,6 +126,10 @@ class RouteDecision:
     kind: RouteKind
     reason: str
     intent: SalesReportIntent | None = None
+    form: Form = "total"
+    compared: SalesReportIntent | None = None  # the second period of a comparison
+    claim: Claim | None = None  # the amount the employee asked to confirm
+    relative: bool = False  # a period was counted back from the end of the data
 
 
 def _quarter(q: int, year: int) -> Period:
@@ -129,6 +146,58 @@ def _month(m: int, year: int) -> Period:
         end=date(year, m, calendar.monthrange(year, m)[1]),
         label=f"{calendar.month_name[m]} {year}",
     )
+
+
+def span(first: tuple[int, int], last: tuple[int, int]) -> Period | None:
+    """The whole months from ``first`` to ``last`` (year, month), by their usual name."""
+
+    (y1, m1), (y2, m2) = first, last
+    if not (first <= last and 1 <= m1 <= 12 and 1 <= m2 <= 12 and y1 >= 1900 and y2 <= 2100):
+        return None
+    if first == last:
+        return _month(m1, y1)
+    if y1 == y2 and m2 - m1 == 2 and m2 % 3 == 0:
+        return _quarter(m2 // 3, y1)
+    if y1 == y2:
+        label = f"{calendar.month_name[m1]} to {calendar.month_name[m2]} {y2}"
+        if (m1, m2) == (1, 12):
+            label = str(y1)
+    else:
+        label = f"{calendar.month_name[m1]} {y1} to {calendar.month_name[m2]} {y2}"
+    return Period(kind="range", start=_month(m1, y1).start, end=_month(m2, y2).end, label=label)
+
+
+def written_period(text: str) -> Period | None:
+    """The period that ``text`` alone names, with its year."""
+
+    text = text.strip()
+    if _WHOLE_YEAR.fullmatch(text):
+        return span((int(text), 1), (int(text), 12))
+    if match := _SPAN.fullmatch(text):
+        m1, y1, m2, y2 = match.groups()
+        return span((int(y1 or y2), _MONTHS[m1.lower()]), (int(y2), _MONTHS[m2.lower()]))
+    if not any(p.fullmatch(text) for p in (*_QUARTER_PATTERNS, _MONTH_PATTERN)):
+        return None
+    found = extract_periods(text)
+    return found[0] if len(found) == 1 else None
+
+
+def _year_earlier(period: Period) -> Period | None:
+    return span(
+        (period.start.year - 1, period.start.month), (period.end.year - 1, period.end.month)
+    )
+
+
+def next_to(period: Period, step: Literal[-1, 1]) -> Period | None:
+    """The month, quarter or calendar year before or after this one."""
+
+    if period.kind == "range":
+        year = period.start.year + step
+        return span((year, 1), (year, 12)) if period.label == str(period.start.year) else None
+    day = (period.end if step > 0 else period.start) + timedelta(days=step)
+    if period.kind == "month":
+        return _month(day.month, day.year)
+    return _quarter((day.month + 2) // 3, day.year)
 
 
 def extract_periods(question: str) -> list[Period]:
@@ -178,8 +247,23 @@ def latest_period(kind: str, reference: date) -> Period:
 
 
 def relative_period(question: str, reference: date) -> Period | None:
+    """The period of a fixed form without a year, from the end of the data."""
+
     if match := _LATEST.search(question):
         return latest_period(match.group(1).lower(), reference)
+    if match := _BEFORE_LATEST.fullmatch(question):
+        return next_to(latest_period(match.group(1).lower(), reference), -1)
+    if _YEAR_TO_DATE.fullmatch(question):
+        latest = latest_period("month", reference).end
+        return span((latest.year, 1), (latest.year, latest.month))
+    if _LAST_YEAR.fullmatch(question):
+        return span((reference.year - 1, 1), (reference.year - 1, 12))
+    if match := _RECENT_SPAN.fullmatch(question):
+        first, last = (_MONTHS[m.lower()] for m in match.groups())
+        for year in (reference.year, reference.year - 1):
+            months = span((year, first), (year, last))
+            if months is not None and months.end <= reference:
+                return months
     if match := _RECENT.search(question):
         for year in (reference.year, reference.year - 1):
             period = (
@@ -199,10 +283,13 @@ def _unnegated(pattern: re.Pattern[str], question: str) -> bool:
     return False
 
 
-def unsupported_reason(text: str) -> str | None:
-    """The other definition or grain the question asks for, if any."""
+def unsupported_reason(text: str, answered: Container[str] = ()) -> str | None:
+    """The other definition or grain the question asks for, if any. ``answered`` names the
+    reasons that a fixed question takes care of."""
 
     for reason, pattern in _UNSUPPORTED:
+        if reason in answered:
+            continue
         if reason == "payment_basis":
             if _unnegated(pattern, text):
                 return reason
@@ -215,8 +302,53 @@ def unsupported_reason(text: str) -> str | None:
     return None
 
 
+def _intent(profile: ReportProfile, period: Period) -> SalesReportIntent:
+    return SalesReportIntent(
+        report_key=profile.report_key,
+        period=period,
+        date_basis=profile.date_basis,
+        included_statuses=tuple(profile.included_statuses),
+        currency=profile.currency,
+    )
+
+
+def _supported(profile: ReportProfile, period: Period) -> bool:
+    return ("month" if period.kind == "range" else period.kind) in profile.periods
+
+
+def _route_fixed(text: str, profile: ReportProfile, reference: date | None) -> RouteDecision | None:
+    """One of the fixed questions of ``app.reporting.asked``, if every period is certain."""
+
+    asked = read_fixed(text)
+    if asked is None:
+        return None
+    periods: list[Period] = []
+    relative = False
+    for written in asked.periods:
+        period = written_period(written)
+        if period is None and periods and written.lower() == A_YEAR_EARLIER:
+            period = _year_earlier(periods[0])
+        if period is None and reference is not None:
+            period = relative_period(written, reference)
+            relative = True
+        if period is None:
+            return None
+        periods.append(period)
+    if not all(_supported(profile, p) for p in periods):
+        return RouteDecision("unsupported", "period_kind")
+    if len(periods) == 2 and periods[0] == periods[1]:
+        return RouteDecision("clarify", "same_period_twice")
+    intents = [_intent(profile, p) for p in periods]
+    compared = intents[1] if asked.form == "compare" else None
+    return RouteDecision(
+        "sales_report", "rules", intents[0], asked.form, compared, asked.claim, relative
+    )
+
+
 def route(question: str, profile: ReportProfile, reference: date | None = None) -> RouteDecision:
     text = " ".join(question.split())
+    if (fixed := _route_fixed(text, profile, reference)) is not None:
+        return fixed
     if (reason := unsupported_reason(text)) is not None:
         return RouteDecision("unsupported", reason)
 
@@ -229,15 +361,9 @@ def route(question: str, profile: ReportProfile, reference: date | None = None) 
             return RouteDecision("clarify", "year_only")
         return RouteDecision("clarify", "no_single_period" if periods else "no_period")
     period = periods[0]
-    if period.kind not in profile.periods:
+    if not _supported(profile, period):
         return RouteDecision("unsupported", "period_kind")
-    intent = SalesReportIntent(
-        report_key=profile.report_key,
-        period=period,
-        date_basis=profile.date_basis,
-        included_statuses=tuple(profile.included_statuses),
-        currency=profile.currency,
-    )
+    intent = _intent(profile, period)
     if not _TOPIC.search(text):
         return RouteDecision("ask_model", "topic_unrecognised", intent)
-    return RouteDecision("sales_report", "rules", intent)
+    return RouteDecision("sales_report", "rules", intent, relative=not extract_periods(text))

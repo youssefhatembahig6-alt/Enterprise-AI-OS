@@ -15,9 +15,11 @@ import json
 import re
 from collections.abc import Callable, Sequence
 from datetime import date
+from decimal import ROUND_HALF_UP, Decimal
 
 from app.chat.translation import _fold, _letters, named_periods
 from app.config import ModelMode
+from app.reporting.asked import Claim, Form, Section, check_claim
 from app.reporting.contracts import AbstentionCode, Period
 from app.reporting.model_client import (
     CancelToken,
@@ -26,7 +28,7 @@ from app.reporting.model_client import (
     ModelClient,
     ModelError,
 )
-from app.reporting.prompts import MalformedOutput, _json_object
+from app.reporting.prompts import MalformedOutput, _json_object, format_money
 
 ANSWER_TRANSLATION_MAX_TOKENS = 1500
 MAX_SENTENCE = 1500
@@ -198,11 +200,12 @@ _ABSTENTIONS: dict[AbstentionCode, str] = {
     AbstentionCode.NO_ACCESSIBLE_DATA: "لا توجد بيانات مسموح لك بالاطلاع عليها تجيب عن هذا السؤال.",
     AbstentionCode.UNSUPPORTED_REQUEST: (
         "هذا الطلب خارج نطاق التقرير المتاح. يمكنني عرض المبيعات المنفذة (عدد الطلبات، والصافي، "
-        "والضريبة، والإجمالي) لشهر واحد أو ربع سنة واحد."
+        "والضريبة، والإجمالي) لأشهر أو أرباع سنة أو سنوات كاملة، والمقارنة بين فترتين، ومتوسط قيمة "
+        "الطلب. لا يمكنني تقسيمها حسب المنتج أو العميل أو المنطقة، ولا توقعها."
     ),
     AbstentionCode.CLARIFICATION_NEEDED: (
-        "أي شهر أو ربع سنة تقصد؟ يمكنني عرض إجمالي المبيعات المنفذة لشهر واحد أو ربع سنة واحد، "
-        "وليس المعاملات الفردية. اسأل مرة أخرى مع ذكر الفترة، مثل: "
+        "أي شهر أو ربع سنة تقصد؟ يمكنني عرض إجمالي المبيعات المنفذة لأشهر أو أرباع "
+        "سنة أو سنوات كاملة، وليس المعاملات الفردية. اسأل مرة أخرى مع ذكر الفترة، مثل: "
         "«ما هي المبيعات المنفذة في الربع الأول من 2026؟»."
     ),
     AbstentionCode.PERIOD_UNAVAILABLE: "البيانات المتاحة لا تغطي الفترة المطلوبة بالكامل.",
@@ -230,26 +233,88 @@ _QUARTER_NAMES = ("الأول", "الثاني", "الثالث", "الرابع")
 
 
 def _period_name(period: Period) -> str:
+    start, end = period.start, period.end
     if period.kind == "month":
-        return f"{_MONTH_NAMES[period.start.month - 1]} {period.start.year}"
+        return f"{_MONTH_NAMES[start.month - 1]} {start.year}"
+    if period.kind == "range":
+        if period.label == str(start.year):
+            return f"عام {start.year}"
+        first = _MONTH_NAMES[start.month - 1] + (f" {start.year}" if start.year != end.year else "")
+        return f"الفترة من {first} إلى {_MONTH_NAMES[end.month - 1]} {end.year}"
     return f"الربع {_QUARTER_NAMES[(period.start.month - 1) // 3]} من {period.start.year}"
 
 
-def period_unavailable(period: Period, latest: Period, reference: date) -> str:
-    until = f"{reference.day} {_MONTH_NAMES[reference.month - 1]} {reference.year}"
-    kind = "شهر" if latest.kind == "month" else "ربع سنة"
+def period_unavailable(
+    period: Period,
+    available: Period,
+    reference: date,
+    *,
+    since: date | None = None,
+    part: bool = False,
+) -> str:
+    def day(value: date) -> str:
+        return f"{value.day} {_MONTH_NAMES[value.month - 1]} {value.year}"
+
+    start = f"من {day(since)} " if since else ""
+    kind = "آخر شهر مكتمل" if available.kind == "month" else "آخر ربع سنة مكتمل"
+    if part:
+        kind = "الجزء المكتمل منها"
     return (
-        f"بيانات المبيعات متاحة حتى {until}، لذلك لا يمكنني عرض {_period_name(period)} بعد. "
-        f"آخر {kind} مكتمل هو {_period_name(latest)}."
+        f"بيانات المبيعات متاحة {start}حتى {day(reference)}، لذلك لا يمكنني عرض "
+        f"{_period_name(period)}{'' if since else ' بعد'}. {kind} هو {_period_name(available)}."
     )
+
+
+def _isolated(text: str) -> str:
+    """Left to right, so "USD 1,200.00" is not reordered inside the Arabic line."""
+
+    return f"\u2066{text}\u2069"
+
+
+def calculated_summary(form: Form, claim: Claim | None, sections: Sequence[Section]) -> str | None:
+    """The direct answer of ``asked.calculated_sentences`` in fixed Arabic."""
+
+    first = sections[0]
+    name = _period_name(first.intent.period)
+
+    def money(value: Decimal) -> str:
+        cents = value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        return _isolated(f"{first.intent.currency} {format_money(str(cents))}")
+
+    if form == "compare":
+        second = sections[1]
+        difference = first.amount("net_sales") - second.amount("net_sales")
+        other = _period_name(second.intent.period)
+        if difference == 0:
+            return f"صافي المبيعات متساوٍ في {name} و{other}."
+        high, low = (name, other) if difference > 0 else (other, name)
+        return f"صافي المبيعات في {high} أعلى منه في {low} بمقدار {money(abs(difference))}."
+    if form == "average":
+        average = first.average
+        return (
+            f"متوسط قيمة الطلب المنفذ في {name}: {money(average['net_sales'])} قبل الضريبة، "
+            f"و{money(average['gross_sales'])} شامل الضريبة."
+        )
+    if form == "check" and claim is not None:
+        checked = check_claim(claim, first)
+        if checked.column == "order_count":
+            actual, what = f"{int(checked.actual):,}", "عدد الطلبات المنفذة"
+        else:
+            actual = money(checked.actual)
+            net = checked.column == "net_sales"
+            what = "صافي المبيعات قبل الضريبة" if net else "إجمالي المبيعات شامل الضريبة"
+        said = f"{what} في {name} هو {actual}"
+        if checked.right:
+            return f"نعم، {said}."
+        return f"لا، {said}، وليس {_isolated(claim.text)}."
+    return None
 
 
 def sales_summary(period: Period, shown: dict[str, str]) -> str:
     """One Arabic sentence with the report's verified figures exactly as displayed."""
 
     name = _period_name(period)
-    # Isolated left to right, so "USD 1,200.00" is not reordered inside the Arabic line.
-    value = {column: f"\u2066{display}\u2069" for column, display in shown.items()}
+    value = {column: _isolated(display) for column, display in shown.items()}
     return (
         f"المبيعات المنفذة في {name}: عدد الطلبات {value['order_count']}، "
         f"وصافي المبيعات قبل الضريبة {value['net_sales']}، والضريبة {value['tax_amount']}، "
@@ -259,6 +324,7 @@ def sales_summary(period: Period, shown: dict[str, str]) -> str:
 
 __all__ = [
     "CLARIFY",
+    "calculated_summary",
     "check_arabic",
     "period_unavailable",
     "sales_summary",

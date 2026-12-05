@@ -5,7 +5,7 @@ import type { DonePayload } from "./reports";
  *
  * - `answer_quotes_verified_dev_checked`: documents and code (M3/M5).
  * - `legal_facts_extracted_and_rechecked`: contracts (M5 legal pack, deterministic, no model).
- * - `figures_verified_*`: SQL sales reports (M2), with or without a checked summary.
+ * - `figures_verified_*`: SQL sales reports (M2), with a checked or calculated summary, or without one.
  *
  * A General reply has no checks to describe: only its **General** badge is shown.
  * An unrecognised label never borrows another workflow's wording. */
@@ -39,6 +39,12 @@ export function verificationText(done: DonePayload): VerificationLine | null {
     return {
       tone: "ok",
       text: "Figures verified exactly against the query result; summary checked by the development baseline checker (not the final trained checker).",
+    };
+  }
+  if (v.narrative === "calculated") {
+    return {
+      tone: "ok",
+      text: "Figures verified exactly against the query result; the sentences were calculated from those figures by fixed rules, not written by the model.",
     };
   }
   const why: Record<string, string> = {

@@ -16,6 +16,7 @@ from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import unquote
 
 import pytest
 from fastapi.testclient import TestClient
@@ -185,12 +186,143 @@ def reading_client(
     return TestClient(create_app(report_settings(db, stub_http_url), model=model)), model
 
 
+def test_a_comparison_queries_both_periods_and_calculates_the_answer(
+    report_db: DbHarness, stub_http_url: str
+) -> None:
+    question = "which was better, the first quarter of 2026 or the third quarter of 2025?"
+    app, model = reading_client(
+        report_db, stub_http_url, about="sales", periods=["Q1 2026", "Q3 2025"], want="compare"
+    )
+    with app as client:
+        token = login(client, report_db, FINANCE)
+        reply = chat(client, token, question)
+        assert reply.done["outcome"] == "published"
+        assert reply.done["verification"]["label"] == "figures_verified_sentences_calculated"
+        [table] = [f.data for f in reply.of("token") if f.data["part"] == "table"]
+        assert table["table"]["row_labels"] == ["Q1 2026", "Q3 2025"]
+        nets = [row[1]["display"] for row in table["table"]["rows"]]
+        assert nets == ["USD 80,934,385.00", "USD 66,567,980.00"]
+        text = [f.data["text"] for f in reply.of("token") if f.data["part"] == "text"]
+        assert "higher in Q1 2026 than in Q3 2025, by USD 14,366,405.00 (21.6% more)" in text[0]
+        # Each figure opens the evidence of its own query.
+        cited = {f.data["citation_id"]: f.data["evidence_id"] for f in reply.of("citation")}
+        assert len(cited) == 8
+        ids = [{cell["ref"]["evidence_id"] for cell in row} for row in table["table"]["rows"]]
+        assert ids[0] == {cited["c1"]} and ids[1] == {cited["c5"]} and ids[0] != ids[1]
+        periods = []
+        for evidence in (cited["c1"], cited["c5"]):
+            found = client.get(f"/api/v1/evidence/{evidence}", headers=auth(token)).json()
+            assert found["integrity"] == "verified"
+            periods.append(found["semantics"]["report"]["period"]["label"])
+        assert periods == ["Q1 2026", "Q3 2025"]
+    # No model wrote the comparison.
+    assert [purpose for purpose, _ in model.calls] == ["understand", "sql", "sql"]
+
+
+@pytest.mark.parametrize(
+    ("question", "fields", "said"),
+    [
+        (
+            "what was the average order value in Q1 2026?",
+            {"want": "average", "periods": ["Q1 2026"]},
+            "worth USD 278,125.03 without tax",
+        ),
+        (
+            "we sold 90 million in Q1 2026, right?",
+            {"want": "check", "periods": ["Q1 2026"], "claim": "90 million"},
+            "No. Net sales (without tax) in Q1 2026 were USD 80,934,385.00, not 90 million",
+        ),
+        (
+            "we sold 81 million in Q1 2026, right?",
+            {"want": "check", "periods": ["Q1 2026"], "claim": "81 million"},
+            "Yes. Net sales (without tax) in Q1 2026 were USD 80,934,385.00, which rounds to",
+        ),
+        (
+            "we had 290 orders in Q1 2026, right?",
+            {"want": "check", "periods": ["Q1 2026"], "claim": "290"},
+            "No. There were 291 fulfilled orders in Q1 2026, not 290.",
+        ),
+    ],
+)
+def test_an_average_or_a_stated_amount_gets_a_direct_answer(
+    report_db: DbHarness, stub_http_url: str, question: str, fields: dict[str, Any], said: str
+) -> None:
+    app, _ = reading_client(report_db, stub_http_url, about="sales", **fields)
+    with app as client:
+        reply = chat(client, login(client, report_db, FINANCE), question)
+    assert reply.done["outcome"] == "published"
+    text = [f.data["text"] for f in reply.of("token") if f.data["part"] == "text"]
+    assert said in text[0]
+
+
+def test_longer_periods_are_reported_and_only_when_the_data_holds_them(
+    report_db: DbHarness, stub_http_url: str
+) -> None:
+    def said(question: str, period: str) -> Reply:
+        fields = {"about": "sales", "periods": [period], "want": "total"}
+        app, _ = reading_client(report_db, stub_http_url, **fields)
+        with app as client:
+            return chat(client, login(client, report_db, FINANCE), question)
+
+    half = said("sales for the first half of 2026", "January to June 2026")
+    [table] = [f.data for f in half.of("token") if f.data["part"] == "table"]
+    assert table["title"].endswith("January to June 2026")
+    assert table["table"]["rows"][0][1]["display"] == "USD 170,775,809.00"
+    late = said("sales in 2026", "2026").done["abstention"]
+    assert late["code"] == "period_unavailable"
+    assert "The part that is complete is January to June 2026" in late["message"]
+    early = said("sales in 2024", "2024").done["abstention"]
+    assert "from 1 July 2024 up to" in early["message"]
+    assert "July to December 2024" in early["message"]
+    before = said("sales in 2023", "2023").done["abstention"]
+    assert "The latest full quarter is Q2 2026" in before["message"]
+
+
+def test_a_follow_up_continues_the_employees_own_chat(
+    report_db: DbHarness, stub_http_url: str
+) -> None:
+    readings = [
+        {"about": "sales", "periods": ["last month"], "want": "total"},
+        {"about": "sales", "periods": ["last month"], "want": "total", "follow_up": True},
+    ]
+    model = FakeModelClient({"understand": [json.dumps(r) for r in readings]})
+    app = TestClient(create_app(report_settings(report_db, stub_http_url), model=model))
+    with app as client:
+        token = login(client, report_db, FINANCE)
+        first = chat(client, token, "how much did we sell last month")
+        conversation = first.headers["x-conversation-id"]
+        reply = chat(client, token, "and the month before?", conversation_id=conversation)
+    labels = {f.data["step"]: f.data["label"] for f in reply.of("status")}
+    assert "May 2026" in labels["reading"]
+    sent = [messages[-1]["content"] for purpose, messages in model.calls if purpose == "understand"]
+    assert sent[0] == "how much did we sell last month"
+    # The earlier question with the period its report showed, and no figures.
+    assert "- What were fulfilled sales in June 2026?" in sent[1]
+    assert "USD" not in sent[1]
+
+
+def test_the_other_questions_of_a_message_are_named_for_the_client(
+    report_db: DbHarness, stub_http_url: str
+) -> None:
+    question = "what were sales in march 2026, and how many days off do i get?"
+    parts = ["What were sales in March 2026?", "How many days of annual leave do I get?"]
+    app, _ = reading_client(report_db, stub_http_url, about="sales", parts=parts)
+    with app as client:
+        token = login(client, report_db, FINANCE)
+        reply = chat(client, token, question)
+        assert reply.headers["x-handler"] == "report"
+        assert json.loads(unquote(reply.headers["x-next-questions"])) == parts[1:]
+        conversation = reply.headers["x-conversation-id"]
+        detail = client.get(f"/api/v1/conversations/{conversation}", headers=auth(token)).json()
+        assert [t["question"] for t in detail["turns"]] == [question]
+
+
 def test_a_freely_worded_sales_question_gets_the_verified_report(
     report_db: DbHarness, stub_http_url: str
 ) -> None:
     question = "net sales in first quarter"
     app, model = reading_client(
-        report_db, stub_http_url, about="sales", months=[1, 3], year=None, question="?"
+        report_db, stub_http_url, about="sales", periods=["Q1"], want="total", question="?"
     )
     with app as client:
         token = login(client, report_db, FINANCE)
@@ -222,7 +354,7 @@ def test_a_period_after_the_data_names_the_latest_one(
 def test_the_end_of_the_data_is_not_told_without_access(
     report_db: DbHarness, stub_http_url: str
 ) -> None:
-    app, _ = reading_client(report_db, stub_http_url, about="sales", latest="quarter")
+    app, _ = reading_client(report_db, stub_http_url, about="sales", periods=["last quarter"])
     with app as client:
         denied = login(client, report_db, "niletech/denied-reader")
         reply = chat(client, denied, "give me sales in last quarter")
@@ -234,7 +366,7 @@ def test_the_end_of_the_data_is_not_told_without_access(
 def test_a_sales_ranking_gets_no_total_and_no_run(report_db: DbHarness, stub_http_url: str) -> None:
     before = run_count(report_db)
     app, _ = reading_client(
-        report_db, stub_http_url, about="sales", months=[4, 6], year=2026, total=False
+        report_db, stub_http_url, about="sales", periods=["Q2 2026"], want="other"
     )
     with app as client:
         token = login(client, report_db, FINANCE)
@@ -587,13 +719,14 @@ def test_a_conversation_deleted_during_the_request_leaves_no_run(
     owner = token(FINANCE)
     conversation = chat(client, owner, "hello").headers["x-conversation-id"]
     history = client.app.state.chat_history  # type: ignore[attr-defined]
-    check = history.require_owned
+    check = history.earlier_questions
 
-    def check_then_delete(ctx: Any, conversation_id: uuid.UUID) -> None:
-        check(ctx, conversation_id)
+    def check_then_delete(ctx: Any, conversation_id: uuid.UUID) -> list[str]:
+        earlier: list[str] = check(ctx, conversation_id)
         history.delete(ctx, conversation_id)
+        return earlier
 
-    monkeypatch.setattr(history, "require_owned", check_then_delete)
+    monkeypatch.setattr(history, "earlier_questions", check_then_delete)
     before = rows(report_db)
     assert chat(client, owner, "hello", conversation_id=conversation).status == 404
     assert added(report_db, before) == {

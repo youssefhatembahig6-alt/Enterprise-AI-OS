@@ -149,6 +149,20 @@ def test_render_uses_only_the_published_result() -> None:
         render_report({"answer": "documents result"}, "x")
 
 
+def test_a_comparison_is_rendered_with_both_periods_and_their_evidence() -> None:
+    row = RESULT["table"]["rows"][0]  # type: ignore[index]
+    other = [{**row[0], "value": "2.00", "display": "USD 2.00"}]
+    table = {**RESULT["table"], "rows": [row, other], "row_labels": ["Q1 2026", "Q3 2025"]}  # type: ignore[dict-item]
+    more = [{"evidence_id": "e2", "result_sha256": "cd", "dataset_fingerprint": "d:1"}]
+    _, body = render_report({**RESULT, "table": table, "more_evidence": more}, "Reader")
+    figures = body.index("Q1 2026\n"), body.index("USD 1.00"), body.index("Q3 2025\n")
+    assert sorted(figures) == list(figures)
+    assert body.index("USD 2.00") > figures[2]
+    assert "Evidence: e1" in body and "Evidence: e2" in body
+    with pytest.raises(UnsupportedSource):
+        render_report({**RESULT, "table": {**table, "row_labels": ["Q1 2026"]}}, "Reader")
+
+
 def test_draft_hash_binds_every_field() -> None:
     base = {
         "tenant_id": uuid.uuid4(),

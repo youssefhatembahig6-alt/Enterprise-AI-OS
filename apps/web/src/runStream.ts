@@ -122,6 +122,13 @@ export async function executeChatTurn(
   return failure;
 }
 
+/** What to ask next when one message held several questions: nothing after a failure or a
+ * cancelled answer. A refusal does not stop the others. */
+export function askNext(start: ChatStart | null, final: RunView | null, failure: string | null): string[] {
+  const outcome = final?.done?.outcome;
+  return start && !failure && (outcome === "published" || outcome === "abstained") ? start.next : [];
+}
+
 /**
  * Reopen a saved answer: replay its run from the first event. The server re-checks the
  * employee's current access while replaying, so revoked content is not shown again.

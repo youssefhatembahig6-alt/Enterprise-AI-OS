@@ -29,7 +29,9 @@ One report kind, configured per tenant in `tenant_report_profiles` (`report_key 
 
 The **intent** (`SalesReportIntent`) is derived by rules from the question and the profile, never from model output: report key, period (`kind`, `start`, `end` inclusive, `label`), date basis, statuses, currency, `tax_basis = net_is_tax_exclusive`, `grain = period_total`, output columns `order_count, net_sales, tax_amount, gross_sales`.
 
-Routing outcomes: `sales_report`; `clarify` (no period, a year only, or more than one period); `unsupported` (other statuses, payment/invoice basis, breakdowns, comparisons, forecasts, other currencies, unsupported period kinds); `ask_model` (a period is named but no sales topic word: the model router may only answer `sales_report` or `unsupported`). Periods ending after the dataset's reference date abstain with `period_unavailable`; the message names the end of the data and the latest whole period. Two fixed forms without a year, "the latest full quarter" (or month) and "the most recent Q1" (or March), are resolved against that date, after authorization.
+**Fixed questions.** "What were fulfilled sales in P?", "... in P compared with P?", "What was the average order value in P?" and "Were (net or gross) fulfilled sales 90 million in P?" (or "Were there 291 fulfilled orders in P?") are the only forms for a comparison, an average or an amount to confirm. P is a month, a quarter, a year, "January to June 2026", or a form without a year that counts back from the end of the data ("the latest full quarter", "the quarter before the latest full one", "the most recent Q1", "the year so far", "the last calendar year"). The chat writes them after checking the model's reading ([ADR 0801](../adr/0801-chat-routing-and-history.md), decisions 13 and 14).
+
+Routing outcomes of other wordings: `sales_report`; `clarify` (no period, a year only, or more than one period); `unsupported` (other statuses, payment/invoice basis, breakdowns, comparisons, forecasts, other currencies, unsupported period kinds); `ask_model` (a period is named but no sales topic word: the model router may only answer `sales_report` or `unsupported`). Periods ending after the dataset's reference date abstain with `period_unavailable`; the message names the end of the data and the latest whole period. Two fixed forms without a year, "the latest full quarter" (or month) and "the most recent Q1" (or March), are resolved against that date, after authorization.
 
 ## Supported SQL surface
 
@@ -59,7 +61,7 @@ Six SSE events from the primary specification, section "Streaming", persisted pe
 | Event | M2 use | Payload | When |
 | --- | --- | --- | --- |
 | `status` | Progress steps only | `step` (`accepted, translation` (an Arabic chat question; the label holds its English reading)`, reading` (a freely worded chat question; the label holds what it was understood as)`, authorization, routing, sql_generation, sql_validation, query_execution, query_verification, report_drafting, report_verification, answer_translation` (the checked answer put into Arabic)`, publication`), `state` (`completed` or `retrying`), `label`, `inference`, optional `attempt`/`max_attempts`/`period`, `inference_label` in fake mode | Throughout |
-| `token` | Pieces of the **verified** answer | `{message_id, part: "table", title, table, definition}` then `{message_id, part: "text", index, text, citations}` per verified sentence. For an Arabic chat question the table part also has `arabic` (its figures as one fixed Arabic sentence) | Publication transaction only |
+| `token` | Pieces of the **verified** answer | `{message_id, part: "table", title, table, definition}` (a comparison has one row per period, named in `table.row_labels`, and evidence of its own for each) then `{message_id, part: "text", index, text, citations}` per verified sentence. For an Arabic chat question the table part also has `arabic` (its figures as one fixed Arabic sentence) | Publication transaction only |
 | `citation` | Evidence references | `{citation_id, evidence_id, row, column, label}` | Publication transaction only |
 | `approval_required` | Reserved for wave 3 | — | Never in M2 |
 | `error` | Failure | `{code, message}`: `model_unavailable`, `reports_unavailable`, `access_revoked`, `cancelled`, `internal_error` | Before `done` on failure |
@@ -82,6 +84,7 @@ Heartbeats are SSE comments (`: heartbeat`) every 15 s and are not persisted. Be
 | Label | Meaning |
 | --- | --- |
 | `figures_verified_narrative_dev_checked` | Query meaning and join multiplicity verified; every figure equals evidence exactly; each narrative sentence passed deterministic claim checks and scored ≥ 0.5 entailment from the **development NLI baseline** (uncalibrated; not the M7 trained checker) |
+| `figures_verified_sentences_calculated` | Same deterministic verification of every query; the sentences of a comparison, an average or a stated amount were calculated from the verified rows by fixed rules (`narrative` = `calculated`); no model wrote them and no checker is needed |
 | `figures_verified_structured_only` | Same deterministic verification; no narrative shown because the checker or model was unavailable, or no draft passed within the repair bound (`narrative` = `withheld_checker_unavailable`, `withheld_model_unavailable` or `withheld_failed_verification`) |
 
 `verification.inference_mode` is `gateway` or `fake`; fake runs also carry `inference_label` and are never model evidence.
