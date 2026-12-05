@@ -757,8 +757,15 @@ def unverified_services(question: str, verified: list[dict[str, Any]]) -> list[s
     ]
 
 
+_APPS = re.compile(r"\b(app|application)s$", re.I)
+
+
 def not_verified_sentence(item: str) -> str:
-    return f"I couldn\u2019t verify {item} in the documents I checked."
+    """Said of a service as asked, the service named as work ("mobile apps" are "mobile app
+    development"): unverified in the documents checked, never "not offered"."""
+
+    service = _APPS.sub(r"\1 development", item)
+    return f"I couldn\u2019t verify {service} in the documents I checked."
 
 
 def _verdict(sentence: str, quote: str, question: str) -> tuple[bool, str] | None:

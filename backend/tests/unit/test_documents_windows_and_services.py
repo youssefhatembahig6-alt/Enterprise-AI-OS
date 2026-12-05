@@ -14,6 +14,7 @@ from app.documents.answers import (
     addresses_service,
     asked_services,
     mandatory_window,
+    not_verified_sentence,
     window_comparison,
     with_window_verdict,
 )
@@ -250,7 +251,7 @@ def test_cloud_support_with_an_unrelated_mobile_mention_still_leaves_mobile_unve
     texts = [a["text"] for a in run_verify(question, [sentence], source)]
     assert texts == [
         "Example Co offers cloud migration.",
-        "I couldn\u2019t verify mobile apps in the documents I checked.",
+        "I couldn\u2019t verify mobile app development in the documents I checked.",
     ]
 
 
@@ -287,3 +288,15 @@ def test_q6_through_verify_keeps_one_cited_window_sentence() -> None:
         "Starting at 11:00 would miss the first hour."
     ]
     assert answer[0]["citations"] == ["c1"]
+
+
+def test_the_unverified_service_is_named_as_work_and_never_denied() -> None:
+    assert not_verified_sentence("mobile apps") == (
+        "I couldn\u2019t verify mobile app development in the documents I checked."
+    )
+    assert not_verified_sentence("mobile app development") == (
+        "I couldn\u2019t verify mobile app development in the documents I checked."
+    )
+    assert not_verified_sentence("data dashboards") == (
+        "I couldn\u2019t verify data dashboards in the documents I checked."
+    )
