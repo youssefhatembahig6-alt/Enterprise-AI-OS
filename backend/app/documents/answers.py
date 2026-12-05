@@ -133,6 +133,7 @@ class DocState(TypedDict, total=False):
     sentences: list[dict[str, Any]]
     checker_scores: list[float]
     planned: list[dict[str, Any]]  # legal pack: deterministic sentences from retrieval
+    unverified: list[str]  # asked services no verified sentence addresses
 
 
 def _stem(term: str) -> str:
@@ -463,6 +464,303 @@ def stated_comparison(quote: str, question: str) -> str | None:
     return f"Your {said} is {where} {stated.group(2)}."
 
 
+# -- a time window: "- Core Hours: 10:00-16:00" ----------------------------------------
+
+_CLOCK_PART = r"(?:[01]?\d|2[0-3]):[0-5]\d"
+_WINDOW = re.compile(
+    rf"^[\s\-*\u2022]*\**([A-Za-z][A-Za-z ]{{1,60}}?)\**\s*:\s*\**({_CLOCK_PART})\s*"
+    rf"(?:-|\u2013|\u2014|to)\s*({_CLOCK_PART})\**\s*$",
+    re.I,
+)
+# The employee's time: "11", "11:30", "11am", "3 p.m.". Not "11 days" or "11%".
+_TIME = (
+    r"(?<![\d:.$])(\d{1,2})(?::([0-5]\d))?(?:\s*([ap])\.?\s*m\b\.?)?(?![\d:%])"
+    r"(?!\s*(?:%|percent|hours?|hrs?|minutes?|mins?|days?|weeks?|months?|years?|yrs?)\b)"
+)
+_TIMES = rf"{_TIME}(?:\s*(?:or|/|,|and)\s*{_TIME})?"
+_STARTING = re.compile(
+    r"\b(?:start(?:ing)?|begin(?:ning)?|come\s+in|arrive|log(?:ging)?\s*(?:in|on)|clock\s+in)"
+    rf"(?:\s+(?:work|working|my\s+day))?\s+(?:at|from|by|around)?\s*{_TIMES}",
+    re.I,
+)
+_ENDING = re.compile(
+    r"\b(?:finish(?:ing)?|leave|leaving|stop(?:ping)?|log(?:ging)?\s*(?:off|out)|clock\s+out"
+    rf"|end(?:ing)?)(?:\s+(?:work|working|my\s+day))?\s+(?:at|by|around)?\s*{_TIMES}",
+    re.I,
+)
+_INSIDE = re.compile(
+    rf"\b(?:is|are|does|at)\s+{_TIMES}\s+(?:still\s+)?(?:in|inside|within|during|part\s+of"
+    r"|covered\s+by|count\s+as)\b",
+    re.I,
+)
+# A bare hour has two readings ("7" is 07:00 or 19:00); one counts when it falls in the
+# usual working day. When both do, the employee is asked which, never guessed for.
+_DAY_STARTS, _DAY_ENDS = 6 * 60, 20 * 60
+
+
+@dataclass(frozen=True)
+class Window:
+    """Where the employee's time stands against a window line, worked out by fixed rules."""
+
+    line: str  # the source line, as the checker judges it
+    sentence: str  # made by rules from the line and the question
+    missed: bool  # starting or finishing then misses part of the window
+    name: str  # "core hours"
+
+
+def _clock(text_: str) -> int:
+    hours, minutes = text_.split(":")
+    return int(hours) * 60 + int(minutes)
+
+
+def _shown(minutes: int) -> str:
+    return f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+
+def _readings(hour: str, minute: str | None, half: str | None) -> list[int]:
+    """The times the employee may mean, earliest first."""
+
+    h, m = int(hour), int(minute or 0)
+    if half:
+        if not 1 <= h <= 12:
+            return []
+        return [(h % 12 + (12 if half.lower() == "p" else 0)) * 60 + m]
+    if h > 23:
+        return []
+    if h == 0 or h > 12:
+        return [h * 60 + m]
+    both = sorted({(h % 12) * 60 + m, (h % 12 + 12) * 60 + m})
+    usual = [t for t in both if _DAY_STARTS <= t < _DAY_ENDS]
+    return usual if len(usual) == 1 else both
+
+
+def _length(minutes: int) -> str:
+    hours, rest = divmod(minutes, 60)
+    if not rest:
+        return "hour" if hours == 1 else f"{hours} hours"
+    minutes_ = "minute" if rest == 1 else f"{rest} minutes"
+    if not hours:
+        return minutes_
+    return f"{hours} hour{'s' if hours > 1 else ''} {'1 minute' if rest == 1 else minutes_}"
+
+
+def _window_answer(kind: str, time: int, start: int, end: int, name: str) -> tuple[str, bool]:
+    shown = _shown(time)
+    if kind == "inside":
+        if start <= time < end:
+            return f"{shown} is within {name}.", False
+        if time == end:
+            return f"{shown} is when {name} end.", False
+        return f"{shown} is outside {name}.", False
+    if kind == "start":
+        if time <= start:
+            return f"Starting at {shown} covers {name} from the start.", False
+        if time >= end:
+            return f"Starting at {shown} would miss all of {name}.", True
+        return f"Starting at {shown} would miss the first {_length(time - start)}.", True
+    if time >= end:
+        return f"Finishing at {shown} covers {name} to the end.", False
+    if time <= start:
+        return f"Finishing at {shown} would miss all of {name}.", True
+    return f"Finishing at {shown} would miss the last {_length(end - time)}.", True
+
+
+def window_comparison(quote: str, question: str) -> Window | None:
+    """Starting or finishing at the employee's time against a window line ("Core Hours:
+    10:00-16:00"), or whether that time lies inside it. These are different questions:
+    11:00 is inside core hours, but starting at 11:00 misses their first hour. A bare hour
+    with two usual readings is asked back, never guessed. No Yes or No is decided here: the
+    line alone does not say that being available then is mandatory."""
+
+    if _NEGATION_WORDS.search(question):
+        return None
+    found = [m for line in quote.splitlines() if (m := _WINDOW.match(line))]
+    if len(found) != 1:
+        return None
+    match = found[0]
+    name = " ".join(match.group(1).split())
+    start, end = _clock(match.group(2)), _clock(match.group(3))
+    if not start < end:
+        return None
+    line = f"{name}: {match.group(2)}-{match.group(3)}"
+    asked = [
+        (kind, m)
+        for kind, pattern in (("start", _STARTING), ("end", _ENDING), ("inside", _INSIDE))
+        for m in pattern.finditer(question)
+    ]
+    if len(asked) != 1:
+        return None
+    kind, m = asked[0]
+    if m.group(4):  # "start at 9 or 11": which one is for the employee to say
+        return None
+    times = _readings(m.group(1), m.group(2), m.group(3))
+    if not times:
+        return None
+    window = name.lower()
+    if len(times) > 1:
+        said = m.group(0)[m.start(1) - m.start(0) :].strip()
+        one, other = (_shown(t) for t in times)
+        return Window(line, f"Did you mean {one} or {other} by \u201c{said}\u201d?", False, window)
+    sentence, missed = _window_answer(kind, times[0], start, end, window)
+    return Window(line, sentence, missed, window)
+
+
+# Language that makes being available during a window mandatory. "Expected to" is not.
+_MANDATORY = re.compile(r"\b(?:must|shall|required\s+to|mandatory|obliged\s+to|obligatory)\b", re.I)
+_AVAILABLE = re.compile(
+    r"\b(?:available|online|reachable|present|working|at\s+work|logged\s+(?:in|on)|on\s+duty)\b",
+    re.I,
+)
+
+
+def mandatory_window(name: str, quote: str) -> bool:
+    """Whether a sentence of the quote makes being available during the window mandatory."""
+
+    words = [w.rstrip("s") for w in name.lower().split()]
+    for piece in _PIECE.findall(quote):
+        said = " ".join(piece.lower().split())
+        named = all(re.search(rf"\b{re.escape(w)}", said) for w in words)
+        if named and _MANDATORY.search(said) and _AVAILABLE.search(said):
+            return True
+    return False
+
+
+def with_window_verdict(question: str, verified: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A policy-level "No." before a window sentence that misses part of the window, only
+    when another verified sentence of the same answer makes being available then mandatory."""
+
+    if not yes_or_no(question):
+        return verified
+
+    def required(sentence: dict[str, Any]) -> bool:
+        window = sentence.get("window")
+        return bool(
+            window
+            and window["missed"]
+            and not _VERDICT.match(sentence["text"])
+            and any(
+                v is not sentence and mandatory_window(window["name"], v["quote"]) for v in verified
+            )
+        )
+
+    return [{**s, "text": "No. " + s["text"]} if required(s) else s for s in verified]
+
+
+# -- services the company offers: "do you do cloud migration and mobile apps?" ----------
+
+_OFFER_QUESTION = re.compile(
+    r"^\W*(?:(?:and|so|also|ok)\s+)*(?:do|does|can|could|will|would)\s+"
+    r"(?:you(?:\s+guys|\s+all)?|y'?all|we|niletech(?:\s+solutions)?|nile\s*tech|the\s+company"
+    r"|your\s+(?:company|team|firm))\s+(?:(?:also|still|actually)\s+)?"
+    r"(?:do|offer|provide|deliver|sell|support|build|make|handle|work\s+on)\s+(?P<rest>.+?)"
+    r"[\s?.!]*$",
+    re.I,
+)
+_ITEM_SPLIT = re.compile(
+    r"\s*,\s*(?:and\s+|or\s+)?(?:also\s+)?|\s+(?:and|or|plus|&)\s+(?:also\s+)?"
+    r"|\s+as\s+well\s+as\s+",
+    re.I,
+)
+_ITEM_EDGES = re.compile(
+    r"^(?:also|any|some|the|a|an)\s+|\s+(?:too|as\s+well|also|services?|solutions?|work"
+    r"|projects?|offerings?)$",
+    re.I,
+)
+# Words that say nothing about which service: "mobile app development" is about mobile apps.
+_GENERIC = frozenset(
+    {"development", "develop", "service", "solution", "project", "work", "offering", "build"}
+)
+_ALIASES: dict[str, tuple[str, ...]] = {
+    "app": ("app", "application"),
+    "apps": ("app", "application"),
+}
+_OFFERS = re.compile(
+    r"\b(?:offers?|offering|provides?|providing|delivers?|delivering|sells?|selling"
+    r"|speciali[sz](?:e|es|ing)|services\s+include|we\s+do|helps?\s+clients\s+with"
+    r"|(?:niletech|we|the\s+company)\s+(?:also\s+)?(?:build|builds|make|makes|develop|develops))\b",
+    re.I,
+)
+_SERVICES_HEADING = re.compile(
+    r"\b(?:services|offerings|what\s+we\s+do|capabilities|practices?)\b", re.I
+)
+_CLAUSE = re.compile(r"[;,]|\b(?:but|while|whereas|although|though)\b", re.I)
+_LIST_ITEM = re.compile(r"^[\s\-*\u2022]*\**([^\n]+?)\**\s*(?:\u2014|\u2013|\s-\s|:)", re.M)
+
+
+def asked_services(question: str) -> tuple[str, ...]:
+    """The two or three services a yes-or-no question asks the company offers, as asked."""
+
+    match = _OFFER_QUESTION.match(" ".join(question.split()))
+    if match is None:
+        return ()
+    items = []
+    for part in _ITEM_SPLIT.split(match.group("rest")):
+        item = part.strip()
+        while (shorter := _ITEM_EDGES.sub("", item).strip()) != item:
+            item = shorter
+        if item:
+            items.append(item)
+    if not 2 <= len(items) <= 3 or any(not _service_terms(i) for i in items):
+        return ()
+    return tuple(items)
+
+
+def _fold(word: str) -> str:
+    return word[:-1] if len(word) > 4 and word.endswith("s") else word
+
+
+def _service_terms(item: str) -> list[tuple[str, ...]]:
+    """Each word that names the service, with the forms that count for it."""
+
+    terms: list[tuple[str, ...]] = []
+    for word in re.findall(r"[a-z]+", item.lower()):
+        if word in STOPWORDS or len(word) < 3 or _fold(word) in _GENERIC:
+            continue
+        terms.append(_ALIASES.get(word, (_fold(word),)))
+    return terms
+
+
+def _names(terms: list[tuple[str, ...]], text_: str) -> bool:
+    words = {_fold(w) for w in re.findall(r"[a-z]+", text_.lower())}
+    words |= {w[:-1] for w in words if w.endswith("s")}
+    return all(any(form in words for form in forms) for forms in terms)
+
+
+def addresses_service(item: str, quote: str, passage: dict[str, Any]) -> bool:
+    """Whether a verified quote says if the company offers this service: an entry of a
+    services list named for it, or a clause whose offering verb comes before the service. A
+    quote that only mentions it ("staff log their hours in mobile apps") does not."""
+
+    terms = _service_terms(item)
+    if not terms:
+        return False
+    heading = " ".join([str(passage.get("prefix", "")), *map(str, passage.get("heading_path", []))])
+    if _SERVICES_HEADING.search(heading) and any(
+        _names(terms, m.group(1)) for m in _LIST_ITEM.finditer(quote)
+    ):
+        return True
+    for piece in _PIECE.findall(quote):
+        for clause in _CLAUSE.split(piece):
+            offer = _OFFERS.search(clause)
+            if offer and _names(terms, clause[offer.end() :]):
+                return True
+    return False
+
+
+def unverified_services(question: str, verified: list[dict[str, Any]]) -> list[str]:
+    """The asked services that no verified sentence's quote addresses."""
+
+    return [
+        item
+        for item in asked_services(question)
+        if not any(addresses_service(item, v["quote"], v["passage"]) for v in verified)
+    ]
+
+
+def not_verified_sentence(item: str) -> str:
+    return f"I couldn\u2019t verify {item} in the documents I checked."
+
+
 def _verdict(sentence: str, quote: str, question: str) -> tuple[bool, str] | None:
     """(whether the sentence's "Yes" or "No" is right, the right answer with its reason), when
     the fixed rules decide it."""
@@ -717,10 +1015,16 @@ def _check_sentence(
     by_id: dict[str, dict[str, Any]],
     question: str,
     verified: list[dict[str, Any]],
+    services: tuple[str, ...] = (),
 ) -> dict[str, Any] | str | None:
     """The sentence ready for the checker, why the fixed rules refuse it, or None when an
-    earlier sentence already says it."""
+    earlier sentence already says it. ``services``: the two or three services the question
+    asks about, when one Yes or No cannot be meant for all of them."""
 
+    if len(services) > 1 and _VERDICT.match(sentence["text"]):
+        # "Yes. We do cloud migration." reads as Yes to every service asked about.
+        bare = _VERDICT.sub("", sentence["text"]).lstrip(" ,.:;-")
+        sentence = {**sentence, "text": bare[:1].upper() + bare[1:]}
     if any(c not in by_id for c in sentence["cites"]):
         return "unknown source id"
     if not MIN_QUOTE_CHARS <= len(sentence["quote"].strip()) <= MAX_QUOTE_CHARS:
@@ -741,6 +1045,9 @@ def _check_sentence(
     if shown and any(v["text"] == shown for v in verified):
         return None  # two sentences of the same rule: it is said once
     compared = None if shown else stated_comparison(quote, question)
+    window = None if shown or compared else window_comparison(quote, question)
+    if window:
+        compared = window.sentence
     number = (
         None
         if shown or compared
@@ -766,13 +1073,14 @@ def _check_sentence(
         # not for fixed rules to say, and the model's own wording of it adds units the line
         # does not have. So the sentence is the line itself, then where the employee's
         # number stands, both made by rules: the checker judges the line.
-        line = quote.strip().lstrip("-*\u2022 ").strip()
+        line = window.line if window else quote.strip().lstrip("-*\u2022 ").strip()
         text = f"{passage['title']}: \u201c{line}\u201d. {compared}"
         if any(v["text"] == text for v in verified):
             return None
     return {
         **sentence,
         "compared": line if compared else None,
+        "window": {"missed": window.missed, "name": window.name} if window else None,
         "text": text,
         "passage": passage,
         "quote": quote,
@@ -1024,8 +1332,9 @@ class DocumentAnswerWorkflow(ReportWorkflow):
         by_id = {p["source_id"]: p for p in state["passages"]}
         feedback: list[str] = []
         verified: list[dict[str, Any]] = []
+        services = asked_services(state["question"]) if self.kind == "documents" else ()
         for index, sentence in enumerate(state["sentences"], start=1):
-            checked = _check_sentence(sentence, by_id, state["question"], verified)
+            checked = _check_sentence(sentence, by_id, state["question"], verified, services)
             if isinstance(checked, str):
                 feedback.append(f"sentence {index}: {checked}")
             elif checked is not None:
@@ -1078,7 +1387,16 @@ class DocumentAnswerWorkflow(ReportWorkflow):
                 "checker_scores": values,
             }
         self._status(state, Step.ANSWER_VERIFICATION, "completed")
-        return {"sentences": verified, "checker_scores": values, "answer_feedback": []}
+        verified = with_window_verdict(state["question"], verified)
+        # A service no verified sentence addresses is said to be unverified, never denied:
+        # not finding it in the documents checked does not show the company lacks it.
+        unverified = unverified_services(state["question"], verified) if services else []
+        return {
+            "sentences": verified,
+            "checker_scores": values,
+            "answer_feedback": [],
+            "unverified": unverified,
+        }
 
     def _without_unconfirmed_verdicts(
         self,
@@ -1153,6 +1471,8 @@ class DocumentAnswerWorkflow(ReportWorkflow):
             passage = sentence["passage"]
             cited[cid] = self.citation(cid, passage, sentence["char_start"], sentence["char_end"])
             answer.append({"text": sentence["text"], "citations": [cid]})
+        for item in state.get("unverified") or []:
+            answer.append({"text": not_verified_sentence(item), "citations": []})
         return answer, cited
 
     def citation(self, cid: str, passage: dict[str, Any], start: int, end: int) -> dict[str, Any]:

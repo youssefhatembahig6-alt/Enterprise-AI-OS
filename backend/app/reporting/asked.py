@@ -7,7 +7,9 @@
 * ``What were fulfilled sales in P compared with P?``;
 * ``What was the average order value in P?``;
 * ``Were fulfilled sales 90 million in P?`` (an amount the employee stated);
-* ``Were fulfilled sales over 5 million in P?`` (or ``under``: a limit, not an amount).
+* ``Were fulfilled sales over 5 million in P?`` (or ``under``: a limit, not an amount);
+* ``Was P the best month for fulfilled sales?``: the report cannot rank months, so the answer
+  says so and gives that month's verified total (``unranked``).
 
 Every figure comes from one verified query per period. The sentences that compare, divide or
 confirm are calculated here from those verified figures, with exact decimals; no model writes
@@ -25,7 +27,7 @@ from typing import Any, Literal
 from app.reporting.contracts import Period, SalesReportIntent
 from app.reporting.prompts import format_money
 
-Form = Literal["total", "compare", "average", "check"]
+Form = Literal["total", "compare", "average", "check", "unranked"]
 Measure = Literal["net", "gross", "orders"]
 Direction = Literal["about", "over", "under"]
 
@@ -66,6 +68,8 @@ class Asked:
             return f"What were fulfilled sales in {first} compared with {self.periods[1]}?"
         if self.form == "average":
             return f"What was the average order value in {first}?"
+        if self.form == "unranked":
+            return f"Was {first} the best month for fulfilled sales?"
         if self.form == "check" and self.claim:
             if self.claim.measure == "orders":
                 return f"Were there {self.claim.written} fulfilled orders in {first}?"
@@ -122,6 +126,7 @@ _FORMS: tuple[tuple[Form, re.Pattern[str]], ...] = (
     ),
     ("total", re.compile(r"What were fulfilled sales in (.+?)\?", re.I)),
     ("average", re.compile(r"What was the average order value in (.+?)\?", re.I)),
+    ("unranked", re.compile(r"Was (.+?) the best month for fulfilled sales\?", re.I)),
 )
 _CHECK_SALES = re.compile(
     rf"Were (?:(net|gross) )?fulfilled sales (?:(over|under) )?({_AMOUNT}) in (.+?)\?", re.I
@@ -244,6 +249,20 @@ def calculated_sentences(
     net, gross, orders = "net_sales", "gross_sales", "order_count"
     if form == "compare":
         return _compared(first, sections[1], money)
+    if form == "unranked":
+        return [
+            (
+                f"The sales report can\u2019t rank months, so I can\u2019t say whether "
+                f"{first.label} was the best month.",
+                [],
+            ),
+            (
+                f"Net sales (without tax) in {first.label} were {money(first.amount(net))}, or "
+                f"{money(first.amount(gross))} with tax, from {int(first.amount(orders)):,} "
+                "fulfilled orders.",
+                [(0, net), (0, gross), (0, orders)],
+            ),
+        ]
     if form == "average":
         average = first.average
         return [

@@ -380,6 +380,8 @@ def _route_fixed(text: str, profile: ReportProfile, reference: date | None) -> R
         periods.append(period)
     if not all(_supported(profile, p) for p in periods):
         return RouteDecision("unsupported", "period_kind")
+    if asked.form == "unranked" and periods[0].kind != "month":
+        return RouteDecision("unsupported", "period_kind")  # "the best month" names a month
     if len(periods) == 2 and periods[0] == periods[1]:
         return RouteDecision("clarify", "same_period_twice")
     intents = [_intent(profile, p) for p in periods]

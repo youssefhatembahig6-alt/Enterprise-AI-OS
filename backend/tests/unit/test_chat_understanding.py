@@ -654,3 +654,60 @@ def test_the_reading_is_searched_when_another_word_already_chose_documents() -> 
     handler, asked = ask(typed, output)
     assert handler == "documents"
     assert asked.startswith("Is the session timeout 1 hour if I am idle?")
+
+
+# -- "was nov 25 our best month ever?": the report cannot rank months --------------------
+
+BEST = "was nov 25 our best month ever?"
+UNRANKED = "Was November 2025 the best month for fulfilled sales?"
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"want": "other", "periods": ["November 2025"]},
+        {"want": "total", "periods": []},
+        {"want": "total", "periods": None},
+        {"want": None, "periods": None},
+        # What the live model said on 2026-12-05.
+        {"want": "check", "periods": ["November 2025"], "claim": "best month ever"},
+    ],
+)
+def test_a_named_best_month_reaches_sales_whatever_the_model_wants(fields: dict[str, Any]) -> None:
+    assert ask(BEST, says("sales", "Was November 2025 our best month ever?", **fields)) == (
+        "report",
+        UNRANKED,
+    )
+    decision = route(UNRANKED, PROFILE, REFERENCE)
+    assert (decision.kind, decision.form) == ("sales_report", "unranked")
+    assert decision.intent is not None and decision.intent.period.label == "November 2025"
+
+
+def test_the_best_month_rule_reads_the_named_month_only() -> None:
+    other = says("sales", periods=["November 2025"], want="other")
+    assert ask("was november our best month?", other)[1] == (
+        "Was the most recent November the best month for fulfilled sales?"
+    )
+    assert ask("was march '26 our record month", other)[1] == (
+        "Was March 2026 the best month for fulfilled sales?"
+    )
+    # No month, a customer, a day or a stated amount: not this question.
+    assert "best month for" not in ask("what was our best month ever?", other)[1]
+    customer = "who was our best customer in nov 2025?"
+    assert ask(customer, other) != (
+        "report",
+        "Was November 2025 the best month for fulfilled sales?",
+    )
+    assert "best month for" not in ask("was nov 25th our best month?", other)[1]
+    check = says("sales", periods=["November 2025"], want="check", claim="30 million")
+    assert ask("was nov 25 our best month ever at 30 million?", check)[1] == (
+        "Were fulfilled sales 30 million in November 2025?"
+    )
+    # The model cannot ask it itself.
+    assert ask(BEST, says("sales", periods=["November 2025"], want="unranked"))[1] != UNRANKED
+
+
+def test_a_best_quarter_is_not_answered_as_a_month() -> None:
+    assert route("Was Q4 2025 the best month for fulfilled sales?", PROFILE, REFERENCE).kind == (
+        "unsupported"
+    )

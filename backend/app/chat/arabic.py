@@ -313,6 +313,12 @@ def calculated_summary(form: Form, claim: Claim | None, sections: Sequence[Secti
         if checked.right:
             return f"نعم، {said}."
         return f"لا، {said}، وليس {_isolated(claim.text)}."
+    if form == "unranked":
+        return (
+            f"تقرير المبيعات لا يرتب الأشهر، لذلك لا أستطيع أن أقول إن {name} كان أفضل شهر. "
+            f"صافي المبيعات المنفذة في {name} قبل الضريبة {money(first.amount('net_sales'))}، "
+            f"و{money(first.amount('gross_sales'))} شامل الضريبة."
+        )
     return None
 
 
