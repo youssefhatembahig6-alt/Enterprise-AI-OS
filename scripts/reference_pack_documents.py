@@ -26,7 +26,8 @@ Permissions from the pack (documents.jsonl, departments.jsonl, document_acl.json
 * the pack's two per-user ACL rows name a pack user who is not a development user, so
   they are listed and skipped.
 
-GitHub code sources and the isolation tenant are left alone.
+GitHub code sources, the department demo documents (backend/fixtures/departments,
+applied by scripts/department_documents.py) and the isolation tenant are left alone.
 """
 
 from __future__ import annotations
@@ -36,6 +37,7 @@ import base64
 import json
 import sys
 import time
+import tomllib
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -45,6 +47,14 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_PACK = ROOT.parent / "Grad" / "reference-data" / "niletech-0.1.6"
 TENANT = "niletech"
 ADMIN = "access.admin@niletech.example"
+DEPARTMENT_MANIFEST = ROOT / "backend" / "fixtures" / "departments" / "documents.toml"
+
+
+def department_titles() -> set[str]:
+    """Titles of the department demo documents, which this script keeps."""
+
+    manifest = tomllib.loads(DEPARTMENT_MANIFEST.read_text("utf-8"))
+    return {d["title"] for d in manifest["documents"]}
 
 
 def call(method: str, url: str, token: str | None = None, body: object = None) -> Any:
@@ -139,6 +149,7 @@ def main() -> None:
         d
         for d in current
         if d["title"] not in titles
+        and d["title"] not in department_titles()
         and not str(d["title"]).endswith((".py", ".ts", ".js"))
     ]
     missing = [d for d in docs if d["title"] not in {c["title"] for c in current}]
