@@ -236,6 +236,13 @@ def _period_name(period: Period) -> str:
     start, end = period.start, period.end
     if period.kind == "month":
         return f"{_MONTH_NAMES[start.month - 1]} {start.year}"
+    if period.kind == "days":
+        if start == end:
+            return f"يوم {start.day} {_MONTH_NAMES[start.month - 1]} {start.year}"
+        first = f"{start.day} {_MONTH_NAMES[start.month - 1]}" + (
+            f" {start.year}" if start.year != end.year else ""
+        )
+        return f"الفترة من {first} إلى {end.day} {_MONTH_NAMES[end.month - 1]} {end.year}"
     if period.kind == "range":
         if period.label == str(start.year):
             return f"عام {start.year}"

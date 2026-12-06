@@ -207,6 +207,10 @@ def _months(period: Period) -> int:
     return 12 * (period.end.year - period.start.year) + period.end.month - period.start.month + 1
 
 
+def _days(period: Period) -> int:
+    return (period.end - period.start).days + 1
+
+
 def _tax(column: str) -> str:
     return "without tax" if column == "net_sales" else "with tax"
 
@@ -372,11 +376,13 @@ def _compared(a: Section, b: Section, money: Money) -> list[tuple[str, list[Cite
             [(0, gross), (1, gross), (0, orders), (1, orders)],
         )
     )
-    lengths = _months(a.intent.period), _months(b.intent.period)
+    unit = "days" if "days" in (a.intent.period.kind, b.intent.period.kind) else "months"
+    length = _days if unit == "days" else _months
+    lengths = length(a.intent.period), length(b.intent.period)
     if lengths[0] != lengths[1]:
         out.append(
             (
-                f"The two periods are not equally long: {lengths[0]} and {lengths[1]} months.",
+                f"The two periods are not equally long: {lengths[0]} and {lengths[1]} {unit}.",
                 [],
             )
         )

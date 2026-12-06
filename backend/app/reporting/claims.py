@@ -23,6 +23,17 @@ from app.reporting.contracts import OUTPUT_COLUMNS, SalesReportIntent
 _MONTHS = "|".join(name for name in calendar.month_name if name)
 _PERIOD_PATTERNS = (
     re.compile(r"\b\d{4}-\d{2}-\d{2}\b"),
+    # "3 to 17 March 2026", "March 3-17": the first day of a range within one month.
+    re.compile(
+        rf"\b\d{{1,2}}(?:st|nd|rd|th)?\s*(?:to|till?|until|through|thru|[-\u2013\u2014])\s*"
+        rf"(?=\d{{1,2}}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:{_MONTHS})\b)",
+        re.I,
+    ),
+    re.compile(
+        rf"\b(?:{_MONTHS})\s+\d{{1,2}}(?:st|nd|rd|th)?\s*(?:to|till?|until|through|thru"
+        rf"|[-\u2013\u2014])\s*\d{{1,2}}(?:st|nd|rd|th)?\b(?:,?\s+\d{{4}})?",
+        re.I,
+    ),
     re.compile(r"\bQ[1-4]\s*\d{4}\b", re.I),
     re.compile(rf"\b(?:{_MONTHS})\s+\d{{1,2}}(?:st|nd|rd|th)?(?:,?\s+\d{{4}})?\b", re.I),
     re.compile(rf"\b\d{{1,2}}(?:st|nd|rd|th)?\s+(?:{_MONTHS})(?:,?\s+\d{{4}})?\b", re.I),

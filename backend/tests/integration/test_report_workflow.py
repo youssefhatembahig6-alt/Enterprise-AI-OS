@@ -246,6 +246,59 @@ def test_other_periods_use_runtime_verification_not_stored_answers(
     assert case["distractor_all_status_net"] not in stream.raw
 
 
+DAY_RANGE_QUESTION = "fulfilled sales from 3 Feb to 17 Mar 2026"
+
+
+def test_exact_days_are_reported_for_exactly_those_days(
+    make_client: Callable[..., TestClient], report_db: DbHarness
+) -> None:
+    """Found live on 6 Dec 2026: this question was answered for all of March, labelled
+    verified. The query, the evidence and the title must cover 3 February to 17 March."""
+
+    client = make_client()  # the deterministic double writes SQL for the window it is given
+    token = token_for(client, report_db, FINANCE)
+    stream = ask(client, token, DAY_RANGE_QUESTION)
+    assert stream.done["outcome"] == "published", stream.raw[-600:]
+    (table,) = [f for f in stream.of("token") if f.data["part"] == "table"]
+    run = client.get(f"/api/v1/runs/{stream.run_id}", headers=auth(token)).json()
+    assert run["result"]["title"] == "Fulfilled sales, 3 February to 17 March 2026"
+    evidence_id = run["result"]["evidence"]["evidence_id"]
+    evidence = client.get(f"/api/v1/evidence/{evidence_id}", headers=auth(token)).json()
+    assert evidence["semantics"]["verified"]["window"] == ["2026-02-03", "2026-03-17"]
+    assert "2026-02-03" in evidence["executed_sql"] and "2026-03-17" in evidence["executed_sql"]
+    values = {c["column"]: c["value"] for c in table.data["table"]["rows"][0]}
+    assert evidence["rows"] == [[values[c["name"]] for c in evidence["columns"]]]
+
+    # All of March is a different answer: the one that used to be shown for this question.
+    march = ask(client, token, "fulfilled sales in March 2026")
+    assert march.done["outcome"] == "published"
+    (march_table,) = [f for f in march.of("token") if f.data["part"] == "table"]
+    march_values = {c["column"]: c["value"] for c in march_table.data["table"]["rows"][0]}
+    assert march_values != values
+
+
+def test_a_query_for_the_whole_month_is_rejected_for_a_day_range(
+    make_client: Callable[..., TestClient], report_db: DbHarness
+) -> None:
+    march_sql = sql(
+        "o.order_date >= DATE '2026-03-01' AND o.order_date <= DATE '2026-03-31'"
+        " AND o.status = 'FULFILLED'"
+    )
+    client = make_client(FakeModelClient({"sql": [march_sql] * 4}))
+    stream = ask(client, token_for(client, report_db, FINANCE), DAY_RANGE_QUESTION)
+    assert stream.done["outcome"] != "published", stream.raw[-600:]
+    assert not [f for f in stream.of("token") if f.data.get("part") == "table"]
+
+
+def test_a_day_without_its_year_is_clarified(
+    make_client: Callable[..., TestClient], report_db: DbHarness
+) -> None:
+    client = make_client()
+    stream = ask(client, token_for(client, report_db, FINANCE), "fulfilled sales on 5 March")
+    assert stream.done["outcome"] != "published", stream.raw[-600:]
+    assert not [f for f in stream.of("token") if f.data.get("part") == "table"]
+
+
 # -- semantic failures, repairs and abstention -------------------------------------------
 
 

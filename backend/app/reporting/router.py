@@ -80,6 +80,179 @@ _SPAN = re.compile(rf"({_MONTH_RE})(?: (\d{{4}}))? to ({_MONTH_RE}) (\d{{4}})", 
 _WHOLE_YEAR = re.compile(r"(?:19|20)\d{2}")
 _YEAR_ONLY = re.compile(r"\b(?:in|for|during)\s+(\d{4})\b", re.I)
 
+# Day-level dates: "3 Feb 2026", "February 3, 2026", "2026-02-03", and ranges of them
+# ("from 3 Feb to 17 Mar 2026", "3-17 March 2026", "March 3 to 17, 2026"). They are read
+# before months and quarters, so "17 Mar 2026" is never taken for the whole of March.
+_ORD = r"(?:st|nd|rd|th)?"
+_CONN = r"\s*(?:to|till?|until|through|thru|[-\u2013\u2014])\s*"
+_DAY_DATE = re.compile(
+    r"\b(?P<iy>\d{4})-(?P<im>\d{1,2})-(?P<id>\d{1,2})\b"
+    rf"|\b(?P<dd>\d{{1,2}}){_ORD}\s+(?:of\s+)?(?P<dm>{_MONTH_RE})\b\.?(?:,?\s+(?P<dy>\d{{4}})\b)?"
+    rf"|\b(?P<md>{_MONTH_RE})\.?\s+(?:the\s+)?(?P<mdd>\d{{1,2}})(?P<mo>st|nd|rd|th)?(?![\d:])\b"
+    r"(?:,?\s+(?P<my>\d{4})\b)?",
+    re.I,
+)
+# "3 to 17 March 2026", "3rd-17th of March": two days of one month.
+_DAYS_OF_MONTH = re.compile(
+    rf"\b(?P<a>\d{{1,2}}){_ORD}(?:{_CONN}|\s+and\s+)(?P<b>\d{{1,2}}){_ORD}\s+(?:of\s+)?"
+    rf"(?P<m>{_MONTH_RE})\b\.?(?:,?\s+(?P<y>\d{{4}})\b)?",
+    re.I,
+)
+# "March 3 to 17, 2026", "Mar 3-17".
+_MONTH_DAYS = re.compile(
+    rf"\b(?P<m>{_MONTH_RE})\.?\s+(?P<a>\d{{1,2}}){_ORD}(?:{_CONN}|\s+and\s+)"
+    rf"(?P<b>\d{{1,2}}){_ORD}(?![\d:])\b(?:,?\s+(?P<y>\d{{4}})\b)?",
+    re.I,
+)
+_BETWEEN = re.compile(r"\bbetween\s+$", re.I)
+_DAY_YEAR = re.compile(r"\b(?:19|20)\d{2}\b")
+
+
+@dataclass(frozen=True, slots=True)
+class _DayRef:
+    day: int
+    month: int
+    year: int | None
+
+
+def _day_ref(match: re.Match[str]) -> _DayRef:
+    if match.group("iy"):
+        return _DayRef(int(match.group("id")), int(match.group("im")), int(match.group("iy")))
+    if match.group("dd"):
+        year = match.group("dy")
+        return _DayRef(
+            int(match.group("dd")), _MONTHS[match.group("dm").lower()], int(year) if year else None
+        )
+    year = match.group("my")
+    return _DayRef(
+        int(match.group("mdd")), _MONTHS[match.group("md").lower()], int(year) if year else None
+    )
+
+
+def _on(ref: _DayRef, year: int) -> date | None:
+    try:
+        return date(year, ref.month, ref.day)
+    except ValueError:
+        return None  # 30 February
+
+
+def day_period(start: date, end: date) -> Period:
+    """The days from ``start`` to ``end``; whole months keep their usual name and kind."""
+
+    whole = start.day == 1 and (end + timedelta(days=1)).day == 1
+    if whole and (months := span((start.year, start.month), (end.year, end.month))):
+        return months
+
+    def name(d: date, year: bool = True) -> str:
+        return f"{d.day} {calendar.month_name[d.month]}" + (f" {d.year}" if year else "")
+
+    if start == end:
+        label = name(start)
+    elif (start.year, start.month) == (end.year, end.month):
+        label = f"{start.day} to {name(end)}"
+    else:
+        label = f"{name(start, start.year != end.year)} to {name(end)}"
+    return Period(kind="days", start=start, end=end, label=label)
+
+
+def _resolve(first: _DayRef, last: _DayRef | None, years: set[int]) -> Period | None:
+    """The period of one day or two, with a year taken from the other end (or the only
+    year written in the question); None when the year is unknown or a date is not real."""
+
+    if last is None:
+        year = first.year if first.year is not None else (min(years) if len(years) == 1 else None)
+        day = _on(first, year) if year is not None else None
+        return day_period(day, day) if day else None
+    y1, y2 = first.year, last.year
+    if y1 is None and y2 is None and len(years) == 1:
+        y2 = next(iter(years))
+    if y2 is None and y1 is not None:
+        y2 = y1 + ((last.month, last.day) < (first.month, first.day))
+    if y1 is None and y2 is not None:
+        y1 = y2 - ((first.month, first.day) > (last.month, last.day))
+    if y1 is None or y2 is None:
+        return None
+    start, end = _on(first, y1), _on(last, y2)
+    if start is None or end is None or end < start:
+        return None
+    return day_period(start, end)
+
+
+@dataclass(frozen=True, slots=True)
+class DayMention:
+    """Day-level dates in a question: where they are, and their period (None when the
+    year is missing or a date is not real: the question then needs clarifying)."""
+
+    start: int
+    end: int
+    period: Period | None
+
+
+def day_mentions(text: str) -> list[DayMention]:
+    """The day-level dates and date ranges written in ``text``, in order."""
+
+    years = {int(y) for y in _DAY_YEAR.findall(text)}
+    found: list[DayMention] = []
+    masked = text
+    for pattern in (_DAYS_OF_MONTH, _MONTH_DAYS):
+        for match in pattern.finditer(masked):
+            if " and " in match.group(0).lower() and not _BETWEEN.search(masked[: match.start()]):
+                continue
+            month, year = _MONTHS[match.group("m").lower()], match.group("y")
+            y = int(year) if year else None
+            period = _resolve(
+                _DayRef(int(match.group("a")), month, y),
+                _DayRef(int(match.group("b")), month, y),
+                years,
+            )
+            found.append(DayMention(match.start(), match.end(), period))
+        for m in found:
+            masked = masked[: m.start] + " " * (m.end - m.start) + masked[m.end :]
+    dates = list(_DAY_DATE.finditer(masked))
+
+    def weak(d: re.Match[str]) -> bool:
+        # "march 25" is March 2025 (as the chat reads it), not 25 March: alone, a bare day
+        # of 20 or more after a month name counts only with an ordinal or a year.
+        return bool(
+            d.group("md") and not d.group("mo") and not d.group("my") and int(d.group("mdd")) >= 20
+        )
+
+    i = 0
+    while i < len(dates):
+        here = dates[i]
+        after = dates[i + 1] if i + 1 < len(dates) else None
+        between = masked[here.end() : after.start()] if after else ""
+        joined = after is not None and (
+            re.fullmatch(_CONN, between, re.I)
+            or (
+                re.fullmatch(r"\s+and\s+", between, re.I)
+                and _BETWEEN.search(masked[: here.start()])
+            )
+        )
+        if joined and after is not None:
+            period = _resolve(_day_ref(here), _day_ref(after), years)
+            found.append(DayMention(here.start(), after.end(), period))
+            i += 2
+            continue
+        if not weak(here):
+            period = _resolve(_day_ref(here), None, years)
+            found.append(DayMention(here.start(), here.end(), period))
+        i += 1
+    return sorted(found, key=lambda m: m.start)
+
+
+def _without_days(text: str, mentions: list[DayMention]) -> str:
+    for m in mentions:
+        text = text[: m.start] + " " * (m.end - m.start) + text[m.end :]
+    return text
+
+
+def has_undated_days(text: str) -> bool:
+    """Whether ``text`` names a day whose period is not certain (no year, not a real date)."""
+
+    return any(m.period is None for m in day_mentions(text))
+
+
 _TOPIC = re.compile(r"\b(sales|sold|sell|revenue|turnover|orders?|bookings?)\b", re.I)
 
 # Requests for a different definition or grain than the supported report.
@@ -202,6 +375,9 @@ def written_period(text: str) -> Period | None:
     """The period that ``text`` alone names, with its year."""
 
     text = text.strip()
+    days = day_mentions(text)
+    if len(days) == 1 and (days[0].start, days[0].end) == (0, len(text)):
+        return days[0].period
     if _WHOLE_YEAR.fullmatch(text):
         return span((int(text), 1), (int(text), 12))
     if match := _SPAN.fullmatch(text):
@@ -213,7 +389,13 @@ def written_period(text: str) -> Period | None:
     return found[0] if len(found) == 1 else None
 
 
+def _a_year_before(day: date) -> date:
+    return day.replace(year=day.year - 1, day=min(day.day, 28 if day.month == 2 else day.day))
+
+
 def _year_earlier(period: Period) -> Period | None:
+    if period.kind == "days":
+        return day_period(_a_year_before(period.start), _a_year_before(period.end))
     return span(
         (period.start.year - 1, period.start.month), (period.end.year - 1, period.end.month)
     )
@@ -222,6 +404,8 @@ def _year_earlier(period: Period) -> Period | None:
 def next_to(period: Period, step: Literal[-1, 1]) -> Period | None:
     """The month, quarter or calendar year before or after this one."""
 
+    if period.kind == "days":
+        return None  # no fixed "next" for a run of days
     if period.kind == "range":
         year = period.start.year + step
         return span((year, 1), (year, 12)) if period.label == str(period.start.year) else None
@@ -233,6 +417,11 @@ def next_to(period: Period, step: Literal[-1, 1]) -> Period | None:
 
 def extract_periods(question: str) -> list[Period]:
     found: dict[tuple[date, date], Period] = {}
+    days = day_mentions(question)
+    for mention in days:
+        if mention.period is not None:
+            found[(mention.period.start, mention.period.end)] = mention.period
+    question = _without_days(question, days)
 
     def add(period: Period, start: int) -> None:
         found[(period.start, period.end)] = period
@@ -386,7 +575,8 @@ def _intent(profile: ReportProfile, period: Period) -> SalesReportIntent:
 
 
 def _supported(profile: ReportProfile, period: Period) -> bool:
-    return ("month" if period.kind == "range" else period.kind) in profile.periods
+    # A range of whole months or of days is reported from the same order dates as a month.
+    return ("month" if period.kind in ("range", "days") else period.kind) in profile.periods
 
 
 def _route_fixed(text: str, profile: ReportProfile, reference: date | None) -> RouteDecision | None:
@@ -428,6 +618,8 @@ def route(question: str, profile: ReportProfile, reference: date | None = None) 
         return RouteDecision("unsupported", reason)
 
     text = after_correction(text)
+    if has_undated_days(text):
+        return RouteDecision("clarify", "no_period")  # a day without its year, or 30 February
     periods = extract_periods(text)
     if not periods and reference is not None:
         relative = relative_period(text, reference)

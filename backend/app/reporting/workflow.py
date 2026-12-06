@@ -81,7 +81,7 @@ from app.reporting.prompts import (
     router_messages,
     sql_messages,
 )
-from app.reporting.router import latest_period, route, span
+from app.reporting.router import day_period, latest_period, route, span
 from app.reporting.semantics import QuerySemantics, SemanticVerifier, check_probe
 from app.reporting.sql_guard import SqlRejected, ValidatedSql, validate_sql
 from app.repositories.audit import record_audit_event
@@ -416,11 +416,17 @@ class ReportWorkflow:
 
         reference: date = state["dataset"]["reference_date"]
         first: date | None = state["dataset"].get("first_date")
-        early = first is not None and period.start < first.replace(day=1)
+        early = first is not None and period.start < (
+            first if period.kind == "days" else first.replace(day=1)
+        )
         if not early and period.end <= reference:
             return None
         available: Period | None = None
-        if period.kind == "range":  # the part of it that the data holds
+        if period.kind == "days":  # the days of it that the data holds
+            start = max(period.start, first) if first else period.start
+            end = min(period.end, reference)
+            available = day_period(start, end) if start <= end else None
+        elif period.kind == "range":  # the part of it that the data holds
             end = min(period.end, latest_period("month", reference).end)
             start = max(period.start, first.replace(day=1)) if first else period.start
             available = span((start.year, start.month), (end.year, end.month))
