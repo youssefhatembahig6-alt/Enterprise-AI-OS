@@ -293,6 +293,8 @@ def create_app(  # noqa: PLR0915
             "X-Handler",
             "X-Next-Questions",
             "X-Content-SHA256",
+            # The PDF file name for downloads from the chat (the web app runs on another origin).
+            "Content-Disposition",
         ],
         max_age=600,
     )
