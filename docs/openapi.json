@@ -1653,6 +1653,56 @@
         "title": "RoleIn",
         "type": "object"
       },
+      "RunFigureOut": {
+        "additionalProperties": false,
+        "properties": {
+          "caption": {
+            "description": "Numbered caption, the same text the PDF attachment uses.",
+            "title": "Caption",
+            "type": "string"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "image": {
+            "description": "The chart as a ``data:image/png;base64,`` URL, drawn from the published result's cells only (no query, model call or network fetch).",
+            "title": "Image",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "single_stacked",
+              "single_separate",
+              "comparison"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "periods": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Periods",
+            "type": "array"
+          },
+          "run_id": {
+            "format": "uuid",
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "kind",
+          "periods",
+          "currency",
+          "caption",
+          "image"
+        ],
+        "title": "RunFigureOut",
+        "type": "object"
+      },
       "RunOut": {
         "additionalProperties": false,
         "properties": {
@@ -7339,6 +7389,75 @@
           }
         ],
         "summary": "Run Events",
+        "tags": [
+          "reports"
+        ]
+      }
+    },
+    "/api/v1/runs/{run_id}/figure": {
+      "get": {
+        "description": "The chart of a published verified report, the same one its PDF attachment carries.\n\n404, like the run itself, when the run is not the caller's, is not a published report,\nhas no net, tax and gross sales columns to plot, or the caller lost access to its data.",
+        "operationId": "get_run_figure_api_v1_runs__run_id__figure_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunFigureOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Run Figure",
         "tags": [
           "reports"
         ]

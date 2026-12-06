@@ -43,7 +43,7 @@ import {
 import { actions, type Recipient } from "./actions";
 import { prepareEmailDraft } from "./emailDraft";
 import { history } from "./history";
-import { cancelReport, type ChatStart, type Citation } from "./reports";
+import { cancelReport, fetchRunFigure, type ChatStart, type Citation, type RunFigure } from "./reports";
 import { askNext, executeChatTurn, replayRun } from "./runStream";
 import {
   answerDocuments,
@@ -404,6 +404,32 @@ function EmailDraftForm({
   );
 }
 
+/** The report's chart, drawn by the server from the verified table above it. */
+function ReportFigure({ token, runId }: { token: string; runId: string }) {
+  const [figure, setFigure] = useState<RunFigure | null>(null);
+  useEffect(() => {
+    let live = true;
+    setFigure(null);
+    fetchRunFigure(token, runId)
+      .then((f) => {
+        if (live) setFigure(f);
+      })
+      .catch(() => {
+        // The chart is extra: the verified table above already carries every figure.
+      });
+    return () => {
+      live = false;
+    };
+  }, [token, runId]);
+  if (!figure) return null;
+  return (
+    <figure className="report-figure">
+      <img src={figure.image} alt={`Chart. ${figure.caption}`} />
+      <figcaption dir="auto">{figure.caption}</figcaption>
+    </figure>
+  );
+}
+
 function Answer({
   turn,
   served,
@@ -568,6 +594,7 @@ function Answer({
                 </tbody>
               </table>
             </div>
+            {view.done?.outcome === "published" && view.runId ? <ReportFigure token={token} runId={view.runId} /> : null}
             {calculated ? null : sentences}
             {view.definition ? (
               <p className="note">

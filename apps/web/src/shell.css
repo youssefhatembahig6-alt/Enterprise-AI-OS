@@ -150,6 +150,9 @@ select option:checked { background-color: var(--surface-2); color: var(--fg); }
 .eaios-shell .vpill.w { background: var(--soft-warn); color: var(--warn); }
 .eaios-shell .note { color: var(--muted); font-size: 12.5px; margin: 0; }
 .eaios-shell .refuse { margin: 0; white-space: pre-line; unicode-bidi: plaintext; }
+.eaios-shell .report-figure { margin: 10px 0; max-width: 640px; }
+.eaios-shell .report-figure img { display: block; width: 100%; height: auto; border-radius: 8px; background: #fff; border: 1px solid var(--line); }
+.eaios-shell .report-figure figcaption { margin-top: 6px; color: var(--muted); font-size: 12.5px; }
 .eaios-shell .original-quote { margin: 0; padding: 8px 12px; border-left: 3px solid var(--line); background: var(--surface); border-radius: 0 8px 8px 0; }
 .eaios-shell .original-quote blockquote { margin: 0; max-height: 30vh; overflow: auto; white-space: pre-line; }
 .eaios-shell .original-quote figcaption { margin-top: 6px; color: var(--muted); font-size: 12.5px; }

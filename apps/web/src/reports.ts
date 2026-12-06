@@ -340,6 +340,38 @@ export async function fetchCitationFile(token: string, runId: string, citationId
   return response.blob();
 }
 
+/** The chart of a published verified report: the same figure its PDF attachment carries. */
+export interface RunFigure {
+  run_id: string;
+  kind: "single_stacked" | "single_separate" | "comparison";
+  periods: string[];
+  currency: string;
+  caption: string;
+  /** A ``data:image/png;base64,`` URL (the CSP allows ``img-src data:``, not blob:). */
+  image: string;
+}
+
+/** Only an inline PNG is ever put in an ``<img>``: never a remote or script URL. */
+export function isFigureImage(url: unknown): url is string {
+  return typeof url === "string" && /^data:image\/png;base64,[A-Za-z0-9+/]+=*$/.test(url);
+}
+
+/**
+ * The run's chart, or ``null`` when it has none (not a sales report with net, tax and
+ * gross columns, or the caller no longer has access: the server answers 404 for all).
+ */
+export async function fetchRunFigure(token: string, runId: string): Promise<RunFigure | null> {
+  const response = await fetch(`${API_BASE_URL}/api/v1/runs/${encodeURIComponent(runId)}/figure`, {
+    headers: headers(token),
+    credentials: FETCH_CREDENTIALS,
+    cache: "no-store",
+  });
+  if (response.status === 404) return null;
+  if (!response.ok) throw await errorFrom(response);
+  const figure = (await response.json()) as RunFigure;
+  return isFigureImage(figure.image) && typeof figure.caption === "string" ? figure : null;
+}
+
 export interface DocumentSummary {
   document_id: string;
   title: string;
