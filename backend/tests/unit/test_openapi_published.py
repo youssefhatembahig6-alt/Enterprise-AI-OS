@@ -37,6 +37,8 @@ def test_published_openapi_matches_app() -> None:
         "/api/v1/runs/{run_id}",
         "/api/v1/runs/{run_id}/events",
         "/api/v1/runs/{run_id}/cancel",
+        "/api/v1/runs/{run_id}/figure",
+        "/api/v1/runs/{run_id}/report.pdf",
         "/api/v1/evidence/{evidence_id}",
         "/api/v1/model/status",
         # M8: private chat history

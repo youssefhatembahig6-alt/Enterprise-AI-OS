@@ -117,6 +117,18 @@ class RunOut(StrictModel):
     )
 
 
+class RunFigureOut(StrictModel):
+    run_id: UUID
+    kind: Literal["single_stacked", "single_separate", "comparison"]
+    periods: list[str]
+    currency: str
+    caption: str = Field(description="Numbered caption, the same text the PDF attachment uses.")
+    image: str = Field(
+        description="The chart as a ``data:image/png;base64,`` URL, drawn from the published "
+        "result's cells only (no query, model call or network fetch)."
+    )
+
+
 class EvidenceOut(StrictModel):
     evidence_id: UUID
     run_id: UUID

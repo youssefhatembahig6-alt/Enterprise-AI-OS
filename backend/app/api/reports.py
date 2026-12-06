@@ -6,6 +6,7 @@ Foreign, unknown and no-longer-authorized runs and evidence all return the same 
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import re
@@ -16,10 +17,12 @@ from typing import Annotated, Any
 from urllib.parse import quote
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, Query, Request, status
+from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
+from app.actions.figure import FigureUnavailable, render_figure
+from app.actions.pdf import PdfRenderError, render_report_pdf
 from app.api.admin import capability_disabled
 from app.api.deps import CurrentContext
 from app.api.errors import ApiError, unauthenticated
@@ -33,17 +36,20 @@ from app.chat.translation import (
     to_english,
 )
 from app.chat.understanding import Reading, read_question
+from app.reporting import store
 from app.reporting.contracts import (
     ABSTENTION_MESSAGES,
     AbstentionCode,
     EventType,
+    RunStatus,
     Step,
 )
 from app.reporting.model_client import ModelClient
 from app.reporting.router import _TOPIC, _YEAR_ONLY, extract_periods, unsupported_reason
 from app.reporting.service import ReportService, RunNotFound, sse_frame
 from app.schemas.auth import ErrorResponse
-from app.schemas.reports import ChatRequest, EvidenceOut, RunOut
+from app.schemas.reports import ChatRequest, EvidenceOut, RunFigureOut, RunOut
+from app.security.context import AccessContext
 from app.tenancy.config import RUN_KIND_PACK, CapabilityDisabled, load_settings
 
 router = APIRouter(prefix="/api/v1", tags=["reports"])
@@ -412,6 +418,97 @@ def get_run(run_id: UUID, ctx: CurrentContext, service: Service) -> RunOut:
         last_event_id=run.last_seq,
         diagnostics=_diagnostics(run.stats) if content_allowed else None,
         result=run.result if content_allowed else None,
+    )
+
+
+def _published_report(
+    ctx: AccessContext, service: ReportService, run_id: UUID
+) -> tuple[store.RunRow, dict[str, Any]]:
+    """The caller's published report run and its result, while they still have access;
+    otherwise the same 404 as an unknown run."""
+
+    try:
+        run, content_allowed = service.get_run(ctx, run_id)
+    except RunNotFound as exc:
+        raise _not_found() from exc
+    if (
+        run.kind != "report"
+        or run.status is not RunStatus.PUBLISHED
+        or not content_allowed
+        or not run.result
+    ):
+        raise _not_found()
+    return run, run.result
+
+
+@router.get(
+    "/runs/{run_id}/figure",
+    response_model=RunFigureOut,
+    responses={401: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
+)
+def get_run_figure(
+    run_id: UUID, ctx: CurrentContext, service: Service, response: Response
+) -> RunFigureOut:
+    """The chart of a published verified report, the same one its PDF attachment carries.
+
+    404, like the run itself, when the run is not the caller's, is not a published report,
+    has no net, tax and gross sales columns to plot, or the caller lost access to its data.
+    """
+
+    run, result = _published_report(ctx, service, run_id)
+    try:
+        rendered = render_figure(result, figure_number=1)
+    except FigureUnavailable as exc:
+        raise _not_found() from exc
+    response.headers["Cache-Control"] = "no-store"
+    spec = rendered.spec
+    return RunFigureOut(
+        run_id=run.id,
+        kind=spec.kind,
+        periods=list(spec.periods),
+        currency=spec.currency,
+        caption=spec.caption,
+        image="data:image/png;base64," + base64.b64encode(rendered.png).decode(),
+    )
+
+
+@router.get(
+    "/runs/{run_id}/report.pdf",
+    response_class=Response,
+    responses={
+        401: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        200: {
+            "description": "The verified report as a PDF, the same document a report email "
+            "attaches, for preview in the chat.",
+            "content": {"application/pdf": {}},
+        },
+    },
+)
+def get_run_pdf(run_id: UUID, ctx: CurrentContext, service: Service) -> Response:
+    """Render the published report as a PDF on request (nothing is stored or sent).
+
+    Same template, figure and checks as the email attachment; 404 as for the run itself,
+    ``422 report_pdf_failed`` when this result cannot be rendered.
+    """
+
+    _run, result = _published_report(ctx, service, run_id)
+    try:
+        pdf = render_report_pdf(result, ctx.display_name)
+    except PdfRenderError as exc:
+        raise ApiError(
+            422, "report_pdf_failed", "The PDF could not be made from this report."
+        ) from exc
+    return Response(
+        pdf.content,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f"inline; filename*=UTF-8''{quote(pdf.filename, safe='')}",
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+            "X-Content-SHA256": pdf.sha256,
+        },
     )
 
 

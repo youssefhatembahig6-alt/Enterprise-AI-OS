@@ -7,6 +7,9 @@ not model-quality evidence.
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import io
 import json
 import tomllib
 import uuid
@@ -671,6 +674,81 @@ def test_foreign_and_unknown_ids_are_not_found(
     unknown = "00000000-0000-4000-8000-000000000000"
     assert client.get(f"/api/v1/evidence/{unknown}", headers=auth(owner)).status_code == 404
     assert replay(client, owner, unknown).status_code == 404
+
+
+def test_published_report_figure_is_shown_only_to_an_authorized_owner(
+    make_client: Callable[..., TestClient],
+    report_db: DbHarness,
+    revoke_finance_team: Callable[[], None],
+) -> None:
+    client = make_client(FakeModelClient({"sql": [GOOD_SQL], "report": [GOOD_REPORT]}))
+    owner = token_for(client, report_db, FINANCE)
+    live = ask(client, owner, Q1_QUESTION)
+    assert_published_q1(live)
+    url = f"/api/v1/runs/{live.run_id}/figure"
+
+    r = client.get(url, headers=auth(owner))
+    assert r.status_code == 200, r.text
+    assert r.headers["cache-control"] == "no-store"
+    body = r.json()
+    assert body["run_id"] == str(live.run_id)
+    assert body["kind"] == "single_stacked" and body["currency"] == "USD"
+    assert body["caption"].startswith("Figure 1. Net sales and tax,")
+    assert body["image"].startswith("data:image/png;base64,")
+    png = base64.b64decode(body["image"].split(",", 1)[1], validate=True)
+    assert png.startswith(b"\x89PNG\r\n\x1a\n")
+
+    for ref in ("niletech/sales-reader", "niletech/denied-reader", "isolation-test/finance-reader"):
+        foreign = client.get(url, headers=auth(token_for(client, report_db, ref)))
+        assert foreign.status_code == 404
+        assert "image" not in foreign.text
+    unknown = "/api/v1/runs/00000000-0000-4000-8000-000000000000/figure"
+    assert client.get(unknown, headers=auth(owner)).status_code == 404
+    assert client.get(url).status_code == 401
+
+    revoke_finance_team()
+    revoked = client.get(url, headers=auth(owner))
+    assert revoked.status_code == 404
+    assert "image" not in revoked.text
+    assert_no_figures(revoked.text)
+
+
+def test_report_pdf_is_made_on_request_for_an_authorized_owner_only(
+    make_client: Callable[..., TestClient],
+    report_db: DbHarness,
+    revoke_finance_team: Callable[[], None],
+) -> None:
+    import pdfplumber
+
+    client = make_client(FakeModelClient({"sql": [GOOD_SQL], "report": [GOOD_REPORT]}))
+    owner = token_for(client, report_db, FINANCE)
+    live = ask(client, owner, Q1_QUESTION)
+    assert_published_q1(live)
+    url = f"/api/v1/runs/{live.run_id}/report.pdf"
+
+    r = client.get(url, headers=auth(owner))
+    assert r.status_code == 200, r.text
+    assert r.headers["content-type"] == "application/pdf"
+    assert r.headers["cache-control"] == "no-store"
+    assert r.headers["content-disposition"].startswith("inline; filename*=UTF-8''verified-")
+    assert r.content.startswith(b"%PDF-")
+    assert r.headers["x-content-sha256"] == hashlib.sha256(r.content).hexdigest()
+    with pdfplumber.open(io.BytesIO(r.content)) as pdf:
+        text = "\n".join(page.extract_text() or "" for page in pdf.pages)
+    assert "80,934,385.00" in text and "Figure 1." in text
+    # Made on request: nothing is stored, so the run's own record is unchanged.
+    run = client.get(f"/api/v1/runs/{live.run_id}", headers=auth(owner)).json()
+    assert run["status"] == "published"
+
+    for ref in ("niletech/sales-reader", "niletech/denied-reader", "isolation-test/finance-reader"):
+        foreign = client.get(url, headers=auth(token_for(client, report_db, ref)))
+        assert foreign.status_code == 404 and b"%PDF" not in foreign.content
+    assert client.get(url).status_code == 401
+
+    revoke_finance_team()
+    revoked = client.get(url, headers=auth(owner))
+    assert revoked.status_code == 404 and b"%PDF" not in revoked.content
+    assert_no_figures(revoked.text)
 
 
 # -- cancellation, idempotency, durable jobs ------------------------------------------------
