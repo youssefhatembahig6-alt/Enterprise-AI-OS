@@ -47,6 +47,12 @@ export function verificationText(done: DonePayload): VerificationLine | null {
       text: "Figures verified exactly against the query result; summary checked by the development baseline checker (not the final trained checker).",
     };
   }
+  if (v.narrative === "numbers_checked") {
+    return {
+      tone: "ok",
+      text: "Figures verified exactly against the query result, which was built by fixed rules from a checked plan; the model wrote the summary and every number in it was checked against the table.",
+    };
+  }
   if (v.narrative === "calculated") {
     return {
       tone: "ok",

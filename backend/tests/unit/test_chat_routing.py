@@ -292,3 +292,28 @@ def test_a_report_request_without_the_sales_pack_falls_back_to_documents() -> No
 def test_final_hard_test_routes(question: str, route: str, reason: str) -> None:
     decision = route_chat(question, EVERY)
     assert (decision.route, decision.reason) == (route, reason), decision
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Who were our top 3 customers in 2025?",
+        "How much was invoiced and overdue in 2025?",
+        "Which product sold the most units in Q1 2026?",
+        "Sales by region each quarter of 2025",
+        "What share of 2025 sales came from each tier?",
+    ],
+)
+def test_questions_about_sales_data_go_to_the_sales_analysis(question: str) -> None:
+    assert route_chat(question, EVERY).route == "report"
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "What is the policy for overdue invoices?",
+        "Why did customers in Egypt order less?",
+    ],
+)
+def test_policy_and_why_questions_about_customers_are_not_analyses(question: str) -> None:
+    assert route_chat(question, EVERY).route != "report"

@@ -1674,7 +1674,12 @@
             "enum": [
               "single_stacked",
               "single_separate",
-              "comparison"
+              "comparison",
+              "bars",
+              "line",
+              "bars_line",
+              "grouped_bars",
+              "pie"
             ],
             "title": "Kind",
             "type": "string"

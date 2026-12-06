@@ -229,6 +229,32 @@ def _asks_for_figures(text: str) -> bool:
     return period and bool(_SEND_REPORT.search(text))
 
 
+# Questions about the sales data beyond totals ("top 3 customers in 2025", "sales by
+# region", "how much was overdue in 2025"): the sales report plans them. A policy, record or
+# reason word keeps them with documents.
+_DATA_SUBJECT = re.compile(
+    r"\b(customers?|clients?|products?|regions?|countr(?:y|ies)|tiers?|units|invoices?|"
+    r"invoiced|overdue)\b",
+    re.I,
+)
+_DATA_ASK = re.compile(
+    r"\b(top|bottom)\s+\d+\b|\bbest[- ]selling\b|\b(most|least|highest|lowest|biggest|"
+    r"largest|smallest)\b|\b(by|per|each|every)\s+(region|country|customer|client|product|"
+    r"tier|month|quarter|year)\b|\bshare\b",
+    re.I,
+)
+_AMOUNT_ASK = re.compile(r"\b(how\s+much|how\s+many|total|amount|value|sum)\b", re.I)
+
+
+def _asks_sales_data(text: str) -> bool:
+    if not _DATA_SUBJECT.search(text) or _SALES_POLICY.search(text) or _WHY.search(text):
+        return False
+    if _RECORD.search(text):
+        return False
+    period = bool(extract_periods(text) or _YEAR_ONLY.search(text) or _RELATIVE_PERIOD.search(text))
+    return bool(_DATA_ASK.search(text)) or (period and bool(_AMOUNT_ASK.search(text)))
+
+
 def _company_handler(text: str) -> tuple[Handler, str] | None:
     """The company handler the question names, or None when it names none."""
 
@@ -242,6 +268,8 @@ def _company_handler(text: str) -> tuple[Handler, str] | None:
     documents = bool(_DOCUMENTS.search(text))
     if sales and _WHY.search(text):
         return "documents", "explanation_of_figures"
+    if _asks_sales_data(text):
+        return "report", "sales_data_terms"
     if (
         (sales or documents)
         and _SALES_POLICY.search(text)
@@ -276,6 +304,7 @@ _RULES_DECIDE = frozenset(
         "explanation_of_figures",
         "report_request",
         "sales_policy",
+        "sales_data_terms",
     }
 )
 

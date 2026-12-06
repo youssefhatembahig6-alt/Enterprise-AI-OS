@@ -37,11 +37,21 @@ from langgraph.graph import END, START, StateGraph
 from sqlalchemy import Engine, text
 
 from app.chat.arabic import calculated_summary, period_unavailable, sales_summary, with_arabic
+from app.chat.understanding import read_question
 from app.config import ModelMode, Settings
 from app.db.engine import tenant_transaction
+from app.reporting import analysis as an
 from app.reporting import store
 from app.reporting.access import authorize_dataset
-from app.reporting.asked import Claim, Form, Section, calculated_sentences
+from app.reporting.analysis_prompts import (
+    CHECK_MAX_TOKENS,
+    PLAN_MAX_TOKENS,
+    SUMMARY_MAX_TOKENS,
+    check_messages,
+    plan_messages,
+    summary_messages,
+)
+from app.reporting.asked import Claim, Form, Section, calculated_sentences, read_fixed
 from app.reporting.claims import check_sentences
 from app.reporting.contracts import (
     ABSTENTION_MESSAGES,
@@ -125,6 +135,20 @@ class RunState(TypedDict, total=False):
     checker_scores: list[float]
     terminal: Terminal | None
     stage: str
+    # A planned analysis (app.reporting.analysis); "fallback" means the fixed questions
+    # answer instead.
+    planning: bool
+    fallback: bool
+    plan: an.Plan | None
+    plan_attempt: int
+    plan_feedback: list[str]
+    vocab: an.Vocab
+    analysis: dict[str, Any]
+    facts: list[an.Fact]
+    summary_attempt: int
+    summary_feedback: list[str]
+    summary: list[str]
+    summary_cites: list[list[tuple[int, str]]]
 
 
 class _Cancelled(Exception):
@@ -169,6 +193,10 @@ class ReportWorkflow:
         nodes: dict[str, Callable[[RunState], dict[str, Any]]] = {
             "prepare": self.prepare,
             "route": self.route,
+            "plan": self.plan,
+            "check_plan": self.check_plan,
+            "analyse": self.analyse,
+            "summarise": self.summarise,
             "generate_sql": self.generate_sql,
             "check_sql": self.check_sql,
             "execute": self.execute,
@@ -182,7 +210,11 @@ class ReportWorkflow:
             graph.add_node(name, self._wrap(name, fn))  # type: ignore[call-overload]
         graph.add_edge(START, "prepare")
         graph.add_conditional_edges("prepare", self._next_or_finish("route"))
-        graph.add_conditional_edges("route", self._next_or_finish("generate_sql"))
+        graph.add_conditional_edges("route", self._after_route)
+        graph.add_conditional_edges("plan", self._after_planning_step("check_plan"))
+        graph.add_conditional_edges("check_plan", self._after_planning_step("analyse"))
+        graph.add_conditional_edges("analyse", self._after_planning_step("summarise"))
+        graph.add_conditional_edges("summarise", self._after_summary)
         graph.add_conditional_edges("generate_sql", self._after_sql_draft)
         graph.add_conditional_edges("check_sql", self._after_sql_check)
         graph.add_conditional_edges("execute", self._after_execute)
@@ -199,6 +231,32 @@ class ReportWorkflow:
             return "finish" if state.get("terminal") else nxt
 
         return choose
+
+    @staticmethod
+    def _after_route(state: RunState) -> str:
+        if state.get("terminal"):
+            return "finish"
+        return "plan" if state.get("planning") else "generate_sql"
+
+    @staticmethod
+    def _after_planning_step(nxt: str) -> Callable[[RunState], str]:
+        def choose(state: RunState) -> str:
+            if state.get("terminal"):
+                return "finish"
+            if not state.get("planning"):
+                return "route"  # no plan passed: the fixed questions answer
+            if state.get("plan_feedback"):
+                return "plan"
+            return nxt
+
+        return choose
+
+    def _after_summary(self, state: RunState) -> str:
+        if state.get("terminal"):
+            return "finish"
+        if state.get("summary_feedback") and state.get("summary_attempt", 0) < self.max_drafts:
+            return "summarise"
+        return "publish"
 
     def _sql_retry(self, state: RunState) -> str:
         if state.get("terminal"):
@@ -367,6 +425,15 @@ class ReportWorkflow:
     def route(self, state: RunState) -> dict[str, Any]:
         profile = state["profile"]
         reference: date = state["dataset"]["reference_date"]
+        fixed = read_fixed(state["question"])
+        if (
+            self.deps.settings.report_planner
+            and not state.get("fallback")
+            and self.deps.executor is not None
+            # "Were sales over 80 million?": the fixed question checks the claim exactly.
+            and not (fixed is not None and fixed.form == "check")
+        ):
+            return {"planning": True, "plan_attempt": 0, "plan": None}
         decision = route(state["question"], profile, reference)
         self._stats_for(state)["route"] = {"kind": decision.kind, "reason": decision.reason}
         if decision.kind == "clarify":
@@ -720,6 +787,379 @@ class ReportWorkflow:
         self._status(state, Step.REPORT_VERIFICATION, "completed")
         return {"narrative_status": "verified", "checker_scores": values, "report_feedback": []}
 
+    # -- planned analyses (app.reporting.analysis) ---------------------------------------
+
+    def _fall_back(self, state: RunState, why: str) -> dict[str, Any]:
+        """No plan passed: the fixed questions answer, as when the planner is off."""
+
+        self._stat(state, "rejections", f"plan:{why}")
+        question = state["question"]
+        decision = route(question, state["profile"], state["dataset"]["reference_date"])
+        if decision.kind not in ("sales_report", "ask_model"):
+            reading = read_question(self.deps.model, question, cancel=self._token(state))
+            if reading is not None and reading.report:
+                question = reading.report
+        return {
+            "planning": False,
+            "fallback": True,
+            "plan": None,
+            "plan_feedback": [],
+            "question": question,
+        }
+
+    def _model_call(self, state: RunState, purpose: str, answer: Any) -> None:
+        self._stat(
+            state,
+            "model_calls",
+            {
+                "purpose": purpose,
+                "seconds": round(answer.total_seconds, 3),
+                "ttft": answer.ttft_seconds,
+                "tokens": answer.completion_tokens,
+            },
+        )
+
+    def _query(self, state: RunState, sql: str) -> QueryResult:
+        executor = self.deps.executor
+        assert executor is not None  # noqa: S101 - planning only runs with an executor
+        return executor.execute(
+            tenant_id=state["tenant_id"], user_id=state["user_id"], run_id=state["run_id"], sql=sql
+        )
+
+    def _vocab(self, state: RunState, customers: list[str]) -> an.Vocab:
+        rows = self._query(state, an.vocab_sql()).rows
+        names: list[str] = []
+        if customers:
+            names = [str(r[0]) for r in self._query(state, an.customer_sql(customers)).rows]
+        return an.vocab_from(rows, names)
+
+    def plan(self, state: RunState) -> dict[str, Any]:
+        attempt = state.get("plan_attempt", 0) + 1
+        if attempt > 1:
+            self._status(
+                state,
+                Step.PLANNING,
+                "retrying",
+                attempt=attempt,
+                max_attempts=self.max_drafts,
+                label="Planning again",
+            )
+        elif self.deps.model.mode is ModelMode.GATEWAY:
+            self._stats_for(state)["served_models"] = self.deps.model.served_models(
+                self._token(state)
+            ).summary()
+        dataset = state["dataset"]
+        vocab = state.get("vocab") or self._vocab(state, [])
+        answer = self.deps.model.chat(
+            plan_messages(
+                state["question"],
+                vocab,
+                dataset.get("first_date"),
+                dataset["reference_date"],
+                state.get("plan_feedback"),
+            ),
+            purpose="plan",
+            max_tokens=PLAN_MAX_TOKENS,
+            cancel=self._token(state),
+        )
+        self._model_call(state, "plan", answer)
+        if names := an.asked_customers(answer.text):
+            vocab = self._vocab(state, names)
+        try:
+            if answer.finish_reason == "length":
+                raise an.PlanRejected(["the plan was cut off: reply with the JSON object only"])
+            planned = an.read_plan(
+                answer.text, state["question"], vocab, state["profile"].included_statuses
+            )
+        except an.PlanUnsupported as exc:
+            self._stat(state, "rejections", f"plan:unsupported:{exc.reason[:60]}")
+            terminal = self._abstain(AbstentionCode.UNSUPPORTED_REQUEST, "plan_unsupported")
+            terminal["messages"] = (an.unsupported_message(exc.reason), None)
+            return {"terminal": terminal}
+        except an.PlanRejected as exc:
+            for problem in exc.problems:
+                self._stat(state, "rejections", f"plan:{problem[:80]}")
+            if attempt >= self.max_drafts:
+                return self._fall_back(state, "plan_rejected")
+            return {"plan_attempt": attempt, "plan_feedback": exc.problems, "vocab": vocab}
+        for period in planned.periods:
+            if (late := self._unavailable(state, period)) is not None:
+                return {"terminal": late}
+        self._stats_for(state)["plan"] = planned.describe()
+        return {"plan": planned, "plan_attempt": attempt, "plan_feedback": [], "vocab": vocab}
+
+    def check_plan(self, state: RunState) -> dict[str, Any]:
+        planned = state["plan"]
+        assert planned is not None  # noqa: S101 - set by the plan node
+        answer = self.deps.model.chat(
+            check_messages(state["question"], planned),
+            purpose="plan_check",
+            max_tokens=CHECK_MAX_TOKENS,
+            cancel=self._token(state),
+        )
+        self._model_call(state, "plan_check", answer)
+        try:
+            answers, problem = an.plan_check_answer(answer.text)
+        except MalformedOutput as exc:
+            answers, problem = False, f"the review could not be read ({exc.code})"
+        if not answers:
+            self._stat(state, "rejections", f"plan_check:{problem[:80]}")
+            if state.get("plan_attempt", 0) >= self.max_drafts:
+                return self._fall_back(state, "plan_check_failed")
+            return {
+                "plan_feedback": [f"a reviewer said it does not answer the question: {problem}"]
+            }
+        reference: date = state["dataset"]["reference_date"]
+        label = f"{STEP_LABELS[Step.PLANNING]}: {planned.describe()}"
+        if not an._YEAR.search(state["question"]):
+            label += f" (sales data up to {_day(reference)})"
+        self._status(state, Step.PLANNING, "completed", label=label)
+        self._status(state, Step.PLAN_CHECK, "completed")
+        return {"plan_feedback": []}
+
+    def analyse(self, state: RunState) -> dict[str, Any]:
+        planned, profile = state["plan"], state["profile"]
+        assert planned is not None  # noqa: S101 - set by the plan node
+        grouped_sql, totals_sql = an.compile_sql(planned)
+        try:
+            grouped_ok, totals_ok = validate_sql(grouped_sql), validate_sql(totals_sql)
+        except SqlRejected as exc:
+            logger.warning("analysis_sql_rejected", extra={"code": exc.code})
+            return self._fall_back(state, f"sql_{exc.code}")
+        self._status(
+            state, Step.SQL_VALIDATION, "completed", label="Wrote a read-only query from the plan"
+        )
+        with self._tx(state) as conn:
+            decision = authorize_dataset(conn, state["user_id"], profile.resource_id)
+        if not decision.allowed:
+            return {"terminal": self._revoked(decision.reason.value, "before_execution")}
+        try:
+            grouped = self._query(state, grouped_ok.deparsed)
+            totals = self._query(state, totals_ok.deparsed)
+        except QueryError as exc:
+            if exc.code == "too_many_rows" and state.get("plan_attempt", 0) < self.max_drafts:
+                return {"plan_feedback": ["too many groups: use a longer step, a filter or top"]}
+            return self._fall_back(state, f"query_{exc.code}")
+        self._status(state, Step.QUERY_EXECUTION, "completed")
+        try:
+            groups, total = an.read_groups(
+                planned, grouped.columns, grouped.rows, totals.columns, totals.rows
+            )
+        except an.ResultRejected as exc:
+            if exc.code == "no_matching_rows":
+                return {"terminal": self._abstain(AbstentionCode.NO_ACCESSIBLE_DATA, exc.code)}
+            return self._fall_back(state, f"result_{exc.code}")
+        if len(groups) > an.MAX_GROUPS:
+            if state.get("plan_attempt", 0) < self.max_drafts:
+                return {
+                    "plan_feedback": [
+                        f"{len(groups)} groups is too many to show (at most {an.MAX_GROUPS}): "
+                        "use a longer step, a filter or top"
+                    ]
+                }
+            return self._fall_back(state, "too_many_groups")
+        self._status(
+            state,
+            Step.QUERY_VERIFICATION,
+            "completed",
+            label="Checked the figures add up to the totals",
+        )
+        record = {"analysis_plan": planned.describe(), "profile_version": profile.version}
+        saved = []
+        for sql, result, what in (
+            (grouped_ok, grouped, "grouped"),
+            (totals_ok, totals, "totals"),
+        ):
+            evidence = self._save_evidence(state, sql.original, result, {**record, "part": what})
+            if isinstance(evidence, dict) and "terminal" in evidence:
+                return evidence
+            saved.append(evidence)
+        found = an.facts(planned, groups, total, profile.currency)
+        return {
+            "analysis": {"groups": groups, "totals": total, "evidence": saved},
+            "facts": found,
+            "summary_attempt": 0,
+        }
+
+    def _save_evidence(
+        self, state: RunState, sql: str, result: QueryResult, semantics: dict[str, Any]
+    ) -> Any:
+        profile, dataset = state["profile"], state["dataset"]
+        with self._tx(state) as conn:
+            decision = authorize_dataset(conn, state["user_id"], profile.resource_id)
+            if not decision.allowed:
+                return {"terminal": self._revoked(decision.reason.value, "evidence")}
+            epoch = conn.execute(text("SELECT policy_epoch FROM tenants")).scalar_one()
+            evidence_id, digest = store.insert_evidence(
+                conn,
+                tenant_id=state["tenant_id"],
+                run_id=state["run_id"],
+                owner_user_id=state["user_id"],
+                resource_id=profile.resource_id,
+                report_key=profile.report_key,
+                model_sql=sql,
+                result=result,
+                semantics=semantics,
+                dataset_fingerprint=f"{dataset['dataset']}:{dataset['fingerprint']}",
+                policy_epoch=int(epoch),
+            )
+            self._audit(
+                conn,
+                state,
+                event_type="report.query",
+                action="dataset.query",
+                resource_id=profile.resource_id,
+                decision="allow",
+                reason="query_executed",
+                details={
+                    "run_id": str(state["run_id"]),
+                    "evidence_id": str(evidence_id),
+                    "row_count": len(result.rows),
+                    "policy_epoch": int(epoch),
+                },
+            )
+        return (str(evidence_id), digest)
+
+    def summarise(self, state: RunState) -> dict[str, Any]:
+        planned, data = state["plan"], state["analysis"]
+        assert planned is not None  # noqa: S101 - set by the plan node
+        attempt = state.get("summary_attempt", 0) + 1
+        if attempt > 1:
+            self._status(
+                state,
+                Step.REPORT_DRAFTING,
+                "retrying",
+                attempt=attempt,
+                max_attempts=self.max_drafts,
+            )
+        groups, totals, found = data["groups"], data["totals"], state["facts"]
+        try:
+            answer = self.deps.model.chat(
+                summary_messages(
+                    state["question"],
+                    planned,
+                    groups,
+                    totals,
+                    found,
+                    state["profile"].currency,
+                    state.get("summary_feedback"),
+                ),
+                purpose="summary",
+                max_tokens=SUMMARY_MAX_TOKENS,
+                cancel=self._token(state),
+            )
+        except InferenceCancelled:
+            raise
+        except ModelError as exc:
+            self._stat(state, "model_errors", f"summary:{exc.code}")
+            return {"summary_attempt": self.max_drafts, "summary_feedback": [], "summary": []}
+        self._model_call(state, "summary", answer)
+        try:
+            sentences = an.parse_summary(answer.text)
+        except MalformedOutput as exc:
+            self._stat(state, "rejections", f"summary:malformed_output_{exc.code}")
+            return {
+                "summary_attempt": attempt,
+                "summary_feedback": [f"malformed output ({exc.code})"],
+                "summary": [],
+            }
+        problems, cites = an.check_summary(sentences, planned, groups, totals, found)
+        if problems:
+            for problem in problems:
+                self._stat(state, "rejections", f"summary:{problem[:80]}")
+            return {"summary_attempt": attempt, "summary_feedback": problems, "summary": []}
+        self._status(state, Step.REPORT_DRAFTING, "completed", attempt=attempt)
+        self._status(
+            state,
+            Step.REPORT_VERIFICATION,
+            "completed",
+            label="Checked every number in the summary",
+        )
+        return {
+            "summary_attempt": attempt,
+            "summary_feedback": [],
+            "summary": sentences,
+            "summary_cites": cites,
+        }
+
+    def _analysis_result(
+        self, state: RunState, message_id: UUID
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        planned, data, profile = state["plan"], state["analysis"], state["profile"]
+        assert planned is not None  # noqa: S101 - published only with a plan
+        groups = data["groups"]
+        (evidence_id, digest), (totals_id, totals_digest) = data["evidence"]
+        built = an.build_table(planned, groups, evidence_id, profile.currency)
+        narrative = []
+        if state.get("summary"):
+            status, label = "numbers_checked", VerificationLabel.NUMBERS_CHECKED
+            for sentence, cited in zip(
+                state["summary"], state.get("summary_cites") or [], strict=False
+            ):
+                ids = [built.cite_ids[c] for c in cited if c in built.cite_ids]
+                narrative.append({"text": sentence, "citations": ids})
+        else:
+            status, label = "calculated", VerificationLabel.CALCULATED
+            for fact in state["facts"]:
+                ids = [built.cite_ids[c] for c in fact.cites if c in built.cite_ids]
+                narrative.append({"text": fact.english, "citations": ids})
+        included = planned.statuses or tuple(profile.status_domain)
+        mode = state["inference_mode"]
+        verification: dict[str, Any] = {
+            "label": label.value,
+            "figures": "exact_decimal_match_to_evidence",
+            "query_semantics": "written_by_rules_from_a_checked_plan",
+            "join_multiplicity": "verified_groups_add_up_to_totals",
+            "narrative": status,
+            "inference_mode": mode,
+            "checker": None,
+        }
+        if mode == ModelMode.FAKE.value:
+            verification["inference_label"] = FAKE_LABEL
+        keys = planned.group_dims
+        fingerprint = self._fingerprint(state)
+        result = {
+            "message_id": str(message_id),
+            "report_key": profile.report_key,
+            "title": planned.title(),
+            "period": planned.whole.model_dump(mode="json"),
+            "definition": {
+                "date_basis": profile.date_basis,
+                "included_statuses": list(included),
+                "excluded_statuses": [s for s in profile.status_domain if s not in included],
+                "currency": profile.currency,
+                "tax_treatment": profile.tax_treatment,
+                "grain": "by_" + "_and_".join(keys) if keys else "period_total",
+            },
+            "table": {
+                "columns": built.columns,
+                "rows": built.rows,
+                **({"row_labels": built.row_labels} if keys else {}),
+            },
+            "narrative": narrative,
+            "citations": built.citations,
+            "verification": verification,
+            "evidence": {
+                "evidence_id": evidence_id,
+                "result_sha256": digest,
+                "dataset_fingerprint": fingerprint,
+            },
+            "more_evidence": [
+                {
+                    "evidence_id": totals_id,
+                    "result_sha256": totals_digest,
+                    "dataset_fingerprint": fingerprint,
+                }
+            ],
+            "analysis": {
+                "plan": planned.describe(),
+                "measures": list(planned.measures),
+                "group_by": list(keys),
+            },
+            "chart": an.chart_spec(planned, groups),
+        }
+        return result, built.citations
+
     # -- endings -------------------------------------------------------------------
 
     @staticmethod
@@ -854,6 +1294,8 @@ class ReportWorkflow:
     ) -> dict[str, str]:
         if not store.asked_in_arabic(conn, state["run_id"]):
             return {}
+        if state.get("plan") is not None and state.get("analysis"):
+            return {"arabic": " ".join(f.arabic for f in state.get("facts") or [])}
         sections = state["sections"]
         answer = calculated_summary(state["form"], state["claim"], sections)
         lines = [
@@ -868,7 +1310,10 @@ class ReportWorkflow:
 
     def publish(self, state: RunState) -> dict[str, Any]:
         message_id = uuid.uuid4()
-        result, citations = self._build_result(state, message_id)
+        if state.get("plan") is not None and state.get("analysis"):
+            result, citations = self._analysis_result(state, message_id)
+        else:
+            result, citations = self._build_result(state, message_id)
         with self._tx(state) as conn:
             # Publication boundary: blocks concurrent policy-epoch bumps until commit.
             epoch = int(conn.execute(text("SELECT lock_tenant_policy_epoch()")).scalar_one())

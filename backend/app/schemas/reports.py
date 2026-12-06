@@ -119,7 +119,16 @@ class RunOut(StrictModel):
 
 class RunFigureOut(StrictModel):
     run_id: UUID
-    kind: Literal["single_stacked", "single_separate", "comparison"]
+    kind: Literal[
+        "single_stacked",
+        "single_separate",
+        "comparison",
+        "bars",
+        "line",
+        "bars_line",
+        "grouped_bars",
+        "pie",
+    ]
     periods: list[str]
     currency: str
     caption: str = Field(description="Numbered caption, the same text the PDF attachment uses.")

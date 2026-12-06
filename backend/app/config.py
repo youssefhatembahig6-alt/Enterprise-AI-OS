@@ -143,6 +143,9 @@ class Settings(BaseSettings):
     )
     report_max_rows: int = Field(default=200, alias="REPORT_MAX_ROWS", ge=1, le=5000)
     report_max_repairs: int = Field(default=2, alias="REPORT_MAX_REPAIRS", ge=0, le=2)
+    # Sales questions are planned by the model from building blocks (app.reporting.analysis);
+    # off: only the fixed questions of app.reporting.asked are answered.
+    report_planner: bool = Field(default=False, alias="REPORT_PLANNER")
     report_dispatch: ReportDispatch = Field(default=ReportDispatch.CELERY, alias="REPORT_DISPATCH")
     report_job_lease_seconds: int = Field(
         default=900, alias="REPORT_JOB_LEASE_SECONDS", ge=30, le=3600

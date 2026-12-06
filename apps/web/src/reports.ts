@@ -343,7 +343,7 @@ export async function fetchCitationFile(token: string, runId: string, citationId
 /** The chart of a published verified report: the same figure its PDF attachment carries. */
 export interface RunFigure {
   run_id: string;
-  kind: "single_stacked" | "single_separate" | "comparison";
+  kind: "single_stacked" | "single_separate" | "comparison" | "bars" | "line" | "bars_line" | "grouped_bars" | "pie";
   periods: string[];
   currency: string;
   caption: string;

@@ -34,6 +34,8 @@ x-backend-env: &backend-env
   # Separate read-only report query role (M2); see infra/postgres/report-role.sql.
   REPORT_DATABASE_URL: postgresql+psycopg://eaios_report:${EAIOS_REPORT_DB_PASSWORD:?set in .env (scripts/dev.py add-report-role)}@postgres:5432/eaios
   REPORT_DISPATCH: celery
+  # The model plans each sales question from building blocks; false: fixed questions only.
+  REPORT_PLANNER: ${REPORT_PLANNER:-true}
   # M3 documents: raw uploads in SeaweedFS (S3 API, internal network only).
   DOCUMENT_STORE: s3
   S3_BUCKET: eaios-raw

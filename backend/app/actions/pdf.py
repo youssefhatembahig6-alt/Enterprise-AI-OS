@@ -122,6 +122,25 @@ def _figures_table(result: dict[str, Any]) -> str:
     rows = result["table"]["rows"]
     periods = period_labels(result)
     by_period = [{c["column"]: str(c["display"]) for c in row} for row in rows]
+    if result.get("analysis") and len(rows) > 6:
+        # Many groups (products, months): one row each, so the table fits the page.
+        head = '<th class="label">Group</th>' + "".join(
+            _cell("th", str(c["label"]), "num") for c in columns
+        )
+        body = [
+            "<tr>"
+            + _cell("td", label, "metric")
+            + "".join(_cell("td", values.get(c["key"], "\u2014"), "num") for c in columns)
+            + "</tr>"
+            for label, values in zip(periods, by_period, strict=True)
+        ]
+        return (
+            '<table class="figures"><thead><tr>'
+            + head
+            + "</tr></thead><tbody>"
+            + "".join(body)
+            + "</tbody></table>"
+        )
     head = '<th class="label">Measure</th>' + "".join(_cell("th", p, "num") for p in periods)
     body = []
     for column in columns:
@@ -214,7 +233,9 @@ def _verification(result: dict[str, Any]) -> str:
 def _evidence(result: dict[str, Any]) -> str:
     evidence = [result["evidence"], *(result.get("more_evidence") or [])]
     periods = period_labels(result)
-    if len(periods) != len(evidence):
+    if result.get("analysis") and len(evidence) == 2:
+        periods = ["Grouped figures", "Totals"]
+    elif len(periods) != len(evidence):
         periods = [""] * len(evidence)
     rows = "".join(
         "<tr>"
@@ -257,6 +278,8 @@ def build_html(result: dict[str, Any], sender_name: str) -> tuple[str, tuple[str
     template = Template((TEMPLATES / "report.html").read_text(encoding="utf-8"))
     css = (TEMPLATES / "report.css").read_text(encoding="utf-8")
     unique = list(dict.fromkeys(periods))
+    if result.get("analysis"):
+        unique = [str((result.get("period") or {}).get("label") or "")]
     period_html = " compared with ".join(f"<bdi {_dir(p)}>{_e(p)}</bdi>" for p in unique)
     filled = template.substitute(
         title_text=_e(title),
