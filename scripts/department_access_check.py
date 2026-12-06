@@ -62,7 +62,9 @@ DEPARTMENTS: dict[str, tuple[str, str | None]] = {
 # A document another department shares with all-staff (pack policies).
 SHARED = {"hr": "Travel Policy"}
 SHARED_DEFAULT = "Leave Policy"
-LEGAL_CHECK = {"question": "Which company is the customer in the agreement {title}?"}
+# The agreements name the other party "Counterparty", never "customer": the checker does
+# not accept "customer" from the title alone, so the question uses the document's word.
+LEGAL_CHECK = {"question": "Who is the counterparty in the agreement {title}?"}
 
 
 class Api:
