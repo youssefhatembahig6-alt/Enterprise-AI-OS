@@ -966,3 +966,72 @@ def load_source(conn: Connection, run_id: UUID, citation_id: str) -> SourceRow |
         row.text_sha256,
         row.quote_sha256,
     )
+
+
+# -- sales orders carried by uploaded documents (migration 0024) -------------------------
+
+
+def sync_uploaded_orders(conn: Connection, document_id: UUID, version: int, table: Any) -> str:
+    """Make the sales data hold exactly this document version's orders. ``table`` is a
+    ``sales_orders.OrderTable`` (or None: the file holds none, so remove any). Returns
+    ``imported``, ``conflict``, ``invalid`` or ``none``."""
+
+    if table is None:
+        conn.execute(text("SELECT sales_upload_remove(:d)"), {"d": document_id})
+        return "none"
+    if not table.loadable:
+        conn.execute(
+            text("SELECT sales_upload_invalid(:d, :v, :m)"),
+            {"d": document_id, "v": version, "m": table.problem or "not an order table"},
+        )
+        return "invalid"
+    orders = [
+        {
+            "id": str(uuid.uuid5(document_id, row.order_number)),
+            "order_number": row.order_number,
+            "order_date": row.order_date.isoformat(),
+            "status": row.status,
+            "subtotal": str(row.net),
+            "tax": str(row.tax),
+            "total": str(row.gross),
+        }
+        for row in table.rows
+    ]
+    return str(
+        conn.execute(
+            text("SELECT sales_upload_replace(:d, :v, CAST(:o AS jsonb), :s, :e, :c)"),
+            {
+                "d": document_id,
+                "v": version,
+                "o": json.dumps(orders),
+                "s": table.period_start,
+                "e": table.period_end,
+                "c": table.currency,
+            },
+        ).scalar_one()
+    )
+
+
+def remove_uploaded_orders(conn: Connection, document_id: UUID) -> int:
+    removed = conn.execute(text("SELECT sales_upload_remove(:d)"), {"d": document_id})
+    return int(removed.scalar_one())
+
+
+def uploaded_orders_status(conn: Connection, document_id: UUID) -> dict[str, Any] | None:
+    row = conn.execute(
+        text(
+            "SELECT status, order_count, period_start, period_end, currency, message"
+            " FROM sales_upload_imports WHERE document_id = :d"
+        ),
+        {"d": document_id},
+    ).one_or_none()
+    if row is None:
+        return None
+    return {
+        "status": row.status,
+        "orders": row.order_count,
+        "period_start": row.period_start.isoformat() if row.period_start else None,
+        "period_end": row.period_end.isoformat() if row.period_end else None,
+        "currency": row.currency,
+        "message": row.message,
+    }

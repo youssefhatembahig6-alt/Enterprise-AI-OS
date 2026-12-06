@@ -6,6 +6,7 @@ security limits it to the trusted tenant. Ownership is additionally checked in S
 
 from __future__ import annotations
 
+import hashlib
 import json
 import uuid
 from dataclasses import dataclass
@@ -15,6 +16,7 @@ from uuid import UUID
 
 from sqlalchemy import Connection, text
 
+from app.documents.sales_orders import covered_until
 from app.reporting.contracts import EVENT_VERSION, EventType, ReportProfile, RunStatus
 from app.reporting.executor import QueryResult, result_sha256
 
@@ -102,10 +104,29 @@ def dataset_info(conn: Connection) -> dict[str, Any] | None:
     ).one_or_none()
     if row is None:
         return None
+    # Migration 0024: orders loaded from uploaded files extend the data they continue.
+    # (A database not yet upgraded to 0024 has none.)
+    upgraded = conn.execute(text("SELECT to_regclass('sales_upload_imports') IS NOT NULL"))
+    uploads = (
+        conn.execute(
+            text(
+                "SELECT document_id, version, period_start, period_end FROM sales_upload_imports"
+                " WHERE status = 'imported' ORDER BY period_start, document_id"
+            )
+        ).all()
+        if upgraded.scalar_one()
+        else []
+    )
+    fingerprint = row.normalized_fingerprint
+    if uploads:
+        marks = ",".join(f"{u.document_id}:{u.version}" for u in uploads)
+        fingerprint = hashlib.sha256(f"{fingerprint};{marks}".encode()).hexdigest()
     return {
         "dataset": row.dataset,
-        "fingerprint": row.normalized_fingerprint,
-        "reference_date": row.reference_date,
+        "fingerprint": fingerprint,
+        "reference_date": covered_until(
+            row.reference_date, [(u.period_start, u.period_end) for u in uploads]
+        ),
         "first_date": row.first_date,
     }
 
