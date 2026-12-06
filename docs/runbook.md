@@ -133,7 +133,17 @@ python3 scripts/reference_pack_documents.py plan    # lists what would be retire
 python3 scripts/reference_pack_documents.py apply   # then waits until every pack document is searchable
 ```
 
-`apply` deletes every other uploaded NileTech document (a tombstone, so it can be restored in the database), deletes the Google Drive test source (its synced file is then denied), and uploads the pack documents with permissions from the pack: policies and the about page for all staff (the expense and security policies still need confidential clearance), contracts for the Legal department in the contract's country, and the payroll register with no grant, because the pack grants it to no one. GitHub code sources are left alone. The pack's files are only read from disk and sent to the local API; they never enter the repository.
+**Department demo logins and documents.** `seed` creates one designated Reader and one department Admin per department (`<name>.reader@niletech.example` and `<name>.admin@niletech.example` for `engineering`, `sales`, `support` (Customer Support), `operations`, `finance`, `hr`, `executive` (Executive Management) and `legal`) and the department groups `<department>-team`. A Reader reads its department's private documents through its department group and company-wide documents through `all-staff`; a department Admin administers its own department (documents, users, audit) and reads no content. Each department's documents (`backend/fixtures/departments/documents.toml`: synthetic Markdown plus the Q3 2026 Sales Report read from `../Grad/test-docs`) are uploaded by that department's Admin, private to its group. After the reference pack:
+
+```bash
+python3 scripts/department_documents.py plan     # what would be uploaded or reindexed
+python3 scripts/department_documents.py apply    # uploads what is missing, reindexes failed ones, waits
+python3 scripts/department_access_check.py       # the 16 logins through the API (--no-chat without a model)
+```
+
+All three are safe to rerun.
+
+`reference_pack_documents.py apply` deletes every other uploaded NileTech document except the department documents (a tombstone, so it can be restored in the database), deletes the Google Drive test source (its synced file is then denied), and uploads the pack documents with permissions from the pack: policies and the about page for all staff (the expense and security policies still need confidential clearance), contracts for the Legal department in the contract's country, and the payroll register with no grant, because the pack grants it to no one. GitHub code sources are left alone. The pack's files are only read from disk and sent to the local API; they never enter the repository.
 
 Ingestion needs embeddings. With no gateway (the default), documents stay `queued` with `embedding_unavailable` and are retried every 30 s. After three attempts they show `failed`, and an administrator can reindex them (`POST /api/v1/documents/{id}/reindex`, or re-run `seed` after reindexing). For a labelled local demo:
 
