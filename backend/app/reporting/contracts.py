@@ -60,12 +60,13 @@ class ReportProfile(BaseModel):
 
 
 class Period(BaseModel):
-    """A whole number of consecutive calendar months. ``range`` is any that is not one month
-    or one quarter: a half year, a year, January to May."""
+    """Consecutive calendar days. ``month`` and ``quarter`` are one of those; ``range`` is any
+    other run of whole months (a half year, a year, January to May); ``days`` is any run of
+    days that is not whole months (3 February to 17 March 2026, or one day)."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    kind: Literal["quarter", "month", "range"]
+    kind: Literal["quarter", "month", "range", "days"]
     start: date  # inclusive
     end: date  # inclusive
     label: str

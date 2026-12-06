@@ -52,7 +52,9 @@ from app.reporting.router import (
     _MONTH_RE,
     _MONTHS,
     after_correction,
+    day_mentions,
     extract_periods,
+    has_undated_days,
     next_to,
     span,
     unsupported_reason,
@@ -571,6 +573,22 @@ def _only_report_figures(typed: str, reworded: object) -> bool:
     return not re.search(r"[^\W\d_]", rest)
 
 
+def _days_question(typed: str, want: Form, claim: Claim | None) -> str | None:
+    """The fixed question for days ("3 Feb to 17 Mar 2026"), read by rule and never from
+    the model's reading, which names whole months only; None for a day without its year."""
+
+    if want == "unranked" or has_undated_days(typed):
+        return None
+    days = extract_periods(typed)
+    if not any(p.kind == "days" for p in days):
+        return None
+    if want == "compare" and len(days) == 2:
+        return Asked(want, (days[0].label, days[1].label)).question()
+    if want != "compare" and len(days) == 1:
+        return Asked(want, (days[0].label,), claim).question()
+    return None
+
+
 def _report_question(
     typed: str, value: dict[str, Any], earlier: Sequence[str], follow_up: bool
 ) -> str | None:
@@ -599,11 +617,13 @@ def _report_question(
     if want is None:
         return None
     answered = {"compare": ("comparison",), "average": ("average",)}.get(want, ())
-    if unsupported_reason(definition, answered) or _UNITS.search(typed) or _DAY.search(typed):
+    if unsupported_reason(definition, answered) or _UNITS.search(typed):
         return None
     claim = _claim(typed, value.get("claim")) if want == "check" else None
     if want == "check" and claim is None:
         return None
+    if _DAY.search(typed) or day_mentions(typed):
+        return None if follow_up else _days_question(typed, want, claim)
     before = frozenset(_years(" ".join(earlier))) if follow_up else frozenset[int]()
     said_before = " ".join(earlier) if follow_up else ""
     known = _Known(typed, frozenset(_years(typed)), before, follow_up, said_before)

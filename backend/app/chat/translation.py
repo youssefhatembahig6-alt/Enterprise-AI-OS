@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from datetime import date
 
 from app.config import ModelMode
 from app.reporting.model_client import CancelToken, ModelClient, ModelError
@@ -125,6 +126,15 @@ def named_periods(original: str) -> set[tuple[str, int]]:
     return {key for key, pattern in _PERIOD_PATTERNS.items() if pattern.search(text)}
 
 
+def _months_between(start: date, end: date) -> set[int]:
+    months: set[int] = set()
+    year, month = start.year, start.month
+    while (year, month) <= (end.year, end.month) and len(months) < 12:
+        months.add(month)
+        year, month = (year + 1, 1) if month == 12 else (year, month + 1)
+    return months
+
+
 def check_translation(original: str, english: str) -> str | None:
     """Why the translation cannot be trusted, or None. Fixed rules, no model."""
 
@@ -136,10 +146,12 @@ def check_translation(original: str, english: str) -> str | None:
     after = set(re.findall(r"\d{2,}", english))
     if before - after or {n for n in after - before if len(n) == 4}:
         return "numbers_changed"
-    periods = {
-        (p.kind, p.start.month if p.kind == "month" else (p.start.month + 2) // 3)
-        for p in extract_periods(english)
-    }
+    periods: set[tuple[str, int]] = set()
+    for p in extract_periods(english):
+        if p.kind == "days":  # its months, as the original names them
+            periods |= {("month", m) for m in _months_between(p.start, p.end)}
+        else:
+            periods.add((p.kind, p.start.month if p.kind == "month" else (p.start.month + 2) // 3))
     named = named_periods(original)
     # "Q1 2026 ... with Q2": the second quarter has its year from the first.
     if periods and periods != named and named_periods(english) != named:
