@@ -428,6 +428,28 @@ export interface DocumentSummary {
   error: { code: string; message: string } | null;
   can_administer: boolean;
   can_read: boolean;
+  /** Orders this file added to the sales data (administrators only; null when none). */
+  sales_orders?: SalesOrdersImport | null;
+}
+
+export interface SalesOrdersImport {
+  status: "imported" | "conflict" | "invalid";
+  orders: number;
+  period_start: string | null;
+  period_end: string | null;
+  currency: string | null;
+  message: string | null;
+}
+
+/** Delete an uploaded document; its orders leave the sales data with it. */
+export async function deleteDocument(token: string, documentId: string): Promise<void> {
+  const response = await fetch(`${API_BASE_URL}/api/v1/documents/${encodeURIComponent(documentId)}`, {
+    method: "DELETE",
+    headers: headers(token),
+    credentials: FETCH_CREDENTIALS,
+    cache: "no-store",
+  });
+  if (!response.ok) throw await errorFrom(response);
 }
 
 export async function listDocuments(token: string): Promise<DocumentSummary[]> {

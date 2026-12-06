@@ -38,7 +38,7 @@ from sqlalchemy import Engine, text
 
 from app.config import Settings
 from app.db.engine import tenant_transaction
-from app.documents import access, store
+from app.documents import access, sales_orders, store
 from app.documents.canonical import CanonicalDocument, elements_to_json, from_stored
 from app.documents.chunker import CHUNKER_VERSION, ChunkSpec, chunk_document, chunker_version
 from app.documents.parsers import DoclingUnavailable, ParseFailed, detect, parse
@@ -344,6 +344,7 @@ class DocumentService:
         with tenant_transaction(self._engine, ctx.tenant_id, ctx.user_id) as conn:
             self._require_admin(conn, ctx, document_id, manual=True)
             store.delete_document(conn, document_id)
+            removed = store.remove_uploaded_orders(conn, document_id)
             record_audit_event(
                 conn,
                 request_id=ctx.request_id,
@@ -354,6 +355,7 @@ class DocumentService:
                 resource_id=document_id,
                 decision="allow",
                 reason="deleted",
+                details={"sales_orders_removed": removed},
             )
         try:  # eligibility already excludes the document; this only frees space
             self._qdrant.delete_points(
@@ -489,6 +491,7 @@ class DocumentService:
             ),
             "can_administer": admin,
             "can_read": reader,
+            "sales_orders": store.uploaded_orders_status(conn, doc.id) if admin else None,
             "versions": [
                 {
                     "version": v.version,
@@ -761,6 +764,7 @@ class IngestionRunner:
             ]
         }
         stored = self._qdrant.count(collection, generation_filter)
+        orders = self._order_table(doc, version, canonical)
         self._fault("before_activate")
         with tenant_transaction(self._engine, job.tenant_id) as conn:
             self._hold(conn, job)
@@ -770,12 +774,7 @@ class IngestionRunner:
             ok, reason = store.activate_generation(
                 conn, job.document_id, job.generation, job.version
             )
-            if ok:
-                store.set_version_status(conn, job.document_id, job.version, "ready")
-            else:
-                store.fail_generation(conn, job.document_id, job.generation)
-            store.finish_job(conn, job)
-            self._audit(conn, job, "info", reason, chunks=len(rows), parser=canonical.parser)
+            self._settle(conn, job, ok, reason, orders, chunks=len(rows), parser=canonical.parser)
         self._drop_closed_points(job)
         return "ready" if ok else reason
 
@@ -810,6 +809,43 @@ class IngestionRunner:
             )
         data = read_verified(self._objects, version.storage_key, version.byte_sha256)
         return parse(version.filename, data, docling=self._docling, verbatim=verbatim)
+
+    def _settle(
+        self,
+        conn: Any,
+        job: store.JobRow,
+        ok: bool,
+        reason: str,
+        orders: sales_orders.OrderTable | None | bool,
+        **details: Any,
+    ) -> None:
+        """Finish an activation attempt: publish the version (and make the sales data
+        follow it) or fail the generation, then close the job and audit it."""
+
+        assert job.generation is not None  # noqa: S101
+        loaded = "skipped"
+        if ok:
+            store.set_version_status(conn, job.document_id, job.version, "ready")
+            if orders is not False:  # the sales data follows the now-current version
+                loaded = store.sync_uploaded_orders(conn, job.document_id, job.version, orders)
+        else:
+            store.fail_generation(conn, job.document_id, job.generation)
+        store.finish_job(conn, job)
+        self._audit(conn, job, "info", reason, sales_orders=loaded, **details)
+
+    def _order_table(
+        self, doc: store.DocumentRow, version: store.VersionRow, canonical: CanonicalDocument
+    ) -> sales_orders.OrderTable | None | bool:
+        """The order table an uploaded finance or sales file holds (CSV from its cells,
+        else its text), None when it holds none, or False when the document cannot
+        carry sales data at all (another source or department)."""
+
+        if doc.source != "upload" or doc.department not in sales_orders.SALES_DEPARTMENTS:
+            return False
+        data = b""
+        if version.filename.lower().endswith(".csv"):
+            data = read_verified(self._objects, version.storage_key, version.byte_sha256)
+        return sales_orders.extract(version.filename, data, canonical.text)
 
     def _space_strings(self) -> tuple[str]:
         space = self._model.embedding_space()

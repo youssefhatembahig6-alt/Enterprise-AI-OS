@@ -6,10 +6,12 @@ import { test } from "node:test";
 import {
   addFiles,
   chosenLabel,
+  deleteQuestion,
   departmentLabel,
   groupOptions,
   groupsSummary,
   MAX_UPLOAD_BYTES,
+  salesImportNote,
   titleFromFilename,
   uploadButtonLabel,
   uploadDepartments,
@@ -120,4 +122,40 @@ test("the closed group dropdown names what is chosen", () => {
   assert.equal(departmentLabel("finance"), "Finance");
   assert.equal(departmentLabel("hr"), "HR");
   assert.equal(departmentLabel("executive-management"), "Executive management");
+});
+
+// 2026-12-06: uploaded order registers now load into the sales data and leave it on delete.
+test("a file whose orders were added says how many and for which days", () => {
+  const note = salesImportNote({
+    status: "imported",
+    orders: 392,
+    period_start: "2026-07-01",
+    period_end: "2026-09-30",
+    message: null,
+  });
+  assert.deepEqual(note, { text: "Sales data: 392 orders added (1 Jul 2026 – 30 Sep 2026)", tone: "ok" });
+});
+
+test("a file that clashes or is invalid says why nothing was added", () => {
+  const clash = salesImportNote({
+    status: "conflict",
+    orders: 0,
+    period_start: null,
+    period_end: null,
+    message: "Order SO-000001 is already in the sales data.",
+  });
+  assert.equal(clash?.tone, "warn");
+  assert.equal(clash?.text, "Sales data: not added. Order SO-000001 is already in the sales data.");
+  const bad = salesImportNote({ status: "invalid", orders: 0, period_start: null, period_end: null, message: null });
+  assert.equal(bad?.text, "Sales data: not added, the order table is not valid.");
+  assert.equal(salesImportNote(null), null);
+});
+
+test("deleting asks first and says the orders leave the sales data", () => {
+  const imported = { status: "imported" as const, orders: 1200, period_start: null, period_end: null, message: null };
+  assert.equal(
+    deleteQuestion("Q3 orders", imported),
+    'Delete "Q3 orders"? The assistant will no longer find it. Its 1,200 orders will be removed from the sales data.',
+  );
+  assert.equal(deleteQuestion("Memo", null), 'Delete "Memo"? The assistant will no longer find it.');
 });

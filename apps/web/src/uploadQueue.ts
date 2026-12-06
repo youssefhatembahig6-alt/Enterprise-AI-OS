@@ -122,3 +122,37 @@ export function departmentLabel(key: string): string {
   const words = key.replace(/[-_]+/g, " ").trim();
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
+
+export interface SalesImportView {
+  status: "imported" | "conflict" | "invalid";
+  orders: number;
+  period_start: string | null;
+  period_end: string | null;
+  message: string | null;
+}
+
+function shortDay(iso: string): string {
+  const [y, m, d] = iso.split("-").map(Number);
+  const month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][(m ?? 1) - 1];
+  return `${d} ${month} ${y}`;
+}
+
+/** One line saying what a file did to the sales data, and how it should look. */
+export function salesImportNote(s: SalesImportView | null | undefined): { text: string; tone: "ok" | "warn" } | null {
+  if (!s) return null;
+  if (s.status === "imported") {
+    const period = s.period_start && s.period_end ? ` (${shortDay(s.period_start)} – ${shortDay(s.period_end)})` : "";
+    return { text: `Sales data: ${s.orders.toLocaleString("en-US")} orders added${period}`, tone: "ok" };
+  }
+  const why = s.message ? ` ${s.message}` : "";
+  return s.status === "conflict"
+    ? { text: `Sales data: not added.${why}`, tone: "warn" }
+    : { text: `Sales data: not added, the order table is not valid.${why}`, tone: "warn" };
+}
+
+/** The confirmation shown before deleting a file. */
+export function deleteQuestion(title: string, s: SalesImportView | null | undefined): string {
+  const orders =
+    s?.status === "imported" ? ` Its ${s.orders.toLocaleString("en-US")} orders will be removed from the sales data.` : "";
+  return `Delete "${title}"? The assistant will no longer find it.${orders}`;
+}

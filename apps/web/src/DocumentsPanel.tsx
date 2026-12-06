@@ -2,14 +2,16 @@ import { Alert, Button, Card, StatusPill, type StatusTone } from "@eaios/ui";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { admin } from "./admin";
 import { ApiError, type Identity } from "./api";
-import { listDocuments, uploadDocument, type DocumentSummary } from "./reports";
+import { deleteDocument, listDocuments, uploadDocument, type DocumentSummary } from "./reports";
 import {
   addFiles,
   chosenLabel,
+  deleteQuestion,
   departmentLabel,
   formatSize,
   groupOptions,
   groupsSummary,
+  salesImportNote,
   uploadDepartments,
   type GroupOption,
   UPLOAD_EXTENSIONS,
@@ -64,6 +66,7 @@ export function DocumentsPanel({
   const [results, setResults] = useState<UploadResult[]>([]);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const [deleting, setDeleting] = useState<string | null>(null);
   const [department, setDepartment] = useState("");
   const [classification, setClassification] = useState("internal");
   const [groups, setGroups] = useState<string[]>(["all-staff"]);
@@ -121,6 +124,20 @@ export function DocumentsPanel({
     setSkipped(rejected);
     setResults([]);
     if (fileInput.current) fileInput.current.value = "";
+  };
+
+  const removeDocument = async (doc: DocumentSummary) => {
+    if (!window.confirm(deleteQuestion(doc.title, doc.sales_orders))) return;
+    setDeleting(doc.document_id);
+    setError(null);
+    try {
+      await deleteDocument(token, doc.document_id);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : `Could not delete ${doc.title}.`);
+    } finally {
+      setDeleting(null);
+      await refresh();
+    }
   };
 
   const remove = (index: number) => setFiles((current) => current.filter((_, i) => i !== index));
@@ -307,8 +324,25 @@ export function DocumentsPanel({
                   <span className="text-xs text-muted-fg">
                     {doc.classification} · {doc.department} · v{doc.current_version}
                   </span>
+                  {doc.can_administer ? (
+                    <button
+                      type="button"
+                      className="ml-auto rounded px-2 py-0.5 text-xs text-error-fg hover:bg-muted disabled:opacity-50"
+                      disabled={deleting !== null}
+                      aria-label={`Delete ${doc.title}`}
+                      onClick={() => void removeDocument(doc)}
+                    >
+                      {deleting === doc.document_id ? "Deleting…" : "Delete"}
+                    </button>
+                  ) : null}
                 </div>
                 {doc.error ? <span className="text-xs text-error-fg">{doc.error.message}</span> : null}
+                {(() => {
+                  const note = salesImportNote(doc.sales_orders);
+                  return note ? (
+                    <span className={`text-xs ${note.tone === "ok" ? "text-ok-fg" : "text-warn-fg"}`}>{note.text}</span>
+                  ) : null;
+                })()}
               </li>
             ))}
           </ul>
