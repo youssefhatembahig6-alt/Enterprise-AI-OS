@@ -46,6 +46,14 @@ class Accepted:
     reply: str
 
 
+@dataclass(frozen=True, slots=True)
+class MailAttachment:
+    """The exact reviewed bytes of a draft's PDF, sent as ``application/pdf``."""
+
+    filename: str
+    content: bytes
+
+
 class Mailer(Protocol):
     def send(self, message: EmailMessage, sender: str, recipient: str) -> Accepted: ...
 
@@ -134,8 +142,17 @@ class MailpitLookup:
 
 
 def build_message(
-    *, sender: str, recipient: str, subject: str, body: str, message_id: str
+    *,
+    sender: str,
+    recipient: str,
+    subject: str,
+    body: str,
+    message_id: str,
+    attachment: MailAttachment | None = None,
 ) -> EmailMessage:
+    """The message for one send. With an attachment it is ``multipart/mixed``: the text
+    body, then the PDF bytes unchanged (base64 transfer encoding)."""
+
     message = EmailMessage()
     message["From"] = sender
     message["To"] = recipient
@@ -144,4 +161,11 @@ def build_message(
     message["Auto-Submitted"] = "auto-generated"
     message["X-EAIOS-Approved"] = "human-approved"
     message.set_content(body)
+    if attachment is not None:
+        message.add_attachment(
+            attachment.content,
+            maintype="application",
+            subtype="pdf",
+            filename=attachment.filename,
+        )
     return message

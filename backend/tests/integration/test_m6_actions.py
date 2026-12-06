@@ -8,6 +8,9 @@ evidence for the action flow, not model-quality evidence.
 
 from __future__ import annotations
 
+import dataclasses
+import hashlib
+import io
 import os
 import secrets
 import shlex
@@ -33,6 +36,7 @@ from app.actions.mail import (
     Ambiguous,
     MailpitLookup,
     MailpitUnavailable,
+    NotSent,
     SmtpMailer,
     build_message,
 )
@@ -250,6 +254,35 @@ def mailpit_body(api: str, mailpit_id: str) -> dict[str, Any]:
     return body
 
 
+def mailpit_attachments(api: str, mailpit_id: str) -> list[tuple[dict[str, Any], bytes]]:
+    """Every attachment Mailpit holds for a message, with its downloaded bytes."""
+
+    full = mailpit_body(api, mailpit_id)
+    out = []
+    for part in full.get("Attachments") or []:
+        r = httpx.get(f"{api}/api/v1/message/{mailpit_id}/part/{part['PartID']}", timeout=5)
+        r.raise_for_status()
+        out.append((part, r.content))
+    return out
+
+
+def open_attachment(
+    client: TestClient, token: str, draft: dict[str, Any], version: int | None = None
+) -> httpx2.Response:
+    query = f"?version={version}" if version is not None else ""
+    return client.get(
+        f"/api/v1/actions/email-drafts/{draft['action_id']}/attachment{query}",
+        headers=auth(token),
+    )
+
+
+def pdf_text(content: bytes) -> str:
+    import pdfplumber
+
+    with pdfplumber.open(io.BytesIO(content)) as pdf:
+        return "\n".join(page.extract_text() or "" for page in pdf.pages)
+
+
 def audit_reasons(db: DbHarness, action_id: str) -> list[str]:
     rows = owner_exec(
         db,
@@ -285,8 +318,26 @@ def test_verified_report_to_draft_to_approval_to_mailpit(
     draft = create_draft(client, token, run_id, recipient)
     assert draft["status"] == "draft" and draft["version"] == 1 and not draft["edited"]
     assert draft["recipient"]["email"] == recipient_email(actions_db)
-    assert Q1_NET in draft["body"] and "Verification: figures_verified" in draft["body"]
+    # A short, editable message; the figures travel in the PDF.
+    assert "Verification: figures_verified" in draft["body"]
+    assert Q1_NET not in draft["body"] and len(draft["body"].splitlines()) <= 12
     assert draft["delivery"] is None
+    attachment = draft["attachment"]
+    assert draft["has_attachment"] and attachment["content_type"] == "application/pdf"
+    assert attachment["filename"].startswith("verified-report-")
+    assert attachment["filename"] in draft["body"]
+
+    # The reviewer opens the exact PDF before approving.
+    opened = open_attachment(client, token, draft)
+    assert opened.status_code == 200, opened.text
+    assert opened.headers["content-type"] == "application/pdf"
+    assert opened.headers["cache-control"] == "no-store"
+    assert opened.headers["x-content-sha256"] == attachment["sha256"]
+    assert hashlib.sha256(opened.content).hexdigest() == attachment["sha256"]
+    assert len(opened.content) == attachment["size_bytes"]
+    text_of_pdf = pdf_text(opened.content)
+    for expected in (Q1_NET, "Q1 2026", "USD", "Figure 1.", "figures_verified", "Evidence"):
+        assert expected in text_of_pdf, expected
 
     # Nothing is queued before approval.
     assert outbox(actions_db, draft["action_id"]) is None
@@ -310,7 +361,13 @@ def test_verified_report_to_draft_to_approval_to_mailpit(
     assert [a["Address"] for a in message["To"]] == [recipient_email(actions_db)]
     assert message["Subject"] == draft["subject"]
     full = mailpit_body(mailpit[2], message["ID"])
-    assert Q1_NET in full["Text"]
+    received = full["Text"].replace("\r\n", "\n").strip()
+    assert received == draft["body"].strip() and Q1_NET not in received
+    # Exactly one attachment: the reviewed PDF, byte for byte.
+    ((part, content),) = mailpit_attachments(mailpit[2], message["ID"])
+    assert part["ContentType"] == "application/pdf"
+    assert part["FileName"] == attachment["filename"]
+    assert hashlib.sha256(content).hexdigest() == attachment["sha256"]
 
     final = client.get(f"/api/v1/actions/email-drafts/{draft['action_id']}", headers=auth(token))
     assert final.json()["status"] == "delivered"
@@ -427,11 +484,13 @@ def test_approval_is_bound_to_actor_session_and_tenant(
     assert (
         client.get(f"/api/v1/actions/email-drafts/{action}", headers=auth(sales)).status_code == 404
     )
+    assert open_attachment(client, sales, draft).status_code == 404
 
     # Another tenant: same 404, and RLS hides the approval row itself.
     foreign = login(client, actions_db, "isolation-test/finance-reader")
     r = send(client, foreign, draft, approval["approval_token"])
     assert r.status_code == 404
+    assert open_attachment(client, foreign, draft).status_code == 404
     engine = create_app_engine(actions_db.app_url, pool_size=1)
     try:
         iso = actions_db.foundation.tenants["isolation-test"].id
@@ -501,6 +560,11 @@ def test_edit_after_approval_requires_fresh_approval(
     v2 = edited.json()
     assert v2["version"] == 2 and v2["edited"] and v2["status"] == "draft"
     assert v2["draft_sha256"] != draft["draft_sha256"]
+    # The message changed; the reviewed PDF carries over unchanged and stays bound.
+    assert v2["attachment"] == draft["attachment"]
+    for version in (1, 2):
+        r = open_attachment(client, token, v2, version)
+        assert hashlib.sha256(r.content).hexdigest() == draft["attachment"]["sha256"]
 
     # The old approval is dead, with the old or the new version reference.
     for ref in (draft, v2):
@@ -529,6 +593,8 @@ def test_edit_after_approval_requires_fresh_approval(
     (message,) = mailpit_messages(mailpit[2], row.message_id)
     assert message["Subject"] == "Q1 2026 sales (reviewed)"
     assert "Reviewed by finance" in mailpit_body(mailpit[2], message["ID"])["Text"]
+    ((_, content),) = mailpit_attachments(mailpit[2], message["ID"])
+    assert hashlib.sha256(content).hexdigest() == draft["attachment"]["sha256"]
     versions = owner_exec(
         actions_db,
         "SELECT version, edited_by IS NOT NULL AS edited FROM email_draft_versions"
@@ -740,6 +806,20 @@ def test_owner_revocation_withholds_draft_content(
         body = r.json()
         assert body["content_withheld"] and body["body"] is None and body["subject"] is None
         assert Q1_NET not in r.text and "80934385" not in r.text
+        # The PDF carries the figures: it is closed too, on every open, and audited.
+        assert body["has_attachment"] and body["attachment"] is None
+        blocked = open_attachment(client, token, draft)
+        assert blocked.status_code == 422, blocked.text
+        assert blocked.json()["error"]["code"] == "action_blocked"
+        assert blocked.headers["content-type"].startswith("application/json")
+        assert b"%PDF" not in blocked.content
+    assert "email.attachment:deny:source_access_revoked" in audit_reasons(
+        actions_db, draft["action_id"]
+    )
+    # Access back: the same bytes open again.
+    r = open_attachment(client, token, draft)
+    assert r.status_code == 200
+    assert hashlib.sha256(r.content).hexdigest() == draft["attachment"]["sha256"]
 
 
 # -- crash recovery and reconciliation -----------------------------------------------------
@@ -840,6 +920,57 @@ class _NoChatHistory:
 
     def record_run(self, *args: Any, **kwargs: Any) -> None:
         return None
+
+
+@contextmanager
+def pre_0023_drafts() -> Iterator[None]:
+    """Stand in for workers older than migration 0023 on an older schema: draft versions
+    are written and read without the attachment columns, with the hash those workers
+    computed. After the upgrade such drafts are exactly the "existing drafts" the current
+    code must still approve and send as plain text."""
+
+    from app.actions import store as action_store
+    from app.actions.integrity import version_sha
+
+    def insert_version(conn: Any, tenant_id: Any, v: Any) -> None:
+        legacy = dataclasses.replace(v, attachment_sha256=None, attachment_filename=None)
+        legacy = dataclasses.replace(legacy, draft_sha256=version_sha(tenant_id, legacy))
+        conn.execute(
+            text(
+                "INSERT INTO email_draft_versions (tenant_id, action_id, version,"
+                " recipient_user_id, recipient_email, subject, body, source_sha256,"
+                " draft_sha256, edited_by) VALUES (:t, :a, :v, :ru, :re, :s, :b, :src, :d, :e)"
+            ),
+            {
+                "t": tenant_id,
+                "a": legacy.action_id,
+                "v": legacy.version,
+                "ru": legacy.recipient_user_id,
+                "re": legacy.recipient_email,
+                "s": legacy.subject,
+                "b": legacy.body,
+                "src": legacy.source_sha256,
+                "d": legacy.draft_sha256,
+                "e": legacy.edited_by,
+            },
+        )
+
+    def load_version(conn: Any, action_id: Any, version: int) -> Any:
+        row = conn.execute(
+            text(
+                "SELECT action_id, version, recipient_user_id, recipient_email, subject, body,"
+                " source_sha256, draft_sha256, edited_by, created_at FROM email_draft_versions"
+                " WHERE action_id = :a AND version = :v"
+            ),
+            {"a": action_id, "v": version},
+        ).one_or_none()
+        return action_store.VersionRow(*row) if row else None
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(action_store, "insert_version", insert_version)
+        patch.setattr(action_store, "load_version", load_version)
+        patch.setattr(action_store, "insert_attachment", lambda *a, **k: None)
+        yield
 
 
 def queued(client: TestClient, db: DbHarness, to: str) -> tuple[str, dict[str, Any], Any]:
@@ -1276,7 +1407,10 @@ def test_unreachable_smtp_before_data_is_retried_safely(
     assert row.status_reason == "not_sent_retry" and row.attempts == 1
     delivery.mailer = SmtpMailer(mailpit[0], mailpit[1], 5)
     assert app_state(client).action_worker.tick()["deliver"] == ["delivered"]
-    assert len(mailpit_messages(mailpit[2], row.message_id)) == 1
+    (message,) = mailpit_messages(mailpit[2], row.message_id)
+    # The retry carried the approved attachment, not a re-rendered one.
+    ((_, content),) = mailpit_attachments(mailpit[2], message["ID"])
+    assert hashlib.sha256(content).hexdigest() == draft["attachment"]["sha256"]
 
 
 # -- scheduled briefings -----------------------------------------------------------------
@@ -1345,7 +1479,11 @@ def test_scheduled_briefing_produces_a_draft_and_never_sends_without_approval(
     assert outbox(actions_db, action) is None
     draft = client.get(f"/api/v1/actions/email-drafts/{action}", headers=auth(token)).json()
     assert draft["origin"] == "briefing" and draft["status"] == "draft"
-    assert Q1_NET in draft["body"]
+    # A scheduled briefing gets the same reviewable PDF as a draft made from the chat.
+    assert draft["has_attachment"] and Q1_NET not in draft["body"]
+    pdf = open_attachment(client, token, draft)
+    assert hashlib.sha256(pdf.content).hexdigest() == draft["attachment"]["sha256"]
+    assert Q1_NET in pdf_text(pdf.content)
     # The next occurrence is scheduled, once.
     listed = client.get("/api/v1/actions/briefings", headers=auth(token)).json()
     (mine,) = [s for s in listed if s["schedule_id"] == schedule["schedule_id"]]
@@ -1358,7 +1496,9 @@ def test_scheduled_briefing_produces_a_draft_and_never_sends_without_approval(
     approval = approve(client, token, draft)
     assert send(client, token, draft, approval["approval_token"]).status_code == 202
     row = wait_outbox(actions_db, action, {"delivered"})
-    assert len(mailpit_messages(mailpit[2], row.message_id)) == 1
+    (message,) = mailpit_messages(mailpit[2], row.message_id)
+    ((_, content),) = mailpit_attachments(mailpit[2], message["ID"])
+    assert hashlib.sha256(content).hexdigest() == draft["attachment"]["sha256"]
 
 
 def test_scheduled_briefing_reloads_permissions_at_run_time(
@@ -1438,7 +1578,7 @@ def test_migration_0012_upgrades_and_downgrades_cleanly() -> None:
         tables = owner_exec(
             db, "SELECT count(*) FROM pg_tables WHERE tablename LIKE 'email_%'"
         ).scalar_one()
-        assert tables == 5  # actions, versions, approvals, outbox, smtp_attempts
+        assert tables == 6  # actions, versions, approvals, outbox, smtp_attempts, attachments
         owner_exec(
             db,
             "UPDATE tenant_settings SET enabled_packs = enabled_packs || ARRAY['actions'],"
@@ -1492,7 +1632,7 @@ def test_upgrade_treats_pre_0014_attempts_as_possibly_sent(
 
         # Before the upgrade: real drafts, approvals and queued sends (schema 0013).
         rows: dict[str, Any] = {}
-        with TestClient(create_app(settings)) as old:
+        with pre_0023_drafts(), TestClient(create_app(settings)) as old:
             # Schema 0013 predates chat history (0017): this phase stands in for the old
             # workers, so the chat's history store is replaced by one that saves nothing.
             old.app.state.chat_history = _NoChatHistory()  # type: ignore[attr-defined]
@@ -1979,7 +2119,7 @@ def test_migration_0020_from_its_predecessor_keeps_sends_grants_and_function_bou
         settings = report_settings(
             db, stub_http_url, SMTP_HOST=host, SMTP_PORT=port, MAILPIT_API_URL=api
         )
-        with TestClient(create_app(settings)) as old:
+        with pre_0023_drafts(), TestClient(create_app(settings)) as old:
             template = template_send(old, db, to)
         ids = add_uncertain(db, template, SCAN_LIMIT + 5)
         before = due_function(db)
@@ -2038,3 +2178,232 @@ def test_migration_0020_from_its_predecessor_keeps_sends_grants_and_function_bou
         assert due_function(db) == before
         migrate(db, "head")
         assert due_function(db) == after
+
+
+# -- PDF attachments: retries, render failures, older drafts, tampering --------------------
+
+
+class FirstAttemptNotSent:
+    """Records every message it is handed; the first attempt fails before DATA."""
+
+    def __init__(self, real: SmtpMailer) -> None:
+        self.real = real
+        self.messages: list[EmailMessage] = []
+
+    def send(self, message: EmailMessage, sender: str, recipient: str) -> Accepted:
+        self.messages.append(message)
+        if len(self.messages) == 1:
+            raise NotSent("connect: simulated")
+        return self.real.send(message, sender, recipient)
+
+
+def _pdf_parts(message: EmailMessage) -> list[tuple[str | None, bytes]]:
+    return [
+        (part.get_filename(), part.get_content())
+        for part in message.iter_attachments()
+        if part.get_content_type() == "application/pdf"
+    ]
+
+
+def test_a_retry_sends_the_same_approved_attachment_bytes(
+    make_client: Callable[..., TestClient],
+    actions_db: DbHarness,
+    recipient: str,
+    mailpit: tuple[str, int, str],
+) -> None:
+    mailer = FirstAttemptNotSent(SmtpMailer(mailpit[0], mailpit[1], 5))
+    client = make_client(mailer=mailer)
+    app_state(client).actions.dispatch = None
+    token, draft, approval = flow_to_approval(client, actions_db, recipient)
+    assert send(client, token, draft, approval["approval_token"]).status_code == 202
+    worker = app_state(client).action_worker
+    assert worker.tick()["deliver"] == ["not_sent"]
+    assert worker.tick()["deliver"] == ["delivered"]
+
+    first, second = mailer.messages
+    assert first["Message-ID"] == second["Message-ID"]
+    ((name_1, bytes_1),) = _pdf_parts(first)
+    ((name_2, bytes_2),) = _pdf_parts(second)
+    assert name_1 == name_2 == draft["attachment"]["filename"]
+    assert bytes_1 == bytes_2
+    assert hashlib.sha256(bytes_2).hexdigest() == draft["attachment"]["sha256"]
+    row = outbox(actions_db, draft["action_id"])
+    (message,) = mailpit_messages(mailpit[2], row.message_id)
+    ((_, content),) = mailpit_attachments(mailpit[2], message["ID"])
+    assert content == bytes_2
+
+
+def _failing_pdf(*_args: Any, **_kwargs: Any) -> Any:
+    from app.actions.pdf import PdfRenderError
+
+    raise PdfRenderError("simulated")
+
+
+def test_a_pdf_that_cannot_be_rendered_is_reported_before_any_draft_exists(
+    make_client: Callable[..., TestClient],
+    actions_db: DbHarness,
+    recipient: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = make_client()
+    token = login(client, actions_db, FINANCE)
+    run_id = publish_q1(client, token)
+    before = owner_exec(actions_db, "SELECT count(*) FROM email_actions").scalar_one()
+    monkeypatch.setattr("app.actions.service.render_report_pdf", _failing_pdf)
+    r = client.post(
+        "/api/v1/actions/email-drafts",
+        json={"source_run_id": run_id, "recipient_user_id": recipient},
+        headers=auth(token),
+    )
+    assert r.status_code == 422, r.text
+    error = r.json()["error"]
+    assert error["code"] == "attachment_render_failed"
+    assert "PDF attachment" in error["message"] and "nothing was sent" in error["message"]
+    assert owner_exec(actions_db, "SELECT count(*) FROM email_actions").scalar_one() == before
+    assert "email.draft:deny:attachment_render_failed" in audit_reasons(actions_db, run_id)
+
+    # A scheduled briefing records the same reason on its occurrence, with no draft.
+    schedule = create_schedule(client, token, recipient)
+    occ = run_schedule(client, actions_db, schedule["schedule_id"])
+    assert occ.status == "blocked" and occ.status_reason == "attachment_render_failed"
+    assert occ.action_id is None
+
+
+def test_a_draft_from_before_attachments_is_still_sent_exactly_as_reviewed(
+    make_client: Callable[..., TestClient],
+    actions_db: DbHarness,
+    recipient: str,
+    mailpit: tuple[str, int, str],
+) -> None:
+    """A version stored before migration 0023 has no attachment: its hash still verifies
+    and it is delivered as the plain-text message it always was, with no PDF added."""
+
+    from app.actions.render import draft_sha256, render_report
+
+    client = make_client()
+    token = login(client, actions_db, FINANCE)
+    run_id = publish_q1(client, token)
+    result = owner_exec(
+        actions_db, "SELECT result FROM report_runs WHERE id = :r", {"r": run_id}
+    ).scalar_one()
+    subject, body = render_report(result, "Finance Reader")  # the pre-0023 long body
+    tenant = actions_db.foundation.tenants["niletech"].id
+    action_id = uuid.uuid4()
+    template = create_draft(client, token, run_id, recipient)  # for owner and source sha
+    src = owner_exec(
+        actions_db,
+        "SELECT source_sha256, recipient_email FROM email_draft_versions WHERE action_id = :a",
+        {"a": template["action_id"]},
+    ).one()
+    sha = draft_sha256(
+        tenant_id=tenant,
+        action_id=action_id,
+        version=1,
+        recipient_user_id=uuid.UUID(recipient),
+        recipient_email=src.recipient_email,
+        subject=subject,
+        body=body,
+        source_sha=src.source_sha256,
+    )
+    params = {
+        "a": action_id,
+        "t": tenant,
+        "o": user_id(actions_db, FINANCE),
+        "r": run_id,
+        "ru": recipient,
+        "re": src.recipient_email,
+        "s": subject,
+        "b": body,
+        "src": src.source_sha256,
+        "d": sha,
+    }
+    owner_exec(
+        actions_db,
+        "INSERT INTO email_actions (id, tenant_id, owner_user_id, source_run_id)"
+        " VALUES (:a, :t, :o, :r)",
+        params,
+    )
+    owner_exec(
+        actions_db,
+        "INSERT INTO email_draft_versions (tenant_id, action_id, version, recipient_user_id,"
+        " recipient_email, subject, body, source_sha256, draft_sha256)"
+        " VALUES (:t, :a, 1, :ru, :re, :s, :b, :src, :d)",
+        params,
+    )
+    legacy = client.get(f"/api/v1/actions/email-drafts/{action_id}", headers=auth(token)).json()
+    assert legacy["draft_sha256"] == sha
+    assert not legacy["has_attachment"] and legacy["attachment"] is None
+    assert open_attachment(client, token, legacy).status_code == 404
+    approval = approve(client, token, legacy)
+    assert send(client, token, legacy, approval["approval_token"]).status_code == 202
+    row = wait_outbox(actions_db, str(action_id), {"delivered"})
+    (message,) = mailpit_messages(mailpit[2], row.message_id)
+    full = mailpit_body(mailpit[2], message["ID"])
+    assert Q1_NET in full["Text"] and not full.get("Attachments")
+
+
+def test_stored_attachments_cannot_be_changed_and_a_mismatch_blocks_delivery(
+    make_client: Callable[..., TestClient],
+    actions_db: DbHarness,
+    recipient: str,
+    mailpit: tuple[str, int, str],
+) -> None:
+    client = make_client()
+    app_state(client).actions.dispatch = None
+    token, draft, approval = flow_to_approval(client, actions_db, recipient)
+    sha = draft["attachment"]["sha256"]
+    with pytest.raises(Exception, match=r"immutable|not allowed|reject"):
+        owner_exec(
+            actions_db,
+            "UPDATE email_attachments SET filename = 'other.pdf' WHERE action_id = :a",
+            {"a": draft["action_id"]},
+        )
+    # The database refuses bytes whose digest is not the stored one, and non-PDF bytes.
+    tenant = actions_db.foundation.tenants["niletech"].id
+    for content, digest in (
+        (b"%PDF-1.7 something else", sha),
+        (b"<html>not a pdf</html>", hashlib.sha256(b"<html>not a pdf</html>").hexdigest()),
+    ):
+        with pytest.raises(Exception, match="check constraint"):
+            owner_exec(
+                actions_db,
+                "INSERT INTO email_attachments (tenant_id, action_id, sha256, filename,"
+                " content_type, size_bytes, content) VALUES (:t, :a, :s, 'x.pdf',"
+                " 'application/pdf', :n, :c)",
+                {
+                    "t": tenant,
+                    "a": draft["action_id"],
+                    "s": digest,
+                    "n": len(content),
+                    "c": content,
+                },
+            )
+    # The app role can read and add attachments, never change them.
+    engine = create_app_engine(actions_db.app_url, pool_size=1)
+    try:
+        with (
+            pytest.raises(Exception, match="permission denied"),
+            tenant_transaction(engine, tenant) as conn,
+        ):
+            conn.execute(
+                text("UPDATE email_attachments SET filename = 'x.pdf' WHERE action_id = :a"),
+                {"a": draft["action_id"]},
+            )
+    finally:
+        engine.dispose()
+
+    # Even a change made around the trigger (by the database owner) is caught before SMTP.
+    assert send(client, token, draft, approval["approval_token"]).status_code == 202
+    owner_exec(actions_db, "ALTER TABLE email_attachments DISABLE TRIGGER USER")
+    try:
+        owner_exec(
+            actions_db,
+            "UPDATE email_attachments SET filename = 'renamed.pdf' WHERE action_id = :a",
+            {"a": draft["action_id"]},
+        )
+    finally:
+        owner_exec(actions_db, "ALTER TABLE email_attachments ENABLE TRIGGER USER")
+    assert app_state(client).action_worker.tick()["deliver"] == ["blocked"]
+    row = outbox(actions_db, draft["action_id"])
+    assert row.status == "blocked" and row.status_reason == "attachment_integrity"
+    assert mailpit_messages(mailpit[2], row.message_id) == []

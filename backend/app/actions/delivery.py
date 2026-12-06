@@ -24,6 +24,11 @@ SMTP-start record proves its attempt never reached SMTP; otherwise it must be fo
 Mailpit by its Message-ID (delivered) or it stays uncertain. A retry re-runs every access check and
 reuses the same execution key and Message-ID.
 
+A draft version with a PDF attachment is sent with the stored, reviewed bytes: the file
+name and SHA-256 are part of the approved draft hash, and the bytes are re-read and
+re-hashed at claim and at handoff (``attachment_integrity`` blocks the send otherwise).
+Nothing is re-rendered at send time, so every attempt carries the same attachment.
+
 Lock order everywhere: tenant policy epoch (share) -> email_actions -> email_outbox ->
 email_approvals.
 """
@@ -40,8 +45,10 @@ from uuid import UUID
 from sqlalchemy import Engine, text
 
 from app.actions import gate, store
+from app.actions.integrity import attachment_problem, version_sha
 from app.actions.mail import (
     Ambiguous,
+    MailAttachment,
     Mailer,
     MailLookup,
     MailpitUnavailable,
@@ -49,7 +56,6 @@ from app.actions.mail import (
     Rejected,
     build_message,
 )
-from app.actions.render import draft_sha256
 from app.config import Settings
 from app.db.engine import contextless_transaction, create_app_engine, tenant_transaction
 from app.repositories.audit import record_audit_event
@@ -219,6 +225,11 @@ class EmailDelivery:
             # rolls back if the worker dies). Without it, recovery knows the attempt
             # never reached SMTP and may retry; with it, a missing receipt is never
             # taken as proof of non-delivery.
+            attachment = None
+            if version.attachment_sha256 is not None:
+                stored = store.load_attachment(conn, version.action_id, version.attachment_sha256)
+                assert stored is not None  # noqa: S101 - checked by _still_allowed
+                attachment = MailAttachment(stored.filename, stored.content)
             self._record_smtp_start(row)
             message = build_message(
                 sender=self.settings.mail_from,
@@ -226,6 +237,7 @@ class EmailDelivery:
                 subject=version.subject,
                 body=version.body,
                 message_id=row.message_id,
+                attachment=attachment,
             )
             try:
                 accepted = self.mailer.send(
@@ -276,18 +288,11 @@ class EmailDelivery:
             return "approval_missing"
         if approval.actor_user_id != action.owner_user_id:
             return "approval_actor"
-        recomputed = draft_sha256(
-            tenant_id=row.tenant_id,
-            action_id=action.id,
-            version=version.version,
-            recipient_user_id=version.recipient_user_id,
-            recipient_email=version.recipient_email,
-            subject=version.subject,
-            body=version.body,
-            source_sha=version.source_sha256,
-        )
+        recomputed = version_sha(row.tenant_id, version)
         if recomputed != version.draft_sha256 or approval.draft_sha256 != version.draft_sha256:
             return "draft_integrity"
+        if reason := attachment_problem(conn, version):
+            return reason
         result = gate.check(
             conn,
             owner_user_id=action.owner_user_id,

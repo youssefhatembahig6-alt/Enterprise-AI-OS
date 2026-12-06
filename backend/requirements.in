@@ -20,3 +20,7 @@ pglast==7.22
 pdfplumber==0.11.10
 openpyxl==3.1.5
 boto3==1.43.126
+# Report email PDF attachments: HTML/CSS to PDF (needs Pango, installed in the image) and
+# the headless report figure. Matplotlib 3.11 shapes and orders Arabic text natively.
+weasyprint==70.0
+matplotlib==3.11.2

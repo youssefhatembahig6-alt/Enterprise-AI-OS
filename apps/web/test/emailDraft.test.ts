@@ -5,7 +5,7 @@
 // a draft under A, then B completes.
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
-import { STATUS_TEXT } from "../src/actions.js";
+import { type Draft, fetchAttachment, sha256Hex, STATUS_TEXT } from "../src/actions.js";
 import { draftStatusLabel, prepareEmailDraft } from "../src/emailDraft.js";
 import { executeChatTurn } from "../src/runStream.js";
 import type { RunView } from "../src/runView.js";
@@ -102,4 +102,63 @@ test("employees see Pending approval until they approve and send", () => {
   assert.equal(draftStatusLabel("delivered"), "Delivered");
   assert.equal(draftStatusLabel("something_new"), "something_new");
   assert.match(STATUS_TEXT.draft ?? "", /Pending approval.*Approve this version and Send now.*Nothing has been sent/);
+});
+
+function draftWith(sha256: string): Draft {
+  return {
+    action_id: "a-1",
+    status: "draft",
+    status_reason: null,
+    origin: "user",
+    source_run_id: "run-A",
+    version: 2,
+    draft_sha256: "d".repeat(64),
+    recipient: { user_id: "u", display_name: "Reader", email: "reader@niletech.example" },
+    subject: "Verified report: Sales summary, Q1 2026",
+    body: "Hello,",
+    content_withheld: false,
+    has_attachment: true,
+    attachment: { filename: "verified-report-q1.pdf", content_type: "application/pdf", sha256, size_bytes: 9 },
+    edited: true,
+    approval_expires_at: null,
+    delivery: null,
+    created_at: "2026-12-06T00:00:00Z",
+    updated_at: "2026-12-06T00:00:00Z",
+  };
+}
+
+test("the reviewed PDF is fetched for the exact version and its digest is checked", async () => {
+  const pdf = new TextEncoder().encode("%PDF-1.7\n");
+  const digest = (await sha256Hex(pdf.buffer)) ?? "";
+  assert.match(digest, /^[0-9a-f]{64}$/);
+  const urls: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    urls.push(String(input));
+    assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer tok");
+    return new Response(pdf, { status: 200, headers: { "Content-Type": "application/pdf" } });
+  }) as typeof fetch;
+
+  const ok = await fetchAttachment("tok", draftWith(digest));
+  assert.equal(ok.matches, true);
+  assert.equal(ok.blob.type, "application/pdf");
+  assert.ok(urls[0]?.endsWith("/api/v1/actions/email-drafts/a-1/attachment?version=2"));
+
+  // Bytes that are not the ones the approval binds are reported, never shown as matching.
+  const wrong = await fetchAttachment("tok", draftWith("0".repeat(64)));
+  assert.equal(wrong.matches, false);
+});
+
+test("a revoked source keeps the PDF closed and says why", async () => {
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        error: { code: "action_blocked", message: "You no longer have access to the source report.", request_id: "r" },
+      }),
+      { status: 422, headers: { "Content-Type": "application/json" } },
+    )) as typeof fetch;
+  await assert.rejects(fetchAttachment("tok", draftWith("a".repeat(64))), (err: unknown) => {
+    assert.equal((err as { status: number }).status, 422);
+    assert.match((err as Error).message, /no longer have access/);
+    return true;
+  });
 });

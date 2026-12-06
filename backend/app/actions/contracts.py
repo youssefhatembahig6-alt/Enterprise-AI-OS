@@ -87,6 +87,17 @@ class DeliveryOut(BaseModel):
     mailpit_id: str | None = None
 
 
+class AttachmentOut(BaseModel):
+    """The PDF bound to this draft version. Open it with
+    ``GET /email-drafts/{action_id}/attachment?version=N``; its SHA-256 is part of the
+    draft hash an approval names, and the email carries exactly these bytes."""
+
+    filename: str
+    content_type: str
+    sha256: str
+    size_bytes: int
+
+
 class DraftOut(BaseModel):
     action_id: UUID
     status: str
@@ -99,6 +110,9 @@ class DraftOut(BaseModel):
     subject: str | None
     body: str | None
     content_withheld: bool = False
+    has_attachment: bool = False
+    # Withheld (None) with the content when the viewer may no longer see the source.
+    attachment: AttachmentOut | None = None
     edited: bool
     approval_expires_at: datetime | None = None
     delivery: DeliveryOut | None = None

@@ -9,9 +9,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from typing import Annotated, Any
+from urllib.parse import quote
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request, status
+from fastapi import APIRouter, Depends, Query, Request, Response, status
 
 from app.actions.contracts import (
     ApprovalOut,
@@ -91,6 +92,40 @@ def list_drafts(ctx: CurrentContext, service: Service) -> list[DraftOut]:
 @router.get("/email-drafts/{action_id}", response_model=DraftOut, responses=_ERRORS)
 def get_draft(action_id: UUID, ctx: CurrentContext, service: Service) -> DraftOut:
     return _call(service, ctx, lambda: service.get_draft(ctx, action_id))
+
+
+@router.get(
+    "/email-drafts/{action_id}/attachment",
+    response_class=Response,
+    responses={
+        **_ERRORS,
+        200: {
+            "description": "The PDF bound to the draft version, byte for byte as it will be sent.",
+            "content": {"application/pdf": {}},
+        },
+    },
+)
+def open_attachment(
+    action_id: UUID,
+    ctx: CurrentContext,
+    service: Service,
+    version: Annotated[int | None, Query(ge=1)] = None,
+) -> Response:
+    """The PDF attachment of a draft version (the current one by default), for review
+    before approval. Owner only; access to the source report is checked on every open.
+    ``X-Content-SHA256`` is the digest the draft hash and approval bind."""
+
+    row = _call(service, ctx, lambda: service.attachment(ctx, action_id, version))
+    return Response(
+        row.content,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f"inline; filename*=UTF-8''{quote(row.filename, safe='')}",
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+            "X-Content-SHA256": row.sha256,
+        },
+    )
 
 
 @router.put("/email-drafts/{action_id}", response_model=DraftOut, responses=_ERRORS)

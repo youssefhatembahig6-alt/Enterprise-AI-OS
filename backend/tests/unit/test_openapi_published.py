@@ -79,6 +79,7 @@ def test_published_openapi_matches_app() -> None:
         "/api/v1/actions/recipients",
         "/api/v1/actions/email-drafts",
         "/api/v1/actions/email-drafts/{action_id}",
+        "/api/v1/actions/email-drafts/{action_id}/attachment",
         "/api/v1/actions/email-drafts/{action_id}/approve",
         "/api/v1/actions/email-drafts/{action_id}/send",
         "/api/v1/actions/email-drafts/{action_id}/cancel",

@@ -24,6 +24,14 @@ export interface Delivery {
   mailpit_id: string | null;
 }
 
+/** The PDF bound to a draft version: approving the version approves these exact bytes. */
+export interface DraftAttachment {
+  filename: string;
+  content_type: string;
+  sha256: string;
+  size_bytes: number;
+}
+
 export interface Draft {
   action_id: string;
   status: string;
@@ -36,6 +44,8 @@ export interface Draft {
   subject: string | null;
   body: string | null;
   content_withheld: boolean;
+  has_attachment: boolean;
+  attachment: DraftAttachment | null;
   edited: boolean;
   approval_expires_at: string | null;
   delivery: Delivery | null;
@@ -91,6 +101,47 @@ async function call<T>(token: string, path: string, method = "GET", body?: unkno
     throw new ApiError(response.status, error);
   }
   return data as T;
+}
+
+/** A fetched attachment and whether its bytes are the ones the draft version names. */
+export interface FetchedAttachment {
+  blob: Blob;
+  sha256: string | null; // computed here, or null where Web Crypto is unavailable
+  matches: boolean | null;
+}
+
+export async function sha256Hex(bytes: ArrayBuffer): Promise<string | null> {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) return null;
+  const digest = new Uint8Array(await subtle.digest("SHA-256", bytes));
+  return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * The PDF of a draft version, fetched with the session (access is checked again on every
+ * open). The digest of the received bytes is compared with the one the draft hash binds.
+ */
+export async function fetchAttachment(token: string, d: Draft): Promise<FetchedAttachment> {
+  const response = await fetch(
+    `${API_BASE_URL}/api/v1/actions/email-drafts/${encodeURIComponent(d.action_id)}/attachment?version=${d.version}`,
+    { headers: { Authorization: bearer(token) }, credentials: FETCH_CREDENTIALS, cache: "no-store" },
+  );
+  if (!response.ok) {
+    const data: unknown = await response.json().catch(() => null);
+    const error =
+      data && typeof data === "object" && "error" in data
+        ? (data as { error: ApiErrorBody }).error
+        : { code: "http_error", message: `Request failed (${response.status})`, request_id: null };
+    throw new ApiError(response.status, error);
+  }
+  const bytes = await response.arrayBuffer();
+  const sha256 = await sha256Hex(bytes);
+  const expected = d.attachment?.sha256 ?? null;
+  return {
+    blob: new Blob([bytes], { type: "application/pdf" }),
+    sha256,
+    matches: sha256 === null || expected === null ? null : sha256 === expected,
+  };
 }
 
 const ref = (d: Draft) => ({ version: d.version, draft_sha256: d.draft_sha256 });

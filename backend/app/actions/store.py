@@ -44,6 +44,19 @@ class VersionRow:
     draft_sha256: str
     edited_by: UUID | None
     created_at: datetime
+    # The reviewed PDF attachment (None for drafts created before attachments existed).
+    attachment_sha256: str | None = None
+    attachment_filename: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class AttachmentRow:
+    action_id: UUID
+    sha256: str
+    filename: str
+    content_type: str
+    size_bytes: int
+    content: bytes
 
 
 @dataclass(frozen=True, slots=True)
@@ -179,8 +192,9 @@ def insert_version(conn: Connection, tenant_id: UUID, v: VersionRow) -> None:
         text(
             """
             INSERT INTO email_draft_versions (tenant_id, action_id, version, recipient_user_id,
-                recipient_email, subject, body, source_sha256, draft_sha256, edited_by)
-            VALUES (:t, :a, :v, :ru, :re, :s, :b, :src, :d, :e)
+                recipient_email, subject, body, source_sha256, draft_sha256, edited_by,
+                attachment_sha256, attachment_filename)
+            VALUES (:t, :a, :v, :ru, :re, :s, :b, :src, :d, :e, :ash, :afn)
             """
         ),
         {
@@ -194,7 +208,77 @@ def insert_version(conn: Connection, tenant_id: UUID, v: VersionRow) -> None:
             "src": v.source_sha256,
             "d": v.draft_sha256,
             "e": v.edited_by,
+            "ash": v.attachment_sha256,
+            "afn": v.attachment_filename,
         },
+    )
+
+
+def insert_attachment(
+    conn: Connection,
+    tenant_id: UUID,
+    *,
+    action_id: UUID,
+    sha256: str,
+    filename: str,
+    content_type: str,
+    content: bytes,
+) -> None:
+    """Store the rendered PDF once per action and digest (rows are immutable)."""
+
+    conn.execute(
+        text(
+            """
+            INSERT INTO email_attachments (tenant_id, action_id, sha256, filename, content_type,
+                size_bytes, content)
+            VALUES (:t, :a, :sha, :fn, :ct, :n, :c)
+            ON CONFLICT (tenant_id, action_id, sha256) DO NOTHING
+            """
+        ),
+        {
+            "t": tenant_id,
+            "a": action_id,
+            "sha": sha256,
+            "fn": filename,
+            "ct": content_type,
+            "n": len(content),
+            "c": content,
+        },
+    )
+
+
+def load_attachment_meta(
+    conn: Connection, action_id: UUID, sha256: str
+) -> tuple[str, str, int] | None:
+    """File name, content type and size, without reading the bytes."""
+
+    row = conn.execute(
+        text(
+            "SELECT filename, content_type, size_bytes FROM email_attachments"
+            " WHERE action_id = :a AND sha256 = :sha"
+        ),
+        {"a": action_id, "sha": sha256},
+    ).one_or_none()
+    return (row.filename, row.content_type, row.size_bytes) if row else None
+
+
+def load_attachment(conn: Connection, action_id: UUID, sha256: str) -> AttachmentRow | None:
+    row = conn.execute(
+        text(
+            "SELECT action_id, sha256, filename, content_type, size_bytes, content"
+            " FROM email_attachments WHERE action_id = :a AND sha256 = :sha"
+        ),
+        {"a": action_id, "sha": sha256},
+    ).one_or_none()
+    if row is None:
+        return None
+    return AttachmentRow(
+        row.action_id,
+        row.sha256,
+        row.filename,
+        row.content_type,
+        row.size_bytes,
+        bytes(row.content),
     )
 
 
@@ -202,8 +286,8 @@ def load_version(conn: Connection, action_id: UUID, version: int) -> VersionRow 
     row = conn.execute(
         text(
             "SELECT action_id, version, recipient_user_id, recipient_email, subject, body,"
-            " source_sha256, draft_sha256, edited_by, created_at FROM email_draft_versions"
-            " WHERE action_id = :a AND version = :v"
+            " source_sha256, draft_sha256, edited_by, created_at, attachment_sha256,"
+            " attachment_filename FROM email_draft_versions WHERE action_id = :a AND version = :v"
         ),
         {"a": action_id, "v": version},
     ).one_or_none()
@@ -220,6 +304,8 @@ def load_version(conn: Connection, action_id: UUID, version: int) -> VersionRow 
         row.draft_sha256,
         row.edited_by,
         row.created_at,
+        row.attachment_sha256,
+        row.attachment_filename,
     )
 
 

@@ -4,6 +4,10 @@ Invariants (ADR 0601):
 
 * A draft is built only from a published verified report owned by the caller. Its
   versions are immutable; an edit inserts a new version and invalidates approvals.
+* A new draft carries a PDF of the report, rendered once when the draft is created and
+  stored immutably. Each version names it by file name and SHA-256, both bound into the
+  draft hash, so the approved version is sent with exactly the bytes that were reviewed.
+  If the PDF cannot be rendered, no draft is created and the caller sees why.
 * An approval binds tenant (RLS), actor, session, action, version and draft hash, has a
   short expiry, is stored only as a token hash and can be consumed once.
 * Sending re-checks sender, tenant configuration, source access and recipient access
@@ -13,6 +17,7 @@ Invariants (ADR 0601):
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import secrets
 import uuid
@@ -27,6 +32,7 @@ from sqlalchemy import Engine, text
 from app.actions import gate, store
 from app.actions.contracts import (
     ApprovalOut,
+    AttachmentOut,
     DeliveryOut,
     DraftCreate,
     DraftEdit,
@@ -38,7 +44,18 @@ from app.actions.contracts import (
     SendRequest,
     VersionRef,
 )
-from app.actions.render import UnsupportedSource, draft_sha256, render_report, source_sha256
+from app.actions.integrity import attachment_problem, version_sha
+from app.actions.pdf import (
+    CONTENT_TYPE,
+    PdfRenderError,
+    attachment_filename,
+    render_report_pdf,
+)
+from app.actions.render import (
+    UnsupportedSource,
+    render_short_email,
+    source_sha256,
+)
 from app.config import Settings
 from app.db.engine import tenant_transaction
 from app.reporting import store as report_store
@@ -81,6 +98,11 @@ _GATE_MESSAGES = {
     "recipient_inactive": "The recipient's account is not active.",
     "recipient_changed": "The recipient's address changed; review and approve again.",
     "recipient_not_authorized": "The recipient is not authorized to see this report.",
+    "attachment_render_failed": (
+        "The PDF attachment for this report could not be created, so no draft was saved and"
+        " nothing was sent. Try again; if it keeps failing, ask an administrator to check the"
+        " server log."
+    ),
 }
 
 _APPROVAL_MESSAGES = {
@@ -96,6 +118,8 @@ _APPROVAL_MESSAGES = {
 def gate_error(reason: str) -> ActionError:
     if reason in ("source_unavailable",):
         return not_found()
+    if reason == "attachment_render_failed":
+        return ActionError(422, reason, _GATE_MESSAGES[reason], reason)
     return ActionError(422, "action_blocked", _GATE_MESSAGES.get(reason, "Blocked."), reason)
 
 
@@ -146,6 +170,16 @@ class ActionService:
         withheld = run is None or not content_decision(conn, viewer, run).allowed
         approval = store.active_approval(conn, action.id)
         outbox = store.outbox_for_action(conn, action.id)
+        attachment = None
+        if version.attachment_sha256 is not None and not withheld:
+            meta = store.load_attachment_meta(conn, action.id, version.attachment_sha256)
+            if meta is not None:
+                attachment = AttachmentOut(
+                    filename=meta[0],
+                    content_type=meta[1],
+                    sha256=version.attachment_sha256,
+                    size_bytes=meta[2],
+                )
         return DraftOut(
             action_id=action.id,
             status=action.status,
@@ -162,6 +196,8 @@ class ActionService:
             subject=None if withheld else version.subject,
             body=None if withheld else version.body,
             content_withheld=withheld,
+            has_attachment=version.attachment_sha256 is not None,
+            attachment=attachment,
             edited=version.edited_by is not None,
             approval_expires_at=approval.expires_at if approval and not approval.expired else None,
             delivery=_delivery(outbox),
@@ -223,17 +259,10 @@ class ActionService:
             raise ActionError(
                 409, "version_conflict", "The draft changed. Reload it and review again."
             )
-        recomputed = draft_sha256(
-            tenant_id=ctx.tenant_id,
-            action_id=action.id,
-            version=current.version,
-            recipient_user_id=current.recipient_user_id,
-            recipient_email=current.recipient_email,
-            subject=current.subject,
-            body=current.body,
-            source_sha=current.source_sha256,
-        )
-        if recomputed != current.draft_sha256:
+        if (
+            version_sha(ctx.tenant_id, current) != current.draft_sha256
+            or attachment_problem(conn, current) is not None
+        ):
             raise ActionError(
                 409, "draft_integrity", "The stored draft failed its integrity check."
             )
@@ -254,32 +283,23 @@ class ActionService:
                 reason = result.reason or "blocked"
                 raise Denied("email.edit", action.id, reason, gate_error(reason))
             new_version = action.version + 1
-            sha = draft_sha256(
-                tenant_id=ctx.tenant_id,
-                action_id=action.id,
-                version=new_version,
-                recipient_user_id=result.recipient.id,
-                recipient_email=result.recipient.email,
-                subject=body.subject,
-                body=body.body,
-                source_sha=current.source_sha256,
+            # The message and recipient are edited; the reviewed PDF carries over unchanged.
+            row = store.VersionRow(
+                action.id,
+                new_version,
+                result.recipient.id,
+                result.recipient.email,
+                body.subject,
+                body.body,
+                current.source_sha256,
+                "",
+                ctx.user_id,
+                datetime.now(UTC),
+                current.attachment_sha256,
+                current.attachment_filename,
             )
-            store.insert_version(
-                conn,
-                ctx.tenant_id,
-                store.VersionRow(
-                    action.id,
-                    new_version,
-                    result.recipient.id,
-                    result.recipient.email,
-                    body.subject,
-                    body.body,
-                    current.source_sha256,
-                    sha,
-                    ctx.user_id,
-                    datetime.now(UTC),
-                ),
-            )
+            row = dataclasses.replace(row, draft_sha256=version_sha(ctx.tenant_id, row))
+            store.insert_version(conn, ctx.tenant_id, row)
             invalidated = store.invalidate_approvals(conn, action.id)
             store.set_action(conn, action.id, status="draft", reason=None, version=new_version)
             self._audit(
@@ -513,6 +533,39 @@ class ActionService:
             assert refreshed is not None  # noqa: S101
             return self._draft_out(conn, refreshed, ctx.user_id)
 
+    # -- attachment ------------------------------------------------------------------
+
+    def attachment(
+        self, ctx: AccessContext, action_id: UUID, version: int | None
+    ) -> store.AttachmentRow:
+        """The PDF of a draft version, for review before approval: owner only, and only
+        while the owner may still see the source report (checked now, on every open)."""
+
+        with tenant_transaction(self.engine, ctx.tenant_id, ctx.user_id) as conn:
+            action = store.load_action(conn, action_id, ctx.user_id)
+            if action is None:
+                raise not_found()
+            current = store.load_version(conn, action.id, version or action.version)
+            if current is None or current.attachment_sha256 is None:
+                raise not_found()
+            run = report_store.load_run(conn, action.source_run_id, action.owner_user_id)
+            if run is None:
+                raise not_found()
+            if not content_decision(conn, ctx.user_id, run).allowed:
+                raise Denied(
+                    "email.attachment",
+                    action.id,
+                    "source_access_revoked",
+                    gate_error("source_access_revoked"),
+                )
+            if attachment_problem(conn, current) is not None:
+                raise ActionError(
+                    409, "draft_integrity", "The stored attachment failed its integrity check."
+                )
+            row = store.load_attachment(conn, action.id, current.attachment_sha256)
+            assert row is not None  # noqa: S101 - checked by attachment_problem
+            return row
+
     # -- briefing schedules ----------------------------------------------------------
 
     def create_schedule(
@@ -614,14 +667,25 @@ def create_draft_in(
         reason = result.reason or "blocked"
         raise Denied("email.draft", source_run_id, reason, gate_error(reason))
     assert result.run.result is not None  # noqa: S101 - published runs carry a result
+    published = result.run.result
     try:
-        subject, body = render_report(result.run.result, sender_name)
+        # The message first: a result that is not a report is refused as unsupported,
+        # not reported as a PDF failure.
+        subject, body = render_short_email(published, sender_name, attachment_filename(published))
+        pdf = render_report_pdf(published, sender_name)
     except UnsupportedSource as exc:
         raise Denied(
             "email.draft", source_run_id, "unsupported_source", gate_error("unsupported_source")
         ) from exc
+    except PdfRenderError as exc:
+        raise Denied(
+            "email.draft",
+            source_run_id,
+            "attachment_render_failed",
+            gate_error("attachment_render_failed"),
+        ) from exc
     action_id = uuid.uuid4()
-    src = source_sha256(result.run.result)
+    src = source_sha256(published)
     store.insert_action(
         conn,
         action_id=action_id,
@@ -630,32 +694,32 @@ def create_draft_in(
         run_id=source_run_id,
         origin=origin,
     )
-    sha = draft_sha256(
-        tenant_id=tenant_id,
-        action_id=action_id,
-        version=1,
-        recipient_user_id=result.recipient.id,
-        recipient_email=result.recipient.email,
-        subject=subject,
-        body=body,
-        source_sha=src,
-    )
-    store.insert_version(
+    store.insert_attachment(
         conn,
         tenant_id,
-        store.VersionRow(
-            action_id,
-            1,
-            result.recipient.id,
-            result.recipient.email,
-            subject,
-            body,
-            src,
-            sha,
-            None,
-            datetime.now(UTC),
-        ),
+        action_id=action_id,
+        sha256=pdf.sha256,
+        filename=pdf.filename,
+        content_type=CONTENT_TYPE,
+        content=pdf.content,
     )
+    row = store.VersionRow(
+        action_id,
+        1,
+        result.recipient.id,
+        result.recipient.email,
+        subject,
+        body,
+        src,
+        "",
+        None,
+        datetime.now(UTC),
+        pdf.sha256,
+        pdf.filename,
+    )
+    row = dataclasses.replace(row, draft_sha256=version_sha(tenant_id, row))
+    sha = row.draft_sha256
+    store.insert_version(conn, tenant_id, row)
     record_audit_event(
         conn,
         request_id=request_id,
@@ -670,6 +734,8 @@ def create_draft_in(
             "source_run_id": str(source_run_id),
             "origin": origin,
             "draft_sha256": sha,
+            "attachment_sha256": pdf.sha256,
+            "attachment_bytes": pdf.size,
         },
     )
     action = store.load_action(conn, action_id)
