@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import calendar
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
@@ -976,6 +976,8 @@ def facts(
                 "share",
             )
         )
+    if single and plan.top and len(groups) >= 2 and totals[first] > 0:
+        out.append(_together(first, groups, totals[first], show))
     if not out and groups:
         g = groups[0]
         value = g.values[first]
@@ -991,6 +993,26 @@ def facts(
             )
         )
     return out
+
+
+def _together(
+    first: str, groups: Sequence[Group], total: Decimal, show: Callable[[Decimal], str]
+) -> Fact:
+    """The top groups added up, and their share of everything counted."""
+
+    together = sum((g.values[first] for g in groups), Decimal(0))
+    part = percent(together, total)
+    return Fact(
+        f"The top {len(groups)} together: {show(together)}"
+        + (f", {part}% of the total {show(total)}." if part is not None else "."),
+        f"أعلى {len(groups)} معًا: {_bdi(show(together))}"
+        + (f"، {_bdi(f'{part}%')} من الإجمالي." if part is not None else "."),
+        (together, total),
+        (part,) if part is not None else (),
+        tuple(g.label for g in groups),
+        tuple((i, first) for i in range(len(groups))),
+        "together",
+    )
 
 
 def _change(
@@ -1088,19 +1110,54 @@ def _written(text: str) -> list[Written]:
     return out
 
 
+_COUNT_BEFORE = re.compile(r"\b(?:top|best|bottom|first|last|these|all|the)\s*$", re.I)
+_COUNT_AFTER = re.compile(
+    r"^\s*(?:products?|customers?|clients?|regions?|countr(?:y|ies)|tiers?|months?|"
+    r"quarters?|years?|periods?|statuses|items?|groups?)\b",
+    re.I,
+)
+
+
+def _counts(sentence: str, written: Written) -> bool:
+    """Whether a small number counts the rows ("the top 5", "5 products"), not a figure."""
+
+    return bool(
+        _COUNT_BEFORE.search(sentence[: written.at]) or _COUNT_AFTER.search(sentence[written.end :])
+    )
+
+
 def _close(written: Written, value: Decimal) -> bool:
     return abs(abs(value) - abs(written.value)) * 2 <= written.step
 
 
-def _mentions(sentence: str, names: Iterable[str]) -> list[tuple[int, int]]:
-    return [
+def _spans(
+    sentence: str, name: str, aliases: dict[str, set[str]] | None = None
+) -> list[tuple[int, int]]:
+    """Where a name is written, leaving out places where it is only the start of a longer
+    name ("Platform" inside "Platform 2")."""
+
+    found = [m.span() for m in re.finditer(rf"(?<!\w){re.escape(name)}(?!\w)", sentence)]
+    if not found or not aliases:
+        return found
+    longer = {a for names in aliases.values() for a in names if len(a) > len(name) and name in a}
+    covers = [
         m.span()
-        for name in names
-        for m in re.finditer(rf"(?<!\w){re.escape(name)}(?!\w)", sentence)
+        for other in longer
+        for m in re.finditer(rf"(?<!\w){re.escape(other)}(?!\w)", sentence)
     ]
+    return [(a, b) for a, b in found if not any(c <= a and b <= d for c, d in covers)]
 
 
-_LINK = re.compile(r"\s*(?:\(|,)?\s*(?:in|for|during|of|at)?\s*$", re.I)
+def _mentions(
+    sentence: str, names: Iterable[str], aliases: dict[str, set[str]] | None = None
+) -> list[tuple[int, int]]:
+    return [span for name in names for span in _spans(sentence, name, aliases)]
+
+
+_LINK = re.compile(r"\s+(?:in|for|during|at)\s+", re.I)
+_BACK = re.compile(
+    r"\s*(?:[(:]|\bat|\bwith|\bof)?\s*(?:had|sold|was|were)?\s*(?:USD|US\$|\$)?\s*", re.I
+)
 
 
 def _gap(sentence: str, written: Written, span: tuple[int, int]) -> int:
@@ -1109,7 +1166,9 @@ def _gap(sentence: str, written: Written, span: tuple[int, int]) -> int:
     start, end = span
     if start >= written.end:
         between = sentence[written.end : start]
-        return 0 if _LINK.fullmatch(between) and len(between) <= 8 else start - written.end
+        return 0 if _LINK.fullmatch(between) else start - written.end
+    if _BACK.fullmatch(sentence[end : written.at]):
+        return 0  # "Platform (USD 35.5M)", "Q3: 19.2M", "Gulf had 6.0M"
     return max(written.at - end, 1)
 
 
@@ -1122,8 +1181,8 @@ def _nearest(
         parts = g.parts or (g.label,)
         total = 0
         for part in parts:
-            spots = _mentions(sentence, [a for a in aliases[g.label] if _part_of(a, part)])
-            spots += _mentions(sentence, [g.label])
+            spots = _mentions(sentence, [a for a in aliases[g.label] if _part_of(a, part)], aliases)
+            spots += _mentions(sentence, [g.label], aliases)
             total += min((_gap(sentence, written, s) for s in spots), default=10_000)
         return total
 
@@ -1164,6 +1223,8 @@ def check_summary(  # noqa: PLR0915 - one checking pass over the sentences
         if _CAUSE.search(sentence):
             problems.append(f"sentence {number}: state only what the figures show (no causes)")
         for written in _written(stripped):
+            if written.value in small and _counts(sentence, written):
+                continue
             near = _nearest(sentence, written, named, aliases) if named else []
             names = {g.label for g in near}
             if written.is_percent:
@@ -1203,7 +1264,7 @@ def check_summary(  # noqa: PLR0915 - one checking pass over the sentences
             for g in groups
             for part in g.parts
             if len(g.parts) > 1
-            and any(_says(sentence, a) for a in aliases[g.label] if _part_of(a, part))
+            and any(_says(sentence, a, aliases) for a in aliases[g.label] if _part_of(a, part))
         }
         relevant = [f for f in changes if named_labels & set(f.labels)]
         if not relevant and len(changes) == 1:
@@ -1251,12 +1312,12 @@ _MONTH_ABBR = {calendar.month_abbr[i]: i for i in range(1, 13)}
 def _names(sentence: str, group: Group, aliases: dict[str, set[str]]) -> bool:
     """Whether the sentence names this group: its label, or every part of it."""
 
-    if _says(sentence, group.label):
+    if _says(sentence, group.label, aliases):
         return True
     if len(group.parts) <= 1:
-        return any(_says(sentence, a) for a in aliases[group.label])
+        return any(_says(sentence, a, aliases) for a in aliases[group.label])
     return all(
-        any(_says(sentence, a) for a in aliases[group.label] if _part_of(a, part))
+        any(_says(sentence, a, aliases) for a in aliases[group.label] if _part_of(a, part))
         for part in group.parts
     )
 
@@ -1267,8 +1328,8 @@ def _part_of(alias: str, part: str) -> bool:
     return alias in (part, short) or alias.startswith(full)
 
 
-def _says(sentence: str, name: str) -> bool:
-    return re.search(rf"(?<!\w){re.escape(name)}(?!\w)", sentence) is not None
+def _says(sentence: str, name: str, aliases: dict[str, set[str]] | None = None) -> bool:
+    return bool(_spans(sentence, name, aliases))
 
 
 def parse_summary(text: str) -> list[str]:
