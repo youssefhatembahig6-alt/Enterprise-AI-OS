@@ -7463,6 +7463,71 @@
         ]
       }
     },
+    "/api/v1/runs/{run_id}/report.pdf": {
+      "get": {
+        "description": "Render the published report as a PDF on request (nothing is stored or sent).\n\nSame template, figure and checks as the email attachment; 404 as for the run itself,\n``422 report_pdf_failed`` when this result cannot be rendered.",
+        "operationId": "get_run_pdf_api_v1_runs__run_id__report_pdf_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/pdf": {}
+            },
+            "description": "The verified report as a PDF, the same document a report email attaches, for preview in the chat."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Run Pdf",
+        "tags": [
+          "reports"
+        ]
+      }
+    },
     "/api/v1/tenant/settings": {
       "get": {
         "description": "Enabled packs and connectors of the caller's organization (any signed-in user).",

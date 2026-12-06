@@ -43,7 +43,7 @@ import {
 import { actions, type Recipient } from "./actions";
 import { prepareEmailDraft } from "./emailDraft";
 import { history } from "./history";
-import { cancelReport, fetchRunFigure, type ChatStart, type Citation, type RunFigure } from "./reports";
+import { cancelReport, fetchRunFigure, fetchRunPdf, type ChatStart, type Citation, type RunFigure, type RunPdf } from "./reports";
 import { askNext, executeChatTurn, replayRun } from "./runStream";
 import {
   answerDocuments,
@@ -430,6 +430,82 @@ function ReportFigure({ token, runId }: { token: string; runId: string }) {
   );
 }
 
+/** "Make PDF": the report as a PDF, made on request and previewed in the chat. */
+function ReportPdf({ token, runId, title }: { token: string; runId: string; title: string }) {
+  const [pdf, setPdf] = useState<(RunPdf & { url: string }) | null>(null);
+  const [shown, setShown] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => () => void (pdf && URL.revokeObjectURL(pdf.url)), [pdf]);
+  const make = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const made = await fetchRunPdf(token, runId);
+      setPdf({ ...made, url: URL.createObjectURL(made.blob) });
+      setShown(true);
+    } catch (err) {
+      setError(
+        err instanceof ApiError && err.status === 404
+          ? "This report is no longer available to you (your access may have changed)."
+          : err instanceof ApiError
+            ? err.message
+            : "Could not make the PDF.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+  const download = () => {
+    if (!pdf) return;
+    const link = document.createElement("a");
+    link.href = pdf.url;
+    link.download = pdf.filename;
+    link.click();
+  };
+  if (!pdf) {
+    return (
+      <>
+        <button type="button" className="btn small" disabled={busy} onClick={() => void make()}>
+          {busy ? "Making PDF…" : "Make PDF"}
+        </button>
+        {error ? (
+          <p className="errbox" role="alert">
+            {error}
+          </p>
+        ) : null}
+      </>
+    );
+  }
+  return (
+    <div className="pdfpreview" role="group" aria-label={`PDF of ${title}`}>
+      <div className="pdfhead">
+        <span aria-hidden="true">📄</span>
+        <span className="name">{pdf.filename}</span>
+        <span className="note">PDF · {Math.max(1, Math.round(pdf.blob.size / 1024))} KB</span>
+        <span className="acts">
+          <button type="button" className="btn small" aria-expanded={shown} onClick={() => setShown((v) => !v)}>
+            {shown ? "Hide preview" : "Show preview"}
+          </button>
+          <button type="button" className="btn small" onClick={download}>
+            Download
+          </button>
+          <button type="button" className="btn small" disabled={busy} onClick={() => void make()}>
+            {busy ? "Making…" : "Remake"}
+          </button>
+        </span>
+      </div>
+      {shown ? <iframe title={`PDF preview: ${pdf.filename}`} src={`${pdf.url}#view=FitH`} /> : null}
+      <p className="note">Made from the verified report above; nothing is stored or sent.</p>
+      {error ? (
+        <p className="errbox" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 function Answer({
   turn,
   served,
@@ -632,8 +708,13 @@ function Answer({
             ))}
           </div>
         ) : null}
-        {kind === "report" && canEmail && view.runId ? (
-          <EmailDraftForm token={token} runId={view.runId} title={view.title ?? "Verified report"} onPrepared={onDraftPrepared} />
+        {kind === "report" && view.done?.outcome === "published" && view.runId ? (
+          <div className="reportacts">
+            <ReportPdf token={token} runId={view.runId} title={view.title ?? "Verified report"} />
+            {canEmail ? (
+              <EmailDraftForm token={token} runId={view.runId} title={view.title ?? "Verified report"} onPrepared={onDraftPrepared} />
+            ) : null}
+          </div>
         ) : null}
       </div>
     </div>

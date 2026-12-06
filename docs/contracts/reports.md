@@ -12,6 +12,7 @@ All routes need `Authorization: Bearer <session token>`. Unknown, foreign and no
 | `GET /api/v1/runs/{id}/events?after=N` | Replay events with id > N (or `Last-Event-ID`), then follow live ones. Re-authenticates and re-authorizes; see "Replay" |
 | `GET /api/v1/runs/{id}` | Status, outcome, `last_event_id`, sanitized `diagnostics`, and the published `result` while the caller is still authorized |
 | `GET /api/v1/runs/{id}/figure` | The chart of a published sales report (the figure its PDF attachment carries), drawn from the result's cells only: `{run_id, kind, periods, currency, caption, image}` where `image` is a `data:image/png;base64,` URL; `Cache-Control: no-store`. The same `404` as the run when it is not the caller's, not a published report, has no net, tax and gross columns, or the caller lost access. The chat shows it under the verified table |
+| `GET /api/v1/runs/{id}/report.pdf` | The published report rendered as a PDF on request (same template, figure and checks as the report email attachment; nothing stored or sent), `inline`, `Cache-Control: no-store`, `X-Content-SHA256`. Same `404` rules as `/figure`; `422 report_pdf_failed` when rendering fails. The chat's **Make PDF** button previews it in place |
 | `POST /api/v1/runs/{id}/cancel` | `202`; sets `cancel_requested`; the worker stops before the next step and closes any model stream |
 | `GET /api/v1/evidence/{id}` | Exact stored query result (owner only, published runs only, current authorization required), with an integrity check of its hash |
 
