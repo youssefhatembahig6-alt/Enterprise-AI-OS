@@ -174,7 +174,9 @@ def source(text: str, title: str) -> dict[str, Any]:
         ),
     ],
 )
-def test_a_name_no_source_mentions(question: str, sources: list[dict[str, Any]], name: str | None) -> None:
+def test_a_name_no_source_mentions(
+    question: str, sources: list[dict[str, Any]], name: str | None
+) -> None:
     assert unnamed_subject(question, sources) == name
 
 

@@ -1125,7 +1125,8 @@ class _Range:
         if self.low is not None and (value < self.low or (value == self.low and not self.low_in)):
             return False
         return not (
-            self.high is not None and (value > self.high or (value == self.high and not self.high_in))
+            self.high is not None
+            and (value > self.high or (value == self.high and not self.high_in))
         )
 
 
@@ -1196,23 +1197,21 @@ def outside_range(quote: str, question: str) -> str | None:
 
 # -- a place, project or person the question names that no source mentions -----------------
 _NAME = re.compile(r"(?<![\w-])([A-Z][a-z]{2,}(?:['\u2019]s)?)\b(?!-)")
-_NOT_NAMES = frozenset(
-    {
-        *("monday tuesday wednesday thursday friday saturday sunday").split(),
-        *("january february march april may june july august september october november").split(),
-        "december",
-        *("jan feb mar apr jun jul aug sep sept oct nov dec mon tue wed thu fri sat sun").split(),
-        *("what which who whom whose when where why how is are was were do does did can could").split(),
-        *("will would should shall may might must has have had the this that these those").split(),
-        *("and but for not our we my your their his her its please tell show give list").split(),
-        *("summarize summarise explain describe compare find search according per").split(),
-        *("company niletech employee employees staff team department yes no hi hello").split(),
-        # Work words people capitalise: departments, tiers, stages and statuses.
-        *("engineering sales support operations finance legal executive management hr").split(),
-        *("business enterprise standard premium basic pending tier priority severity").split(),
-        *("stage release version incident ticket policy manager director head chief").split(),
-    }
-)
+# Days, months, question words and the work words people capitalise (departments, tiers,
+# stages and statuses): never taken as the name of something a source must mention.
+_NOT_NAME_WORDS = """
+monday tuesday wednesday thursday friday saturday sunday january february march april
+may june july august september october november december jan feb mar apr jun jul aug sep
+sept oct nov dec mon tue wed thu fri sat sun what which who whom whose when where why
+how is are was were do does did can could will would should shall might must has have
+had the this that these those and but for not our we my your their his her its please
+tell show give list summarize summarise explain describe compare find search according
+per company niletech employee employees staff team department yes no hi hello
+engineering sales support operations finance legal executive management hr business
+enterprise standard premium basic pending tier priority severity stage release version
+incident ticket policy manager director head chief
+"""
+_NOT_NAMES = frozenset(_NOT_NAME_WORDS.split())
 
 
 def unnamed_subject(question: str, passages: list[dict[str, Any]]) -> str | None:
