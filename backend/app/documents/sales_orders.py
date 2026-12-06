@@ -11,7 +11,7 @@ An order table is a run of rows with the columns of the order register:
 or a CSV with those headers. Every row must be consistent (net + tax = gross to the
 cent); a file whose rows disagree, or where one order number has two different rows,
 is not loaded. The period is the one the file states ("dated July 1 through
-September 30") when present, else the first to the last order date.
+September 30") when present, else the whole months its orders fall in.
 """
 
 from __future__ import annotations
@@ -124,7 +124,7 @@ def _finish(rows: list[OrderRow], text: str) -> OrderTable | None:
     table.rows = sorted(by_number.values(), key=lambda r: (r.order_date, r.order_number))
     if table.rows:
         first, last = table.rows[0].order_date, table.rows[-1].order_date
-        table.period_start, table.period_end = first, last
+        table.period_start, table.period_end = _whole_months(first, last)
         stated = _stated_period(text, first, last)
         if stated is not None:
             table.period_start, table.period_end = stated
@@ -133,6 +133,14 @@ def _finish(rows: list[OrderRow], text: str) -> OrderTable | None:
     if table.problem is None and len(table.rows) < MIN_ROWS:
         table.problem = f"fewer than {MIN_ROWS} orders"
     return table
+
+
+def _whole_months(first: date, last: date) -> tuple[date, date]:
+    """Without a stated period a file covers the whole months its orders fall in (a
+    January file whose first order is on the 4th still covers January)."""
+
+    following = date(last.year + last.month // 12, last.month % 12 + 1, 1)
+    return first.replace(day=1), date.fromordinal(following.toordinal() - 1)
 
 
 def _stated_period(text: str, first: date, last: date) -> tuple[date, date] | None:

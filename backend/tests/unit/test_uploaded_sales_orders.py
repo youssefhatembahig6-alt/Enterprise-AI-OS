@@ -38,10 +38,17 @@ def test_register_rows_are_read_once_each_with_the_stated_period() -> None:
     assert table.currency == "USD"
 
 
-def test_without_a_stated_period_it_runs_first_to_last_order() -> None:
+def test_without_a_stated_period_it_covers_the_whole_months_of_its_orders() -> None:
     table = from_text(REGISTER.replace("dated July 1 through September 30", ""))
     assert table is not None
-    assert (table.period_start, table.period_end) == (date(2026, 7, 1), date(2026, 9, 29))
+    assert (table.period_start, table.period_end) == (date(2026, 7, 1), date(2026, 9, 30))
+    december = from_text(
+        "SO-1001 2026-12-04 FULFILLED 1.00 0.14 1.14\n"
+        "SO-1002 2026-12-10 FULFILLED 1.00 0.14 1.14\n"
+        "SO-1003 2026-12-20 FULFILLED 1.00 0.14 1.14\n"
+    )
+    assert december is not None
+    assert (december.period_start, december.period_end) == (date(2026, 12, 1), date(2026, 12, 31))
 
 
 def test_text_without_order_rows_is_not_an_order_table() -> None:
@@ -85,6 +92,7 @@ def test_csv_with_register_headers() -> None:
     )
     table = extract("q3.csv", data, "")
     assert table is not None and table.loadable
+    assert (table.period_start, table.period_end) == (date(2026, 7, 1), date(2026, 7, 31))
     assert [r.status for r in table.rows] == ["FULFILLED", "PENDING", "FULFILLED"]
     assert table.rows[0].gross == Decimal("1140.00")
 
