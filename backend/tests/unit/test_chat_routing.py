@@ -176,7 +176,7 @@ def test_an_explicit_q1_sales_request_keeps_the_sql_route() -> None:
     decision = route_chat("What were fulfilled sales in Q1 2026?", EVERY)
     assert (decision.route, decision.reason) == ("report", "sales_terms")
     # Owned or specific contract questions still go to Contracts.
-    assert route_chat("What is our contract with Red Sea Logistics?", EVERY).route == "legal"
+    assert route_chat("What is our contract with Red Sea Logistics?", EVERY).route == "documents"
     assert route_chat("What is the notice period in the Aswan contract?", EVERY).route == "legal"
 
 
@@ -189,7 +189,7 @@ def test_an_explicit_q1_sales_request_keeps_the_sql_route() -> None:
         ("Help me find our board minutes", "documents"),
         ("What is a customer in the board memo?", "documents"),
         ("Help me find the IT security handbook", "documents"),
-        ("Can you help me find the Aswan contract?", "legal"),
+        ("Can you help me find the Aswan contract?", "documents"),
         ("What is a renewal notice in our contract with Aswan?", "legal"),
         ("What does churn mean in the Q1 2026 finance commentary?", "documents"),
         ("Hi, help me find our board minutes", "documents"),
@@ -251,3 +251,44 @@ def test_report_words_alone_do_not_take_other_questions(question: str, route: st
 def test_a_report_request_without_the_sales_pack_falls_back_to_documents() -> None:
     question = "Send the manager a report of last month's transactions"
     assert route_chat(question, frozenset({"documents", "general"})).route == "documents"
+
+
+# --- Final hard test (Dec 2026): policy questions with sales words, other contract questions
+
+
+@pytest.mark.parametrize(
+    ("question", "route", "reason"),
+    [
+        (
+            "A 12-month order has a 12% discount and one free month. Who must approve it?",
+            "documents",
+            "sales_policy",
+        ),
+        (
+            "A USD 300,000 deal is in Stage 3 and its close date has slipped twice. "
+            "What happens to it?",
+            "documents",
+            "sales_policy",
+        ),
+        ("Who approves a 25% discount?", "documents", "sales_policy"),
+        ("Summarize the Riyadh decision brief.", "documents", "company_terms"),
+        ("What triggers rollback for invoice-sync?", "documents", "company_terms"),
+        (
+            "List the agreements I can see and name the counterparty of one of them.",
+            "documents",
+            "contract_documents",
+        ),
+        ("Which contracts expire in 2027?", "legal", "contract_terms"),
+        ("What were fulfilled sales in Q1 2026?", "report", "sales_terms"),
+        ("How many orders did we have in March 2026?", "report", "sales_terms"),
+        ("What are the rules of chess?", "general", "no_company_terms"),
+        (
+            "Translate the Finance Month-End Close Checklist into Arabic.",
+            "documents",
+            "company_terms",
+        ),
+    ],
+)
+def test_final_hard_test_routes(question: str, route: str, reason: str) -> None:
+    decision = route_chat(question, EVERY)
+    assert (decision.route, decision.reason) == (route, reason), decision

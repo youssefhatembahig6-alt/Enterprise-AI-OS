@@ -31,6 +31,7 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
+from app.legal.extract import question_clause_kinds
 from app.reporting.router import (
     _MONTH_RE,
     _TOPIC,
@@ -92,6 +93,14 @@ _RECORD_REF = re.compile(
 _LEGAL = re.compile(
     r"\b(contracts?|agreements?|clauses?|licen[cs]es?|termination\s+terms?)\b", re.I
 )
+# What the Contracts handler can answer: a clause, or when a contract ends or renews. Other
+# contract questions (its parties, which agreements there are) are read from the documents,
+# which cite the same contracts; Contracts would only find no matching clause.
+_CONTRACT_TERMS = re.compile(
+    r"\b(expir\w*|renew\w*|end\s+date|ends?\b|ending|notice|valid\s+until|run\s+out|"
+    r"term\s+end\w*|terms?)\b",
+    re.I,
+)
 # Company code: a repository, a path, a function, an endpoint, or "our/the ... code".
 # General programming questions ("how do I write a Python loop?") stay General.
 _CODE = re.compile(
@@ -119,7 +128,19 @@ _DOCUMENTS = re.compile(
     r"memos?|minutes|board|strategy|commentary|catalogue|catalog|customers?|clients?|"
     r"suppliers?|deliver(?:y|ies)|security\s+handbook|it\s+security|passwords?|"
     r"invoices?|overdue|collections?|receivables?|payables?|reference\s+date|"
+    r"discounts?|approv\w*|deals?|pipeline|close\s+plan|briefs?|decisions?|runbooks?|"
+    r"playbooks?|checklists?|incidents?|escalat\w*|tickets?|rollbacks?|roll\s+back|"
+    r"on-?call|shifts?|handovers?|probation|hiring|new\s+joiners?|accruals?|accrue\w*|"
+    r"month[- ]end|priorities|churn|data\s+room|site\s+access|"
     r"company|organi[sz]ation|internal|niletech|our)\b",
+    re.I,
+)
+# How the company sells rather than what it sold: who approves a discount, what a deal
+# needs before a stage. A sales word ("a 12-month order with a 12% discount") does not make
+# it a figures question; a named period ("discounts in Q1 2026") still can.
+_SALES_POLICY = re.compile(
+    r"\b(discounts?|approv\w*|quotes?|pipeline|stages?|deals?|close\s+plans?|commissions?|"
+    r"quotas?|playbooks?|polic(?:y|ies)|rules?|who\s+(?:approves|signs|must|can))\b",
     re.I,
 )
 # Explanations ("why did collections lag revenue?") are answered from documents such as
@@ -175,7 +196,8 @@ _READER = re.compile(
 )
 _RECORD = re.compile(
     r"\b(?:polic(?:y|ies)|handbook|memos?|minutes|guidelines?|procedures?|documents?|reports?|"
-    r"contracts?|agreements?|catalogue|catalog)\b",
+    r"contracts?|agreements?|catalogue|catalog|checklists?|runbooks?|playbooks?|briefs?|"
+    r"guides?|kb-\d+)\b",
     re.I,
 )
 
@@ -211,13 +233,21 @@ def _company_handler(text: str) -> tuple[Handler, str] | None:
     """The company handler the question names, or None when it names none."""
 
     if _LEGAL.search(text):
-        return "legal", "contract_terms"
+        if question_clause_kinds(text) or _CONTRACT_TERMS.search(text):
+            return "legal", "contract_terms"
+        return "documents", "contract_documents"
     if _CODE.search(text):
         return "code", "repository_terms"
     sales = bool(_TOPIC.search(text))
     documents = bool(_DOCUMENTS.search(text))
     if sales and _WHY.search(text):
         return "documents", "explanation_of_figures"
+    if (
+        (sales or documents)
+        and _SALES_POLICY.search(text)
+        and not (extract_periods(text) or _YEAR_ONLY.search(text))
+    ):
+        return "documents", "sales_policy"
     if sales:
         return "report", "sales_terms"
     if _asks_for_figures(text):
@@ -239,7 +269,15 @@ _READ_AS: dict[str, Handler] = {
 }
 # Where the rules know better than the model: exact contract passages, reasons for figures
 # (the report has none), and "send my manager a report for March".
-_RULES_DECIDE = frozenset({"contract_terms", "explanation_of_figures", "report_request"})
+_RULES_DECIDE = frozenset(
+    {
+        "contract_terms",
+        "contract_documents",
+        "explanation_of_figures",
+        "report_request",
+        "sales_policy",
+    }
+)
 
 
 def company_handler(text: str, reading: Reading | None) -> tuple[Handler, str] | None:
