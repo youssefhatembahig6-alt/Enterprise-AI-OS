@@ -257,3 +257,59 @@ resource = "niletech/sales-reporting"
 action = "dataset.query"
 expect = "deny"
 reason = "deny.tenant_mismatch"
+
+# Department demo logins (one Reader and one department Admin per department).
+
+[[cases]]
+user = "niletech/engineering-reader"
+resource = "niletech/hr-policies"
+action = "resource.read"
+expect = "allow"
+reason = "allow"
+note = "reader role is tenant-wide: a document another department shares with all-staff is in scope"
+
+[[cases]]
+user = "niletech/engineering-reader"
+resource = "niletech/finance-report"
+action = "resource.read"
+expect = "deny"
+reason = "deny.attribute_department"
+note = "another department's private document"
+
+[[cases]]
+user = "niletech/legal-reader"
+resource = "niletech/payroll-report"
+action = "resource.read"
+expect = "deny"
+reason = "deny.attribute_department"
+
+[[cases]]
+user = "niletech/executive-reader"
+resource = "niletech/sales-reporting"
+action = "dataset.query"
+expect = "deny"
+reason = "deny.missing_capability"
+note = "department logins get no report access"
+
+[[cases]]
+user = "niletech/hr-admin"
+resource = "niletech/hr-policies"
+action = "resource.admin"
+expect = "allow"
+reason = "allow"
+note = "department admin administers its own department's resources"
+
+[[cases]]
+user = "niletech/hr-admin"
+resource = "niletech/hr-policies"
+action = "resource.read"
+expect = "deny"
+reason = "deny.missing_capability"
+note = "administration never implies content read"
+
+[[cases]]
+user = "niletech/engineering-admin"
+resource = "niletech/finance-report"
+action = "resource.admin"
+expect = "deny"
+reason = "deny.capability_out_of_scope"

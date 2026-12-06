@@ -53,6 +53,34 @@ name = "NileTech Solutions"
   key = "finance-team"
   name = "Finance team"
 
+  [[tenants.groups]]
+  key = "engineering-team"
+  name = "Engineering team"
+
+  [[tenants.groups]]
+  key = "sales-team"
+  name = "Sales team"
+
+  [[tenants.groups]]
+  key = "customer-support-team"
+  name = "Customer Support team"
+
+  [[tenants.groups]]
+  key = "operations-team"
+  name = "Operations team"
+
+  [[tenants.groups]]
+  key = "hr-team"
+  name = "HR team"
+
+  [[tenants.groups]]
+  key = "executive-management-team"
+  name = "Executive Management team"
+
+  [[tenants.groups]]
+  key = "legal-team"
+  name = "Legal team"
+
   [[tenants.users]]
   key = "finance-reader"
   email = "finance.reader@niletech.example"
@@ -73,7 +101,7 @@ name = "NileTech Solutions"
   country = "AE"
   department = "sales"
   roles = [{ role = "reader" }]
-  groups = ["all-staff"]
+  groups = ["all-staff", "sales-team"]
 
   [[tenants.users]]
   key = "denied-reader"
@@ -129,6 +157,157 @@ name = "NileTech Solutions"
   department = "finance"
   roles = [{ role = "reader" }, { role = "report_reader" }]
   groups = ["all-staff", "finance-team"]
+
+  # Department demo logins: one designated Reader and one department Admin per
+  # department. Finance Reader, Finance Admin and Sales Reader above are the existing
+  # ones. A Reader reads what is granted to its department group (private documents)
+  # or to all-staff (shared company-wide); its reader role is tenant-wide so a document
+  # another department shares explicitly is in scope. A department Admin has the
+  # finance-admin shape: resource, identity and audit administration scoped to its
+  # department, no groups, so no document content.
+
+  [[tenants.users]]
+  key = "engineering-reader"
+  email = "engineering.reader@niletech.example"
+  display_name = "Engineering Reader"
+  status = "active"
+  clearance = "internal"
+  country = "EG"
+  department = "engineering"
+  roles = [{ role = "reader" }]
+  groups = ["all-staff", "engineering-team"]
+
+  [[tenants.users]]
+  key = "engineering-admin"
+  email = "engineering.admin@niletech.example"
+  display_name = "Engineering Department Admin"
+  status = "active"
+  clearance = "internal"
+  country = "EG"
+  department = "engineering"
+  roles = [{ role = "department_admin", scope_department = "engineering" }]
+  groups = []
+
+  [[tenants.users]]
+  key = "sales-admin"
+  email = "sales.admin@niletech.example"
+  display_name = "Sales Department Admin"
+  status = "active"
+  clearance = "internal"
+  country = "EG"
+  department = "sales"
+  roles = [{ role = "department_admin", scope_department = "sales" }]
+  groups = []
+
+  [[tenants.users]]
+  key = "support-reader"
+  email = "support.reader@niletech.example"
+  display_name = "Customer Support Reader"
+  status = "active"
+  clearance = "internal"
+  country = "EG"
+  department = "customer-support"
+  roles = [{ role = "reader" }]
+  groups = ["all-staff", "customer-support-team"]
+
+  [[tenants.users]]
+  key = "support-admin"
+  email = "support.admin@niletech.example"
+  display_name = "Customer Support Department Admin"
+  status = "active"
+  clearance = "internal"
+  country = "EG"
+  department = "customer-support"
+  roles = [{ role = "department_admin", scope_department = "customer-support" }]
+  groups = []
+
+  [[tenants.users]]
+  key = "operations-reader"
+  email = "operations.reader@niletech.example"
+  display_name = "Operations Reader"
+  status = "active"
+  clearance = "confidential"
+  country = "EG"
+  department = "operations"
+  roles = [{ role = "reader" }]
+  groups = ["all-staff", "operations-team"]
+
+  [[tenants.users]]
+  key = "operations-admin"
+  email = "operations.admin@niletech.example"
+  display_name = "Operations Department Admin"
+  status = "active"
+  clearance = "internal"
+  country = "EG"
+  department = "operations"
+  roles = [{ role = "department_admin", scope_department = "operations" }]
+  groups = []
+
+  [[tenants.users]]
+  key = "hr-reader"
+  email = "hr.reader@niletech.example"
+  display_name = "HR Reader"
+  status = "active"
+  clearance = "internal"
+  country = "EG"
+  department = "hr"
+  roles = [{ role = "reader" }]
+  groups = ["all-staff", "hr-team"]
+
+  [[tenants.users]]
+  key = "hr-admin"
+  email = "hr.admin@niletech.example"
+  display_name = "HR Department Admin"
+  status = "active"
+  clearance = "internal"
+  country = "EG"
+  department = "hr"
+  roles = [{ role = "department_admin", scope_department = "hr" }]
+  groups = []
+
+  [[tenants.users]]
+  key = "executive-reader"
+  email = "executive.reader@niletech.example"
+  display_name = "Executive Management Reader"
+  status = "active"
+  clearance = "confidential"
+  country = "EG"
+  department = "executive-management"
+  roles = [{ role = "reader" }]
+  groups = ["all-staff", "executive-management-team"]
+
+  [[tenants.users]]
+  key = "executive-admin"
+  email = "executive.admin@niletech.example"
+  display_name = "Executive Management Department Admin"
+  status = "active"
+  clearance = "internal"
+  country = "EG"
+  department = "executive-management"
+  roles = [{ role = "department_admin", scope_department = "executive-management" }]
+  groups = []
+
+  [[tenants.users]]
+  key = "legal-reader"
+  email = "legal.reader@niletech.example"
+  display_name = "Legal Reader"
+  status = "active"
+  clearance = "confidential"
+  country = "EG"
+  department = "legal"
+  roles = [{ role = "reader" }]
+  groups = ["all-staff", "legal-team"]
+
+  [[tenants.users]]
+  key = "legal-admin"
+  email = "legal.admin@niletech.example"
+  display_name = "Legal Department Admin"
+  status = "active"
+  clearance = "internal"
+  country = "EG"
+  department = "legal"
+  roles = [{ role = "department_admin", scope_department = "legal" }]
+  groups = []
 
   [[tenants.resources]]
   key = "company-overview"

@@ -1,0 +1,137 @@
+# Department demo documents: at least three useful documents per department, each
+# private to its department group (<department>-team), so the department's designated
+# Reader can retrieve it and no other department's Reader can. Applied through the
+# running API by scripts/department_documents.py (upload as the department's admin, so
+# the owning department and creator are explicit). Synthetic files live in files/ and
+# are verified by SHA256SUMS; an "external" document is read from outside the
+# repository (the ../Grad workspace) and must match its sha256 byte for byte.
+#
+# Every document is department restricted, open to every country, and granted only to
+# its department group. Classification is the document's own; the Q3 2026 Sales
+# Report states CONFIDENTIAL, which the internal-clearance Sales Reader cannot read,
+# so Sales also has two internal synthetic documents (the reader-facing ones).
+#
+# check: a question whose cited answer must contain "expect" (verification script).
+
+version = 1
+
+[[documents]]
+key = "engineering-ownership"
+department = "engineering"
+file = "engineering-invoice-sync-ownership-guide.md"
+title = "Invoice Sync Service — Service Ownership Guide"
+classification = "internal"
+check = { question = "Which team owns the Invoice Sync Service?", expect = "Platform Integrations" }
+
+[[documents]]
+key = "engineering-runbook"
+department = "engineering"
+file = "engineering-invoice-sync-release-runbook.md"
+title = "Invoice Sync Service — Release and Rollback Runbook"
+classification = "internal"
+check = { question = "What triggers rollback for this service?", expect = "2%" }
+
+[[documents]]
+key = "engineering-incident"
+department = "engineering"
+file = "engineering-incident-review-inc-2026-1014.md"
+title = "Incident Review INC-2026-1014 — Invoice Sync errors after release 3.8.0"
+classification = "internal"
+check = { question = "How many invoices were delayed in incident INC-2026-1014?", expect = "1,240" }
+
+[[documents]]
+key = "support-triage"
+department = "customer-support"
+file = "support-ticket-triage-guide.md"
+title = "Customer Support — Ticket Triage Guide"
+classification = "internal"
+check = { question = "What is the first-response target for a P1 ticket?", expect = "15 minutes" }
+
+[[documents]]
+key = "support-escalation"
+department = "customer-support"
+file = "support-escalation-policy.md"
+title = "Customer Support — Escalation Policy"
+classification = "internal"
+check = { question = "Who must approve a service credit above USD 5,000?", expect = "Head of Customer Support" }
+
+[[documents]]
+key = "support-kb-1107"
+department = "customer-support"
+file = "support-kb-1107-invoices-pending-sync.md"
+title = "KB-1107 — Invoices stuck in Pending sync"
+classification = "internal"
+check = { question = "When should invoices stuck in Pending sync be escalated?", expect = "50 invoices" }
+
+[[documents]]
+key = "sales-discount"
+department = "sales"
+file = "sales-discount-approval-policy.md"
+title = "Sales Discount Approval Policy"
+classification = "internal"
+check = { question = "Who approves a 15% discount?", expect = "Regional Sales Director" }
+
+[[documents]]
+key = "sales-pipeline"
+department = "sales"
+file = "sales-pipeline-review-playbook.md"
+title = "Sales Pipeline Review Playbook"
+classification = "internal"
+check = { question = "Which deals need a mutual close plan before Stage 4?", expect = "250,000" }
+
+[[documents]]
+key = "operations-handover"
+department = "operations"
+file = "operations-shift-handover-procedure.md"
+title = "Operations Shift Handover Procedure"
+classification = "internal"
+check = { question = "When are Operations shift handovers?", expect = "08:00 and 20:00" }
+
+[[documents]]
+key = "operations-site-access"
+department = "operations"
+file = "operations-data-room-access-procedure.md"
+title = "Operations — Data Room and Site Access Procedure"
+classification = "internal"
+check = { question = "How far in advance must data room access be requested?", expect = "48 hours" }
+
+[[documents]]
+key = "finance-month-end"
+department = "finance"
+file = "finance-month-end-close-checklist.md"
+title = "Finance Month-End Close Checklist"
+classification = "confidential"
+check = { question = "By which business day must the books close?", expect = "BD5" }
+
+[[documents]]
+key = "hr-onboarding"
+department = "hr"
+file = "hr-recruitment-onboarding-checklist.md"
+title = "HR Recruitment and Onboarding Checklist"
+classification = "internal"
+check = { question = "Which offers need HR Director approval?", expect = "G7" }
+
+[[documents]]
+key = "executive-riyadh"
+department = "executive-management"
+file = "executive-decision-brief-riyadh-office.md"
+title = "Executive Decision Brief EXEC-2026-09 — Riyadh sales office"
+classification = "confidential"
+check = { question = "What budget was approved for the Riyadh office?", expect = "1.8 million" }
+
+[[documents]]
+key = "executive-priorities"
+department = "executive-management"
+file = "executive-committee-priorities-2027-h1.md"
+title = "Executive Committee — Priorities for H1 2027"
+classification = "confidential"
+check = { question = "What is the churn target for H1 2027?", expect = "6%" }
+
+[[documents]]
+key = "sales-q3-2026-report"
+department = "sales"
+external = "test-docs/NileTech_Sales_Report_Q3_2026.pdf"
+sha256 = "a4e117f99ecd50036edca17dd04202434bb48f28cb893e0b6aeaf2a7b1f413a6"
+title = "NileTech Quarterly Sales Report, Q3 2026"
+classification = "confidential"
+check = { question = "What was total revenue in the Q3 2026 sales report?", expect = "119,354,905" }
