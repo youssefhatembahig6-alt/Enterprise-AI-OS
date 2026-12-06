@@ -26,6 +26,7 @@
     "src/fetchPolicy.ts",
     "src/sessionToken.ts",
     "src/api.ts",
+    "src/uploadQueue.ts",
     "test"
   ]
 }

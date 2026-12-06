@@ -221,6 +221,7 @@ export function App() {
             <h1>Files and sources</h1>
             <DocumentsPanel
               token={session.token}
+              identity={session.identity}
               canUpload={
                 caps.includes("resource.admin") && Boolean(settings?.enabled_connectors.includes("upload"))
               }
