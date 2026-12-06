@@ -294,7 +294,7 @@ def test_request_headers_and_query_cannot_override_context(
     assert response.status_code == 200
     assert body["tenant"]["slug"] == "niletech"
     assert body["roles"] == ["reader"]
-    assert body["groups"] == ["all-staff"]
+    assert body["groups"] == ["all-staff", "sales-team"]  # never the spoofed finance-team
     assert body["attributes"] == {"clearance": "internal", "country": "AE", "department": "sales"}
     assert response.headers["X-Request-ID"] != "attacker-chosen"
 
