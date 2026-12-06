@@ -726,11 +726,16 @@ def test_report_pdf_is_made_on_request_for_an_authorized_owner_only(
     assert_published_q1(live)
     url = f"/api/v1/runs/{live.run_id}/report.pdf"
 
-    r = client.get(url, headers=auth(owner))
+    r = client.get(url, headers={**auth(owner), "Origin": "http://localhost:3000"})
     assert r.status_code == 200, r.text
     assert r.headers["content-type"] == "application/pdf"
+    # The web app runs on another origin: it can read the file name and digest only if
+    # CORS exposes them (otherwise downloads fall back to a generic name).
+    exposed = {h.strip().lower() for h in r.headers["access-control-expose-headers"].split(",")}
+    assert {"content-disposition", "x-content-sha256"} <= exposed
+    # Named after the report title, not the generic fallback.
+    assert r.headers["content-disposition"].startswith("inline; filename*=UTF-8''verified-report-")
     assert r.headers["cache-control"] == "no-store"
-    assert r.headers["content-disposition"].startswith("inline; filename*=UTF-8''verified-")
     assert r.content.startswith(b"%PDF-")
     assert r.headers["x-content-sha256"] == hashlib.sha256(r.content).hexdigest()
     with pdfplumber.open(io.BytesIO(r.content)) as pdf:
