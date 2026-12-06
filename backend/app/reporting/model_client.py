@@ -34,7 +34,18 @@ import httpx
 
 from app.config import ModelMode, Settings
 
-Purpose = Literal["router", "sql", "report", "answer", "general", "translate", "understand"]
+Purpose = Literal[
+    "router",
+    "sql",
+    "report",
+    "answer",
+    "general",
+    "translate",
+    "understand",
+    "plan",
+    "plan_check",
+    "summary",
+]
 
 RETRY_PAUSE_SECONDS = 0.5
 
@@ -743,8 +754,12 @@ def _default_fake(purpose: Purpose, messages: list[dict[str, str]]) -> str:
         return _fake_answer(prompt)
     if purpose == "translate":
         return "{}"  # the double cannot translate: the chat asks the employee to rephrase
-    if purpose == "understand":
-        return "{}"  # the double cannot read questions: the fixed rules decide
+    if purpose in ("understand", "plan", "summary"):
+        # The double cannot read questions, plan analyses or summarise them: the fixed rules
+        # decide and write instead.
+        return "{}"
+    if purpose == "plan_check":
+        return json.dumps({"answers": True})
     if purpose == "router":
         return json.dumps({"route": "sales_report"})
     if purpose == "sql":

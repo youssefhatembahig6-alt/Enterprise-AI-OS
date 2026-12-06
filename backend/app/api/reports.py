@@ -37,6 +37,7 @@ from app.chat.translation import (
 )
 from app.chat.understanding import Reading, read_question
 from app.reporting import store
+from app.reporting.asked import read_fixed
 from app.reporting.contracts import (
     ABSTENTION_MESSAGES,
     AbstentionCode,
@@ -193,7 +194,9 @@ def _read(
     return _Read(first, None if is_settled(first) else read_question(model, first), tuple(rest))
 
 
-def _choose(typed: str, read: _Read, enabled: frozenset[str] | None) -> tuple[ChatRoute, str, str]:
+def _choose(
+    typed: str, read: _Read, enabled: frozenset[str] | None, planner: bool = False
+) -> tuple[ChatRoute, str, str]:
     """(handler, the question it gets, the reply when the handler is ``clarify``)."""
 
     if read.english is None:
@@ -208,7 +211,7 @@ def _choose(typed: str, read: _Read, enabled: frozenset[str] | None) -> tuple[Ch
     if reading and reading.follow_up and reading.about != "sales":
         english = reading.question or english  # "and in the UAE?" says nothing alone
     route = route_chat(english, enabled, reading)
-    asked = _asked(route, typed, english, read)
+    asked = _asked(route, typed, english, read, planner)
     if asked is None:
         code = AbstentionCode.UNSUPPORTED_REQUEST
         message = ABSTENTION_MESSAGES[code]
@@ -218,9 +221,13 @@ def _choose(typed: str, read: _Read, enabled: frozenset[str] | None) -> tuple[Ch
     return route, asked, f"{CLARIFY}\n{message}" if arabic else message
 
 
-def _asked(route: ChatRoute, typed: str, english: str, read: _Read) -> str | None:
-    """The question the handler gets. None for a split, ranking or forecast of sales, which
-    the report does not have: never a total in its place."""
+def _asked(
+    route: ChatRoute, typed: str, english: str, read: _Read, planner: bool = False
+) -> str | None:
+    """The question the handler gets. Without the planner, None for a split, ranking or
+    forecast of sales, which the fixed questions do not have: never a total in its place.
+    With it, a sales question goes as asked (standalone when it follows an earlier one), and
+    the model plans the analysis that answers it."""
 
     reading = read.reading
     if route.route in ("general", "clarify"):
@@ -230,6 +237,11 @@ def _asked(route: ChatRoute, typed: str, english: str, read: _Read) -> str | Non
     if reading is None:
         return english
     if route.route == "report" and reading.about == "sales":
+        if planner:
+            fixed = read_fixed(reading.report) if reading.report else None
+            if fixed is not None and fixed.form == "check":
+                return reading.report  # a stated amount: the fixed question checks it exactly
+            return reading.question if reading.follow_up and reading.question else english
         if reading.report:
             return reading.report
         return english if reading.total or unsupported_reason(english) else None
@@ -337,7 +349,7 @@ def chat(
                 kind: str
                 asked = question
                 if body.mode == "auto":
-                    route, asked, message = _choose(question, read, enabled)
+                    route, asked, message = _choose(question, read, enabled, service.planner)
                     if route.route == "clarify":
                         conversation = history.record_clarification(
                             conn, ctx, body.conversation_id, question, message, quote

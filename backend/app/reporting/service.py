@@ -274,6 +274,12 @@ class ReportService:
     def inference_mode(self) -> str:
         return self._settings.model_mode.value
 
+    @property
+    def planner(self) -> bool:
+        """Whether sales questions are planned from building blocks (``REPORT_PLANNER``)."""
+
+        return self._settings.report_planner
+
     @contextmanager
     def submission(self, ctx: AccessContext, client_request_id: str) -> Iterator[Submission]:
         """One transaction for a whole chat request: find the run of an earlier request

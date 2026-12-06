@@ -152,6 +152,8 @@ function verifyPills(view: RunView, served: ModelStatus | null): { text: string;
           ? { text: "Summary checked (development checker)", warn: false }
           : v.narrative === "calculated"
             ? { text: "Answer calculated from those numbers", warn: false }
+            : v.narrative === "numbers_checked"
+              ? { text: "Every number in the summary checked", warn: false }
             : { text: "Summary withheld", warn: true },
       );
     } else if (v.label === "answer_quotes_verified_dev_checked") {
@@ -553,7 +555,7 @@ function Answer({
     </p>
   ));
   // An Arabic question: the Arabic reply first, then the exact English it stands for.
-  const calculated = view.done?.verification?.narrative === "calculated";
+  const calculated = ["calculated", "numbers_checked"].includes(String(view.done?.verification?.narrative));
   const arabic = view.sentences.length > 0 && view.sentences.every((s) => s.arabic);
   const askedInArabic = view.steps.some((s) => s.step === "translation");
   const arabicAnswer = (

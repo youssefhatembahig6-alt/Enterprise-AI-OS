@@ -135,6 +135,8 @@ class Step(StrEnum):
     READING = "reading"  # the model's reading of a freely worded chat question
     AUTHORIZATION = "authorization"
     ROUTING = "routing"
+    PLANNING = "planning"  # a sales analysis planned from building blocks
+    PLAN_CHECK = "plan_check"
     SQL_GENERATION = "sql_generation"
     SQL_VALIDATION = "sql_validation"
     QUERY_EXECUTION = "query_execution"
@@ -156,6 +158,8 @@ STEP_LABELS: dict[Step, str] = {
     Step.READING: "Understood as",
     Step.AUTHORIZATION: "Checked your access",
     Step.ROUTING: "Understood the request",
+    Step.PLANNING: "Planned",
+    Step.PLAN_CHECK: "Checked the plan answers the question",
     Step.SQL_GENERATION: "Drafted a read-only query",
     Step.SQL_VALIDATION: "Validated the query",
     Step.QUERY_EXECUTION: "Ran a read-only query",
@@ -248,6 +252,9 @@ class VerificationLabel(StrEnum):
     CALCULATED = "figures_verified_sentences_calculated"
     # Figures verified deterministically; no model narrative is shown.
     STRUCTURED_ONLY = "figures_verified_structured_only"
+    # Figures verified deterministically; the model wrote the summary and every number in it
+    # was checked against the table and the calculations made by fixed rules.
+    NUMBERS_CHECKED = "figures_verified_summary_numbers_checked"
     # M3 document answers: every sentence quotes an exact span of a cited, currently
     # authorized document version, and passed the development NLI checker.
     ANSWER_VERIFIED_DEV_CHECKER = "answer_quotes_verified_dev_checked"

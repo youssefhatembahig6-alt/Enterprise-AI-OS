@@ -103,6 +103,8 @@ def render_short_email(
     except (KeyError, TypeError, ValueError) as exc:
         raise UnsupportedSource("not a verified report result") from exc
     periods = " compared with ".join(str(x) for x in dict.fromkeys(labels))
+    if result.get("analysis"):  # a planned analysis: its rows are groups, not periods
+        periods = str((result.get("period") or {}).get("label") or periods)
     lines = [
         "Hello,",
         "",
