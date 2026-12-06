@@ -113,6 +113,7 @@ whats the min pasword lenght again, 10? -> {"about":"documents","follow_up":fals
 can they pay me back for my hotel -> {"about":"documents","follow_up":false,"parts":null,"periods":null,"want":null,"claim":null,"question":"Can employees claim hotel expenses for business travel?"}
 (earlier: sales in june 2024) and the month before -> {"about":"sales","follow_up":true,"parts":null,"periods":["May 2024"],"want":"total","claim":null,"question":"What were total sales in May 2024?"}
 (earlier: who approves business travel) and training courses -> {"about":"documents","follow_up":true,"parts":null,"periods":null,"want":null,"claim":null,"question":"Who approves training courses?"}
+(earlier: can we release the billing service on monday) what if it had been a friday -> {"about":"documents","follow_up":true,"parts":null,"periods":null,"want":null,"claim":null,"question":"Can the billing service be released on a Friday?"}
 (earlier: what is the capital of spain) and of italy -> {"about":"general","follow_up":true,"parts":null,"periods":null,"want":null,"claim":null,"question":"What is the capital of Italy?"}
 what does revenue mean -> {"about":"general","follow_up":false,"parts":null,"periods":null,"want":null,"claim":null,"question":"What does revenue mean?"}
 the figures -> {"about":"unclear","follow_up":false,"parts":null,"periods":null,"want":null,"claim":null,"question":"the figures"}"""
