@@ -525,3 +525,36 @@ def test_the_top_month_reads_as_a_sentence_with_its_share() -> None:
         ["November had the most orders, 115, which is 12.1% of 950."], p, groups, totals, found
     )
     assert problems == []
+
+
+def test_top_products_with_nested_names_and_their_combined_share() -> None:
+    p = plan(
+        {
+            "measures": ["net_sales"],
+            "group_by": ["product"],
+            "periods": {"one": "2025"},
+            "sort": "desc",
+            "top": 3,
+        },
+        "Top 3 products by net sales in 2025",
+    )
+    columns = [{"name": "product", "type": "text"}, {"name": "net_sales", "type": "decimal"}]
+    rows: list[list[Any]] = [["Platform", "35.50"], ["Platform 2", "33.40"], ["Suite", "29.60"]]
+    groups, totals = an.read_groups(p, columns, rows, columns[1:], [["200.00"]])
+    found = an.facts(p, groups, totals, "USD")
+    together = next(f for f in found if f.kind == "together")
+    assert together.numbers == (Decimal("98.50"), Decimal("200.00"))
+    ok = [
+        "The top 3 products were Platform (35.50), Platform 2 (33.40) and Suite (29.60).",
+        "Together the top 3 sold 98.50, which is 49.3% of 200.00.",
+    ]
+    problems, _ = an.check_summary(ok, p, groups, totals, found)
+    assert problems == []
+    listed = ["Platform (USD 35.50), Platform 2 (USD 33.40) and Suite (USD 29.60) led."]
+    assert an.check_summary(listed, p, groups, totals, found)[0] == []
+    colon = ["Platform: USD 35.50, Platform 2: USD 33.40, Suite: USD 29.60."]
+    assert an.check_summary(colon, p, groups, totals, found)[0] == []
+    swapped = ["Platform (USD 33.40), Platform 2 (USD 35.50)."]
+    assert an.check_summary(swapped, p, groups, totals, found)[0] != []
+    wrong, _ = an.check_summary(["Platform 2 sold 35.50."], p, groups, totals, found)
+    assert any("not the figure of Platform 2" in w for w in wrong), wrong
