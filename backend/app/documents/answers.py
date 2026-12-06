@@ -42,6 +42,7 @@ from sqlalchemy import text
 from app.chat.arabic import to_arabic
 from app.config import ModelMode, RelevanceFilter, RetrievalMode
 from app.documents import access, store
+from app.documents import worked as wk
 from app.documents.qdrant import QdrantClient, SparseVector
 from app.reporting import store as runs
 from app.reporting.claims import _NUMBER as NUMBER_PATTERN
@@ -957,7 +958,18 @@ def answer_messages(
         '("what if it were a Friday?"), give the rule the sources state for that day, time or '
         "case. Each sentence must cite the source ids it uses and copy "
         "an exact quote (a contiguous passage, at most 400 characters) from one cited source. "
-        "Do not add numbers that are not in your quotes. If the question asks whether the "
+        "Do not add numbers that are not in your quotes, except a worked-out result: a sentence "
+        "may work something out from its own quote and the question (a sum, difference, "
+        "product or ratio of amounts; the Nth business day after a date; the next allowed day "
+        'and time). Then give it a "calc" with op add, subtract, multiply, divide, '
+        "business_day or next_allowed, the arguments copied from the quote or the question, "
+        "and the result, and write the arguments and the result in the sentence. Examples: "
+        '{"op": "divide", "args": ["USD 1.8 million", "18"], "result": "100,000"} for '
+        '"USD 1.8 million over 18 months is USD 100,000 a month."; {"op": "business_day", '
+        '"args": ["31 December 2026", "5", "Sunday-Thursday"], "result": "7 January 2027"}; '
+        '{"op": "next_allowed", "args": ["Friday 11 December 2026 14:00", "Sunday-Thursday", '
+        '"10:00-15:00"], "result": "Sunday 13 December 2026 10:00"}; {"op": "add", "args": '
+        '["12%", "8.3%"], "result": "20.3%"}. If the question asks whether the '
         "asker's own case meets a rule (their years, days or characters) and can be "
         "answered yes or no, compare their number with the rule's condition first and start "
         "with Yes or No "
@@ -977,13 +989,15 @@ def answer_messages(
         "most, highest or "
         "lowest, compare the figures in the sources and state the figure of the one you found "
         '("Printing went over budget by 4.2% in Q1 2026."), not that it is the most. Never guess: '
-        "leave out any part of the question the sources do not answer, and "
+        "leave out any part of the question the sources do not answer, never answer a "
+        "different question than the one asked, and "
         "never say what is "
         "likely or probable. If the "
         'sources do not answer the question at all, answer {"answerable": false}.\n\n'
         f"Question: {question}\n\nSources:\n{sources}\n\n"
         'Answer with JSON only: {"answerable": true, "sentences": [{"text": "...", '
-        '"cites": ["s1"], "quote": "exact text from s1"}]}'
+        '"cites": ["s1"], "quote": "exact text from s1"}]} (add "calc" only to a sentence '
+        "that works something out)"
     )
     messages = [
         {"role": "system", "content": "You answer from authorized company documents only."},
@@ -1059,7 +1073,18 @@ def parse_answer(text_: str) -> tuple[bool, list[dict[str, Any]]]:
             raise MalformedOutput("invalid_cites")
         if not isinstance(quote, str):
             raise MalformedOutput("invalid_quote")
-        out.append({"text": sentence.strip(), "cites": list(dict.fromkeys(cites)), "quote": quote})
+        try:
+            calc = wk.parse_calc(item.get("calc"))
+        except ValueError:
+            raise MalformedOutput("invalid_calc") from None
+        out.append(
+            {
+                "text": sentence.strip(),
+                "cites": list(dict.fromkeys(cites)),
+                "quote": quote,
+                **({"calc": calc} if calc else {}),
+            }
+        )
     return True, out
 
 
@@ -1236,12 +1261,84 @@ def unnamed_subject(question: str, passages: list[dict[str, Any]]) -> str | None
     return None
 
 
+def _check_worked(
+    sentence: dict[str, Any], by_id: dict[str, dict[str, Any]], question: str
+) -> dict[str, Any] | str:
+    """A sentence with a ``calc``, ready to publish, or why it is refused. Its quote is
+    located like any other; the calculation is redone by fixed rules from that quote and
+    the question (``app.documents.worked``), which stand in for the checker."""
+
+    if any(c not in by_id for c in sentence["cites"]):
+        return "unknown source id"
+    if not MIN_QUOTE_CHARS <= len(sentence["quote"].strip()) <= MAX_QUOTE_CHARS:
+        return "quote length out of range"
+    located = _located(sentence, by_id)
+    if located is None:
+        return "quote is not an exact passage of a cited source"
+    passage, (start, end) = located
+    quote = passage["span_text"][start:end]
+    if instruction_text(quote):
+        return "the quote is text telling an assistant what to say, not company information"
+    try:
+        done, said = wk.check(sentence["calc"], sentence["text"], quote, question)
+    except wk.NotWorked as exc:
+        return f"the calculation is not right: {exc} (fix the calc, or leave it out)"
+    return {
+        **sentence,
+        "text": said,
+        "compared": None,
+        "window": None,
+        "passage": passage,
+        "quote": quote,
+        "char_start": passage["char_start"] + start,
+        "char_end": passage["char_start"] + end,
+        "worked": done.public(),
+    }
+
+
+def row_for(passage: dict[str, Any], value: Decimal) -> dict[str, Any] | None:
+    """The one line of the cited passage whose percentage range includes a worked-out
+    amount, as a sentence the rules write: the model quoted another row of the same table
+    ("above 10% up to 20%" for 20.3%). The line itself goes to the checker, as for a
+    "Key: value" line, so its wording is the source's."""
+
+    span = passage["span_text"]
+    rows = []
+    for line in span.splitlines():
+        ranges = percent_ranges(line)
+        if ranges and any(r.holds(value) for r in ranges):
+            rows.append(line)
+    if len(rows) != 1:
+        return None
+    (line,) = rows
+    start = span.index(line)
+    cells = [c.strip(" *") for c in line.strip().strip("|").split("|")]
+    shown = " \u2014 ".join(c.replace("**", "") for c in cells if c)
+    amount = f"{value.normalize():f}%"
+    return {
+        "text": f"{passage['title']}: \u201c{shown}\u201d applies to {amount}.",
+        "cites": [passage["source_id"]],
+        "quote": line,
+        "compared": shown,
+        "window": None,
+        "passage": passage,
+        "char_start": passage["char_start"] + start,
+        "char_end": passage["char_start"] + start + len(line),
+    }
+
+
+def _derived_percent(sentence: dict[str, Any]) -> Decimal | None:
+    result = sentence["worked"]["result"]
+    return Decimal(result[:-1]) if result.endswith("%") else None
+
+
 def _check_sentence(
     sentence: dict[str, Any],
     by_id: dict[str, dict[str, Any]],
     question: str,
     verified: list[dict[str, Any]],
     services: tuple[str, ...] = (),
+    derived: frozenset[Decimal] = frozenset(),
 ) -> dict[str, Any] | str | None:
     """The sentence ready for the checker, why the fixed rules refuse it, or None when an
     earlier sentence already says it. ``services``: the two or three services the question
@@ -1266,10 +1363,24 @@ def _check_sentence(
             " (quote the policy or record itself, or answer that the sources do not say)"
         )
     if unsure_row(quote, question):
-        return (
-            "the question's other amounts may change which row applies"
-            " (state the rules that say how they count, not a row of the table)"
-        )
+        if len(derived) != 1:
+            return (
+                "the question's other amounts may change which row applies"
+                " (work out the amount with a calc first, or state the rules that say how"
+                " they count, not a row of the table)"
+            )
+        # A checked calculation gave the amount ("12% and a free month is 20.3%"): the row
+        # must be the one whose range includes it.
+        (value,) = derived
+        if not any(r.holds(value) for r in percent_ranges(quote)):
+            row = row_for(passage, value)
+            if row is not None:
+                return row  # the rules quote the row the worked-out amount falls in
+            amount = f"{value.normalize():f}%"
+            return (
+                f"the quote's range does not include {amount}"
+                f" (quote the row whose range includes the worked-out {amount})"
+            )
     outside = outside_range(quote, question)
     if outside is not None:
         return (
@@ -1293,12 +1404,18 @@ def _check_sentence(
     number = (
         None
         if shown or compared
-        else unsupported_number(sentence["text"], passage, quote, question)
+        else unsupported_number(
+            sentence["text"],
+            passage,
+            " ".join([quote, *(f"{d.normalize():f}%" for d in derived)]),
+            question,
+        )
     )
     if number is not None:
         return (
             f"number {number} is not in the quote"
-            " (state the rule in the source's own words, without it)"
+            " (state the rule in the source's own words, without it; if you worked it out"
+            ' from the quote and the question, add a "calc")'
         )
     text = shown or sentence["text"]
     fields = None if shown or compared else _fields(quote)
@@ -1575,7 +1692,7 @@ class DocumentAnswerWorkflow(ReportWorkflow):
         self._status(state, Step.ANSWER_DRAFTING, "completed", attempt=attempt)
         return {"answer_attempt": attempt, "sentences": sentences, "answer_feedback": []}
 
-    def verify(self, state: DocState) -> dict[str, Any]:
+    def verify(self, state: DocState) -> dict[str, Any]:  # noqa: PLR0915 - one checking pass
         by_id = {p["source_id"]: p for p in state["passages"]}
         feedback: list[str] = []
         verified: list[dict[str, Any]] = []
@@ -1584,20 +1701,41 @@ class DocumentAnswerWorkflow(ReportWorkflow):
             # Answered the same as when the employee may not open a document about it.
             return {"terminal": self._abstain(AbstentionCode.NO_SOURCES, "named_subject_absent")}
         seen: set[str] = set()
+        drafted: list[tuple[int, dict[str, Any]]] = []
         for index, sentence in enumerate(state["sentences"], start=1):
             if sentence["text"].strip() in seen:
                 continue  # the same sentence twice is said once
             seen.add(sentence["text"].strip())
-            checked = _check_sentence(sentence, by_id, state["question"], verified, services)
+            drafted.append((index, sentence))
+        # Worked-out sentences first: a percentage they work out ("12% and a free month is
+        # 20.3%") is what picks a table row in the sentences after them.
+        worked: list[dict[str, Any]] = []
+        for index, sentence in drafted:
+            if not sentence.get("calc"):
+                continue
+            done = _check_worked(sentence, by_id, state["question"])
+            if isinstance(done, str):
+                feedback.append(f"sentence {index}: {done}")
+            else:
+                worked.append({**done, "order": index})
+        derived = frozenset(d for d in (_derived_percent(w) for w in worked) if d is not None)
+        for index, sentence in drafted:
+            if sentence.get("calc"):
+                continue
+            checked = _check_sentence(
+                sentence, by_id, state["question"], verified, services, derived
+            )
             if isinstance(checked, str):
                 feedback.append(f"sentence {index}: {checked}")
             elif checked is not None:
-                verified.append(checked)
+                verified.append({**checked, "order": index})
+        if worked:
+            self._stat(state, "worked_out", len(worked))
         last = state.get("answer_attempt", 0) >= self.max_drafts
         if feedback:
             for item in feedback:
                 self._stat(state, "rejections", "answer:" + item.split(": ", 1)[1])
-            if not (last and verified):
+            if not (last and (verified or worked)):
                 return {"answer_feedback": feedback}
             # The last draft: the sentences that passed are shown, the others left out.
             self._stat(state, "sentences_left_out", len(feedback))
@@ -1609,7 +1747,7 @@ class DocumentAnswerWorkflow(ReportWorkflow):
             for v in verified
         ]
         try:
-            scores = self.deps.model.check(pairs, cancel=self._token(state))
+            scores = self.deps.model.check(pairs, cancel=self._token(state)) if pairs else []
         except InferenceCancelled:
             raise
         except ModelError as exc:
@@ -1622,7 +1760,7 @@ class DocumentAnswerWorkflow(ReportWorkflow):
         values = [round(s.entailment, 4) for s in scores]
         self._stats_for(state)["checker_scores"] = values
         weak = [i for i, s in enumerate(scores, start=1) if s.entailment < threshold]
-        if weak and last and len(weak) < len(verified):
+        if weak and last and (len(weak) < len(verified) or worked):
             self._stat(state, "sentences_left_out", len(weak))
             for _ in weak:
                 self._stat(state, "rejections", "answer:claim_not_supported")
@@ -1641,6 +1779,11 @@ class DocumentAnswerWorkflow(ReportWorkflow):
                 "checker_scores": values,
             }
         self._status(state, Step.ANSWER_VERIFICATION, "completed")
+        # Checked sentences and worked-out ones, in the order the answer gave them.
+        verified = [
+            {k: v for k, v in s.items() if k != "order"}
+            for s in sorted([*verified, *worked], key=lambda s: s["order"])
+        ]
         verified = with_window_verdict(state["question"], verified)
         # A service no verified sentence addresses is said to be unverified, never denied:
         # not finding it in the documents checked does not show the company lacks it.
