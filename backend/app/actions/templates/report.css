@@ -1,0 +1,46 @@
+/* Verified sales report PDF (WeasyPrint). Local fonts only: Noto Sans for Latin text and
+   Noto Sans Arabic for Arabic, both installed in the backend image. */
+@page {
+  size: A4;
+  margin: 18mm 16mm 20mm 16mm;
+  @bottom-left {
+    content: "Enterprise AI OS · verified report";
+    font: 7.5pt "Noto Sans", "Noto Sans Arabic", sans-serif;
+    color: #666;
+  }
+  @bottom-right {
+    content: "Page " counter(page) " of " counter(pages);
+    font: 7.5pt "Noto Sans", "Noto Sans Arabic", sans-serif;
+    color: #666;
+  }
+}
+html { font-family: "Noto Sans", "Noto Sans Arabic", sans-serif; font-size: 9.5pt; color: #1b1b1b; line-height: 1.4; }
+body { margin: 0; }
+[dir="rtl"] { font-family: "Noto Sans Arabic", "Noto Sans", sans-serif; text-align: right; }
+.bidi { unicode-bidi: plaintext; }
+header { border-bottom: 2px solid #0072B2; padding-bottom: 6pt; margin-bottom: 10pt; }
+.kicker { font-size: 8pt; letter-spacing: 0.06em; text-transform: uppercase; color: #0072B2; font-weight: bold; margin: 0; }
+h1 { font-size: 16pt; margin: 2pt 0 4pt; line-height: 1.25; }
+.meta { margin: 0; font-size: 8.5pt; color: #444; }
+.meta span { margin-right: 14pt; }
+.meta b { color: #1b1b1b; }
+.badge { display: inline-block; border: 1px solid #0b7a3e; color: #0b7a3e; border-radius: 3pt; padding: 1pt 5pt; font-size: 8pt; font-weight: bold; }
+.fake { border-color: #a15c00; color: #a15c00; }
+h2 { font-size: 11pt; margin: 11pt 0 4pt; color: #0b3c5d; }
+table { width: 100%; border-collapse: collapse; font-size: 9pt; }
+th, td { padding: 2.6pt 6pt; border-bottom: 1px solid #d9d9d9; vertical-align: top; }
+thead th { background: #eef4f9; border-bottom: 1px solid #9fb8cc; font-weight: bold; }
+th.num, td.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+td.num { direction: ltr; unicode-bidi: isolate; }
+th.label { text-align: left; }
+table.figures td.metric { width: 45%; }
+figure { margin: 6pt 0 0; break-inside: avoid; }
+figure img { width: 100%; display: block; }
+figcaption { font-size: 8.5pt; color: #333; margin-top: 3pt; }
+.narrative p { margin: 0 0 4pt; }
+table.definition { font-size: 8.5pt; }
+table.definition th { text-align: left; width: 32%; font-weight: bold; }
+.evidence td { font-size: 7.5pt; word-break: break-all; }
+.evidence td:first-child, .evidence td:nth-child(2) { word-break: normal; white-space: nowrap; }
+.mono { font-family: "DejaVu Sans Mono", monospace; font-size: 7.5pt; }
+.note { font-size: 8pt; color: #555; margin-top: 10pt; }

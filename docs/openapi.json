@@ -36,6 +36,35 @@
         "title": "ApprovalOut",
         "type": "object"
       },
+      "AttachmentOut": {
+        "description": "The PDF bound to this draft version. Open it with\n``GET /email-drafts/{action_id}/attachment?version=N``; its SHA-256 is part of the\ndraft hash an approval names, and the email carries exactly these bytes.",
+        "properties": {
+          "content_type": {
+            "title": "Content Type",
+            "type": "string"
+          },
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "sha256": {
+            "title": "Sha256",
+            "type": "string"
+          },
+          "size_bytes": {
+            "title": "Size Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "filename",
+          "content_type",
+          "sha256",
+          "size_bytes"
+        ],
+        "title": "AttachmentOut",
+        "type": "object"
+      },
       "AttributesOut": {
         "additionalProperties": false,
         "properties": {
@@ -636,6 +665,16 @@
             ],
             "title": "Approval Expires At"
           },
+          "attachment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AttachmentOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "body": {
             "anyOf": [
               {
@@ -673,6 +712,11 @@
           },
           "edited": {
             "title": "Edited",
+            "type": "boolean"
+          },
+          "has_attachment": {
+            "default": false,
+            "title": "Has Attachment",
             "type": "boolean"
           },
           "origin": {
@@ -3126,6 +3170,98 @@
           }
         ],
         "summary": "Approve Draft",
+        "tags": [
+          "actions"
+        ]
+      }
+    },
+    "/api/v1/actions/email-drafts/{action_id}/attachment": {
+      "get": {
+        "description": "The PDF attachment of a draft version (the current one by default), for review\nbefore approval. Owner only; access to the source report is checked on every open.\n``X-Content-SHA256`` is the digest the draft hash and approval bind.",
+        "operationId": "open_attachment_api_v1_actions_email_drafts__action_id__attachment_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "action_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Action Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "version",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Version"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/pdf": {}
+            },
+            "description": "The PDF bound to the draft version, byte for byte as it will be sent."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Open Attachment",
         "tags": [
           "actions"
         ]

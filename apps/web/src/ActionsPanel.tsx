@@ -1,6 +1,14 @@
 import { Alert, Button, Card, Field, StatusPill, type StatusTone } from "@eaios/ui";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { actions, STATUS_TEXT, type Approval, type Draft, type Recipient, type Schedule } from "./actions";
+import {
+  actions,
+  fetchAttachment,
+  STATUS_TEXT,
+  type Approval,
+  type Draft,
+  type Recipient,
+  type Schedule,
+} from "./actions";
 import { ApiError } from "./api";
 import { draftStatusLabel } from "./emailDraft";
 
@@ -45,6 +53,105 @@ export function RecipientSelect({
           </option>
         ))}
       </select>
+    </div>
+  );
+}
+
+function fileSize(bytes: number): string {
+  return bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/**
+ * The PDF the email will carry. It opens here from bytes fetched with the session, so the
+ * employee reviews the exact file before approving; the received bytes are hashed and
+ * compared with the digest the approval binds.
+ */
+export function AttachmentReview({ token, draft }: { token: string; draft: Draft }) {
+  const [url, setUrl] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [check, setCheck] = useState<boolean | null>(null);
+  useEffect(() => () => void (url && URL.revokeObjectURL(url)), [url]);
+  // A new version (or another draft) must be fetched again.
+  useEffect(() => {
+    setUrl(null);
+    setCheck(null);
+  }, [draft.action_id, draft.version]);
+
+  if (!draft.has_attachment) {
+    return (
+      <p className="text-xs text-muted-fg">
+        No PDF attachment: this draft was prepared before report PDFs were added and is sent as plain text, exactly
+        as shown. Prepare a new draft from the report to attach a PDF.
+      </p>
+    );
+  }
+  const file = draft.attachment;
+  if (!file) return null; // content withheld
+
+  const load = async (show: (blob: Blob) => void) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const fetched = await fetchAttachment(token, draft);
+      setCheck(fetched.matches);
+      if (fetched.matches === false) {
+        setError("The PDF received does not match this draft version. Do not approve it; reload the draft.");
+        return;
+      }
+      show(fetched.blob);
+    } catch (err) {
+      setError(
+        err instanceof ApiError && (err.status === 404 || err.status === 422)
+          ? err.message || "This attachment is not available to you (your access may have changed)."
+          : "Could not load the PDF attachment.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+  const download = (blob: Blob) => {
+    const href = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = href;
+    link.download = file.filename;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(href), 60_000);
+  };
+
+  return (
+    <div className="flex flex-col gap-2 rounded-md border border-border p-3" data-attachment={file.sha256}>
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        <span aria-hidden="true">📎</span>
+        <span className="font-medium break-all">{file.filename}</span>
+        <span className="text-muted-fg">
+          PDF · {fileSize(file.size_bytes)}
+        </span>
+      </div>
+      <p className="text-xs text-muted-fg break-all">
+        SHA-256 {file.sha256}
+        {check === true ? " · matches the file you opened" : ""}
+      </p>
+      <p className="text-xs text-muted-fg">
+        Approving this version approves this exact PDF. Editing the message keeps the same PDF.
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <Button
+          variant="secondary"
+          disabled={busy}
+          aria-expanded={url !== null}
+          onClick={() => (url ? setUrl(null) : void load((blob) => setUrl(URL.createObjectURL(blob))))}
+        >
+          {url ? "Hide PDF" : "Open PDF"}
+        </Button>
+        <Button variant="secondary" disabled={busy} onClick={() => void load(download)}>
+          Download PDF
+        </Button>
+      </div>
+      {error ? <Alert>{error}</Alert> : null}
+      {url ? (
+        <iframe className="h-[32rem] w-full rounded-md border border-border" title={`Attachment: ${file.filename}`} src={`${url}#view=FitH`} />
+      ) : null}
     </div>
   );
 }
@@ -143,12 +250,13 @@ function DraftEditor({
             </label>
             <textarea
               id={`body-${draft.action_id}`}
-              className="min-h-56 rounded-md border border-border bg-transparent p-3 font-mono text-xs"
+              className="min-h-40 rounded-md border border-border bg-transparent p-3 font-mono text-xs"
               value={body}
               disabled={!editable}
               onChange={(e) => setBody(e.target.value)}
             />
           </div>
+          <AttachmentReview token={token} draft={draft} />
         </>
       )}
       {draft.delivery ? (

@@ -140,7 +140,10 @@ services:
       interval: 5s
       timeout: 3s
       retries: 20
-    mem_limit: 64m
+    # Report emails carry a PDF attachment (about 40-100 KB each). Mailpit parses and
+    # indexes every message in memory; at 64m a burst of such messages got it OOM-killed
+    # and restarted, losing messages it had just accepted.
+    mem_limit: 256m
     restart: unless-stopped
 
   # One-shot: applies Alembic migrations with the privileged owner role.

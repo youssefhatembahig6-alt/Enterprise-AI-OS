@@ -1,9 +1,13 @@
 """Turn a published, verified report into an email draft, and hash drafts.
 
-The body is built only from the run's stored, verified ``result`` (typed table cells,
-checked narrative, verification label and evidence reference). Nothing from retrieved
-documents or model output outside that published result is used, and recipients are
-never taken from content.
+A draft is a short, editable message plus a PDF attachment (``app.actions.pdf``) that
+carries the exact figures. Both are built only from the run's stored, verified
+``result`` (typed table cells, checked narrative, verification label and evidence
+references). Nothing from retrieved documents or model output outside that published
+result is used, and recipients are never taken from content.
+
+``render_report`` (the long plain-text body with every figure) is what drafts created
+before PDF attachments carried; it is kept for reference and tests of that format.
 """
 
 from __future__ import annotations
@@ -38,24 +42,84 @@ def draft_sha256(
     subject: str,
     body: str,
     source_sha: str,
+    attachment_sha: str | None = None,
+    attachment_filename: str | None = None,
 ) -> str:
     """Hash binding everything a send depends on. An approval names this value, so a
-    change to any field (even by a direct database edit) invalidates it."""
+    change to any field (even by a direct database edit) invalidates it.
 
-    return hashlib.sha256(
-        canonical_json(
-            {
-                "tenant_id": str(tenant_id),
-                "action_id": str(action_id),
-                "version": version,
-                "recipient_user_id": str(recipient_user_id),
-                "recipient_email": recipient_email,
-                "subject": subject,
-                "body": body,
-                "source_sha256": source_sha,
-            }
-        )
-    ).hexdigest()
+    A version with a PDF attachment also binds its file name and SHA-256. A version
+    without one (created before attachments existed) hashes exactly as it always did, so
+    its stored hash still verifies."""
+
+    fields: dict[str, Any] = {
+        "tenant_id": str(tenant_id),
+        "action_id": str(action_id),
+        "version": version,
+        "recipient_user_id": str(recipient_user_id),
+        "recipient_email": recipient_email,
+        "subject": subject,
+        "body": body,
+        "source_sha256": source_sha,
+    }
+    if (attachment_sha is None) != (attachment_filename is None):
+        raise ValueError("attachment file name and digest go together")
+    if attachment_sha is not None:
+        fields["attachment"] = {
+            "filename": attachment_filename,
+            "sha256": attachment_sha,
+            "content_type": "application/pdf",
+        }
+    return hashlib.sha256(canonical_json(fields)).hexdigest()
+
+
+def report_subject(result: dict[str, Any]) -> str:
+    try:
+        title = str(result["title"])
+    except (KeyError, TypeError) as exc:
+        raise UnsupportedSource("not a verified report result") from exc
+    return f"Verified report: {title}"[:200].replace("\r", " ").replace("\n", " ")
+
+
+def render_short_email(
+    result: dict[str, Any], sender_name: str, attachment_filename: str
+) -> tuple[str, str]:
+    """Subject and a short, editable body that introduces the attached PDF.
+
+    The body names the report, its period and its verification label, and leaves every
+    figure to the attachment, so an edit to the message cannot change a reported number.
+    """
+
+    try:
+        title = str(result["title"])
+        rows = result["table"]["rows"]
+        labels = result["table"].get("row_labels") or [
+            (result.get("period") or {}).get("label") or "the reported period"
+        ]
+        currency = str(result["definition"]["currency"])
+        verification = str(result["verification"]["label"])
+        if not rows:
+            raise ValueError("no rows")
+    except (KeyError, TypeError, ValueError) as exc:
+        raise UnsupportedSource("not a verified report result") from exc
+    periods = " compared with ".join(str(x) for x in dict.fromkeys(labels))
+    lines = [
+        "Hello,",
+        "",
+        f'Attached is the verified sales report "{title}" ({periods}, {currency}).',
+        "The PDF holds the exact figures, a chart, the report definition and the evidence"
+        " references.",
+        "",
+        f"Verification: {verification}",
+    ]
+    if result["verification"].get("inference_label"):
+        lines.append(str(result["verification"]["inference_label"]))
+    lines += [
+        f"Attachment: {attachment_filename}",
+        "",
+        f"Prepared by Enterprise AI OS for {sender_name}. Sent only after their approval.",
+    ]
+    return report_subject(result), "\n".join(lines)
 
 
 def render_report(result: dict[str, Any], sender_name: str) -> tuple[str, str]:

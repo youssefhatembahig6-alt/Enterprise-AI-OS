@@ -12,9 +12,23 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    PYTHONPATH=/repo/backend
+    PYTHONPATH=/repo/backend \
+    MPLBACKEND=Agg \
+    MPLCONFIGDIR=/tmp/matplotlib
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git \
+    && rm -rf /var/lib/apt/lists/*
+# Report PDF attachments: Pango/HarfBuzz for WeasyPrint, and local fonts only (nothing is
+# fetched while rendering). Noto Sans for Latin text, Noto Sans Arabic and Noto Naskh
+# Arabic for Arabic; every other Noto script is removed to keep the image small. DejaVu
+# Sans Mono is the monospace face for evidence hashes.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 fontconfig \
+        fonts-noto-core fonts-dejavu-core \
+    && find /usr/share/fonts/truetype/noto -type f \
+        ! -name 'NotoSans-*' ! -name 'NotoSansArabic-*' ! -name 'NotoNaskhArabic-*' -delete \
+    && fc-cache -f \
     && rm -rf /var/lib/apt/lists/*
 RUN groupadd --gid 10001 app && useradd --uid 10001 --gid app --create-home app
 # Fails unless the context was staged by scripts/test_context.py.
