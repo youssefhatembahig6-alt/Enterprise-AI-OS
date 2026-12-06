@@ -6,9 +6,13 @@ import { test } from "node:test";
 import {
   addFiles,
   chosenLabel,
+  departmentLabel,
+  groupOptions,
+  groupsSummary,
   MAX_UPLOAD_BYTES,
   titleFromFilename,
   uploadButtonLabel,
+  uploadDepartments,
 } from "../src/uploadQueue.js";
 
 const f = (name: string, size = 1000) => ({ name, size });
@@ -68,4 +72,52 @@ test("labels say how many files and how far the upload is", () => {
   assert.equal(uploadButtonLabel(1, null), "Upload");
   assert.equal(uploadButtonLabel(3, null), "Upload 3 files");
   assert.equal(uploadButtonLabel(3, { done: 1, total: 3 }), "Uploading 2 of 3…");
+});
+
+test("a department admin can choose only their departments", () => {
+  const caps = [
+    { capability: "resource.admin", scope_department: "finance" },
+    { capability: "identity.admin", scope_department: "finance" },
+  ];
+  assert.deepEqual(uploadDepartments(caps, ["hr", "sales", "finance"]), ["finance"]);
+});
+
+test("a tenant-wide admin can choose every known department, once each", () => {
+  const caps = [{ capability: "resource.admin", scope_department: null }];
+  assert.deepEqual(uploadDepartments(caps, ["Finance", "hr", null, "", "sales", "finance", "it"]), [
+    "finance",
+    "hr",
+    "it",
+    "sales",
+  ]);
+});
+
+test("no upload grant means no departments", () => {
+  assert.deepEqual(uploadDepartments([{ capability: "resource.read", scope_department: null }], ["finance"]), []);
+});
+
+test("groups come from the tenant list, else from the user's own groups", () => {
+  const listed = [
+    { key: "finance-team", name: "Finance team" },
+    { key: "all-staff", name: "All staff" },
+  ];
+  assert.deepEqual(groupOptions(listed, ["x"]).map((g) => g.key), ["all-staff", "finance-team"]);
+  assert.deepEqual(groupOptions(null, ["finance-team", "all-staff", "all-staff"]), [
+    { key: "all-staff", name: "all-staff" },
+    { key: "finance-team", name: "finance-team" },
+  ]);
+});
+
+test("the closed group dropdown names what is chosen", () => {
+  const opts = [
+    { key: "all-staff", name: "All staff" },
+    { key: "finance-team", name: "Finance team" },
+    { key: "hr-team", name: "HR team" },
+  ];
+  assert.equal(groupsSummary([], opts), "No groups selected");
+  assert.equal(groupsSummary(["finance-team"], opts), "Finance team");
+  assert.equal(groupsSummary(["all-staff", "finance-team", "hr-team"], opts), "All staff, Finance team +1 more");
+  assert.equal(departmentLabel("finance"), "Finance");
+  assert.equal(departmentLabel("hr"), "HR");
+  assert.equal(departmentLabel("executive-management"), "Executive management");
 });

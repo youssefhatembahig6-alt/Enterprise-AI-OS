@@ -1,11 +1,17 @@
-import { Alert, Button, Card, Field, StatusPill, type StatusTone } from "@eaios/ui";
+import { Alert, Button, Card, StatusPill, type StatusTone } from "@eaios/ui";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { ApiError } from "./api";
+import { admin } from "./admin";
+import { ApiError, type Identity } from "./api";
 import { listDocuments, uploadDocument, type DocumentSummary } from "./reports";
 import {
   addFiles,
   chosenLabel,
+  departmentLabel,
   formatSize,
+  groupOptions,
+  groupsSummary,
+  uploadDepartments,
+  type GroupOption,
   UPLOAD_EXTENSIONS,
   uploadButtonLabel,
   type Rejected,
@@ -42,7 +48,15 @@ async function toBase64(file: File): Promise<string> {
   return btoa(binary);
 }
 
-export function DocumentsPanel({ token, canUpload }: { token: string; canUpload: boolean }) {
+export function DocumentsPanel({
+  token,
+  canUpload,
+  identity,
+}: {
+  token: string;
+  canUpload: boolean;
+  identity: Identity;
+}) {
   const [docs, setDocs] = useState<DocumentSummary[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [files, setFiles] = useState<File[]>([]);
@@ -50,9 +64,11 @@ export function DocumentsPanel({ token, canUpload }: { token: string; canUpload:
   const [results, setResults] = useState<UploadResult[]>([]);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
-  const [department, setDepartment] = useState("finance");
+  const [department, setDepartment] = useState("");
   const [classification, setClassification] = useState("internal");
-  const [groups, setGroups] = useState("all-staff");
+  const [groups, setGroups] = useState<string[]>(["all-staff"]);
+  const [listedGroups, setListedGroups] = useState<GroupOption[] | null>(null);
+  const [knownDepartments, setKnownDepartments] = useState<string[]>([]);
 
   const refresh = useCallback(async () => {
     try {
@@ -65,6 +81,32 @@ export function DocumentsPanel({ token, canUpload }: { token: string; canUpload:
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  useEffect(() => {
+    if (!canUpload) return;
+    let live = true;
+    admin
+      .groups(token)
+      .then((g) => live && setListedGroups(g.map(({ key, name }) => ({ key, name }))))
+      .catch(() => live && setListedGroups(null));
+    admin
+      .users(token)
+      .then((u) => live && setKnownDepartments(u.map((x) => x.department ?? "")))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [token, canUpload]);
+
+  const departments = uploadDepartments(identity.capabilities, [
+    ...knownDepartments,
+    ...docs.map((d) => d.department),
+    identity.attributes.department,
+  ]);
+  const chosenDepartment = departments.includes(department) ? department : (departments[0] ?? "");
+  const groupChoices = groupOptions(listedGroups, identity.groups);
+  const toggleGroup = (key: string) =>
+    setGroups((current) => (current.includes(key) ? current.filter((g) => g !== key) : [...current, key]));
 
   useEffect(() => {
     if (!docs.some((d) => IN_PROGRESS.has(d.status))) return;
@@ -96,9 +138,9 @@ export function DocumentsPanel({ token, canUpload }: { token: string; canUpload:
         await uploadDocument(token, {
           filename: file.name,
           contentBase64: await toBase64(file),
-          department: department.trim(),
+          department: chosenDepartment,
           classification: classification === "unknown" ? null : classification,
-          groups: groups.split(",").map((g) => g.trim()).filter(Boolean),
+          groups,
           departmentRestricted: false,
           countries: [],
         });
@@ -185,8 +227,17 @@ export function DocumentsPanel({ token, canUpload }: { token: string; canUpload:
               ) : null}
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <Field id="doc-dept" label="Department" value={department}
-                     onChange={(e) => setDepartment(e.target.value)} />
+              <div className="flex flex-col gap-1.5">
+                <label htmlFor="doc-dept" className="text-sm font-medium">Department</label>
+                <select id="doc-dept" className="h-10 rounded-md border border-border bg-bg px-2 text-sm"
+                        value={chosenDepartment} disabled={departments.length <= 1}
+                        onChange={(e) => setDepartment(e.target.value)}>
+                  {departments.length === 0 ? <option value="">No department</option> : null}
+                  {departments.map((d) => (
+                    <option key={d} value={d}>{departmentLabel(d)}</option>
+                  ))}
+                </select>
+              </div>
               <div className="flex flex-col gap-1.5">
                 <label htmlFor="doc-class" className="text-sm font-medium">Classification</label>
                 <select id="doc-class" className="h-10 rounded-md border border-border bg-bg px-2 text-sm"
@@ -198,8 +249,34 @@ export function DocumentsPanel({ token, canUpload }: { token: string; canUpload:
                   <option value="unknown">Decide later (not searchable)</option>
                 </select>
               </div>
-              <Field id="doc-groups" label="Share with groups" value={groups}
-                     onChange={(e) => setGroups(e.target.value)} placeholder="all-staff, finance-team" />
+              <div className="flex flex-col gap-1.5">
+                <span id="doc-groups-label" className="text-sm font-medium">Share with groups</span>
+                <details className="group relative">
+                  <summary
+                    aria-labelledby="doc-groups-label"
+                    className="flex h-10 cursor-pointer list-none items-center justify-between gap-2 rounded-md border border-border bg-bg px-3 text-sm"
+                  >
+                    <span className="truncate">{groupsSummary(groups, groupChoices)}</span>
+                    <span aria-hidden className="text-xs text-muted-fg group-open:rotate-180">▾</span>
+                  </summary>
+                  <ul className="absolute z-10 mt-1 max-h-60 w-full overflow-auto rounded-md border border-border bg-card py-1 text-sm shadow-lg">
+                    {groupChoices.length === 0 ? (
+                      <li className="px-3 py-1.5 text-muted-fg">No groups</li>
+                    ) : null}
+                    {groupChoices.map((g) => (
+                      <li key={g.key}>
+                        <label
+                          title={g.key}
+                          className="flex cursor-pointer items-center gap-2 px-3 py-1.5 hover:bg-muted"
+                        >
+                          <input type="checkbox" checked={groups.includes(g.key)} onChange={() => toggleGroup(g.key)} />
+                          <span>{g.name}</span>
+                        </label>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              </div>
             </div>
             <div>
               <Button type="submit" disabled={progress !== null || files.length === 0}>

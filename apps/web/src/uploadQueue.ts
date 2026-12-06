@@ -76,3 +76,49 @@ export function uploadButtonLabel(count: number, busy: { done: number; total: nu
   if (count <= 1) return "Upload";
   return `Upload ${count} files`;
 }
+
+export interface HeldCapability {
+  capability: string;
+  scope_department: string | null;
+}
+
+/**
+ * Departments the signed-in user may upload for: the departments of their
+ * ``resource.admin`` grants, or, for a tenant-wide grant, every department the app
+ * knows of (from documents, users and the user's own department). Sorted, lower case.
+ */
+export function uploadDepartments(
+  capabilities: readonly HeldCapability[],
+  known: readonly (string | null | undefined)[],
+): string[] {
+  const grants = capabilities.filter((c) => c.capability === "resource.admin");
+  const tenantWide = grants.some((g) => g.scope_department === null);
+  const source = tenantWide ? known : grants.map((g) => g.scope_department);
+  const clean = source.map((d) => (d ?? "").trim().toLowerCase()).filter(Boolean);
+  return [...new Set(clean)].sort();
+}
+
+export interface GroupOption {
+  key: string;
+  name: string;
+}
+
+/** Group choices: the tenant's groups when listed, else the user's own group keys. */
+export function groupOptions(listed: readonly GroupOption[] | null, own: readonly string[]): GroupOption[] {
+  const base = listed && listed.length ? listed : own.map((key) => ({ key, name: key }));
+  const seen = new Set<string>();
+  return base.filter((g) => !seen.has(g.key) && seen.add(g.key)).sort((a, b) => a.key.localeCompare(b.key));
+}
+
+/** The summary shown on the closed group dropdown. */
+export function groupsSummary(selected: readonly string[], options: readonly GroupOption[]): string {
+  if (selected.length === 0) return "No groups selected";
+  const names = selected.map((k) => options.find((o) => o.key === k)?.name ?? k);
+  return names.length <= 2 ? names.join(", ") : `${names.slice(0, 2).join(", ")} +${names.length - 2} more`;
+}
+
+export function departmentLabel(key: string): string {
+  if (key.length <= 3) return key.toUpperCase();
+  const words = key.replace(/[-_]+/g, " ").trim();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
