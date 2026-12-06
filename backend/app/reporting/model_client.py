@@ -232,6 +232,14 @@ def _error_code(response: httpx.Response) -> str | None:
     return code if isinstance(code, str) and re.fullmatch(r"[a-z_]{1,40}", code) else None
 
 
+# A connection that could not be opened is tried again, each time with a fresh DNS lookup.
+# Nothing was sent, so this is safe for every call, chat included. Seen on the laptop stack:
+# Docker's resolver sometimes answers the tunnel's name with IPv6 addresses only, which a
+# container without IPv6 cannot reach ("Network is unreachable"), and the run then ended
+# as checker_unavailable or model_unavailable.
+CONNECT_RETRIES = 3
+
+
 class GatewayModelClient:
     mode = ModelMode.GATEWAY
 
@@ -255,7 +263,7 @@ class GatewayModelClient:
                 "User-Agent": "eaios-backend",
             },
             follow_redirects=False,
-            transport=transport,
+            transport=transport or httpx.HTTPTransport(retries=CONNECT_RETRIES),
         )
 
     def url(self, path: str) -> str:

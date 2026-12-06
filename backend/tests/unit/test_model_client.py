@@ -513,3 +513,53 @@ def test_refused_requests_keep_the_gateway_error_code() -> None:
         with pytest.raises(GatewayProtocolError) as caught:
             call(refuse("<b>free text</b>"))  # only plain codes are repeated
         assert caught.value.detail == "400"
+
+
+def test_a_connection_that_cannot_be_opened_is_tried_again_with_a_fresh_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Docker's resolver sometimes answers with addresses the container cannot reach
+    (IPv6 only, without IPv6). The next lookup usually works, so the call must not fail."""
+
+    import socket
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class Checker(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers["Content-Length"]))
+            body = json.dumps(
+                {"results": [{"entailment": 0.9, "neutral": 0.05, "contradiction": 0.05}]}
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args: Any) -> None:
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Checker)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    closed = socket.socket()
+    closed.bind(("127.0.0.1", 0))  # bound, never listening: connecting to it is refused
+    real_lookup = socket.getaddrinfo
+    lookups: list[int] = []
+
+    def flaky_lookup(host: Any, port: Any, *args: Any, **kwargs: Any) -> Any:
+        lookups.append(port)
+        if len(lookups) == 1:
+            return real_lookup(host, closed.getsockname()[1], *args, **kwargs)
+        return real_lookup(host, port, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", flaky_lookup)
+    try:
+        client = GatewayModelClient(
+            settings(LLM_BASE_URL=f"http://127.0.0.1:{server.server_address[1]}")
+        )
+        [result] = client.check([("premise", "hypothesis")])
+    finally:
+        server.shutdown()
+        closed.close()
+    assert result.entailment == 0.9
+    assert len(lookups) == 2
