@@ -13,7 +13,8 @@ the department group ``<department>-team``.
 
 Safe to rerun: a document whose title the department admin already administers is left
 as it is (its grants are not added again); only missing ones are uploaded. A document
-that exists with different permissions is reported, not changed.
+that exists with different permissions is reported, not changed. One whose ingestion
+failed (for example while the model was offline) is queued again with ``reindex``.
 
 An "external" document (the Q3 2026 Sales Report) is read from the ../Grad workspace and
 must match its recorded sha256; when the file is absent it is skipped with a warning.
@@ -36,6 +37,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "backend" / "fixtures" / "departments" / "documents.toml"
 TENANT = "niletech"
+INGESTING = ("queued", "parsing", "indexing")
 # department key -> the local part of its designated admin's email
 ADMINS = {
     "engineering": "engineering",
@@ -116,7 +118,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("command", choices=("plan", "apply"))
     parser.add_argument("--api", default="http://127.0.0.1:8000")
-    parser.add_argument("--credentials", type=Path, default=ROOT / "var/dev-credentials.json")
+    parser.add_argument(
+        "--credentials", type=Path, default=ROOT / "var/dev-credentials.json"
+    )
     parser.add_argument("--workspace", type=Path, default=default_workspace())
     parser.add_argument("--timeout", type=float, default=1800.0)
     args = parser.parse_args()
@@ -127,17 +131,22 @@ def main() -> None:
     for department in sorted({d["department"] for d in docs}):
         email = admin_email(department)
         if email not in creds:
-            sys.exit(f"no credentials for {email}: run `python3 scripts/dev.py seed` first")
+            sys.exit(
+                f"no credentials for {email}: run `python3 scripts/dev.py seed` first"
+            )
         login = {"tenant": TENANT, "email": email, "password": creds[email]}
         tokens[department] = str(
             call("POST", f"{args.api}/api/v1/auth/login", body=login)["access_token"]
         )
 
     pending: list[dict[str, Any]] = []
+    reindex: list[tuple[dict[str, Any], str]] = []
     for doc in docs:
         token = tokens[doc["department"]]
         listed = call("GET", f"{args.api}/api/v1/documents", token)
-        existing = [d for d in listed if d["title"] == doc["title"] and d["can_administer"]]
+        existing = [
+            d for d in listed if d["title"] == doc["title"] and d["can_administer"]
+        ]
         if existing:
             have = existing[0]
             drift = (have["department"], have["classification"]) != (
@@ -150,6 +159,13 @@ def main() -> None:
             )
             if len(existing) > 1:
                 print(f"  WARNING: {len(existing)} documents share this title")
+            if have["status"] == "failed" or (
+                not have.get("searchable") and have["status"] not in INGESTING
+            ):
+                # Ingestion gave up (for example the model was offline): queue it again
+                # through the supported reindex path; the document and grants stay.
+                print(f"  reindex: not searchable ({have['status']})")
+                reindex.append((doc, have["document_id"]))
             continue
         if doc["data"] is None:
             print(f"skip    {doc['title']}  (file not found: {doc['path']})")
@@ -171,9 +187,19 @@ def main() -> None:
             "content_base64": base64.b64encode(doc["data"]).decode(),
         }
         try:
-            call("POST", f"{args.api}/api/v1/documents", tokens[doc["department"]], body)
+            call(
+                "POST", f"{args.api}/api/v1/documents", tokens[doc["department"]], body
+            )
         except urllib.error.HTTPError as exc:
-            sys.exit(f"upload failed for {doc['title']}: {exc.code} {exc.read()[:300]!r}")
+            sys.exit(
+                f"upload failed for {doc['title']}: {exc.code} {exc.read()[:300]!r}"
+            )
+    for doc, document_id in reindex:
+        call(
+            "POST",
+            f"{args.api}/api/v1/documents/{document_id}/reindex",
+            tokens[doc["department"]],
+        )
 
     titles = {d["title"]: d["department"] for d in docs if d["data"] is not None}
     deadline = time.monotonic() + args.timeout
@@ -182,10 +208,12 @@ def main() -> None:
         for department, token in tokens.items():
             listed = call("GET", f"{args.api}/api/v1/documents", token)
             ours += [d for d in listed if titles.get(d["title"]) == department]
-        waiting = [d for d in ours if d["status"] in ("queued", "parsing", "indexing")]
+        waiting = [d for d in ours if d["status"] in INGESTING]
         if not waiting:
             bad = [d for d in ours if not d.get("searchable")]
-            print(f"done: {len(ours) - len(bad)} of {len(ours)} department documents searchable")
+            print(
+                f"done: {len(ours) - len(bad)} of {len(ours)} department documents searchable"
+            )
             for d in bad:
                 print(f"  NOT searchable: {d['title']} ({d['status']})")
             sys.exit(1 if bad or len(ours) != len(titles) else 0)
