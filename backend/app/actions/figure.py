@@ -547,7 +547,21 @@ def _draw_analysis(spec: FigureSpec, result: dict[str, Any]) -> Figure:  # noqa:
     return fig
 
 
+def charted(result: dict[str, Any]) -> dict[str, Any]:
+    """The rows a figure draws: an analysis's whole-period total row stays in the table only
+    (a total drawn next to its parts would dwarf them)."""
+
+    chart = result.get("chart") or {}
+    table = result.get("table") or {}
+    rows, shown = table.get("rows") or [], chart.get("groups")
+    if not isinstance(shown, int) or isinstance(shown, bool) or not 0 < shown < len(rows):
+        return result
+    labels = list(table.get("row_labels") or [])[:shown]
+    return {**result, "table": {**table, "rows": rows[:shown], "row_labels": labels}}
+
+
 def render_figure(result: dict[str, Any], figure_number: int = 1) -> RenderedFigure:
+    result = charted(result)
     planned = (result.get("chart") or {}).get("kind") in ANALYSIS_KINDS
     spec = analysis_spec(result, figure_number) if planned else build_spec(result, figure_number)
     with _DRAW_LOCK, matplotlib.rc_context({"font.family": FONT_FAMILY}):

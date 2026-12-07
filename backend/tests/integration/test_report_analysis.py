@@ -164,7 +164,7 @@ def test_a_plan_that_never_passes_falls_back_to_the_fixed_questions(
     assert "sql" in [purpose for purpose, _ in model.calls]
 
 
-def test_a_plan_the_reviewer_rejects_is_not_run(
+def test_a_plan_the_reviewer_keeps_rejecting_runs_only_once_the_rules_find_every_part(
     make_client: Callable[..., TestClient], report_db: DbHarness
 ) -> None:
     no = json.dumps({"answers": False, "problem": "the question asks for a split by region"})
@@ -175,9 +175,17 @@ def test_a_plan_the_reviewer_rejects_is_not_run(
     stream = ask(client, token_for(client, report_db, FINANCE), TREND_Q, mode="report")
     feedback = [m for purpose, m in model.calls if purpose == "plan"][1][-1]["content"]
     assert "a reviewer said it does not answer the question" in feedback
-    assert "planning" not in [
-        f.data["step"] for f in stream.of("status") if f.data.get("state") == "completed"
+    # The reviewer is a model and can be wrong: after the last attempt the rules check the
+    # plan names every part of the question (here it does), and say that they did.
+    assert stream.done["outcome"] == "published", stream.raw[-800:]
+    checked = [
+        f.data["label"]
+        for f in stream.of("status")
+        if f.data["step"] == "plan_check" and f.data.get("state") == "completed"
     ]
+    assert checked and checked[-1].endswith("(rules)")
+    labels = table_of(stream)["table"]["row_labels"]
+    assert labels == ["Q1 2025", "Q2 2025", "Q3 2025", "Q4 2025", "Q1 2026"]
 
 
 def test_a_period_after_the_data_ends_is_refused_with_the_latest_one(

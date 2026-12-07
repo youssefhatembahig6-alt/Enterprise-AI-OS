@@ -216,6 +216,8 @@ def plan_messages(
         "- orders: number of orders; customers: customers who ordered\n"
         "- average_order: average order value (net sales / orders)\n"
         "- units: units sold (with products); invoiced: invoice amounts (with invoices)\n"
+        "- cancellation_rate: cancelled / all orders; cancelled_orders\n"
+        "- order_value: whole net value of orders holding a filtered product (each once)\n"
         f"group_by (0 to 2): {', '.join(ALL_DIMS)}. At most one of month, quarter, year.\n"
         'periods: {"from": "Q1 2025", "to": "Q1 2026"} for one span (split it with month, '
         'quarter or year for a trend); {"each": ["Q1 2025", "Q1 2026"]} to compare separate '
@@ -230,6 +232,8 @@ def plan_messages(
         + "\n".join(f"- {dim}: {values}" for dim, values in known.items())
         + "\n- product, customer: their names as the question writes them\n"
         "Only fulfilled orders are counted unless the question asks about order status.\n"
+        'Invoices "issued" in a period: add "date": "issue_date".\n'
+        "Plan days partly after the data anyway: the system reports the covered part.\n"
         'sort: "desc", "asc" or null. top: a number for "top 5", "best 3", "lowest 2", or null.\n'
         f"chart: one of {', '.join(CHARTS)}: bars to compare items, line for a trend, "
         "bars_line for an amount and a count over time, grouped_bars for two splits, pie for "
@@ -262,7 +266,9 @@ def check_messages(question: str, plan: Plan, reference: date) -> list[dict[str,
         "answers which one is highest or lowest and how far apart they are. The data has no "
         "weekly or daily split, so a month split is right for those. The system always "
         "works out totals, each item's share of the total, changes, the highest and lowest "
-        "and the gap between them, so a plan need not name these. "
+        "and the gap between them, so a plan need not name these, nor what it lists after "
+        '"also" (it works those out too). '
+        "A product filter counts that exact product only. "
         + _relative(reference)
         + " Reply with JSON only: "
         '{"answers": true} or {"answers": false, "problem": "<what is missing or different>"}.'

@@ -23,12 +23,13 @@
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any, Literal, TypedDict
 from uuid import UUID
@@ -41,6 +42,7 @@ from app.chat.understanding import read_question
 from app.config import ModelMode, Settings
 from app.db.engine import tenant_transaction
 from app.reporting import analysis as an
+from app.reporting import requirements as req
 from app.reporting import store
 from app.reporting.access import authorize_dataset
 from app.reporting.analysis_prompts import (
@@ -150,6 +152,11 @@ class RunState(TypedDict, total=False):
     summary_feedback: list[str]
     summary: list[str]
     summary_cites: list[list[tuple[int, str]]]
+    # What the question names (app.reporting.requirements) and what the published plan
+    # leaves out of it; "ruled" marks a plan written by the rules after no model plan passed.
+    needs: req.Needs
+    unmet: list[str]
+    ruled: bool
 
 
 class _Cancelled(Exception):
@@ -248,6 +255,8 @@ class ReportWorkflow:
                 return "route"  # no plan passed: the fixed questions answer
             if state.get("plan_feedback"):
                 return "plan"
+            if nxt == "summarise" and not state.get("analysis"):
+                return "analyse"  # the rules' plan replaced one whose query failed
             return nxt
 
         return choose
@@ -427,6 +436,10 @@ class ReportWorkflow:
         profile = state["profile"]
         reference: date = state["dataset"]["reference_date"]
         fixed = read_fixed(state["question"])
+        if req.asks_sales_reps(state["question"]):
+            terminal = self._abstain(AbstentionCode.UNSUPPORTED_REQUEST, "no_sales_rep_field")
+            terminal["messages"] = (SALES_REP_MESSAGE, SALES_REP_MESSAGE_AR)
+            return {"terminal": terminal}
         if (
             self.deps.settings.report_planner
             and not state.get("fallback")
@@ -464,8 +477,8 @@ class ReportWorkflow:
                 }
         intents = [decision.intent, *([decision.compared] if decision.compared else [])]
         for intent in intents:
-            if (terminal := self._unavailable(state, intent.period)) is not None:
-                return {"terminal": terminal}
+            if (late := self._unavailable(state, intent.period)) is not None:
+                return {"terminal": late}
         label = STEP_LABELS[Step.ROUTING]
         periods = " and ".join(i.period.label for i in intents)
         if decision.relative:
@@ -791,11 +804,30 @@ class ReportWorkflow:
     # -- planned analyses (app.reporting.analysis) ---------------------------------------
 
     def _fall_back(self, state: RunState, why: str, reason: str = "") -> dict[str, Any]:
-        """No plan passed: the fixed questions answer, as when the planner is off."""
+        """No model plan passed. A plan written by the rules from the question's named parts
+        answers instead; only a question a company total answers in full goes to the fixed
+        questions. The answer never quietly becomes a simpler question."""
 
         self._stat(state, "rejections", f"plan:{why}")
         question = state["question"]
         last = an.no_split_reason(question) or reason or (state.get("plan_feedback") or [""])[-1]
+        vocab = state.get("vocab") or self._vocab(state, [])
+        needs = state.get("needs") or req.read_needs(question, vocab)
+        reference: date = state["dataset"]["reference_date"]
+        partly_after = any(p.kind == "days" and p.start <= reference < p.end for p in needs.periods)
+        if (needs.beyond_totals or partly_after) and not state.get("ruled"):
+            # A plain company total keeps the fixed questions' fuller report; days partly
+            # after the data need the rules' plan, which answers the covered part.
+            ruled = self._rule_plan(state, needs, vocab)
+            if ruled is not None:
+                return ruled
+        if needs.beyond_totals:
+            # The parts the fixed questions cannot carry (a product, a share, a rank ...)
+            # would be dropped: say what could not be answered instead.
+            parts = _named_parts(needs)
+            terminal = self._abstain(AbstentionCode.UNSUPPORTED_REQUEST, f"unplanned:{why}")
+            terminal["messages"] = (an.unanswered_message(last, parts), None)
+            return {"terminal": terminal, "planning": False, "plan": None, "plan_feedback": []}
         decision = route(question, state["profile"], state["dataset"]["reference_date"])
         if decision.kind not in ("sales_report", "ask_model"):
             reading = read_question(self.deps.model, question, cancel=self._token(state))
@@ -808,6 +840,73 @@ class ReportWorkflow:
             "plan_feedback": [],
             "question": question,
             "fallback_reason": last,
+        }
+
+    def _rule_plan(
+        self, state: RunState, needs: req.Needs, vocab: an.Vocab
+    ) -> dict[str, Any] | None:
+        """The rules' own plan of the question, checked like a model plan; None when the
+        rules cannot write one."""
+
+        reference: date = state["dataset"]["reference_date"]
+        decision = route(state["question"], state["profile"], reference)
+        latest = decision.intent.period if decision.intent is not None else None
+        text = req.rule_plan(state["question"], needs, reference, latest)
+        try:
+            planned = an.read_plan(
+                text, state["question"], vocab, state["profile"].included_statuses
+            )
+        except (an.PlanRejected, an.PlanUnsupported) as exc:
+            self._stat(state, "rejections", f"rule_plan:{str(exc)[:80]}")
+            return None
+        planned = req.complete(planned, needs)
+        clipped = self._clip(state, planned)
+        if "terminal" in clipped:
+            return {**clipped, "planning": False, "plan": None, "plan_feedback": []}
+        planned = clipped["plan"]
+        missing = req.unmet(planned, needs)
+        if missing and len(missing) >= len(_named_parts(needs)):
+            self._stat(state, "rejections", f"rule_plan:unmet:{'; '.join(missing)[:80]}")
+            return None
+        self._stats_for(state)["plan"] = planned.describe()
+        self._stats_for(state)["rule_plan"] = True
+        self._status(
+            state,
+            Step.PLANNING,
+            "completed",
+            label=f"{STEP_LABELS[Step.PLANNING]} by rules: {planned.describe()}",
+        )
+        return {
+            "planning": True,
+            "fallback": False,
+            "plan": planned,
+            "plan_feedback": [],
+            "ruled": True,
+            "needs": needs,
+            "unmet": missing,
+            "vocab": vocab,
+            "analysis": None,
+        }
+
+    def _clip(self, state: RunState, planned: an.Plan) -> dict[str, Any]:
+        """Days partly after the end of the data keep their covered part, labelled as
+        partial with the exact days on each side; any other period the data does not hold
+        is refused as before."""
+
+        reference: date = state["dataset"]["reference_date"]
+        periods, uncovered = [], list(planned.uncovered)
+        for period in planned.periods:
+            if period.kind == "days" and period.start <= reference < period.end:
+                periods.append(day_period(period.start, reference))
+                uncovered.append(day_period(reference + timedelta(days=1), period.end))
+                continue
+            if (late := self._unavailable(state, period)) is not None:
+                return {"terminal": late}
+            periods.append(period)
+        if not uncovered:
+            return {"plan": planned}
+        return {
+            "plan": an.replace_plan(planned, periods=tuple(periods), uncovered=tuple(uncovered))
         }
 
     def _model_call(self, state: RunState, purpose: str, answer: Any) -> None:
@@ -877,6 +976,10 @@ class ReportWorkflow:
         except an.PlanUnsupported as exc:
             self._stat(state, "rejections", f"plan:unsupported:{exc.reason[:60]}")
             reference: date = state["dataset"]["reference_date"]
+            if _COVERAGE_REASON.search(exc.reason) and not state.get("ruled"):
+                # "Partly after the data" is not a gap in the data's figures: the rules
+                # plan the asked days and report the covered part with its exact dates.
+                return self._fall_back(state, "plan_unsupported_coverage", exc.reason)
             for year in sorted({int(y) for y in an._YEAR.findall(state["question"])}):
                 whole = span((year, 1), (year, 12))
                 if (
@@ -895,15 +998,43 @@ class ReportWorkflow:
             if attempt >= self.max_drafts:
                 return self._fall_back(state, "plan_rejected", "; ".join(exc.problems))
             return {"plan_attempt": attempt, "plan_feedback": exc.problems, "vocab": vocab}
-        for period in planned.periods:
-            if (late := self._unavailable(state, period)) is not None:
-                return {"terminal": late}
+        needs = req.read_needs(state["question"], vocab)
+        planned = req.complete(planned, needs)
+        missing = req.unmet(planned, needs)
+        if missing:
+            # The plan answers a different, smaller question: say what it leaves out.
+            problem = "the plan leaves out " + "; ".join(missing)
+            self._stat(state, "rejections", f"plan:unmet:{problem[:80]}")
+            if attempt >= self.max_drafts:
+                return self._fall_back(
+                    {**state, "needs": needs, "vocab": vocab}, "plan_incomplete", problem
+                )
+            return {
+                "plan_attempt": attempt,
+                "plan_feedback": [problem],
+                "vocab": vocab,
+                "needs": needs,
+            }
+        clipped = self._clip(state, planned)
+        if "terminal" in clipped:
+            return clipped
+        planned = clipped["plan"]
         self._stats_for(state)["plan"] = planned.describe()
-        return {"plan": planned, "plan_attempt": attempt, "plan_feedback": [], "vocab": vocab}
+        return {
+            "plan": planned,
+            "plan_attempt": attempt,
+            "plan_feedback": [],
+            "vocab": vocab,
+            "needs": needs,
+            "unmet": [],
+        }
 
     def check_plan(self, state: RunState) -> dict[str, Any]:
         planned = state["plan"]
         assert planned is not None  # noqa: S101 - set by the plan node
+        if state.get("ruled"):
+            self._status(state, Step.PLAN_CHECK, "completed", label="Checked the plan by rules")
+            return {"plan_feedback": []}
         answer = self.deps.model.chat(
             check_messages(state["question"], planned, state["dataset"]["reference_date"]),
             purpose="plan_check",
@@ -915,13 +1046,22 @@ class ReportWorkflow:
             answers, problem = an.plan_check_answer(answer.text)
         except MalformedOutput as exc:
             answers, problem = False, f"the review could not be read ({exc.code})"
+        overridden = False
         if not answers:
             self._stat(state, "rejections", f"plan_check:{problem[:80]}")
             if state.get("plan_attempt", 0) >= self.max_drafts:
-                return self._fall_back(state, "plan_check_failed", problem)
-            return {
-                "plan_feedback": [f"a reviewer said it does not answer the question: {problem}"]
-            }
+                needs = state.get("needs")
+                if needs is not None and not req.unmet(planned, needs):
+                    # Every part the question names is in the plan (checked by rules): the
+                    # reviewer's last objection is recorded, not obeyed.
+                    self._stat(state, "rejections", "plan_check:overridden_by_rules")
+                    overridden = True
+                else:
+                    return self._fall_back(state, "plan_check_failed", problem)
+            else:
+                return {
+                    "plan_feedback": [f"a reviewer said it does not answer the question: {problem}"]
+                }
         reference: date = state["dataset"]["reference_date"]
         label = f"{STEP_LABELS[Step.PLANNING]}: {planned.describe()}"
         said = [n for n in planned.notes if not n.startswith("Shown as")]
@@ -930,7 +1070,12 @@ class ReportWorkflow:
         if not an._YEAR.search(state["question"]):
             label += f" (sales data up to {_day(reference)})"
         self._status(state, Step.PLANNING, "completed", label=label)
-        self._status(state, Step.PLAN_CHECK, "completed")
+        check_label = (
+            "Checked the plan covers every part of the question (rules)"
+            if overridden
+            else STEP_LABELS[Step.PLAN_CHECK]
+        )
+        self._status(state, Step.PLAN_CHECK, "completed", label=check_label)
         return {"plan_feedback": []}
 
     def analyse(self, state: RunState) -> dict[str, Any]:
@@ -991,6 +1136,22 @@ class ReportWorkflow:
                 return evidence
             saved.append(evidence)
         found = an.facts(planned, groups, total, profile.currency)
+        if planned.uncovered:
+            reference: date = state["dataset"]["reference_date"]
+            found.insert(0, an.partial_fact(planned, total, reference, profile.currency))
+        if "customer_names" in planned.extras:
+            names_sql = validate_sql(an.customer_names_sql(planned))
+            try:
+                names = self._query(state, names_sql.deparsed)
+            except QueryError as exc:
+                return self._fall_back(state, f"query_{exc.code}")
+            evidence = self._save_evidence(
+                state, names_sql.original, names, {**record, "part": "customer_names"}
+            )
+            if isinstance(evidence, dict) and "terminal" in evidence:
+                return evidence
+            saved.append(evidence)
+            found.insert(0, an.customer_names_fact(planned, names.rows[0], len(saved) - 1))
         return {
             "analysis": {"groups": groups, "totals": total, "evidence": saved},
             "facts": found,
@@ -1049,6 +1210,10 @@ class ReportWorkflow:
                 max_attempts=self.max_drafts,
             )
         groups, totals, found = data["groups"], data["totals"], state["facts"]
+        if planned.uncovered:
+            # Part of the asked days is after the data: the calculated sentences say which
+            # days are covered before any amount, so no drafted summary is used.
+            return {"summary_attempt": self.max_drafts, "summary_feedback": [], "summary": []}
         try:
             answer = self.deps.model.chat(
                 summary_messages(
@@ -1104,21 +1269,46 @@ class ReportWorkflow:
         planned, data, profile = state["plan"], state["analysis"], state["profile"]
         assert planned is not None  # noqa: S101 - published only with a plan
         groups = data["groups"]
-        (evidence_id, digest), (totals_id, totals_digest) = data["evidence"]
-        built = an.build_table(planned, groups, evidence_id, profile.currency)
+        (evidence_id, digest), (totals_id, _totals_digest) = data["evidence"][:2]
+        built = an.build_table(
+            planned, groups, evidence_id, profile.currency, data["totals"], totals_id
+        )
         narrative = []
+        found = state["facts"]
+        needs = state.get("needs")
         if state.get("summary"):
             status, label = "numbers_checked", VerificationLabel.NUMBERS_CHECKED
-            for sentence, cited in zip(
-                state["summary"], state.get("summary_cites") or [], strict=False
-            ):
+            summary = list(state["summary"])
+            for sentence, cited in zip(summary, state.get("summary_cites") or [], strict=False):
                 ids = [built.cite_ids[c] for c in cited if c in built.cite_ids]
                 narrative.append({"text": sentence, "citations": ids})
+            # Every asked-for calculation is stated: one the drafted summary left out is
+            # added as its calculated sentence (it leads when it says what is covered).
+            asked = an.required_facts(found, summary, growth=bool(needs and needs.most_growth))
+            for fact in asked:
+                ids = [built.cite_ids[c] for c in fact.cites if c in built.cite_ids]
+                item = {"text": fact.english, "citations": ids}
+                if fact.kind in ("partial", "customer_names"):
+                    narrative.insert(0, item)
+                else:
+                    narrative.append(item)
         else:
             status, label = "calculated", VerificationLabel.CALCULATED
-            for fact in an.lead_facts(state["facts"]):
+            for fact in an.lead_facts(found):
                 ids = [built.cite_ids[c] for c in fact.cites if c in built.cite_ids]
                 narrative.append({"text": fact.english, "citations": ids})
+        missing = list(state.get("unmet") or [])
+        if needs is not None:
+            missing = list(dict.fromkeys([*missing, *req.unmet(planned, needs)]))
+        if missing:
+            narrative.append(
+                {
+                    "text": "Not answered here: "
+                    + "; ".join(missing)
+                    + ". The figures above cover the rest of the question.",
+                    "citations": [],
+                }
+            )
         included = planned.statuses or tuple(profile.status_domain)
         mode = state["inference_mode"]
         verification: dict[str, Any] = {
@@ -1132,6 +1322,10 @@ class ReportWorkflow:
         }
         if mode == ModelMode.FAKE.value:
             verification["inference_label"] = FAKE_LABEL
+        if missing:
+            verification["coverage"] = {"complete": False, "unanswered": missing}
+        else:
+            verification["coverage"] = {"complete": True, "unanswered": []}
         keys = planned.group_dims
         fingerprint = self._fingerprint(state)
         result = {
@@ -1140,7 +1334,11 @@ class ReportWorkflow:
             "title": planned.title(),
             "period": planned.whole.model_dump(mode="json"),
             "definition": {
-                "date_basis": profile.date_basis,
+                "date_basis": (
+                    "invoice_issue_date"
+                    if planned.date_basis == "issue_date"
+                    else profile.date_basis
+                ),
                 "included_statuses": list(included),
                 "excluded_statuses": [s for s in profile.status_domain if s not in included],
                 "currency": profile.currency,
@@ -1161,11 +1359,8 @@ class ReportWorkflow:
                 "dataset_fingerprint": fingerprint,
             },
             "more_evidence": [
-                {
-                    "evidence_id": totals_id,
-                    "result_sha256": totals_digest,
-                    "dataset_fingerprint": fingerprint,
-                }
+                {"evidence_id": eid, "result_sha256": dig, "dataset_fingerprint": fingerprint}
+                for eid, dig in data["evidence"][1:]
             ],
             "analysis": {
                 "plan": planned.describe(),
@@ -1548,6 +1743,46 @@ class ReportWorkflow:
 
 
 Kind = Literal["abstain", "fail", "cancel", "published", "noop"]
+
+SALES_REP_MESSAGE = (
+    "The sales data does not record which sales rep handled an order, so it cannot rank "
+    "sales reps or count the deals each one closed. It can rank customers, products, "
+    "product tiers, regions or countries by sales, orders or units instead."
+)
+SALES_REP_MESSAGE_AR = (
+    "بيانات المبيعات لا تسجّل مندوب المبيعات المسؤول عن كل طلب، لذلك لا يمكن ترتيب "
+    "المندوبين أو عدّ الصفقات التي أغلقها كل منهم. يمكن بدلًا من ذلك ترتيب العملاء أو "
+    "المنتجات أو الفئات أو المناطق أو الدول حسب المبيعات أو الطلبات أو الوحدات."
+)
+# A model's "unsupported" that is about dates after the data, not a missing figure.
+_COVERAGE_REASON = re.compile(
+    r"\b(?:coverage|covered|available|availability|after the|beyond|not yet|future|"
+    r"data (?:ends|only)|partial)\b",
+    re.I,
+)
+
+
+def _named_parts(needs: req.Needs) -> list[str]:
+    """The parts a question names, in words, for a reply that cannot answer them."""
+
+    out = [f"the {an.CATEGORY_DIMS[d].words} {an.show_value(d, v)}" for d, v in needs.entities]
+    out += [an.measure(m).words for m in needs.measures]
+    out += [f"the period {p.label}" for p in needs.periods]
+    for flag, words in (
+        (needs.share, "a share of the total"),
+        (needs.points, "a change in percentage points"),
+        (needs.difference, "a difference between two figures"),
+        (needs.overlap, "the customers in both periods"),
+        (needs.overall, "a figure for the whole period"),
+        (needs.dependent_rank, "a rank by a second figure"),
+        (needs.issue_date, "invoices dated by issue date"),
+        (needs.customer_names, "whether customers are named"),
+        (bool(needs.top), f"the top {needs.top}"),
+    ):
+        if flag:
+            out.append(words)
+    return out
+
 
 # Public model-failure classes (ModelError.code values plus the general mode's empty reply).
 MODEL_FAILURE_DETAILS = frozenset(
