@@ -4,6 +4,7 @@ SQL is written here, results must add up, and every number in a summary is check
 from __future__ import annotations
 
 import json
+from datetime import date
 from decimal import Decimal
 from typing import Any
 
@@ -354,15 +355,13 @@ def test_a_checked_summary_cites_the_cells_it_states() -> None:
 
 
 def test_the_prompts_carry_the_catalogue_the_plan_and_the_figures() -> None:
-    from datetime import date
-
     messages = plan_messages(TREND_Q, VOCAB, date(2024, 7, 1), date(2026, 6, 30))
     system = messages[0]["content"]
     assert "average_order" in system and "grouped_bars" in system
     assert "Gulf" in system and "30 June 2026" in system
     assert '"Show the quarterly trend from Q1 2025 to Q1 2026"' in system
     p, groups, totals = trend_result()
-    assert p.describe() in check_messages(TREND_Q, p)[1]["content"]
+    assert p.describe() in check_messages(TREND_Q, p, date(2026, 6, 30))[1]["content"]
     found = an.facts(p, groups, totals, "USD")
     content = summary_messages(TREND_Q, p, groups, totals, found, "USD")[1]["content"]
     assert "Q1 2026: Net sales (tax-exclusive): USD 80,934,385.00; Orders: 291" in content

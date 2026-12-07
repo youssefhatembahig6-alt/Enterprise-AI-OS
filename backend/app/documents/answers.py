@@ -63,6 +63,33 @@ from app.reporting.workflow import ReportWorkflow, RunState, WorkflowDeps
 from app.tenancy.config import pack_enabled
 
 ANSWER_MAX_TOKENS = 400
+PROMPT_SLACK = 300  # the chat template, and the feedback of a repair
+
+
+def text_tokens(text: str) -> int:
+    """A cautious count of Qwen tokens without its tokenizer. Measured on the served model:
+    English prose is about 5 characters a token, a sales table under 2, since every digit
+    is a token of its own."""
+
+    latin = digits = script = marks = spaces = 0
+    for ch in text:
+        if ch.isdigit():
+            digits += 1
+        elif ch.isascii() and ch.isalpha():
+            latin += 1
+        elif ch.isalpha():
+            script += 1  # Arabic and other scripts: about 2.5 characters a token
+        elif ch.isspace() and ch != "\n":
+            spaces += 1
+        else:
+            marks += 1  # punctuation, table rules and line breaks
+    return int(digits + latin / 4 + script / 2.2 + marks * 1.2 + spaces / 10) + 1
+
+
+def prompt_tokens(messages: list[dict[str, str]]) -> int:
+    return sum(text_tokens(m["content"]) + 8 for m in messages)
+
+
 MAX_QUOTE_CHARS = 400
 MIN_QUOTE_CHARS = 8
 # One sentence per part of a question that asks several things (who, when and how long).
@@ -1646,7 +1673,27 @@ class DocumentAnswerWorkflow(ReportWorkflow):
         if not relevant:
             private = "no_eligible_documents" if not elig.point_ids else "no_usable_passages"
             return {"terminal": self._abstain(AbstentionCode.NO_SOURCES, private), "passages": []}
-        return {"passages": relevant}
+        return {"passages": self.fit(state["question"], relevant)}
+
+    def fit(self, question: str, passages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """The best-ranked passages whose prompt fits the model's context with room for the
+        answer and a repair note: the engine refuses a longer one, which looked like an
+        unavailable model."""
+
+        room = self.deps.settings.model_expected_max_model_len - ANSWER_MAX_TOKENS - PROMPT_SLACK
+        kept = list(passages)
+        while len(kept) > 1 and prompt_tokens(self.messages(question, kept, None)) > room:
+            kept.pop()
+        if kept and prompt_tokens(self.messages(question, kept, None)) > room:
+            # One passage too long alone: keep its start, cut at a line (still its own text,
+            # so quotes and their offsets stay exact).
+            lines = kept[0]["span_text"].splitlines(keepends=True)
+            while len(lines) > 1:
+                lines = lines[: len(lines) * 3 // 4]
+                kept[0] = {**kept[0], "span_text": "".join(lines)}
+                if prompt_tokens(self.messages(question, kept, None)) <= room:
+                    break
+        return kept
 
     def draft(self, state: DocState) -> dict[str, Any]:
         attempt = state.get("answer_attempt", 0) + 1

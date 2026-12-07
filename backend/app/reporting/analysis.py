@@ -222,6 +222,7 @@ class Plan:
     order: Literal["desc", "asc"] | None
     chart: str
     notes: tuple[str, ...] = ()
+    shares: bool = False  # the question asks for shares of the total
 
     @property
     def compared(self) -> bool:
@@ -264,32 +265,55 @@ class Plan:
     def describe(self) -> str:
         """The plan in words, written by rules (shown to the employee and to the checker)."""
 
-        figures = _join([measure(m).words for m in self.measures])
+        statuses = dict(self.filters).get("invoice_status", ())
+        kind = _join([show_value("invoice_status", v).lower() for v in statuses], "or")
+
+        def words(key: str) -> str:
+            # "overdue invoice amount": the words of the question, not a filter after them
+            return f"{kind} invoice amount" if key == "invoiced" and kind else measure(key).words
+
+        figures = _join([words(m) for m in self.measures])
         text = figures
         if self.top:
             first = self.dims[0]
             word = CATEGORY_DIMS[first].words if first in CATEGORY_DIMS else first
-            main = measure(self.measures[0]).words
+            main = words(self.measures[0])
             if self.top == 1:
                 most = "lowest" if self.order == "asc" else "highest"
                 text = f"the {word} with the {most} {main}"
             else:
                 side = "bottom" if self.order == "asc" else "top"
-                text = f"the {side} {self.top} {word}s by {main}"
+                text = f"the {side} {self.top} {_plural(word)} by {main}"
             if len(self.measures) > 1:
-                text += f" (with {_join([measure(m).words for m in self.measures[1:]])})"
+                text += f" (with {_join([words(m) for m in self.measures[1:]])})"
         splits = [d for d in self.dims if not (self.top and d == self.dims[0])]
         if splits:
             text += " by " + " and ".join(
                 CATEGORY_DIMS[d].words if d in CATEGORY_DIMS else d for d in splits
             )
+        if self.shares and len(self.dims) == 1:
+            text += ", with each one's share of the total"
+        if self.order and not self.top and self.dims:
+            text += ", lowest first" if self.order == "asc" else ", highest first"
         if self.compared:
             text += ", " + _join([p.label for p in self.periods]) + " compared"
         else:
             text += f", {self.periods[0].label}"
+            if self.periods[0].kind == "days" and self.time_dim:
+                text += f" (only those days, in each {self.time_dim})"
         for key, values in self.filters:
-            text += f", {CATEGORY_DIMS[key].words} {_join([show_value(key, v) for v in values])}"
-        if self.statuses:
+            shown = _join([show_value(key, v) for v in values], "or")
+            if key == "invoice_status":
+                if "invoiced" not in self.measures:
+                    text += f", {shown.lower()} invoices only"
+            else:
+                text += (
+                    f", {CATEGORY_DIMS[key].words} {_join([show_value(key, v) for v in values])}"
+                )
+        if self.source == "invoices":
+            if "invoice_status" not in dict(self.filters):
+                text += " (invoices of every status)"
+        elif self.statuses:
             text += f" ({_join([s.lower() for s in self.statuses], 'or')} orders)"
         else:
             text += " (orders of every status)"
@@ -298,6 +322,12 @@ class Plan:
     def title(self) -> str:
         text = self.describe()
         return text[:1].upper() + text[1:]
+
+
+def _plural(word: str) -> str:
+    if word.endswith("y") and not word.endswith(("ay", "ey", "oy")):
+        return word[:-1] + "ies"
+    return word + ("es" if word.endswith("s") else "s")
 
 
 def measure(key: str) -> Measure:
@@ -461,6 +491,19 @@ def read_plan(  # noqa: PLR0915 - one checking pass over the plan
     if dims is None:
         problems.append('"group_by" must be a list')
         dims = []
+    notes: list[str] = []
+    asked_split = _ASKED_NO_SPLIT.search(question)
+    if asked_split and "month" in dims and not any(d.lower() in _NO_SUCH_SPLIT for d in dims):
+        kind = "weekly" if "week" in asked_split.group(0).lower() else "daily"
+        notes.append(f"The data has no {kind} split; shown by month.")
+    for i, dim in enumerate(dims):
+        near = _NEAREST_DIM.get(dim.strip().lower())
+        if near is not None:
+            dims[i] = near
+            if dim.strip().lower() in _NO_SUCH_SPLIT:
+                notes.append(
+                    f"The data has no {_NO_SUCH_SPLIT[dim.strip().lower()]} split; shown by month."
+                )
     bad = [d for d in dims if d not in ALL_DIMS]
     if bad:
         problems.append(f"unknown group_by {bad}; use only {', '.join(ALL_DIMS)}")
@@ -537,6 +580,9 @@ def read_plan(  # noqa: PLR0915 - one checking pass over the plan
     if top and not dims:
         problems.append('"top" needs a group_by such as product, customer, region or month')
         top = None
+    few = bool(dims) and dims[0] not in ("customer", "product")
+    if top == 1 and few and (_SHARE_ASK.search(question) or _HIGH_AND_LOW.search(question)):
+        top = None  # "the smallest share", "the highest, and how far above the lowest": all
     if "customer" in dims and not top:
         top, order = DEFAULT_CUSTOMER_TOP, order or "desc"
     if top and not order:
@@ -569,9 +615,52 @@ def read_plan(  # noqa: PLR0915 - one checking pass over the plan
         top=top,
         order=order,
         chart="table",
+        shares=bool(_SHARE_ASK.search(question)),
     )
     chart, note = fit_chart(plan, asked_chart)
-    return Plan(**{**_fields(plan), "chart": chart, "notes": (note,) if note else ()})
+    notes += [note] if note else []
+    return Plan(**{**_fields(plan), "chart": chart, "notes": tuple(notes)})
+
+
+_NO_SUCH_SPLIT = {
+    "week": "weekly",
+    "weekly": "weekly",
+    "weeks": "weekly",
+    "day": "daily",
+    "daily": "daily",
+    "days": "daily",
+    "date": "daily",
+}
+_NEAREST_DIM = {
+    **dict.fromkeys(_NO_SUCH_SPLIT, "month"),
+    "monthly": "month",
+    "months": "month",
+    "quarterly": "quarter",
+    "quarters": "quarter",
+    "yearly": "year",
+    "annual": "year",
+    "years": "year",
+    "regions": "region",
+    "countries": "country",
+    "customers": "customer",
+    "products": "product",
+    "tiers": "tier",
+    "product_tier": "tier",
+    "status": "order_status",
+}
+_MONTH_WORDS = "|".join(
+    [calendar.month_name[i] for i in range(1, 13)] + [calendar.month_abbr[i] for i in range(1, 13)]
+)
+_DAY_OF_MONTH = re.compile(
+    rf"\b\d{{1,2}}(?:st|nd|rd|th)?\s+(?:{_MONTH_WORDS})\b|\b(?:{_MONTH_WORDS})\s+\d{{1,2}}(?:st|nd|rd|th)?\b"
+)
+_ASKED_NO_SPLIT = re.compile(r"\b(?:by|per|each|every)\s+(?:week|day)\b|\b(?:weekly|daily)\b", re.I)
+_SHARE_ASK = re.compile(r"\b(?:share|percent(?:age)?|proportion|portion)\b|%", re.I)
+_HIGH_AND_LOW = re.compile(
+    r"(?=.*\b(?:highest|most|largest|biggest|best|top)\b)"
+    r"(?=.*\b(?:lowest|least|smallest|worst|bottom)\b)",
+    re.I | re.S,
+)
 
 
 def _fields(plan: Plan) -> dict[str, Any]:
@@ -849,6 +938,7 @@ class Fact:
     cites: tuple[tuple[int, str], ...]  # (group index, measure)
     kind: str  # "change", "highest", "lowest", "total"
     sign: int = 0  # a change: 1 up, -1 down
+    ranks: tuple[tuple[str, str], ...] = ()  # change_rank: (series, "amount" or "percent")
 
 
 _AR_MEASURE = {
@@ -867,7 +957,7 @@ def _bdi(text: str) -> str:
     return f"\u2068{text}\u2069"
 
 
-def facts(
+def facts(  # noqa: PLR0915 - one pass over the calculations
     plan: Plan, groups: Sequence[Group], totals: dict[str, Decimal], currency: str
 ) -> list[Fact]:
     """The calculations a summary may state: totals, change over time, highest, lowest and
@@ -909,9 +999,16 @@ def facts(
         by: dict[str, list[int]] = {}
         for index, g in enumerate(groups):
             by.setdefault(g.parts[series], []).append(index)
-        for name, indexes in by.items():
-            if len(indexes) >= 2:
-                out.append(_change(first, groups, indexes[0], indexes[-1], currency, name))
+        changes = [
+            _change(first, groups, indexes[0], indexes[-1], currency, name)
+            for name, indexes in by.items()
+            if len(indexes) >= 2
+        ]
+        if len(changes) >= 2:
+            out.append(_change_rank(changes, first, currency))  # first: it answers "most"
+        out += changes
+    if timed and len(groups) >= 3:
+        out += _steps_of(first, groups, currency, plan)
     if plan.top == 1 and groups:
         g = groups[0]
         most = "lowest" if plan.order == "asc" else "highest"
@@ -960,6 +1057,8 @@ def facts(
                     kind,
                 )
             )
+    if len(groups) >= 2 and not (plan.top and plan.top < len(groups)):
+        out += _spread(first, groups, currency)
     single = len(keys) == 1 and additive(plan, first)
     if single and (2 <= len(groups) <= 12 or plan.top) and totals[first] > 0:
         shares = [(i, g, percent(g.values[first], totals[first])) for i, g in enumerate(groups)]
@@ -993,6 +1092,105 @@ def facts(
             )
         )
     return out
+
+
+MAX_LEAD_FACTS = 5
+
+
+def lead_facts(found: Sequence[Fact]) -> list[Fact]:
+    """The calculations written out when the model's summary did not pass: the first few."""
+
+    return list(found)[:MAX_LEAD_FACTS]
+
+
+def _change_rank(changes: Sequence[Fact], key: str, currency: str) -> Fact:
+    """Which series rose most: by amount and by percent, which can differ."""
+
+    m = measure(key)
+    by_amount = max(changes, key=lambda f: f.sign * f.numbers[2])
+    with_pct = [f for f in changes if f.percents]
+    by_pct = max(with_pct, key=lambda f: f.sign * f.percents[0]) if with_pct else by_amount
+    a_name, p_name = by_amount.labels[2], by_pct.labels[2]
+    amount = display(m.kind, by_amount.numbers[2], currency)
+    a_words = "rise" if by_amount.sign > 0 else "change"
+    english = f"Largest {a_words} by amount: {a_name} ({amount})"
+    arabic = f"الأكبر بالقيمة: {_bdi(a_name)} ({_bdi(amount)})"
+    if by_pct.percents:
+        pct = f"{by_pct.percents[0]}%"
+        english += f"; by percent: {p_name} ({pct})"
+        arabic += f"؛ بالنسبة: {_bdi(p_name)} ({_bdi(pct)})"
+    return Fact(
+        english + ".",
+        arabic + ".",
+        (by_amount.numbers[2],),
+        by_pct.percents[:1],
+        (a_name, p_name),
+        (),
+        "change_rank",
+        0,
+        ((a_name, "amount"), (p_name, "percent")),
+    )
+
+
+def _steps_of(key: str, groups: Sequence[Group], currency: str, plan: Plan) -> list[Fact]:
+    """The largest rise and fall between neighbouring periods ("month to month")."""
+
+    if plan.order:  # sorted by the figure, the neighbours are not next in time
+        return []
+    m = measure(key)
+    pairs = list(pairwise(range(len(groups))))
+    out = []
+    for word, ar, pick in (("rise", "ارتفاع", max), ("fall", "انخفاض", min)):
+        ia, ib = pick(pairs, key=lambda p: groups[p[1]].values[key] - groups[p[0]].values[key])
+        a, b = groups[ia], groups[ib]
+        change = b.values[key] - a.values[key]
+        if (change > 0) != (word == "rise") or change == 0:
+            continue
+        amount = display(m.kind, abs(change), currency)
+        pct = percent(change, a.values[key])
+        pct_text = f" ({abs(pct)}%)" if pct is not None else ""
+        out.append(
+            Fact(
+                f"Largest {word} from one {plan.time_dim or 'period'} to the next: "
+                f"{a.label} to {b.label}, {amount}{pct_text}.",
+                f"أكبر {ar} بين فترتين متتاليتين: من {_bdi(a.label)} إلى {_bdi(b.label)}، "
+                f"{_bdi(amount)}{_bdi(pct_text)}.",
+                (abs(change),),
+                (abs(pct),) if pct is not None else (),
+                (a.label, b.label),
+                ((ia, key), (ib, key)),
+                "step",
+                1 if change > 0 else -1,
+            )
+        )
+    return out
+
+
+def _spread(key: str, groups: Sequence[Group], currency: str) -> list[Fact]:
+    """How far the highest is above the lowest."""
+
+    m = measure(key)
+    hi = max(range(len(groups)), key=lambda i: groups[i].values[key])
+    lo = min(range(len(groups)), key=lambda i: groups[i].values[key])
+    if hi == lo:
+        return []
+    gap = groups[hi].values[key] - groups[lo].values[key]
+    pct = percent(gap, groups[lo].values[key])
+    amount = display(m.kind, gap, currency)
+    pct_text = f" ({pct}% more)" if pct is not None else ""
+    return [
+        Fact(
+            f"The highest, {groups[hi].label}, is {amount} above the lowest, "
+            f"{groups[lo].label}{pct_text}.",
+            f"الأعلى {_bdi(groups[hi].label)} يزيد على الأقل {_bdi(groups[lo].label)} بمقدار "
+            f"{_bdi(amount)}{_bdi(pct_text)}.",
+            (gap,),
+            (pct,) if pct is not None else (),
+            (groups[hi].label, groups[lo].label),
+            ((hi, key), (lo, key)),
+            "gap",
+        )
+    ]
 
 
 def _together(
@@ -1127,7 +1325,10 @@ def _counts(sentence: str, written: Written) -> bool:
 
 
 def _close(written: Written, value: Decimal) -> bool:
-    return abs(abs(value) - abs(written.value)) * 2 <= written.step
+    """Rounded to the precision written, or cut there ("54.9M" for 54.96M)."""
+
+    gap = abs(value) - abs(written.value)
+    return abs(gap) * 2 <= written.step or (written.step > 1 and 0 <= gap < written.step)
 
 
 def _spans(
@@ -1154,6 +1355,8 @@ def _mentions(
     return [span for name in names for span in _spans(sentence, name, aliases)]
 
 
+CLAUSE_PENALTY = 60
+_CLAUSE = re.compile(r"[,;]|\b(?:and|while|whereas|but|then|followed by)\b", re.I)
 _LINK = re.compile(r"\s+(?:in|for|during|at)\s+", re.I)
 _BACK = re.compile(
     r"\s*(?:[(:]|\bat|\bwith|\bof)?\s*(?:had|sold|was|were)?\s*(?:USD|US\$|\$)?\s*", re.I
@@ -1166,7 +1369,12 @@ def _gap(sentence: str, written: Written, span: tuple[int, int]) -> int:
     start, end = span
     if start >= written.end:
         between = sentence[written.end : start]
-        return 0 if _LINK.fullmatch(between) else start - written.end
+        if _LINK.fullmatch(between):
+            return 0
+        # "Business +7.9M, Enterprise +18.1M": a name after a comma or "and" starts the next
+        # item, so the number belongs to the name before it.
+        apart = _CLAUSE.search(between) is not None
+        return start - written.end + (CLAUSE_PENALTY if apart else 0)
     if _BACK.fullmatch(sentence[end : written.at]):
         return 0  # "Platform (USD 35.5M)", "Q3: 19.2M", "Gulf had 6.0M"
     return max(written.at - end, 1)
@@ -1209,17 +1417,30 @@ def check_summary(  # noqa: PLR0915 - one checking pass over the sentences
     labels += [p.label for p in plan.periods]
     small = {Decimal(len(groups)), Decimal(plan.top or 0), Decimal(len(plan.periods))}
     changes = [f for f in found if f.kind == "change"]
+    series_at = {i for i, d in enumerate(plan.group_dims) if d != "period" and d not in TIME_DIMS}
     highest = next((f for f in found if f.kind == "highest"), None)
     lowest = next((f for f in found if f.kind == "lowest"), None)
     for number, sentence in enumerate(sentences, start=1):
         cited: list[tuple[int, str]] = []
-        named = [g for g in groups if _names(sentence, g, aliases)]
+        named = [g for g in groups if _names(sentence, g, aliases)] or [
+            g  # "Business rose 7.9M": the series named without its periods
+            for g in groups
+            if len(g.parts) > 1
+            and any(
+                _says(sentence, a, aliases)
+                for i, part in enumerate(g.parts)
+                if i in series_at
+                for a in aliases[g.label]
+                if _part_of(a, part)
+            )
+        ]
         stripped = sentence
         for label in sorted(set(labels), key=len, reverse=True):
             stripped = re.sub(
                 rf"(?<!\w){re.escape(label)}(?!\w)", lambda m: " " * len(m.group()), stripped
             )
         stripped = _YEAR.sub(lambda m: " " * len(m.group()), stripped)
+        stripped = _DAY_OF_MONTH.sub(lambda m: " " * len(m.group()), stripped)
         if _CAUSE.search(sentence):
             problems.append(f"sentence {number}: state only what the figures show (no causes)")
         for written in _written(stripped):
@@ -1283,8 +1504,53 @@ def check_summary(  # noqa: PLR0915 - one checking pass over the sentences
             problems.append(f"sentence {number}: {one} is not the highest")
         if one and lowest and low and not high and one not in lowest.labels:
             problems.append(f"sentence {number}: {one} is not the lowest")
+        problems += [f"sentence {number}: {p}" for p in _most_change(sentence, found, named_labels)]
         cites.append(list(dict.fromkeys(cited)))
     return problems, cites
+
+
+_MOST = re.compile(
+    r"\b(?:most|largest|biggest|highest|strongest|fastest|greatest|steepest|sharpest)\b", re.I
+)
+_STEP_WORDS = re.compile(
+    r"\b(?:monthly|quarterly|month[- ](?:to|on|over)[- ]month|quarter[- ](?:to|on|over)[- ]"
+    r"quarter|from one (?:month|quarter|period) to the next|single[- ]month)\b",
+    re.I,
+)
+
+
+def _most_change(sentence: str, found: Sequence[Fact], named: set[str]) -> list[str]:
+    """ "X grew the most" must be the series that rose most (by amount, or by percent when
+    the sentence gives a percent); "the largest monthly increase" must be the step."""
+
+    if not (_MOST.search(sentence) and _UP.search(sentence)):
+        return []
+    out = []
+    rank = next((f for f in found if f.kind == "change_rank"), None)
+    if rank is not None:
+        series = {f.labels[2] for f in found if f.kind == "change" and len(f.labels) > 2}
+        claimed = [name for name in series if name in named]
+        if len(claimed) == 1:
+            has_pct = any(w.is_percent for w in _written(sentence))
+            has_amount = any(not w.is_percent for w in _written(sentence))
+            by = {kind: name for name, kind in rank.ranks}
+            if has_pct and not has_amount:
+                want = {by["percent"]} if "percent" in by else set()
+            elif has_amount and not has_pct:
+                want = {by["amount"]}
+            else:
+                want = set(by.values())
+            if claimed[0] not in want:
+                out.append(
+                    f"{claimed[0]} did not rise the most ({rank.english.rstrip('.')}); say "
+                    "whether it is by amount or by percent"
+                )
+    step = next((f for f in found if f.kind == "step" and f.sign > 0), None)
+    if step is not None and _STEP_WORDS.search(sentence):
+        amounts = [w for w in _written(sentence) if not w.is_percent]
+        if amounts and not any(_close(w, step.numbers[0]) for w in amounts):
+            out.append(f"the largest rise from one period to the next is: {step.english}")
+    return out
 
 
 def _aliases(groups: Sequence[Group]) -> dict[str, set[str]]:
@@ -1302,8 +1568,15 @@ def _aliases(groups: Sequence[Group]) -> dict[str, set[str]]:
                 names |= {f"{full} {year}", *([full, short] if len(years) == 1 else [])}
             if short.startswith("Q") and year.isdigit() and len(years) == 1:
                 names.add(short)
+        for part in g.parts or (g.label,):
+            names |= _COUNTRY_ALIASES.get(part, set())
         out[g.label] = names
     return out
+
+
+_COUNTRY_ALIASES = {
+    "United Arab Emirates": {"UAE", "the UAE", "U.A.E.", "Emirates", "the Emirates"},
+}
 
 
 _MONTH_ABBR = {calendar.month_abbr[i]: i for i in range(1, 13)}
@@ -1323,6 +1596,8 @@ def _names(sentence: str, group: Group, aliases: dict[str, set[str]]) -> bool:
 
 
 def _part_of(alias: str, part: str) -> bool:
+    if alias in _COUNTRY_ALIASES.get(part, ()):
+        return True
     short = part.partition(" ")[0]
     full = calendar.month_name[_MONTH_ABBR[short]] if short in _MONTH_ABBR else short
     return alias in (part, short) or alias.startswith(full)
@@ -1332,15 +1607,22 @@ def _says(sentence: str, name: str, aliases: dict[str, set[str]] | None = None) 
     return bool(_spans(sentence, name, aliases))
 
 
+MAX_SUMMARY_SENTENCES = 4
+
+
 def parse_summary(text: str) -> list[str]:
     raw = _json_object(text)
-    sentences = raw.get("sentences")
-    if not isinstance(sentences, list) or not 1 <= len(sentences) <= 4:
+    sentences = raw.get("sentences", raw.get("summary"))
+    if isinstance(sentences, str):
+        sentences = [x for x in re.split(r"(?<=[.!?])\s+(?=[A-Z])", sentences.strip()) if x]
+    if isinstance(sentences, list):
+        sentences = sentences[:MAX_SUMMARY_SENTENCES]
+    if not isinstance(sentences, list) or not sentences:
         raise MalformedOutput("invalid_sentences")
     out = []
     for item in sentences:
         value = item.get("text") if isinstance(item, dict) else item
-        if not isinstance(value, str) or not value.strip() or len(value) > 400:
+        if not isinstance(value, str) or not value.strip() or len(value) > 600:
             raise MalformedOutput("invalid_sentences")
         out.append(" ".join(value.split()))
     return out
@@ -1429,6 +1711,37 @@ def unsupported_message(reason: str) -> str:
         "units, customers, average order value and invoiced amounts, by month, quarter or "
         "year, region, country, customer, product, product tier or status, as totals, "
         "trends, top lists, comparisons and shares."
+    )
+
+
+FORECAST = re.compile(r"\b(?:forecast|predict|project(?:ed|ion)?|estimate|expect)", re.I)
+
+
+def no_split_reason(question: str) -> str | None:
+    """For "by week" or "daily": what to ask instead, since the data has months at most."""
+
+    found = _ASKED_NO_SPLIT.search(question)
+    if found is None:
+        return None
+    kind = "weekly" if "week" in found.group(0).lower() else "daily"
+    asked = _ASKED_NO_SPLIT.sub("", question).strip().rstrip(".?! ")
+    return (
+        f"the data has no {kind} split; ask for the same period by month, for example "
+        f"\u201cMonthly {asked[:1].lower()}{asked[1:]}\u201d"
+    )
+
+
+def unplanned_message(reason: str) -> str:
+    """The refusal when no plan passed the checks: say so, and what can be asked."""
+
+    why = " ".join(reason.split())[:240].rstrip(".")
+    return (
+        "I couldn't build a checked analysis for this question"
+        + (f" ({why})" if why else "")
+        + ". Try asking it more directly. The sales data holds net, tax and gross sales, "
+        "orders, units, customers, average order value and invoiced amounts, by month, "
+        "quarter or year, region, country, customer, product, product tier or status, as "
+        "totals, trends, top lists, comparisons and shares."
     )
 
 

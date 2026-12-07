@@ -139,6 +139,7 @@ class RunState(TypedDict, total=False):
     # answer instead.
     planning: bool
     fallback: bool
+    fallback_reason: str
     plan: an.Plan | None
     plan_attempt: int
     plan_feedback: list[str]
@@ -789,11 +790,12 @@ class ReportWorkflow:
 
     # -- planned analyses (app.reporting.analysis) ---------------------------------------
 
-    def _fall_back(self, state: RunState, why: str) -> dict[str, Any]:
+    def _fall_back(self, state: RunState, why: str, reason: str = "") -> dict[str, Any]:
         """No plan passed: the fixed questions answer, as when the planner is off."""
 
         self._stat(state, "rejections", f"plan:{why}")
         question = state["question"]
+        last = an.no_split_reason(question) or reason or (state.get("plan_feedback") or [""])[-1]
         decision = route(question, state["profile"], state["dataset"]["reference_date"])
         if decision.kind not in ("sales_report", "ask_model"):
             reading = read_question(self.deps.model, question, cancel=self._token(state))
@@ -805,6 +807,7 @@ class ReportWorkflow:
             "plan": None,
             "plan_feedback": [],
             "question": question,
+            "fallback_reason": last,
         }
 
     def _model_call(self, state: RunState, purpose: str, answer: Any) -> None:
@@ -873,6 +876,16 @@ class ReportWorkflow:
             )
         except an.PlanUnsupported as exc:
             self._stat(state, "rejections", f"plan:unsupported:{exc.reason[:60]}")
+            reference: date = state["dataset"]["reference_date"]
+            for year in sorted({int(y) for y in an._YEAR.findall(state["question"])}):
+                whole = span((year, 1), (year, 12))
+                if (
+                    whole is not None
+                    and whole.start > reference
+                    and not an.FORECAST.search(f"{exc.reason} {state['question']}")
+                    and (late := self._unavailable(state, whole)) is not None
+                ):
+                    return {"terminal": late}  # "monthly sales in 2027": a period, not a gap
             terminal = self._abstain(AbstentionCode.UNSUPPORTED_REQUEST, "plan_unsupported")
             terminal["messages"] = (an.unsupported_message(exc.reason), None)
             return {"terminal": terminal}
@@ -880,7 +893,7 @@ class ReportWorkflow:
             for problem in exc.problems:
                 self._stat(state, "rejections", f"plan:{problem[:80]}")
             if attempt >= self.max_drafts:
-                return self._fall_back(state, "plan_rejected")
+                return self._fall_back(state, "plan_rejected", "; ".join(exc.problems))
             return {"plan_attempt": attempt, "plan_feedback": exc.problems, "vocab": vocab}
         for period in planned.periods:
             if (late := self._unavailable(state, period)) is not None:
@@ -892,7 +905,7 @@ class ReportWorkflow:
         planned = state["plan"]
         assert planned is not None  # noqa: S101 - set by the plan node
         answer = self.deps.model.chat(
-            check_messages(state["question"], planned),
+            check_messages(state["question"], planned, state["dataset"]["reference_date"]),
             purpose="plan_check",
             max_tokens=CHECK_MAX_TOKENS,
             cancel=self._token(state),
@@ -905,12 +918,15 @@ class ReportWorkflow:
         if not answers:
             self._stat(state, "rejections", f"plan_check:{problem[:80]}")
             if state.get("plan_attempt", 0) >= self.max_drafts:
-                return self._fall_back(state, "plan_check_failed")
+                return self._fall_back(state, "plan_check_failed", problem)
             return {
                 "plan_feedback": [f"a reviewer said it does not answer the question: {problem}"]
             }
         reference: date = state["dataset"]["reference_date"]
         label = f"{STEP_LABELS[Step.PLANNING]}: {planned.describe()}"
+        said = [n for n in planned.notes if not n.startswith("Shown as")]
+        if said:
+            label += " \u2014 " + " ".join(said)
         if not an._YEAR.search(state["question"]):
             label += f" (sales data up to {_day(reference)})"
         self._status(state, Step.PLANNING, "completed", label=label)
@@ -1100,7 +1116,7 @@ class ReportWorkflow:
                 narrative.append({"text": sentence, "citations": ids})
         else:
             status, label = "calculated", VerificationLabel.CALCULATED
-            for fact in state["facts"]:
+            for fact in an.lead_facts(state["facts"]):
                 ids = [built.cite_ids[c] for c in fact.cites if c in built.cite_ids]
                 narrative.append({"text": fact.english, "citations": ids})
         included = planned.statuses or tuple(profile.status_domain)
@@ -1295,7 +1311,7 @@ class ReportWorkflow:
         if not store.asked_in_arabic(conn, state["run_id"]):
             return {}
         if state.get("plan") is not None and state.get("analysis"):
-            return {"arabic": " ".join(f.arabic for f in state.get("facts") or [])}
+            return {"arabic": " ".join(f.arabic for f in an.lead_facts(state.get("facts") or []))}
         sections = state["sections"]
         answer = calculated_summary(state["form"], state["claim"], sections)
         lines = [
@@ -1440,6 +1456,8 @@ class ReportWorkflow:
                 status, outcome = RunStatus.ABSTAINED, Outcome.ABSTAINED
                 assert isinstance(code, AbstentionCode)  # noqa: S101 - narrowed above
                 message, arabic = terminal.get("messages", (ABSTENTION_MESSAGES[code], None))
+                if state.get("fallback") and code is AbstentionCode.UNSUPPORTED_REQUEST:
+                    message, arabic = an.unplanned_message(state.get("fallback_reason") or ""), None
                 if store.asked_in_arabic(conn, rid):
                     message = f"{arabic}\n{message}" if arabic else with_arabic(code, message)
                 abstention = {"code": code.value, "message": message}
