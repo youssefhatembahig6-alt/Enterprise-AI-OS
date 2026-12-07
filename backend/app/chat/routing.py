@@ -32,6 +32,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 from app.legal.extract import question_clause_kinds
+from app.reporting.requirements import asks_margin
 from app.reporting.router import (
     _MONTH_RE,
     _TOPIC,
@@ -272,6 +273,10 @@ def _company_handler(text: str) -> tuple[Handler, str] | None:
         return "report", "sales_rep_figures"
     if sales and _WHY.search(text):
         return "documents", "explanation_of_figures"
+    if asks_margin(text):
+        # "Our gross margin on X in 2025": a figure the sales data cannot give (no costs);
+        # the report says so instead of a document search that finds nothing.
+        return "report", "margin_figures"
     if _asks_sales_data(text):
         return "report", "sales_data_terms"
     if (
@@ -317,6 +322,7 @@ _RULES_DECIDE = frozenset(
         "sales_policy",
         "sales_data_terms",
         "sales_rep_figures",
+        "margin_figures",
     }
 )
 

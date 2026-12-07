@@ -592,3 +592,182 @@ def test_the_summary_prompt_lists_a_difference_and_an_undefined_rate() -> None: 
 )
 def test_what_the_sales_data_does_not_hold(question: str, outside: bool) -> None:
     assert req.outside_the_data(question) is outside
+
+
+# -- the 28-question hard test of 7 Dec 2026 --------------------------------------------------
+
+UNITS_AND_SALES = [
+    column("product", "text"),
+    column("units", "integer"),
+    column("net_sales", "decimal"),
+]
+# Units rank 1, 2, 3; sales rank 3, 1, 2: every product's two ranks differ.
+PRODUCT_ROWS = [
+    ["Workflow Automation Platform", 30, "100.00"],
+    ["Workflow Automation Platform 2", 20, "300.00"],
+    ["Workflow Automation Platform 3", 10, "200.00"],
+]
+
+
+def completed(raw: dict[str, Any], question: str) -> an.Plan:
+    return req.complete(planned(raw, question), req.read_needs(question, VOCAB))
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Take the top 5 products by 2025 units. For each, give its net sales rank among all "
+        "products, and say which of the five has the biggest gap between its units rank and "
+        "its sales rank.",
+        "Top 3 products by units in 2025 and their sales ranking among every product",
+        "Which product sold the most units in 2025, and where does it rank among all products "
+        "by net sales?",
+    ],
+)
+def test_a_rank_among_all_products_is_a_named_part(question: str) -> None:  # Q28
+    assert req.read_needs(question, VOCAB).dependent_rank
+
+
+def test_ranks_are_taken_among_every_product_before_the_top_list_is_cut() -> None:  # Q28
+    q = "Top 2 products by units in 2025; give each one's net sales rank among all products."
+    p = completed(
+        {
+            "measures": ["units", "net_sales"],
+            "group_by": ["product"],
+            "periods": {"one": "2025"},
+            "sort": "desc",
+            "top": 2,
+        },
+        q,
+    )
+    assert "dependent_rank" in p.extras
+    assert "LIMIT" not in an.compile_sql(p)[0]  # every product is queried, then cut here
+    groups, totals = an.read_groups(
+        p, UNITS_AND_SALES, PRODUCT_ROWS, UNITS_AND_SALES[1:], [[60, "600.00"]]
+    )
+    assert [g.label for g in groups] == PRODUCTS[:2]
+    found = an.facts(p, groups, totals, "USD")
+    ranks = next(f for f in found if f.kind == "dependent_rank")
+    assert ranks.required
+    assert ranks.english == (
+        "Ranks among all 3: Workflow Automation Platform (1st by units sold, 3rd by net sales "
+        "(tax-exclusive)); Workflow Automation Platform 2 (2nd by units sold, 1st by net sales "
+        "(tax-exclusive))."
+    )
+    gap = next(f for f in found if f.kind == "rank_gap")
+    assert gap.labels == ("Workflow Automation Platform",) and gap.required
+    problems, _ = an.check_summary(
+        ["Workflow Automation Platform 2 ranks 3rd by net sales."], p, groups, totals, found
+    )
+    assert problems == ["sentence 1: Workflow Automation Platform 2 ranks 1st or 2nd, not 3rd"]
+    problems, _ = an.check_summary(
+        [
+            "Workflow Automation Platform has the biggest gap: 1st by units but 3rd by net "
+            "sales, 2 places apart."
+        ],
+        p,
+        groups,
+        totals,
+        found,
+    )
+    assert problems == []
+
+
+def test_the_fewest_units_product_is_ranked_among_all_of_them() -> None:  # Q7
+    q = (
+        "In 2025, which product sold the fewest fulfilled units, and where did it rank by net "
+        "sales among all products?"
+    )
+    p = completed(
+        {
+            "measures": ["units", "net_sales"],
+            "group_by": ["product"],
+            "periods": {"one": "2025"},
+            "sort": "asc",
+            "top": 1,
+        },
+        q,
+    )
+    groups, totals = an.read_groups(
+        p, UNITS_AND_SALES, PRODUCT_ROWS, UNITS_AND_SALES[1:], [[60, "600.00"]]
+    )
+    (rank,) = [f for f in an.facts(p, groups, totals, "USD") if f.kind == "dependent_rank"]
+    assert rank.english == (
+        "Workflow Automation Platform 3 had the fewest units sold: 10. By net sales "
+        "(tax-exclusive) it ranks 2 of 3 (USD 200.00)."
+    )
+    assert "had the bottom" not in p.describe()
+    problems, _ = an.check_summary(
+        ["Workflow Automation Platform 3 sold the fewest units and ranked 1st by net sales."],
+        p,
+        groups,
+        totals,
+        an.facts(p, groups, totals, "USD"),
+    )
+    assert any("not 1st" in x for x in problems)
+
+
+def test_a_year_that_frames_the_named_months_needs_no_answer_of_its_own() -> None:  # Q27
+    q = (
+        "In Q1 2026, how many distinct customers ordered from the Gulf in January, in "
+        "February, in both months, and in either month? Don't add the monthly counts."
+    )
+    assert req.unmet(ruled(q), req.read_needs(q, VOCAB)) == []
+
+
+def test_a_bottom_list_is_worded_as_the_bottom_in_english_and_arabic() -> None:  # Q19
+    q = "Bottom 2 regions by net sales in 2025, each one's share, and their share together"
+    p = completed(
+        {
+            "measures": ["net_sales"],
+            "group_by": ["region"],
+            "periods": {"one": "2025"},
+            "sort": "asc",
+            "top": 2,
+        },
+        q,
+    )
+    cols = [column("region", "text"), column("net_sales", "decimal")]
+    rows = [["EMEA", "100.00"], ["GULF", "150.00"]]
+    found = facts_of(p, cols, rows, ["1000.00"])
+    together = next(f for f in found if f.kind in ("together", "together_asked"))
+    assert together.english.startswith("The bottom 2 together")
+    assert together.arabic.startswith("أقل 2 معًا")
+    assert not any(f.kind == "highest" for f in found)
+
+
+@pytest.mark.parametrize(
+    ("question", "margin"),
+    [
+        ("What was our gross margin on Workflow Automation Platform in 2025?", True),
+        ("Profit by region in Q1 2026", True),
+        ("How much profit did the Enterprise tier make in 2025?", True),
+        ("ما هامش الربح في 2025؟", True),
+        ("What is our minimum margin policy for discounts?", False),
+        ("Why did margins fall last year? Explain the memo.", False),
+        ("Net sales by region in Q1 2026", False),
+    ],
+)
+def test_a_margin_figure_is_a_report_question_the_data_cannot_answer(
+    question: str, margin: bool
+) -> None:  # Q21: once sent to a document search
+    assert req.asks_margin(question) is margin
+    if margin:
+        assert route_chat(question, None).route == "report"
+
+
+@pytest.mark.parametrize(
+    ("n", "word"),
+    [
+        (1, "1st"),
+        (2, "2nd"),
+        (3, "3rd"),
+        (4, "4th"),
+        (11, "11th"),
+        (13, "13th"),
+        (21, "21st"),
+        (112, "112th"),
+    ],
+)
+def test_ordinals(n: int, word: str) -> None:
+    assert an.ordinal(n) == word
