@@ -113,7 +113,12 @@ _OVERALL = re.compile(
 )
 _DEPENDENT = re.compile(
     r"\b(?:then|and)\s+(?:give|find|show|tell)?\s*(?:me\s+)?its\s+rank\b"
-    r"|\bits\s+rank(?:ing)?\s+by\b|\brank(?:s|ed)?\s+by\s+[\w\s]+\s+among\b",
+    r"|\bits\s+rank(?:ing)?\s+by\b|\brank(?:s|ed)?\s+by\s+[\w\s]+\s+among\b"
+    # "give its net sales rank among all products", "their sales ranking among every product"
+    r"|\b(?:its|their)\s+(?:[\w-]+\s+){0,3}rank(?:s|ing)?\s+(?:among|of|out\s+of)\b"
+    r"|\brank(?:s|ed|ing)?\s+among\s+(?:all|every)\b"
+    # "the biggest gap between its units rank and its sales rank"
+    r"|\bgap\s+between\s+(?:its|their|the)\s+(?:[\w-]+\s+){0,3}rank",
     re.I,
 )
 _NAMES = re.compile(
@@ -385,6 +390,36 @@ def outside_the_data(question: str) -> bool:
     return bool(_NOT_IN_DATA.search(question))
 
 
+# A margin, profit or cost figure ("our gross margin on X in 2025"): the data has no costs.
+_MARGIN = re.compile(
+    r"\b(?:gross|net|operating|contribution|profit)\s+margins?\b|\bmargins?\s+(?:on|for|of|in)\b"
+    r"|\bprofit(?:s|ability|able)?\b|\bcogs\b|\bcost\s+of\s+(?:goods|sales)\b|\bmark-?ups?\b"
+    r"|هامش\s+الربح|الربحية|الأرباح|الربح",
+    re.I,
+)
+_MARGIN_FIGURE = re.compile(
+    r"\b(?:what|how\s+much|how\s+high|which|show|give|calculate|compute|total|by|per|each|"
+    r"in\s+(?:q[1-4]|h[12]|20\d\d|19\d\d)|20\d\d)\b|ما|كم|احسب",
+    re.I,
+)
+_MARGIN_POLICY = re.compile(
+    r"\b(?:polic(?:y|ies)|target(?:s|ed)?|guideline\w*|rules?|approv\w*|minimum|floor|"
+    r"discount\w*|why|explain\w*|memo\w*|handbook)\b",
+    re.I,
+)
+
+
+def asks_margin(question: str) -> bool:
+    """ "What was our gross margin on X in 2025?": a figure the sales data cannot give (it
+    holds prices, not costs). Not a question about a margin policy or a target."""
+
+    return (
+        bool(_MARGIN.search(question))
+        and bool(_MARGIN_FIGURE.search(question))
+        and not _MARGIN_POLICY.search(question)
+    )
+
+
 def asks_sales_reps(question: str) -> bool:
     """ "Which sales rep closed the most deals?": the data records no sales reps."""
 
@@ -491,6 +526,13 @@ def unmet(plan: an.Plan, needs: Needs) -> list[str]:
         if key not in shown:
             out.append(an.measure(key).words)
     for period in needs.periods:
+        inner = [
+            q
+            for q in needs.periods
+            if q != period and period.start <= q.start and q.end <= period.end
+        ]
+        if inner and all(_covers_period(plan, q) for q in inner):
+            continue  # "In Q1 2026, ... in January and in February": Q1 2026 sets the year
         if not _covers_period(plan, period):
             out.append(f"the period {period.label}")
     if needs.share and not plan.share_keys():

@@ -440,6 +440,10 @@ class ReportWorkflow:
             terminal = self._abstain(AbstentionCode.UNSUPPORTED_REQUEST, "no_sales_rep_field")
             terminal["messages"] = (SALES_REP_MESSAGE, SALES_REP_MESSAGE_AR)
             return {"terminal": terminal}
+        if req.asks_margin(state["question"]):
+            terminal = self._abstain(AbstentionCode.UNSUPPORTED_REQUEST, "no_cost_field")
+            terminal["messages"] = (MARGIN_MESSAGE, MARGIN_MESSAGE_AR)
+            return {"terminal": terminal}
         if (
             self.deps.settings.report_planner
             and not state.get("fallback")
@@ -991,7 +995,9 @@ class ReportWorkflow:
                     return {"terminal": late}  # "monthly sales in 2027": a period, not a gap
             if (
                 not state.get("ruled")
-                and unsupported_reason(state["question"]) in (None, "grain")
+                # The fixed questions' reasons ("comparison", "average", "grain") are
+                # parts the planner answers; only a forecast or another currency is not.
+                and unsupported_reason(state["question"]) not in _NOT_PLANNABLE
                 and an.no_split_reason(state["question"]) is None
                 and not req.outside_the_data(state["question"])
             ):
@@ -1768,6 +1774,18 @@ SALES_REP_MESSAGE_AR = (
     "المندوبين أو عدّ الصفقات التي أغلقها كل منهم. يمكن بدلًا من ذلك ترتيب العملاء أو "
     "المنتجات أو الفئات أو المناطق أو الدول حسب المبيعات أو الطلبات أو الوحدات."
 )
+MARGIN_MESSAGE = (
+    "The sales data holds selling prices, not costs, so it cannot give a margin, a profit "
+    "or a cost of sales. It can give net, tax and gross sales, orders, units and average "
+    "order value for the same product, period or region instead."
+)
+MARGIN_MESSAGE_AR = (
+    "بيانات المبيعات تسجّل أسعار البيع وليس التكاليف، لذلك لا يمكن حساب هامش الربح أو الربح "
+    "أو تكلفة المبيعات. يمكن بدلًا من ذلك عرض صافي المبيعات والضريبة وإجمالي المبيعات "
+    "والطلبات والوحدات ومتوسط قيمة الطلب لنفس المنتج أو الفترة أو المنطقة."
+)
+# The router's reasons that no plan can answer (the others name parts a plan covers).
+_NOT_PLANNABLE = frozenset({"forecast", "currency"})
 # A model's "unsupported" that is about dates after the data, not a missing figure.
 _COVERAGE_REASON = re.compile(
     r"\b(?:coverage|covered|available|availability|after the|beyond|not yet|future|"

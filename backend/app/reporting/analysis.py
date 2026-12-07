@@ -528,10 +528,14 @@ def _extra_share_gap(plan: Plan) -> str:
 def _extra_rank(plan: Plan) -> str:
     if len(plan.measures) < 2:
         return ""
-    return (
-        f"the leader by {plan.words(plan.measures[0])} (ties named) and its rank by "
-        f"{plan.words(plan.measures[1])} among all of them"
-    )
+    a, b = plan.words(plan.measures[0]), plan.words(plan.measures[1])
+    if plan.top and plan.top > 1:
+        return (
+            f"each one's rank by {a} and by {b} among all of them, and the biggest gap "
+            "between its two ranks"
+        )
+    lead = "the lowest" if plan.order == "asc" else "the leader"
+    return f"{lead} by {a} (ties named) and its rank by {b} among all of them"
 
 
 def _extra_names(plan: Plan) -> str:
@@ -550,7 +554,9 @@ EXTRA_WORDS: dict[str, Callable[[Plan], str]] = {
     "dependent_rank": _extra_rank,
     "customer_names": _extra_names,
     "spread": lambda _plan: "how far the highest is above the lowest",
-    "together": lambda plan: f"what share the top {plan.top} make together",
+    "together": lambda plan: (
+        f"what share the {'bottom' if plan.order == 'asc' else 'top'} {plan.top} make together"
+    ),
 }
 PLACEHOLDER_CUSTOMER = "Uploaded file"
 
@@ -1151,9 +1157,10 @@ MAX_UNION_CHARS = 3600
 
 
 def ordered_by_derived(plan: Plan) -> bool:
-    """A top list ranked by a worked-out figure (a rate) is cut here, not by the query."""
+    """A top list cut here, not by the query: ranked by a worked-out figure (a rate), or
+    one whose members are also ranked among every group ("its rank among all products")."""
 
-    return bool(plan.top) and plan.measures[0] == RATE.key
+    return bool(plan.top) and (plan.measures[0] == RATE.key or "dependent_rank" in plan.extras)
 
 
 def compile_sql(plan: Plan) -> tuple[str, str]:
@@ -1313,12 +1320,37 @@ def read_groups(
         for key in plan.queried():
             if additive(plan, key) and sum(g.values[key] for g in groups) != totals[key]:
                 raise ResultRejected("groups_do_not_add_up")
+    if "dependent_rank" in plan.extras:
+        _add_ranks(plan, groups)
     if ordered_by_derived(plan):
         groups = _top_by(plan, groups)
     groups = _sorted(plan, groups)
     _add_shares(plan, groups, totals)
     _add_difference(plan, groups, totals)
     return groups, totals
+
+
+RANK_COUNT = "rank_count"
+
+
+def rank_key(key: str) -> str:
+    return f"{key}_rank"
+
+
+def _add_ranks(plan: Plan, groups: Sequence[Group]) -> None:
+    """Each group's rank by its first two figures among every group (1 = the largest; ties
+    share a rank), before a top list is cut, so a rank is never among the kept rows only."""
+
+    if len(plan.measures) < 2:
+        return
+    for key in plan.measures[:2]:
+        for g in groups:
+            if key in g.values:
+                g.values[rank_key(key)] = Decimal(
+                    1 + sum(1 for h in groups if key in h.values and h.values[key] > g.values[key])
+                )
+    for g in groups:
+        g.values[RANK_COUNT] = Decimal(len(groups))
 
 
 def _top_by(plan: Plan, groups: list[Group]) -> list[Group]:
@@ -1453,8 +1485,10 @@ REQUIRED_KINDS = frozenset(
         "overlap",
         "difference",
         "share_change",
+        "share_change_rank",
         "share_gap",
         "dependent_rank",
+        "rank_gap",
         "customer_names",
         "rate_leader",
         "zero_base",
@@ -1604,6 +1638,8 @@ def facts(  # noqa: PLR0915 - one pass over the calculations
             tied_at = [i for i, g in enumerate(groups) if g.values[first] == value]
             if side == "lowest" and (plan.top and plan.order != "asc"):
                 continue  # the lowest of a top N is not a finding
+            if side == "highest" and (plan.top and plan.order == "asc"):
+                continue  # nor the highest of a bottom N
             share = (
                 percent(value, totals[first])
                 if not timed and additive(plan, first) and len(keys) == 1 and len(tied_at) == 1
@@ -1851,7 +1887,36 @@ def _share_changes(plan: Plan, groups: Sequence[Group], currency: str) -> list[F
                 (points > 0) - (points < 0),
             )
         )
+    if len(out) >= 2:
+        out.insert(0, _share_change_rank(out))
     return out
+
+
+def _signed_points(fact: Fact) -> Decimal:
+    return fact.numbers[4] * fact.sign
+
+
+def _share_change_rank(changes: Sequence[Fact]) -> Fact:
+    """ "Which region's share changed the most?": the largest move in either direction,
+    ties named, worked out from the exact changes in percentage points."""
+
+    widest = max(abs(_signed_points(f)) for f in changes)
+    top = [f for f in changes if abs(_signed_points(f)) == widest]
+    moves = "; ".join(
+        f"{f.labels[0]}, {'+' if f.sign > 0 else ''}{_signed_points(f)} percentage points"
+        for f in top
+    )
+    moves_ar = "، ".join(f"{_bdi(f.labels[0])} {_bdi(str(_signed_points(f)))}" for f in top)
+    return Fact(
+        "The largest change in share in percentage points was "
+        + (f"a tie: {moves}." if len(top) > 1 else f"{moves}."),
+        f"أكبر تغير في الحصة بالنقاط المئوية: {moves_ar} نقطة مئوية.",
+        (widest,),
+        (),
+        tuple(f.labels[0] for f in top),
+        tuple(c for f in top for c in f.cites),
+        "share_change_rank",
+    )
 
 
 def _share_gaps(
@@ -1904,40 +1969,121 @@ def _share_gaps(
 
 
 def _dependent_rank(plan: Plan, groups: Sequence[Group], currency: str) -> list[Fact]:
-    """The leader by the first figure (ties named), then its rank by the second figure among
-    every group, ties sharing a rank."""
+    """The leader by the first figure (the lowest, for a bottom list; ties named), then its
+    rank by the second figure among every group, ties sharing a rank. For a top list of
+    several, each one's two ranks among every group and the biggest gap between them."""
 
     if len(plan.measures) < 2 or len(plan.group_dims) != 1 or not groups:
         return []
     a, b = plan.measures[0], plan.measures[1]
-    best = max(g.values[a] for g in groups)
+    ka, kb = measure(a).kind, measure(b).kind
+    ranked = rank_key(b) in groups[0].values
+
+    def rank(g: Group, key: str) -> int:
+        if ranked:
+            return int(g.values[rank_key(key)])
+        return 1 + sum(1 for h in groups if h.values[key] > g.values[key])
+
+    count = int(groups[0].values[RANK_COUNT]) if ranked else len(groups)
+    if plan.top and plan.top > 1 and len(groups) > 1:
+        return _rank_list(plan, groups, currency, rank, count)
+    low = plan.order == "asc"
+    best = (min if low else max)(g.values[a] for g in groups)
     leaders = [g for g in groups if g.values[a] == best]
+    word, word_ar = ("fewest", "أقل") if low else ("most", "أعلى")
+    if ka == "money":
+        word = "lowest" if low else "highest"
     out = []
     for leader in leaders:
-        rank = 1 + sum(1 for g in groups if g.values[b] > leader.values[b])
+        at = rank(leader, b)
         level = [g.label for g in groups if g.values[b] == leader.values[b] and g is not leader]
         tied = f", tied with {_join(level)}" if level else ""
         tied_ar = f"، بالتساوي مع {_bdi(_join(level))}" if level else ""
         rivals = [g.label for g in leaders if g is not leader]
         lead = f" (tied with {_join(rivals)})" if rivals else ""
-        ka, kb = measure(a).kind, measure(b).kind
         out.append(
             Fact(
-                f"{leader.label} had the most {plan.label(a).lower()}{lead}: "
+                f"{leader.label} had the {word} {plan.label(a).lower()}{lead}: "
                 f"{display(ka, leader.values[a], currency)}. By {plan.label(b).lower()} it "
-                f"ranks {rank} of {len(groups)} ({display(kb, leader.values[b], currency)}"
+                f"ranks {at} of {count} ({display(kb, leader.values[b], currency)}"
                 f"{tied}).",
-                f"{_bdi(leader.label)} صاحب أعلى {_ar(plan, a)}: "
+                f"{_bdi(leader.label)} صاحب {word_ar} {_ar(plan, a)}: "
                 f"{_bdi(display(ka, leader.values[a], currency))}. وترتيبه في {_ar(plan, b)} "
-                f"{_bdi(str(rank))} من {_bdi(str(len(groups)))} "
+                f"{_bdi(str(at))} من {_bdi(str(count))} "
                 f"({_bdi(display(kb, leader.values[b], currency))}{tied_ar}).",
-                (leader.values[a], leader.values[b], Decimal(rank), Decimal(len(groups))),
+                (leader.values[a], leader.values[b], Decimal(at), Decimal(count)),
                 (),
                 (leader.label,),
                 ((groups.index(leader), a), (groups.index(leader), b)),
                 "dependent_rank",
             )
         )
+    return out
+
+
+def ordinal(n: int) -> str:
+    """1st, 2nd, 3rd, 4th ... 11th, 12th, 13th, 21st."""
+
+    tail = "th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{n}{tail}"
+
+
+def _rank_list(
+    plan: Plan,
+    groups: Sequence[Group],
+    currency: str,
+    rank: Callable[[Group, str], int],
+    count: int,
+) -> list[Fact]:
+    """ "Take the top 5 by units; give each one's sales rank": both ranks of every kept
+    group among all of them, then the one whose two ranks are furthest apart."""
+
+    a, b = plan.measures[0], plan.measures[1]
+    la, lb = plan.label(a).lower(), plan.label(b).lower()
+    rows = [(g, rank(g, a), rank(g, b)) for g in groups]
+
+    def both(ra: int, rb: int) -> str:
+        return f"{ordinal(ra)} by {la}, {ordinal(rb)} by {lb}"
+
+    def both_ar(ra: int, rb: int) -> str:
+        return f"المركز {_bdi(str(ra))} في {_ar(plan, a)} والمركز {_bdi(str(rb))} في {_ar(plan, b)}"
+
+    listed = "; ".join(f"{g.label} ({both(ra, rb)})" for g, ra, rb in rows)
+    listed_ar = "؛ ".join(f"{_bdi(g.label)} ({both_ar(ra, rb)})" for g, ra, rb in rows)
+    numbers = (*(Decimal(x) for _g, ra, rb in rows for x in (ra, rb)), Decimal(count))
+    cites = tuple((i, key) for i in range(len(groups)) for key in (a, b))
+    out = [
+        Fact(
+            f"Ranks among all {count}: {listed}.",
+            f"الترتيب بين الـ{_bdi(str(count))} ({_ar(plan, a)}، {_ar(plan, b)}): {listed_ar}.",
+            numbers,
+            (),
+            tuple(g.label for g in groups),
+            cites,
+            "dependent_rank",
+        )
+    ]
+    gaps = [(g, abs(ra - rb), ra, rb) for g, ra, rb in rows]
+    widest = max(gap for _g, gap, _ra, _rb in gaps)
+    top = [(g, ra, rb) for g, gap, ra, rb in gaps if gap == widest]
+    names = _join([g.label for g, _ra, _rb in top])
+    if len(top) == 1:
+        detail, detail_ar = both(top[0][1], top[0][2]), both_ar(top[0][1], top[0][2])
+    else:
+        detail = "; ".join(f"{g.label}: {both(ra, rb)}" for g, ra, rb in top)
+        detail_ar = "؛ ".join(f"{_bdi(g.label)}: {both_ar(ra, rb)}" for g, ra, rb in top)
+    tie = " (a tie)" if len(top) > 1 else ""
+    out.append(
+        Fact(
+            f"The biggest gap between the two ranks is {names}{tie}: {widest} places ({detail}).",
+            f"أكبر فرق بين الترتيبين لدى {_bdi(names)}: {_bdi(str(widest))} مراكز ({detail_ar}).",
+            (Decimal(widest), *(Decimal(x) for _g, ra, rb in top for x in (ra, rb))),
+            (),
+            tuple(g.label for g, _ra, _rb in top),
+            tuple((groups.index(g), key) for g, _ra, _rb in top for key in (a, b)),
+            "rank_gap",
+        )
+    )
     return out
 
 
@@ -2095,10 +2241,11 @@ def _together(
     part = percent(together, total)
     exact = rate(together, total)
     names = _join([g.label for g in groups])
+    end, end_ar = ("bottom", "أقل") if plan.order == "asc" else ("top", "أعلى")
     return Fact(
-        f"The top {len(groups)} together ({names}): {show(together)}"
+        f"The {end} {len(groups)} together ({names}): {show(together)}"
         + (f", {exact}% of the total {show(total)}." if exact is not None else "."),
-        f"أعلى {len(groups)} معًا ({_bdi(names)}): {_bdi(show(together))}"
+        f"{end_ar} {len(groups)} معًا ({_bdi(names)}): {_bdi(show(together))}"
         + (f"، {_bdi(f'{exact}%')} من الإجمالي {_bdi(show(total))}." if exact is not None else "."),
         (together, total),
         tuple(x for x in (part, exact) if x is not None),
@@ -2428,6 +2575,16 @@ def check_summary(  # noqa: PLR0915 - one checking pass over the sentences
                 problems.append(f"sentence {number}: the figures rose, they did not fall")
         one = named[0].label if len(named) == 1 else None
         high, low = bool(_HIGH.search(sentence)), bool(_LOW.search(sentence))
+        gap = next((f for f in found if f.kind == "rank_gap"), None)
+        if gap is not None and _GAP_WORDS.search(sentence):
+            if one and high and one not in gap.labels:
+                problems.append(
+                    f"sentence {number}: {one} does not have the biggest gap between its ranks"
+                )
+            high = low = False  # "the biggest gap" is about ranks, not the highest figure
+        problems += [
+            f"sentence {number}: {p}" for p in _rank_claims(sentence, plan, groups, found, aliases)
+        ]
         if one and highest and high and not low and one not in highest.labels:
             problems.append(f"sentence {number}: {one} is not the highest")
         if one and lowest and low and not high and one not in lowest.labels:
@@ -2439,11 +2596,77 @@ def check_summary(  # noqa: PLR0915 - one checking pass over the sentences
                 "change on its own instead of saying which grew most"
             )
         problems += [f"sentence {number}: {p}" for p in _most_change(sentence, found, named_labels)]
+        problems += [f"sentence {number}: {p}" for p in _most_share(sentence, found, named_labels)]
         cites.append(list(dict.fromkeys(cited)))
     return problems, cites
 
 
 _TIE_WORDS = re.compile(r"\b(?:tie[sd]?|tying|one of|both|joint(?:ly)?|equal(?:ly)?|each)\b", re.I)
+
+
+_GAP_WORDS = re.compile(r"\b(?:gap|apart|differ\w*|difference|mismatch)\b", re.I)
+# "6th", "ranks 4", "ranked #2", "in 3rd place"; never "of 19" (the count ranked).
+_RANK_SAID = re.compile(
+    r"\b(\d{1,3})(?:st|nd|rd|th)\b|\branks?(?:ed)?\s+(?:no\.?\s*|number\s+|#\s*)?(\d{1,3})\b"
+    r"|#\s*(\d{1,3})\b",
+    re.I,
+)
+
+
+def _ranks_of(plan: Plan, groups: Sequence[Group], found: Sequence[Fact]) -> dict[str, set[int]]:
+    """Each group's ranks (by its first two figures among every group), when the answer
+    states ranks."""
+
+    if not any(f.kind in ("dependent_rank", "rank_gap") for f in found):
+        return {}
+    keys = plan.measures[:2]
+    out: dict[str, set[int]] = {}
+    for g in groups:
+        ranks = set()
+        for key in keys:
+            if rank_key(key) in g.values:
+                ranks.add(int(g.values[rank_key(key)]))
+            elif key in g.values:
+                ranks.add(
+                    1 + sum(1 for h in groups if key in h.values and h.values[key] > g.values[key])
+                )
+        out[g.label] = ranks
+    for f in found:
+        if f.kind == "dependent_rank" and len(f.labels) == 1 and len(f.numbers) == 4:
+            out.setdefault(f.labels[0], set()).add(int(f.numbers[2]))
+    return out
+
+
+def _rank_claims(
+    sentence: str,
+    plan: Plan,
+    groups: Sequence[Group],
+    found: Sequence[Fact],
+    aliases: dict[str, set[str]],
+) -> list[str]:
+    """ "Document Intelligence Suite 2 ranks 3rd by net sales": a rank said after a group's
+    name must be one of that group's ranks."""
+
+    ranks = _ranks_of(plan, groups, found)
+    if not ranks:
+        return []
+    spots = sorted(
+        (start, label)
+        for label in ranks
+        for name in aliases.get(label, {label})
+        for start, _end in _spans(sentence, name, aliases)
+    )
+    out = []
+    for said in _RANK_SAID.finditer(sentence):
+        value = int(next(x for x in said.groups() if x))
+        before = [label for start, label in spots if start < said.start()]
+        if not before:
+            continue
+        label = before[-1]
+        if value not in ranks[label]:
+            shown = " or ".join(ordinal(r) for r in sorted(ranks[label]))
+            out.append(f"{label} ranks {shown}, not {ordinal(value)}")
+    return out
 
 
 def _ties(
@@ -2463,15 +2686,65 @@ def _ties(
 
 
 def _mixed_units(sentence: str, plan: Plan, found: Sequence[Fact]) -> bool:
-    """ "Net sales grew most": with one series and figures in different units (an amount and
-    a count) there is nothing to rank a change against."""
+    """ "Net sales grew most", "net sales grew more by amount": with one series and figures
+    in different units (an amount and a count) there is no amount to rank a change against.
+    Their percentages can be compared ("orders grew faster in percent")."""
 
-    if not (_MOST.search(sentence) and _UP.search(sentence)) or _STEP_WORDS.search(sentence):
+    most = bool(_MOST.search(sentence) and _UP.search(sentence))
+    more = bool(_GREW_MORE.search(sentence))
+    if not (most or more) or _STEP_WORDS.search(sentence):
         return False
     if any(f.kind == "change_rank" for f in found):
         return False
     kinds = {measure(m).kind for m in plan.measures}
-    return len(kinds) > 1
+    if len(kinds) < 2:
+        return False
+    by_percent = bool(_IN_PERCENT.search(sentence))
+    return most or bool(_BY_AMOUNT.search(sentence)) or not by_percent
+
+
+_GREW_MORE = re.compile(
+    r"\b(?:grew|rose|increased|gained|climbed|jumped|expanded)\s+(?:\w+\s+)?"
+    r"(?:more|faster|further)\b|\bmore\s+growth\b|\bgrew\s+(?:the\s+)?most\b",
+    re.I,
+)
+_BY_AMOUNT = re.compile(
+    r"\bby\s+(?:amount|value|volume|size)\b|\bin\s+(?:absolute|raw)\s+terms\b|\babsolute\b", re.I
+)
+_IN_PERCENT = re.compile(r"%|\bper\s?cent\w*|\bpercentage\b|\brate\b", re.I)
+_CHANGED = re.compile(r"\b(?:chang\w*|mov\w*|shift\w*|swing\w*|swung)\b", re.I)
+
+
+def _most_share(sentence: str, found: Sequence[Fact], named: set[str]) -> list[str]:
+    """ "North Africa's share changed the most": it must be the largest move in percentage
+    points (either way, or the largest rise or fall when the sentence says which)."""
+
+    changes = [f for f in found if f.kind == "share_change"]
+    if len(changes) < 2 or not _MOST.search(sentence):
+        return []
+    claimed = [f for f in changes if f.labels[0] in named]
+    if len(claimed) != 1:
+        return []
+    up, down = bool(_UP.search(sentence)), bool(_DOWN.search(sentence))
+    if _CHANGED.search(sentence) or up == down:
+        pool, how = changes, "changed"
+        size = {id(f): abs(_signed_points(f)) for f in pool}
+    elif up:
+        pool, how = [f for f in changes if f.sign > 0], "rose"
+        size = {id(f): _signed_points(f) for f in pool}
+    else:
+        pool, how = [f for f in changes if f.sign < 0], "fell"
+        size = {id(f): -_signed_points(f) for f in pool}
+    if not pool:
+        return []
+    widest = max(size.values())
+    leaders = {f.labels[0] for f in pool if size[id(f)] == widest}
+    if claimed[0].labels[0] in leaders:
+        return []
+    return [
+        f"{claimed[0].labels[0]}'s share is not the one that {how} the most in percentage "
+        f"points; that is {_join(sorted(leaders))} ({widest} points)"
+    ]
 
 
 _MOST = re.compile(
