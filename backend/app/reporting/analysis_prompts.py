@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Sequence
 from datetime import date
 from decimal import Decimal
@@ -19,6 +20,7 @@ from app.reporting.analysis import (
     measure,
     show_value,
 )
+from app.reporting.router import latest_period, next_to
 
 PLAN_MAX_TOKENS = 300
 CHECK_MAX_TOKENS = 120
@@ -127,7 +129,40 @@ _EXAMPLE_PLANS: tuple[tuple[str, dict[str, Any]], ...] = (
             "chart": "table",
         },
     ),
+    (
+        "How did each tier's sales change from Q1 2025 to Q1 2026?",
+        {
+            "measures": ["net_sales"],
+            "group_by": ["tier"],
+            "periods": {"each": ["Q1 2025", "Q1 2026"]},
+            "chart": "grouped_bars",
+        },
+    ),
+    (
+        "Which quarter of 2025 had the highest average order value, and how far above the "
+        "lowest was it?",
+        {
+            "measures": ["average_order"],
+            "group_by": ["quarter"],
+            "periods": {"one": "2025"},
+            "sort": "desc",
+            "chart": "bars",
+        },
+    ),
+    (
+        "Overdue invoices by customer in 2025, top 10",
+        {
+            "measures": ["invoiced"],
+            "group_by": ["customer"],
+            "periods": {"one": "2025"},
+            "filters": {"invoice_status": ["Overdue"]},
+            "sort": "desc",
+            "top": 10,
+            "chart": "bars",
+        },
+    ),
     ("Forecast sales for next year", {"unsupported": "forecasts"}),
+    ("Which sales rep closed the most deals?", {"unsupported": "sales reps"}),
 )
 _DEFAULTS: dict[str, Any] = {"filters": {}, "sort": None, "top": None}
 
@@ -143,6 +178,21 @@ def _examples() -> str:
 _EXAMPLES = _examples()
 
 
+def _relative(reference: date) -> str:
+    """What "last quarter" and the like mean for this data, worked out here, not by the model."""
+
+    month, quarter = latest_period("month", reference), latest_period("quarter", reference)
+    before = next_to(quarter, -1)
+    q_number = (quarter.start.month + 2) // 3
+    return (
+        f"Relative times, from the end of the data ({_day(reference)}): last month = "
+        f"{month.label}; last quarter = {quarter.label}; the quarter before = "
+        f"{before.label if before else '-'}; the same quarter last year = Q{q_number} "
+        f"{quarter.start.year - 1}; this year = {reference.year}; last year = "
+        f"{reference.year - 1}."
+    )
+
+
 def plan_messages(
     question: str,
     vocab: Vocab,
@@ -155,6 +205,7 @@ def plan_messages(
         for dim in ("region", "country", "tier", "order_status", "invoice_status")
     }
     since = _day(first) if first else "the first order"
+    relative = _relative(reference) + "\n"
     system = (
         "You plan analyses of NileTech's sales data. Read the question and choose the building "
         "blocks that answer it exactly. You never write SQL or numbers: the system runs your "
@@ -171,6 +222,10 @@ def plan_messages(
         'periods (no time split then); {"one": "2025"} for one period. Write periods as '
         '"Q1 2026", "March 2026", "2025", "H1 2026" or "3 Feb 2026 to 17 Mar 2026". When the '
         f"question names no time, use the latest data: the data ends {_day(reference)}.\n"
+        + relative
+        + 'A change or comparison between named periods ("from Q1 2025 to Q1 2026", "Q2 vs '
+        'Q3") uses "each" with only those periods; a trend over every step between them uses '
+        '"from"/"to" with a time split. There is no week or day split: use month for those.\n'
         "filters: {dimension: [values]} with values from the data:\n"
         + "\n".join(f"- {dim}: {values}" for dim, values in known.items())
         + "\n- product, customer: their names as the question writes them\n"
@@ -191,7 +246,10 @@ def plan_messages(
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
 
-def check_messages(question: str, plan: Plan) -> list[dict[str, str]]:
+_NO_SPLIT_WORDS = re.compile(r"\b(?:week|day)(?=s?\b|ly\b)", re.I)
+
+
+def check_messages(question: str, plan: Plan, reference: date) -> list[dict[str, str]]:
     system = (
         "You review analysis plans before they run. Say whether the planned analysis answers "
         "the question as asked: the same figures, the same split, the same periods and the "
@@ -199,10 +257,23 @@ def check_messages(question: str, plan: Plan) -> list[dict[str, str]]:
         "different period, a missing filter or a different figure is not. In this data "
         '"sales" and "revenue" mean net sales, and tax, gross sales and order counts are '
         "usual extras; only fulfilled orders count unless the question is about order "
-        "status. A question without a time may use the latest data. Reply with JSON only: "
+        "status; for invoices the invoice status (such as overdue) is the filter that counts. "
+        "A question without a time may use the latest data. A split sorted by the figure "
+        "answers which one is highest or lowest and how far apart they are. The data has no "
+        "weekly or daily split, so a month split is right for those. The system always "
+        "works out totals, each item's share of the total, changes, the highest and lowest "
+        "and the gap between them, so a plan need not name these. "
+        + _relative(reference)
+        + " Reply with JSON only: "
         '{"answers": true} or {"answers": false, "problem": "<what is missing or different>"}.'
     )
+    if any(n.startswith("The data has no") for n in plan.notes):
+        # The rules chose month for a weekly or daily split; the review is of the rest.
+        question = _NO_SPLIT_WORDS.sub("month", question)
     user = f"Question: {question}\nPlanned analysis: {plan.describe()}."
+    said = [n for n in plan.notes if not n.startswith("Shown as")]
+    if said:
+        user += " Note: " + " ".join(said)
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
 
@@ -230,8 +301,11 @@ def summary_messages(
         "You write the short summary of a verified sales analysis for an employee. Use only "
         "the figures and calculations given; every number you write is checked against them. "
         "Write amounts of a million or more as millions with one decimal (USD 80.9M) and "
-        "smaller amounts in full or as thousands (USD 287.5K). Do not explain causes, "
-        "predict, or add advice. Answer the question first.\n"
+        "smaller amounts in full or as thousands (USD 287.5K). Round to the nearest digit "
+        "(54,956,563 is USD 55.0M). Do not explain causes, predict, or add advice. Answer the "
+        "question first. When the question asks which grew most, say whether by amount or by "
+        "percent, using the calculations given; a change between neighbouring periods is not "
+        "the change over the whole span.\n"
         'Reply with JSON only: {"sentences": ["...", "..."]} with 1 to 3 short sentences.'
     )
     total_line = "; ".join(

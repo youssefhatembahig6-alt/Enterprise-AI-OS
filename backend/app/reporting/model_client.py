@@ -248,7 +248,7 @@ def _error_code(response: httpx.Response) -> str | None:
 # Docker's resolver sometimes answers the tunnel's name with IPv6 addresses only, which a
 # container without IPv6 cannot reach ("Network is unreachable"), and the run then ended
 # as checker_unavailable or model_unavailable.
-CONNECT_RETRIES = 3
+CONNECT_RETRIES = 6  # httpx backs off 0.5, 1, 2, 4 and 8 s: about 15 s in all
 
 
 class GatewayModelClient:
