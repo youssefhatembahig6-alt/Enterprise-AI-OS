@@ -369,6 +369,22 @@ def _ranked_by(text: str) -> str | None:
     return None
 
 
+# What the sales data does not hold: a model's "unsupported" stands for these.
+_NOT_IN_DATA = re.compile(
+    r"\b(?:profit\w*|margins?|costs?|cogs|expenses?|forecast\w*|predict\w*|projections?|"
+    r"targets?|quotas?|budgets?|refunds?|returns?|exchange\s+rates?|currenc\w*|"
+    r"pounds|euros?|commissions?|churn|satisfaction|discounts?|salaries|salary|payroll|"
+    r"sales\s*reps?|salespe\w+|inventory|stock)\b|الربح|الهامش|التكلفة|توقع",
+    re.I,
+)
+
+
+def outside_the_data(question: str) -> bool:
+    """Whether the question names something the sales data does not hold."""
+
+    return bool(_NOT_IN_DATA.search(question))
+
+
 def asks_sales_reps(question: str) -> bool:
     """ "Which sales rep closed the most deals?": the data records no sales reps."""
 

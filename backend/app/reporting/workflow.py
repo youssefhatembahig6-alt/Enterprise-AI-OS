@@ -93,7 +93,7 @@ from app.reporting.prompts import (
     router_messages,
     sql_messages,
 )
-from app.reporting.router import day_period, latest_period, route, span
+from app.reporting.router import day_period, latest_period, route, span, unsupported_reason
 from app.reporting.semantics import QuerySemantics, SemanticVerifier, check_probe
 from app.reporting.sql_guard import SqlRejected, ValidatedSql, validate_sql
 from app.repositories.audit import record_audit_event
@@ -989,6 +989,18 @@ class ReportWorkflow:
                     and (late := self._unavailable(state, whole)) is not None
                 ):
                     return {"terminal": late}  # "monthly sales in 2027": a period, not a gap
+            if (
+                not state.get("ruled")
+                and unsupported_reason(state["question"]) in (None, "grain")
+                and an.no_split_reason(state["question"]) is None
+                and not req.outside_the_data(state["question"])
+            ):
+                # Only the model calls it unsupported (a zero baseline's percentage, say):
+                # the rules plan it when they can name its parts. Named days are a grain
+                # the fixed questions lack, not the planner; a weekly split stays refused.
+                needs = req.read_needs(state["question"], vocab)
+                if needs.beyond_totals and (ruled := self._rule_plan(state, needs, vocab)):
+                    return ruled
             terminal = self._abstain(AbstentionCode.UNSUPPORTED_REQUEST, "plan_unsupported")
             terminal["messages"] = (an.unsupported_message(exc.reason), None)
             return {"terminal": terminal}

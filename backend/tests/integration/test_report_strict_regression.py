@@ -295,3 +295,32 @@ def test_r_a_difference_of_two_counts_is_summarised_and_published(
     assert (row["orders"], row["customers"]) == (orders, customers)
     assert row["difference"] == orders - customers
     assert str(orders - customers) in text_of(stream)
+
+
+def test_o_a_zero_baseline_the_model_calls_unsupported_is_planned_by_the_rules(
+    make_client: Callable[..., TestClient], report_db: DbHarness
+) -> None:  # case O, paraphrased: the model once refused it outright
+    unsupported = json.dumps({"unsupported": "a percentage change needs a non-zero start"})
+    question = (
+        "Gulf fulfilled net sales: 14 January 2025 versus 15 January 2025. Each day's amount, "
+        "the change, and is a percentage change defined when the first day is zero?"
+    )
+    client, token, stream, _ = ask_as_finance(
+        make_client, report_db, {"plan": [unsupported]}, question
+    )
+    result = run_of(client, token, stream)
+    assert [r["label"] for r in rows(result)] == ["14 January 2025", "15 January 2025"]
+    assert "a percentage change is not defined" in text_of(stream)
+
+
+def test_profit_stays_unsupported_whatever_the_model_says(
+    make_client: Callable[..., TestClient], report_db: DbHarness
+) -> None:
+    unsupported = json.dumps({"unsupported": "profit or margins"})
+    _, _, stream, _ = ask_as_finance(
+        make_client,
+        report_db,
+        {"plan": [unsupported]},
+        "What was our profit margin by product in Gulf in 2025?",
+    )
+    assert stream.done["outcome"] == "abstained"

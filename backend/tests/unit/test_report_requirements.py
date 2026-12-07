@@ -578,3 +578,17 @@ def test_the_summary_prompt_lists_a_difference_and_an_undefined_rate() -> None: 
     found = an.facts(rate, groups, totals, "USD")
     text = summary_messages(D, rate, groups, totals, found, "USD", None)[-1]["content"]
     assert "not defined" in text
+
+
+@pytest.mark.parametrize(
+    ("question", "outside"),
+    [
+        ("What was our profit margin by product in 2025?", True),
+        ("Forecast sales for Q3 2026.", True),
+        ("Convert Q1 2026 net sales into Egyptian pounds.", True),
+        ("Gulf net sales on 1 April 2026 versus 2 April 2026, and the change?", False),
+        ("Is a percentage change defined when the first day is zero?", False),
+    ],
+)
+def test_what_the_sales_data_does_not_hold(question: str, outside: bool) -> None:
+    assert req.outside_the_data(question) is outside
