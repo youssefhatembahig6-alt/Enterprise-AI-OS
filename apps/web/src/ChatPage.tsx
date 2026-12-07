@@ -676,7 +676,7 @@ function Answer({
             {calculated ? null : sentences}
             {view.definition ? (
               <p className="note">
-                Definition: order date basis; included statuses {(view.definition.included_statuses as string[]).join(", ")}{" "}
+                Definition: {String(view.definition.date_basis ?? "order_date") === "invoice_issue_date" ? "invoice issue date" : "order date"} basis; included statuses {(view.definition.included_statuses as string[]).join(", ")}{" "}
                 (excluded {(view.definition.excluded_statuses as string[]).join(", ") || "none"});{" "}
                 {String(view.definition.tax_treatment)}; currency {String(view.definition.currency)}.
               </p>

@@ -84,7 +84,8 @@ def test_the_trend_question_becomes_a_quarterly_plan() -> None:
         ({**TREND, "periods": {"from": "Q2 2026", "to": "Q1 2025"}}, TREND_Q, "is before"),
         ({**TREND, "filters": {"region": ["Mars"]}}, TREND_Q, "no region called 'Mars'"),
         (
-            {**TREND, "periods": {"each": ["Q1 2025", "Q1 2026"]}},
+            # Quarters a year apart split by month: neither the quarters nor one span.
+            {**TREND, "group_by": ["month"], "periods": {"each": ["Q1 2025", "Q1 2026"]}},
             TREND_Q,
             "not both",
         ),

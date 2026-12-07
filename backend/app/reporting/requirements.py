@@ -1,0 +1,615 @@
+"""What a sales question asks for, read by rules, and whether a plan answers all of it.
+
+The model plans an analysis and a second model call reviews it, but neither decides on its
+own that an answer is complete. ``read_needs`` reads the parts a question names in so many
+words: the products, tiers, regions and countries it is about, the periods, the figures
+(units, orders, customers, an average, a cancellation rate, invoice amounts), and the
+calculations (a share, a change in percentage points, a difference, an overlap, a total of
+the whole period, a rank that depends on another rank). ``unmet`` lists what a plan leaves
+out; a plan is published as the answer only when that list is empty, and otherwise the
+reply says which part was answered and which part was not.
+
+``rule_plan`` writes a plan from those parts alone. It is used when no model plan passed,
+so a question the data can answer is not replaced by a different, simpler one (the company
+total of the quarter), and it is checked by the same rules as a model plan.
+"""
+
+from __future__ import annotations
+
+import calendar
+import json
+import re
+from dataclasses import dataclass, field, replace
+from datetime import date
+
+from app.reporting import analysis as an
+from app.reporting.contracts import Period
+from app.reporting.router import extract_periods, span
+
+_NUMBERS = {
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+    "ten": 10,
+}
+_COUNT = r"(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)"
+
+_NOT_BEFORE = re.compile(
+    r"\b(?:exclud\w*|except|without|not|other\s+than|apart\s+from|but\s+not|ignor\w*)\b"
+    r"[^.;?!]{0,60}$",
+    re.I,
+)
+
+_AR_PLACES = {
+    ("region", "GULF"): ("الخليج",),
+    ("region", "EUROPE"): ("أوروبا", "اوروبا"),
+    ("region", "NORTH_AFRICA"): ("شمال أفريقيا", "شمال افريقيا"),
+    ("country", "AE"): ("الإمارات", "الامارات"),
+    ("country", "EG"): ("مصر",),
+}
+
+_UNITS = re.compile(r"\bunits?\b|\bquantit(?:y|ies)\b|الوحدات", re.I)
+_ORDER_COUNT = re.compile(
+    r"\b(?:how\s+many|number\s+of|count\s+of|counts?\s+of)\s+(?:\w+[\s-]+){0,3}?orders\b"
+    r"|\bcount\s+(?:the\s+|all\s+)?(?:\w+[\s-]+){0,2}?orders\b"
+    r"|\border[\s-]+counts?\b|\b(?:orders|invoices)\s+(?:count|counts)\b"
+    r"|عدد\s+(?:ال)?طلبات|عدد\s+الطلبات",
+    re.I,
+)
+_INVOICE_COUNT = re.compile(
+    r"\b(?:how\s+many|number\s+of|count\s+of)\s+(?:\w+\s+){0,2}?invoices\b", re.I
+)
+_CUSTOMER_COUNT = re.compile(
+    r"\b(?:how\s+many|number\s+of|count\s+of)\s+(?:\w+\s+){0,3}?customers\b"
+    r"|\b(?:distinct|unique)\s+customers\b|عملائها\s+الفريدين|العملاء\s+الفريدين|عدد\s+العملاء",
+    re.I,
+)
+_AVERAGE = re.compile(r"\baverage\s+order\s+values?\b|\baov\b|متوسط\s+قيمة\s+الطلب", re.I)
+_RATE = re.compile(
+    r"\bcancell?ation\s+(?:rate|percentage|ratio)s?\b"
+    r"|\bcancell?ed\s+(?:orders\s+)?(?:rate|percentage|ratio)\b|\brate\s+of\s+cancell?ation",
+    re.I,
+)
+_ORDER_VALUE = re.compile(
+    r"\b(?:entire|whole|full|total)\s+(?:net\s+)?value\s+of\s+(?:the\s+)?(?:matching\s+)?orders\b"
+    r"|\bbasket\s+(?:value|revenue|sales)\b|\bwhole[- ]order\s+(?:value|revenue|sales)\b",
+    re.I,
+)
+_INVOICE_AMOUNT = re.compile(
+    r"\binvoice\s+(?:amounts?|totals?|values?)\b|\binvoiced\s+amounts?\b|\btotal\s+invoice",
+    re.I,
+)
+_NET = re.compile(r"\bnet\s+sales\b|\bsales\b|\brevenue\b|صافي\s+المبيعات|المبيعات", re.I)
+_POINTS = re.compile(
+    r"\bpercentage[- ]points?\b|\bpp\b|\bpoints?\s+(?:gap|difference|change)\b"
+    r"|نقاط?\s+مئوية|نقطة\s+مئوية",
+    re.I,
+)
+_DIFFERENCE = re.compile(r"\bdifference\b|\bgap\b|\bminus\b|الفرق", re.I)
+# "by how much did the highest beat the lowest?"
+_SPREAD = re.compile(
+    r"\bby\s+how\s+much\b.*\b(?:beat|lead|exceed|ahead|above|more|higher|lowest)\b"
+    r"|\bhow\s+(?:far|much)\s+(?:ahead|above|higher)\b"
+    r"|\b(?:gap|difference)\s+between\s+the\s+(?:highest|top|best)\s+and\s+the\s+(?:lowest|bottom|worst)\b",
+    re.I | re.S,
+)
+_OVERLAP = re.compile(
+    r"\bin\s+both\b|\bboth\s+(?:months|periods|quarters|years)\b|\boverlap\w*\b"
+    r"|\brepeat\s+customers\b|\bordered\s+in\s+both\b|في\s+كلا",
+    re.I,
+)
+_OVERALL = re.compile(
+    r"\bsingle\s+(?:\w+\s+){0,2}(?:average|total|figure|number)\b|\boverall\b"
+    r"|\b(?:two|both|the)\s+(?:months|quarters|periods)\s+combined\b|\bcombined\s+total\b"
+    r"|\bunion\b|\bin\s+either\b|\bacross\s+the\s+two\b|\bwhole\s+(?:period|half)\b"
+    r"|\baltogether\b",
+    re.I,
+)
+_DEPENDENT = re.compile(
+    r"\b(?:then|and)\s+(?:give|find|show|tell)?\s*(?:me\s+)?its\s+rank\b"
+    r"|\bits\s+rank(?:ing)?\s+by\b|\brank(?:s|ed)?\s+by\s+[\w\s]+\s+among\b",
+    re.I,
+)
+_NAMES = re.compile(
+    r"\bnamed\s+customers?\b|\bcustomer\s+names?\b|\bactual\s+(?:customer\s+)?names\b"
+    r"|\bunknown\s+customers?\b",
+    re.I,
+)
+_GROWTH_MOST = re.compile(
+    r"\b(?:grew|growth|grown|increased?|rose|risen)\b[^.?!]*\b(?:most|largest|biggest|fastest)\b"
+    r"|\b(?:most|largest|biggest|fastest)\b[^.?!]*\b(?:growth|increase|rise)\b",
+    re.I,
+)
+_TOP = re.compile(
+    rf"\b(?:top|best|bottom|worst|first)\s+{_COUNT}\b|\b{_COUNT}\s+(?:best|top|worst)[- ]selling\b"
+    rf"|\brank\s+the\s+{_COUNT}\b",
+    re.I,
+)
+_RANKING = re.compile(
+    r"\brank\w*\b|\bbest[- ]selling\b|\btop\b|\bhighest\b|\bmost\b|\blargest\b|\bleading\b",
+    re.I,
+)
+_SALES_REP = re.compile(
+    r"\bsales\s*reps?\b|\bsales\s+representatives?\b|\bsalespe(?:rson|ople)\b"
+    r"|\baccount\s+executives?\b|\breps?\b",
+    re.I,
+)
+_BARE_QUARTER = re.compile(r"\bQ([1-4])\b(?!\s*(?:of\s+)?\d{4})", re.I)
+_BARE_MONTH = re.compile(
+    r"\b(" + "|".join(calendar.month_name[i] for i in range(1, 13)) + r")\b(?!\s+\d{4})",
+    re.I,
+)
+_YEARS = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
+_SPLIT_WORDS = {
+    "month": re.compile(
+        r"\b(?:by|per|each|every|which)\s+month\b|\bmonthly\b|\bmonth[- ]by[- ]month\b"
+        r"|\bmonth\s+had\b|\b(?:in\s+)?each\s+month\b",
+        re.I,
+    ),
+    "quarter": re.compile(
+        r"\b(?:by|per|each|every|which)\s+quarter\b|\bquarterly\b|\bquarter\s+had\b", re.I
+    ),
+}
+_CATEGORY_WORDS = {
+    "product": re.compile(
+        r"\bproducts?\b[^.?!]{0,40}\b(?:most|best|rank|top|highest|lowest)\b"
+        r"|\b(?:most|best|rank|top|highest|lowest)\b[^.?!]{0,40}\bproducts?\b"
+        r"|\b(?:by|per|each|every|which)\s+product\b|\bamong\s+all\s+products\b",
+        re.I,
+    ),
+    "region": re.compile(r"\b(?:by|per|each|every|which)\s+region\b|\bregions\b", re.I),
+    "country": re.compile(r"\b(?:by|per|each|every|which)\s+country\b|\bcountries\b", re.I),
+    "tier": re.compile(r"\b(?:by|per|each|every|which)\s+tier\b|\btiers\b", re.I),
+    "customer": re.compile(r"\b(?:by|per|each|every|which)\s+customer\b|\btop\s+customers\b", re.I),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class Needs:
+    """The parts of a question a complete answer must cover."""
+
+    entities: tuple[tuple[str, str], ...] = ()  # (dimension, stored value)
+    measures: tuple[str, ...] = ()  # in the order the question names them
+    periods: tuple[Period, ...] = ()  # named in the question, in order
+    share: bool = False
+    points: bool = False
+    difference: bool = False
+    overlap: bool = False
+    overall: bool = False
+    dependent_rank: bool = False
+    issue_date: bool = False
+    customer_names: bool = False
+    most_growth: bool = False
+    spread: bool = False  # how far the highest is above the lowest
+    ranked_by: str | None = None  # "the month with the highest cancellation rate"
+    top: int | None = None
+    splits: tuple[str, ...] = field(default=())  # dimensions the question splits by
+
+    @property
+    def beyond_totals(self) -> bool:
+        """Whether a plain company total of one period could not answer this."""
+
+        return bool(
+            self.entities
+            or set(self.measures) - {"net_sales", "orders", "average_order"}
+            or self.share
+            or self.points
+            or self.difference
+            or self.overlap
+            or self.dependent_rank
+            or self.issue_date
+            or self.customer_names
+            or self.top
+            or self.splits
+            or len(self.periods) > 1
+        )
+
+
+def _positions(pattern: re.Pattern[str], text: str) -> int | None:
+    found = pattern.search(text)
+    return found.start() if found else None
+
+
+def _entities(question: str, vocab: an.Vocab) -> list[tuple[str, str]]:
+    """Products, tiers, regions and countries the question names (not ones it excludes);
+    "Platform 2" inside "Platform 2 Pro" is the longer name only."""
+
+    out: list[tuple[int, str, str]] = []
+    masked = question
+    names: list[tuple[str, str, str]] = []
+    for dim in ("product", "region", "country", "tier"):
+        for value in vocab.values.get(dim, ()):
+            for name in {an.show_value(dim, value), value.replace("_", " ")}:
+                names.append((dim, value, name))
+            for name in _AR_PLACES.get((dim, value), ()):
+                names.append((dim, value, name))
+    for word, code in an.COUNTRY_WORDS.items():
+        if code in vocab.values.get("country", ()) and code != "ZZ" and len(word) > 2:
+            names.append(("country", code, word))
+    tiers_named = re.search(r"\btiers?\b|الفئة", question, re.I) is not None
+    for dim, value, name in sorted(names, key=lambda n: -len(n[2])):
+        if dim == "tier" and not tiers_named:
+            continue
+        if len(name) < 3:
+            continue
+        pattern = re.compile(rf"(?<![\w-]){re.escape(name)}(?![\w])", re.I)
+        for match in pattern.finditer(masked):
+            before = masked[: match.start()]
+            masked = masked[: match.start()] + "\0" * len(match.group()) + masked[match.end() :]
+            if _NOT_BEFORE.search(before):
+                continue
+            out.append((match.start(), dim, value))
+    seen: dict[tuple[str, str], int] = {}
+    for at, dim, value in sorted(out):
+        seen.setdefault((dim, value), at)
+    return list(seen)
+
+
+def _named_periods(question: str) -> list[Period]:
+    """Periods named in the question, with a lone year lent to "Q1 and Q2" or "January"."""
+
+    found = {(p.start, p.end): p for p in extract_periods(question)}
+    years = sorted({int(y) for y in _YEARS.findall(question)})
+    if len(years) == 1:
+        year = years[0]
+        for match in _BARE_QUARTER.finditer(question):
+            q = int(match.group(1))
+            period = span((year, 3 * q - 2), (year, 3 * q))
+            if period is not None:
+                found.setdefault((period.start, period.end), period)
+        for match in _BARE_MONTH.finditer(question):
+            month = list(calendar.month_name).index(match.group(1).capitalize())
+            period = span((year, month), (year, month))
+            if period is not None:
+                found.setdefault((period.start, period.end), period)
+    halves = re.finditer(r"\bH([12])\b(?:\s+(\d{4}))?", question, re.I)
+    for match in halves:
+        year_text = match.group(2) or (str(years[0]) if len(years) == 1 else None)
+        if year_text is None:
+            continue
+        half = an.read_period(f"H{match.group(1)} {year_text}")
+        if half is not None:
+            found.setdefault((half.start, half.end), half)
+    days = [p for p in found.values() if p.kind == "days"]
+    kept = [
+        p
+        for p in found.values()
+        if p.kind == "days" or not any(d.start <= p.end and p.start <= d.end for d in days)
+    ]
+    return sorted(kept, key=lambda p: (p.start, p.end))
+
+
+def read_needs(question: str, vocab: an.Vocab) -> Needs:
+    text = " ".join(question.split())
+    measures: list[tuple[int, str]] = []
+    for key, pattern in (
+        ("units", _UNITS),
+        ("customers", _CUSTOMER_COUNT),
+        ("average_order", _AVERAGE),
+        ("cancellation_rate", _RATE),
+        ("order_value", _ORDER_VALUE),
+        ("invoiced", _INVOICE_AMOUNT),
+    ):
+        if (at := _positions(pattern, text)) is not None:
+            measures.append((at, key))
+    if (at := _positions(_ORDER_COUNT, text)) is not None or (
+        at := _positions(_INVOICE_COUNT, text)
+    ) is not None:
+        measures.append((at, "orders"))
+    keys = [k for _at, k in sorted(measures)]
+    ranked_by = _ranked_by(text)
+    top_match = _TOP.search(text)
+    top = None
+    if top_match:
+        word = next(g for g in top_match.groups() if g)
+        top = int(word) if word.isdigit() else _NUMBERS[word.lower()]
+
+    def asked(pattern: re.Pattern[str]) -> bool:
+        # "do not sum the monthly numbers", "count each customer once": not a split
+        return any(
+            not _NOT_BEFORE.search(text[: m.start()][-40:])
+            and not re.match(r"\s+once\b", text[m.end() :])
+            for m in pattern.finditer(text)
+        )
+
+    splits = [d for d, pattern in _SPLIT_WORDS.items() if asked(pattern)]
+    splits += [d for d, pattern in _CATEGORY_WORDS.items() if asked(pattern)]
+    return Needs(
+        entities=tuple(_entities(text, vocab)),
+        measures=tuple(dict.fromkeys(keys)),
+        periods=tuple(_named_periods(text)),
+        share=bool(an._SHARE_ASK.search(text)),
+        points=bool(_POINTS.search(text)),
+        difference=bool(_DIFFERENCE.search(text)) and len(set(keys)) >= 2,
+        overlap=bool(_OVERLAP.search(text)) and "customers" in keys,
+        overall=bool(_OVERALL.search(text)),
+        dependent_rank=bool(_DEPENDENT.search(text)),
+        issue_date=bool(an._ISSUED.search(text)),
+        customer_names=bool(_NAMES.search(text)),
+        most_growth=bool(_GROWTH_MOST.search(text)),
+        spread=bool(_SPREAD.search(text)),
+        ranked_by=ranked_by,
+        top=top,
+        splits=tuple(dict.fromkeys(splits)),
+    )
+
+
+_RANK_WORD = re.compile(
+    r"\b(?:highest|lowest|most|least|largest|smallest|biggest|best|worst|maximum|minimum)\b",
+    re.I,
+)
+
+
+def _ranked_by(text: str) -> str | None:
+    """The figure the question ranks by: the first one named right after its first ranking
+    word ("the highest cancellation rate", "the most fulfilled units")."""
+
+    for word in _RANK_WORD.finditer(text):
+        after = text[word.end() : word.end() + 45]
+        found = [
+            (m.start(), key)
+            for key, pattern in (
+                ("cancellation_rate", _RATE),
+                ("average_order", _AVERAGE),
+                ("units", _UNITS),
+                ("customers", _CUSTOMER_COUNT),
+                ("invoiced", _INVOICE_AMOUNT),
+                ("net_sales", _NET),
+            )
+            if (m := pattern.search(after)) is not None
+        ]
+        if found:
+            return min(found)[1]
+    return None
+
+
+# What the sales data does not hold: a model's "unsupported" stands for these.
+_NOT_IN_DATA = re.compile(
+    r"\b(?:profit\w*|margins?|costs?|cogs|expenses?|forecast\w*|predict\w*|projections?|"
+    r"targets?|quotas?|budgets?|refunds?|returns?|exchange\s+rates?|currenc\w*|"
+    r"pounds|euros?|commissions?|churn|satisfaction|discounts?|salaries|salary|payroll|"
+    r"sales\s*reps?|salespe\w+|inventory|stock)\b|الربح|الهامش|التكلفة|توقع",
+    re.I,
+)
+
+
+def outside_the_data(question: str) -> bool:
+    """Whether the question names something the sales data does not hold."""
+
+    return bool(_NOT_IN_DATA.search(question))
+
+
+def asks_sales_reps(question: str) -> bool:
+    """ "Which sales rep closed the most deals?": the data records no sales reps."""
+
+    return bool(_SALES_REP.search(question)) and bool(
+        re.search(
+            r"\b(?:most|top|best|highest|leading|rank\w*|closed|sold|sells|how\s+many|which|"
+            r"who|revenue|sales\s+by|deals?)\b",
+            question,
+            re.I,
+        )
+    )
+
+
+def complete(plan: an.Plan, needs: Needs) -> an.Plan:
+    """The plan with the calculations the question names attached where the plan's shape
+    allows them (the rules add these; the model is not asked to)."""
+
+    extras = list(plan.extras)
+    timed = bool(plan.time_dim) or plan.compared
+
+    def add(name: str, ok: bool) -> None:
+        if ok and name not in extras:
+            extras.append(name)
+
+    add("total_row", needs.overall and timed)
+    add(
+        "overlap",
+        needs.overlap and "customers" in plan.measures and len(plan.group_dims) == 1 and timed,
+    )
+    add(
+        "difference",
+        needs.difference and an.difference_pair(plan) is not None and not plan.group_dims,
+    )
+    plan_with_shares = plan if plan.shares or not needs.points else replace(plan, shares=True)
+    add(
+        "share_change",
+        needs.points and bool(plan_with_shares.share_keys()) and plan_with_shares.per_period_shares,
+    )
+    add(
+        "share_gap",
+        needs.points and len(plan_with_shares.share_keys()) >= 2 and len(plan.group_dims) == 1,
+    )
+    add(
+        "dependent_rank",
+        needs.dependent_rank
+        and len(plan.measures) >= 2
+        and len(plan.group_dims) == 1
+        and plan.group_dims[0] in an.CATEGORY_DIMS,
+    )
+    add("customer_names", needs.customer_names)
+    ranked = needs.ranked_by
+    if (
+        ranked
+        and (plan.order or plan.top)
+        and ranked in plan.measures
+        and plan.measures[0] != ranked
+    ):
+        # The plan ranks by the figure the question ranks by (the rate, not the count).
+        plan = replace(plan, measures=(ranked, *[m for m in plan.measures if m != ranked]))
+    add("together", needs.share and bool(needs.top) and bool(plan.top) and (plan.top or 0) >= 2)
+    add("spread", needs.spread and bool(plan.group_dims) and not (plan.top and plan.top < 2))
+    focus = list(plan.focus)
+    for dim, value in needs.entities:
+        if dim in plan.dims and an.show_value(dim, value) not in focus:
+            focus.append(an.show_value(dim, value))
+    shares = plan_with_shares.shares if {"share_change", "share_gap"} & set(extras) else plan.shares
+    return replace(plan, extras=tuple(extras), focus=tuple(focus), shares=shares)
+
+
+def _covers_period(plan: an.Plan, period: Period) -> bool:
+    if plan.uncovered and any(
+        p.start <= period.end and period.start <= p.end for p in plan.uncovered
+    ):
+        return True  # partly after the data: the covered part is answered and labelled
+    if any(p.start == period.start and p.end == period.end for p in plan.periods):
+        return True
+    whole = plan.whole
+    inside = whole.start <= period.start and period.end <= whole.end
+    if not inside:
+        return False
+    if (period.start, period.end) == (whole.start, whole.end):
+        return True
+    # A quarter or a month inside a span split by that step is one of its groups.
+    grain = plan.time_dim
+    if grain == "quarter" and period.kind in ("quarter", "month"):
+        return True
+    if grain == "month" and period.kind == "month":
+        return True
+    # The whole of the compared periods is the total row.
+    return "total_row" in plan.extras and plan.compared
+
+
+def unmet(plan: an.Plan, needs: Needs) -> list[str]:
+    """The parts of the question this plan does not answer, in words (empty: all of it)."""
+
+    out: list[str] = []
+    filters = dict(plan.filters)
+    for dim, value in needs.entities:
+        if value in filters.get(dim, ()) or dim in plan.dims:
+            continue
+        out.append(f"the {an.CATEGORY_DIMS[dim].words} {an.show_value(dim, value)}")
+    shown = set(plan.shown())
+    for key in needs.measures:
+        if key not in shown:
+            out.append(an.measure(key).words)
+    for period in needs.periods:
+        if not _covers_period(plan, period):
+            out.append(f"the period {period.label}")
+    if needs.share and not plan.share_keys():
+        out.append("each one's share of the total")
+    if needs.points and not {"share_change", "share_gap"} & set(plan.extras):
+        out.append("the change or gap in percentage points")
+    if needs.difference and "difference" not in plan.extras:
+        out.append("the difference between the two figures")
+    if needs.overlap and "overlap" not in plan.extras:
+        out.append("the customers who ordered in both periods")
+    if needs.overall and (plan.time_dim or plan.compared) and "total_row" not in plan.extras:
+        out.append(f"the figure for {plan.whole.label} as a whole")
+    if needs.dependent_rank and "dependent_rank" not in plan.extras:
+        out.append("the leader's rank by the second figure")
+    if needs.issue_date and plan.date_basis != "issue_date":
+        out.append("dating invoices by their issue date")
+    if needs.customer_names and "customer_names" not in plan.extras:
+        out.append("whether the orders name actual customers")
+    if needs.spread and "spread" not in plan.extras:
+        out.append("how far the highest is above the lowest")
+    if needs.top and plan.top and needs.top != plan.top:
+        out.append(f"the top {needs.top}")
+    return out
+
+
+def _period_text(period: Period) -> str:
+    return period.label
+
+
+def rule_plan(question: str, needs: Needs, reference: date, latest: Period | None) -> str:  # noqa: PLR0915 - one pass over the named parts
+    """A plan written from the question's named parts alone (JSON, for ``read_plan``)."""
+
+    text = " ".join(question.split())
+    measures = [m for m in needs.measures if m != "cancellation_rate"]
+    if "cancellation_rate" in needs.measures:
+        measures = ["cancellation_rate", "cancelled_orders", "orders"]
+    net_at = _positions(_NET, text)
+    if net_at is not None and "net_sales" not in measures and "invoiced" not in measures:
+        positions = {m: _positions_of(m, text) for m in measures}
+        before = [m for m in measures if (positions[m] or 0) < net_at]
+        measures = [*before, "net_sales", *[m for m in measures if m not in before]]
+    if not measures:
+        measures = ["net_sales"]
+    measures = measures[: an.MAX_MEASURES]
+    group_by: list[str] = []
+    entity_dims = {dim for dim, _v in needs.entities}
+    for dim in needs.splits:
+        if dim in an.CATEGORY_DIMS and dim in entity_dims and dim != "product":
+            continue  # "Gulf's share of the regions": Gulf is named, the split stays
+        if dim not in group_by:
+            group_by.append(dim)
+    if needs.dependent_rank and "product" not in group_by and re.search(r"\bproducts?\b", text):
+        group_by.insert(0, "product")
+    group_by = [d for d in group_by if d in an.CATEGORY_DIMS][:1] + [
+        d for d in group_by if d in an.TIME_DIMS
+    ][:1]
+    named = list(needs.periods)
+    periods: dict[str, object]
+    days = [p for p in named if p.kind == "days"]
+    if len(named) >= 2:
+        # Named periods are compared; split by their own step, the rules of read_plan make
+        # them the groups (or one span when they run back to back).
+        outer = [p for p in named if all(p.start <= q.start and q.end <= p.end for q in named)]
+        each = [p for p in named if p not in outer] if len(named) >= 3 and outer else named
+        periods = {
+            "each": [
+                _period_text(p) for p in [*each, *([outer[0]] if len(each) < len(named) else [])]
+            ]
+        }
+    elif named:
+        whole = max(named, key=lambda p: (p.end - p.start).days)
+        periods = {"one": _period_text(whole)}
+    elif years := sorted({int(y) for y in _YEARS.findall(text)}):
+        periods = {"from": str(years[0]), "to": str(years[-1])}
+    elif latest is not None:
+        periods = {"one": latest.label}
+    else:
+        periods = {"one": str(reference.year)}
+    if days and len(days) == len(named) and len(days) >= 2:
+        periods = {"each": [p.label for p in days]}
+    filters: dict[str, list[str]] = {}
+    for dim, value in needs.entities:
+        if dim in group_by:
+            continue
+        filters.setdefault(dim, []).append(an.show_value(dim, value))
+    if re.search(r"\boverdue\b", text, re.I):
+        filters["invoice_status"] = ["Overdue"]
+    elif re.search(r"\bpaid\s+invoices?\b", text, re.I):
+        filters["invoice_status"] = ["Paid"]
+    if "invoice_status" in filters and "invoiced" not in measures:
+        measures = ["invoiced", *[m for m in measures if m != "net_sales"]][: an.MAX_MEASURES]
+    top = needs.top
+    sort = None
+    if group_by and group_by[0] in an.CATEGORY_DIMS and _RANKING.search(text):
+        sort = (
+            "asc" if re.search(r"\b(?:lowest|least|fewest|worst|bottom)\b", text, re.I) else "desc"
+        )
+    if group_by and group_by[0] in an.TIME_DIMS and re.search(r"\bhighest|\bmost\b", text, re.I):
+        sort = "desc"
+    raw = {
+        "measures": measures,
+        "group_by": group_by,
+        "periods": periods,
+        "filters": filters,
+        "sort": sort,
+        "top": top,
+        "chart": None,
+    }
+    return json.dumps(raw)
+
+
+def _positions_of(key: str, text: str) -> int | None:
+    pattern = {
+        "units": _UNITS,
+        "customers": _CUSTOMER_COUNT,
+        "average_order": _AVERAGE,
+        "order_value": _ORDER_VALUE,
+        "invoiced": _INVOICE_AMOUNT,
+        "orders": _ORDER_COUNT,
+        "cancelled_orders": _RATE,
+    }.get(key)
+    return _positions(pattern, text) if pattern is not None else None

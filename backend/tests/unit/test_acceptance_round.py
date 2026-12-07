@@ -53,8 +53,8 @@ def test_a_share_question_keeps_every_row_not_only_the_top_one() -> None:
     )
     assert p.top is None and p.order == "asc"
     assert p.describe() == (
-        "net sales by region, with each one's share of the total, lowest first, 2025 "
-        "(fulfilled orders)"
+        "net sales by region, with each one's share of the total (the denominator: all net "
+        "sales of the company), lowest first, 2025 (fulfilled orders)"
     )
 
 

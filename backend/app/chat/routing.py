@@ -266,6 +266,10 @@ def _company_handler(text: str) -> tuple[Handler, str] | None:
         return "code", "repository_terms"
     sales = bool(_TOPIC.search(text))
     documents = bool(_DOCUMENTS.search(text))
+    if _REP_FIGURES.search(text) and not _WHY.search(text):
+        # "Which sales rep closed the most deals?": a figures question the sales data cannot
+        # answer (it records no sales rep); the report says so instead of a document search.
+        return "report", "sales_rep_figures"
     if sales and _WHY.search(text):
         return "documents", "explanation_of_figures"
     if _asks_sales_data(text):
@@ -289,6 +293,13 @@ def _company_handler(text: str) -> tuple[Handler, str] | None:
     return None
 
 
+# A ranking or count of sales reps' results (not their commission policy).
+_REP_FIGURES = re.compile(
+    r"(?=.*\b(?:sales\s*reps?|sales\s+representatives?|salespe(?:rson|ople)|account\s+executives?)\b)"
+    r"(?=.*\b(?:most|top|best|highest|lowest|leading|rank\w*|closed|sold|how\s+many|"
+    r"which|who)\b)(?!.*\b(?:commission|policy|polic(?:y|ies)|approv\w*|quota|playbook)\b)",
+    re.I | re.S,
+)
 _READ_AS: dict[str, Handler] = {
     "sales": "report",
     "documents": "documents",
@@ -305,6 +316,7 @@ _RULES_DECIDE = frozenset(
         "report_request",
         "sales_policy",
         "sales_data_terms",
+        "sales_rep_figures",
     }
 )
 

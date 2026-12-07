@@ -22,8 +22,8 @@ from __future__ import annotations
 import calendar
 import re
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, field
-from datetime import date
+from dataclasses import dataclass, field, replace
+from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from itertools import pairwise
 from typing import Any, Literal
@@ -39,7 +39,8 @@ MAX_MEASURES = 3
 DEFAULT_CUSTOMER_TOP = 10
 
 Source = Literal["orders", "lines", "invoices"]
-Kind = Literal["money", "integer"]
+Kind = Literal["money", "integer", "percent"]
+DateBasis = Literal["order_date", "issue_date"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,11 +100,69 @@ MEASURES: dict[str, Measure] = {
             {"invoices": "sum(i.amount)"},
             "invoiced amount",
         ),
+        # Cancelled orders among every order counted (the plan then counts every status).
+        Measure(
+            "cancelled_orders",
+            "Cancelled orders",
+            "integer",
+            {"orders": "count(*) FILTER (WHERE o.status = 'CANCELLED')"},
+            "cancelled orders",
+        ),
+        # The whole net value of the orders that contain a matching product line, each order
+        # counted once (never once per matching line): only in the order roll-up query.
+        Measure(
+            "order_value",
+            "Net value of the matching orders (each order once)",
+            "money",
+            {"lines": "sum(o.subtotal)"},
+            "the whole net value of the matching orders (each order counted once)",
+        ),
     )
 }
 # Worked out here from two queried measures, with exact decimals.
 AVERAGE = Measure("average_order", "Average order value", "money", {}, "average order value")
-ALL_MEASURES = (*MEASURES, AVERAGE.key)
+RATE = Measure(
+    "cancellation_rate",
+    "Cancellation rate (cancelled ÷ all orders)",
+    "percent",
+    {},
+    "cancellation rate (cancelled orders ÷ all orders of every status)",
+)
+# A derived measure and the two queried measures it is worked out from (part, whole).
+DERIVED: dict[str, tuple[str, str]] = {
+    AVERAGE.key: ("net_sales", "orders"),
+    RATE.key: ("cancelled_orders", "orders"),
+}
+ALL_MEASURES = (*MEASURES, AVERAGE.key, RATE.key)
+# What the model may call a measure, read as the catalogue's name.
+MEASURE_ALIASES = {
+    "sales": "net_sales",
+    "revenue": "net_sales",
+    "net_revenue": "net_sales",
+    "order_count": "orders",
+    "invoices": "orders",
+    "invoice_count": "orders",
+    "number_of_orders": "orders",
+    "distinct_customers": "customers",
+    "unique_customers": "customers",
+    "customer_count": "customers",
+    "units_sold": "units",
+    "quantity": "units",
+    "aov": "average_order",
+    "average_order_value": "average_order",
+    "cancelled": "cancelled_orders",
+    "cancellations": "cancelled_orders",
+    "cancelled_count": "cancelled_orders",
+    "cancelled_percentage": "cancellation_rate",
+    "cancellation_percentage": "cancellation_rate",
+    "cancelled_rate": "cancellation_rate",
+    "cancel_rate": "cancellation_rate",
+    "basket_value": "order_value",
+    "order_net_value": "order_value",
+    "matching_order_value": "order_value",
+    "orders_net_value": "order_value",
+    "whole_order_value": "order_value",
+}
 
 TIME_DIMS = ("month", "quarter", "year")
 
@@ -223,10 +282,40 @@ class Plan:
     chart: str
     notes: tuple[str, ...] = ()
     shares: bool = False  # the question asks for shares of the total
+    date_basis: DateBasis = "order_date"  # invoices may be dated by their issue date
+    # Calculations the question asks for beyond the table (app.reporting.requirements):
+    # "total_row", "overlap", "difference", "share_change", "share_gap", "dependent_rank",
+    # "customer_names".
+    extras: tuple[str, ...] = ()
+    focus: tuple[str, ...] = ()  # group labels the question names ("Gulf")
+    # The asked days after the end of the data (the periods hold only the covered part).
+    uncovered: tuple[Period, ...] = ()
 
     @property
     def compared(self) -> bool:
         return len(self.periods) > 1
+
+    @property
+    def date_column(self) -> str:
+        return "i.issue_date" if self.date_basis == "issue_date" else "o.order_date"
+
+    def label(self, key: str) -> str:
+        """A measure's label in this plan: on invoices an order count counts invoices."""
+
+        if key == "orders" and self.source == "invoices":
+            return "Invoices"
+        if key == "net_sales" and "order_value" in self.measures:
+            return "Net sales of the matching product lines"
+        return measure(key).label
+
+    def words(self, key: str) -> str:
+        if key == "orders" and self.source == "invoices":
+            return "invoices"
+        if key == "orders" and self.source == "lines" and dict(self.filters).get("product"):
+            return "orders (each counted once)"
+        if key == "net_sales" and "order_value" in self.measures:
+            return "net sales of the matching product lines only"
+        return measure(key).words
 
     @property
     def whole(self) -> Period:
@@ -250,9 +339,10 @@ class Plan:
     def queried(self) -> tuple[str, ...]:
         """The measures the query returns: the asked ones, plus what an average needs."""
 
-        out = [m for m in self.measures if m != AVERAGE.key]
-        if AVERAGE.key in self.measures:
-            out += [m for m in ("net_sales", "orders") if m not in out]
+        out = [m for m in self.measures if m not in DERIVED]
+        for key in self.measures:
+            if key in DERIVED:
+                out += [m for m in DERIVED[key] if m not in out]
         return tuple(out)
 
     def shown(self) -> tuple[str, ...]:
@@ -262,7 +352,49 @@ class Plan:
         out += [m for m in self.queried() if m not in out]
         return tuple(out)
 
-    def describe(self) -> str:
+    def share_keys(self) -> tuple[str, ...]:
+        """The measures given a share of their total, one column each ("net_sales_share")."""
+
+        if not (self.shares and self.group_dims):
+            return ()
+        return tuple(f"{m}_share" for m in self.measures if m not in DERIVED and additive(self, m))
+
+    def columns(self) -> tuple[str, ...]:
+        """Every column of the table: the measures, then shares and a difference."""
+
+        out = [*self.shown(), *self.share_keys()]
+        if "difference" in self.extras and difference_pair(self):
+            out.append("difference")
+        return tuple(out)
+
+    def column_label(self, key: str) -> str:
+        if key.endswith("_share"):
+            base = key[: -len("_share")]
+            whole = "its period's" if self.per_period_shares else "the"
+            return f"Share of {whole} total {self.label(base).lower()} (%)"
+        if key == "difference":
+            a, b = difference_pair(self) or ("", "")
+            return f"Difference ({self.label(a).lower()} \u2212 {self.label(b).lower()})"
+        return self.label(key)
+
+    def column_kind(self, key: str) -> Kind:
+        if key.endswith("_share"):
+            return "percent"
+        if key == "difference":
+            a, _b = difference_pair(self) or ("orders", "")
+            return measure(a).kind
+        return measure(key).kind
+
+    @property
+    def per_period_shares(self) -> bool:
+        """Shares of a split by period and item are of each period's own total."""
+
+        keys = self.group_dims
+        return len(keys) == 2 and (
+            keys[0] == "period" or keys[0] in TIME_DIMS or keys[1] in TIME_DIMS
+        )
+
+    def describe(self) -> str:  # noqa: PLR0915 - one pass over the plan's parts
         """The plan in words, written by rules (shown to the employee and to the checker)."""
 
         statuses = dict(self.filters).get("invoice_status", ())
@@ -270,7 +402,7 @@ class Plan:
 
         def words(key: str) -> str:
             # "overdue invoice amount": the words of the question, not a filter after them
-            return f"{kind} invoice amount" if key == "invoiced" and kind else measure(key).words
+            return f"{kind} invoice amount" if key == "invoiced" and kind else self.words(key)
 
         figures = _join([words(m) for m in self.measures])
         text = figures
@@ -291,9 +423,21 @@ class Plan:
             text += " by " + " and ".join(
                 CATEGORY_DIMS[d].words if d in CATEGORY_DIMS else d for d in splits
             )
-        if self.shares and len(self.dims) == 1:
-            text += ", with each one's share of the total"
-        if self.order and not self.top and self.dims:
+        if self.share_keys():
+            if self.per_period_shares:
+                text += ", with each one's share of its period's total"
+            elif len(self.dims) == 1 or self.compared:
+                scope = [
+                    f"{CATEGORY_DIMS[k].words} {_join([show_value(k, v) for v in vs], 'or')}"
+                    for k, vs in self.filters
+                    if k in CATEGORY_DIMS
+                ]
+                whole = f"all {words(self.measures[0])}" + (
+                    f" of {_join(scope)}" if scope else " of the company"
+                )
+                text += f", with each one's share of the total (the denominator: {whole})"
+        # Splits by time are always shown in time order: say "highest first" only when true.
+        if self.order and not self.top and _by_value(self.group_dims):
             text += ", lowest first" if self.order == "asc" else ", highest first"
         if self.compared:
             text += ", " + _join([p.label for p in self.periods]) + " compared"
@@ -306,6 +450,8 @@ class Plan:
             if key == "invoice_status":
                 if "invoiced" not in self.measures:
                     text += f", {shown.lower()} invoices only"
+            elif key == "product":
+                text += f", product {shown} only (no other product, however similar its name)"
             else:
                 text += (
                     f", {CATEGORY_DIMS[key].words} {_join([show_value(key, v) for v in values])}"
@@ -313,10 +459,15 @@ class Plan:
         if self.source == "invoices":
             if "invoice_status" not in dict(self.filters):
                 text += " (invoices of every status)"
+            if self.date_basis == "issue_date":
+                text += " by invoice issue date"
         elif self.statuses:
             text += f" ({_join([s.lower() for s in self.statuses], 'or')} orders)"
         else:
             text += " (orders of every status)"
+        extra = [EXTRA_WORDS[e](self) for e in self.extras if e in EXTRA_WORDS]
+        if extra:
+            text += "; also " + _join([e for e in extra if e])
         return text
 
     def title(self) -> str:
@@ -331,7 +482,77 @@ def _plural(word: str) -> str:
 
 
 def measure(key: str) -> Measure:
-    return AVERAGE if key == AVERAGE.key else MEASURES[key]
+    if key == AVERAGE.key:
+        return AVERAGE
+    if key == RATE.key:
+        return RATE
+    return MEASURES[key]
+
+
+def difference_pair(plan: Plan) -> tuple[str, str] | None:
+    """The two asked figures of the same kind whose difference is asked (first minus second)."""
+
+    same = [m for m in plan.measures if measure(m).kind != "percent"]
+    for a, b in pairwise(same):
+        if measure(a).kind == measure(b).kind:
+            return a, b
+    return None
+
+
+def _extra_total(plan: Plan) -> str:
+    return f"the figures for {plan.whole.label} as a whole (a total row)"
+
+
+def _extra_difference(plan: Plan) -> str:
+    pair = difference_pair(plan)
+    if pair is None:
+        return ""
+    return f"the difference {plan.words(pair[0])} minus {plan.words(pair[1])}"
+
+
+def _extra_overlap(plan: Plan) -> str:
+    return "the customers in both periods and in either period (each customer counted once)"
+
+
+def _extra_share_change(plan: Plan) -> str:
+    who = _join(list(plan.focus)) or "each one"
+    return f"the change in {who}'s share in percentage points"
+
+
+def _extra_share_gap(plan: Plan) -> str:
+    who = _join(list(plan.focus)) or "each one"
+    names = _join([plan.words(m) for m in plan.measures if m not in DERIVED][:2])
+    return f"{who}'s shares of {names}, their two denominators and the gap in percentage points"
+
+
+def _extra_rank(plan: Plan) -> str:
+    if len(plan.measures) < 2:
+        return ""
+    return (
+        f"the leader by {plan.words(plan.measures[0])} (ties named) and its rank by "
+        f"{plan.words(plan.measures[1])} among all of them"
+    )
+
+
+def _extra_names(plan: Plan) -> str:
+    return (
+        "whether the orders name actual customers (orders under the placeholder customer "
+        "“Uploaded file” have no customer name)"
+    )
+
+
+EXTRA_WORDS: dict[str, Callable[[Plan], str]] = {
+    "total_row": _extra_total,
+    "difference": _extra_difference,
+    "overlap": _extra_overlap,
+    "share_change": _extra_share_change,
+    "share_gap": _extra_share_gap,
+    "dependent_rank": _extra_rank,
+    "customer_names": _extra_names,
+    "spread": lambda _plan: "how far the highest is above the lowest",
+    "together": lambda plan: f"what share the top {plan.top} make together",
+}
+PLACEHOLDER_CUSTOMER = "Uploaded file"
 
 
 def _join(items: Sequence[str], word: str = "and") -> str:
@@ -390,7 +611,7 @@ def _from_to(first: Period, last: Period) -> Period | None:
     return found
 
 
-def _periods(raw: Any, problems: list[str]) -> tuple[Period, ...]:
+def _periods(raw: Any, problems: list[str], flags: list[str] | None = None) -> tuple[Period, ...]:
     if isinstance(raw, str):
         raw = {"one": raw}
     if isinstance(raw, list):
@@ -417,6 +638,18 @@ def _periods(raw: Any, problems: list[str]) -> tuple[Period, ...]:
         if any(p is None for p in found):
             return ()
         periods = sorted((p for p in found if p is not None), key=lambda p: p.start)
+        # "Q1, Q2 and the whole of H1": the whole is the total of its parts, not a third
+        # period. It is dropped here and asked for as a total row.
+        if len(periods) >= 3:
+            outer = [
+                p
+                for p in periods
+                if all(p.start <= q.start and q.end <= p.end for q in periods if q is not p)
+            ]
+            if len(outer) == 1:
+                periods = [p for p in periods if p is not outer[0]]
+                if flags is not None:
+                    flags.append("total_row")
         for a, b in pairwise(periods):
             if b.start <= a.end:
                 problems.append(f"the periods {a.label} and {b.label} overlap")
@@ -482,6 +715,7 @@ def read_plan(  # noqa: PLR0915 - one checking pass over the plan
     if not measures:
         problems.append(f'"measures" must list 1 to {MAX_MEASURES} of: {", ".join(ALL_MEASURES)}')
         measures = []
+    measures = [MEASURE_ALIASES.get(m.strip().lower(), m.strip().lower()) for m in measures]
     unknown = [m for m in measures if m not in ALL_MEASURES]
     if unknown:
         problems.append(f"unknown measures {unknown}; use only {', '.join(ALL_MEASURES)}")
@@ -515,12 +749,22 @@ def read_plan(  # noqa: PLR0915 - one checking pass over the plan
     if dims and dims[0] in TIME_DIMS and len(dims) == 2:
         dims = [dims[1], dims[0]]  # the category first, so "top" applies to it
 
-    periods = _periods(raw.get("periods"), problems)
-    if len(periods) > 1 and any(d in TIME_DIMS for d in dims):
-        problems.append(
-            'list periods with "each" to compare them, or use {"from","to"} with a month, '
-            "quarter or year split, not both"
-        )
+    flags: list[str] = []
+    periods = _periods(raw.get("periods"), problems, flags)
+    time_dim = next((d for d in dims if d in TIME_DIMS), None)
+    if len(periods) > 1 and time_dim:
+        if all(_is_step(p, time_dim) for p in periods):
+            # "Q1 and Q4 2025" split by quarter: the periods already are the quarters.
+            dims = [d for d in dims if d != time_dim]
+        elif all(b.start == a.end + timedelta(days=1) for a, b in pairwise(periods)):
+            # Back-to-back periods split by month: one span, split by month.
+            joined = _from_to(periods[0], periods[-1])
+            periods = (joined,) if joined else periods
+        if len(periods) > 1 and any(d in TIME_DIMS for d in dims):
+            problems.append(
+                'list periods with "each" to compare them, or use {"from","to"} with a month, '
+                "quarter or year split, not both"
+            )
 
     filters: dict[str, tuple[str, ...]] = {}
     raw_filters = raw.get("filters") or {}
@@ -544,8 +788,22 @@ def read_plan(  # noqa: PLR0915 - one checking pass over the plan
         if matched:
             filters[dim] = tuple(dict.fromkeys(matched))
 
+    # A split by something filtered to one value has one group: it is the filter alone.
+    dims = [d for d in dims if not (d in filters and len(filters[d]) == 1 and d in CATEGORY_DIMS)]
+    focus: list[str] = []
+    asks_share = bool(_SHARE_ASK.search(question))
+    others = [d for d in dims if d in CATEGORY_DIMS]
+    if asks_share and not others and not any(d in TIME_DIMS for d in dims):
+        # "Gulf's share of company sales": the share of one region needs every region in
+        # the denominator, so the region is a split (with Gulf named), not a filter.
+        for dim in ("region", "country", "tier", "product"):
+            if len(filters.get(dim, ())) == 1 and dim not in dims:
+                focus.append(show_value(dim, filters.pop(dim)[0]))
+                dims.insert(0, dim)
+                break
+
     used = set(dims) | set(filters)
-    lines = "units" in measures or bool(used & {"product", "tier"})
+    lines = "units" in measures or "order_value" in measures or bool(used & {"product", "tier"})
     invoices = "invoiced" in measures or "invoice_status" in used
     source: Source = "orders"
     if lines and invoices:
@@ -555,17 +813,44 @@ def read_plan(  # noqa: PLR0915 - one checking pass over the plan
     elif invoices:
         source = "invoices"
     for key in measures:
-        if key != AVERAGE.key and source not in MEASURES[key].sql:
+        if key not in DERIVED and source not in MEASURES[key].sql:
             where = {"lines": "by product", "invoices": "with invoices", "orders": "by order"}
             problems.append(f"{MEASURES[key].words} is not available {where[source]}")
     if AVERAGE.key in measures and source == "invoices":
         problems.append("average order value is not available with invoices")
+    rates = {"cancelled_orders", RATE.key} & set(measures)
+    if rates and source != "orders":
+        problems.append("cancellations are counted by order: drop the product or invoice parts")
+    if rates and "order_status" in filters:
+        problems.append(
+            "a cancellation rate counts orders of every status in its denominator: do not "
+            "filter on order status"
+        )
+    if "order_value" in measures:
+        if not (filters.get("product") or filters.get("tier")):
+            problems.append("the net value of matching orders needs a product or tier filter")
+        if {"product", "tier"} & set(dims):
+            problems.append(
+                "the net value of matching orders cannot be split by product or tier (an order "
+                "can hold several products)"
+            )
 
     statuses: tuple[str, ...] = tuple(default_statuses)
     if "order_status" in filters:
         statuses = filters.pop("order_status")
-    elif "order_status" in dims or source == "invoices":
+    elif "order_status" in dims or source == "invoices" or rates:
         statuses = ()
+
+    date_basis: DateBasis = "order_date"
+    by_issue = str(raw.get("date") or "").lower() in ("issue_date", "invoice_date", "issued")
+    if by_issue or _ISSUED.search(question):
+        if source == "invoices":
+            date_basis = "issue_date"
+        elif _ISSUED.search(question):
+            problems.append(
+                "the question dates invoices by their issue date: measure invoiced amounts "
+                "(invoices) so the issue date can be used"
+            )
 
     top = raw.get("top")
     if top is not None and (not isinstance(top, int) or isinstance(top, bool) or top < 1):
@@ -615,11 +900,33 @@ def read_plan(  # noqa: PLR0915 - one checking pass over the plan
         top=top,
         order=order,
         chart="table",
-        shares=bool(_SHARE_ASK.search(question)),
+        shares=asks_share,
+        date_basis=date_basis,
+        extras=tuple(flags),
+        focus=tuple(focus),
     )
     chart, note = fit_chart(plan, asked_chart)
     notes += [note] if note else []
     return Plan(**{**_fields(plan), "chart": chart, "notes": tuple(notes)})
+
+
+def _is_step(period: Period, grain: str) -> bool:
+    """Whether a period is one whole step of a split ("Q1 2025" for quarter)."""
+
+    if grain == "month":
+        return period.kind == "month"
+    if grain == "quarter":
+        return period.kind == "quarter"
+    return period.kind == "range" and period.label == str(period.start.year)
+
+
+# "Invoices issued in Q1": dated by the invoice issue date, not the order date.
+_ISSUED = re.compile(
+    r"\b(?:issued|issue\s+date|invoice\s+date|date\s+of\s+issue|invoiced\s+(?:in|on|during|between))\b"
+    r"|تاريخ الفاتورة"
+    r"|صدرت",
+    re.I,
+)
 
 
 _NO_SUCH_SPLIT = {
@@ -654,8 +961,18 @@ _MONTH_WORDS = "|".join(
 _DAY_OF_MONTH = re.compile(
     rf"\b\d{{1,2}}(?:st|nd|rd|th)?\s+(?:{_MONTH_WORDS})\b|\b(?:{_MONTH_WORDS})\s+\d{{1,2}}(?:st|nd|rd|th)?\b"
 )
-_ASKED_NO_SPLIT = re.compile(r"\b(?:by|per|each|every)\s+(?:week|day)\b|\b(?:weekly|daily)\b", re.I)
-_SHARE_ASK = re.compile(r"\b(?:share|percent(?:age)?|proportion|portion)\b|%", re.I)
+# "by week", "daily"; not "each day's amount" for named days, which are periods compared.
+_ASKED_NO_SPLIT = re.compile(
+    r"\b(?:by|per|each|every)\s+(?:week|day)\b(?!['\u2019])|\b(?:weekly|daily)\b", re.I
+)
+# A share of a whole: "share", "what percentage of sales", "% of the total". Not a
+# percentage change or a rate ("percentage growth", "cancellation percentage").
+_SHARE_ASK = re.compile(
+    r"\b(?:shares?|proportion|portion|contribut\w*)\b"
+    r"|\bpercent(?:age)?\s+(?:of|each|did|do|does|was|were|is)\b|%\s*of\b|\bwhat\s+%"
+    r"|\u062d\u0635\u0629|\u0646\u0633\u0628\u0629 \u0643\u0644",
+    re.I,
+)
 _HIGH_AND_LOW = re.compile(
     r"(?=.*\b(?:highest|most|largest|biggest|best|top)\b)"
     r"(?=.*\b(?:lowest|least|smallest|worst|bottom)\b)",
@@ -736,38 +1053,114 @@ def _from(plan: Plan) -> str:
     return sql
 
 
-def _between(period: Period) -> str:
+def _between(period: Period, column: str = "o.order_date") -> str:
     return (
-        f"o.order_date >= DATE '{period.start.isoformat()}'"
-        f" AND o.order_date <= DATE '{period.end.isoformat()}'"
+        f"{column} >= DATE '{period.start.isoformat()}'"
+        f" AND {column} <= DATE '{period.end.isoformat()}'"
     )
 
 
-def _where(plan: Plan) -> str:
-    if plan.compared:
-        parts = [" OR ".join(f"({_between(p)})" for p in plan.periods)]
-        clauses = [f"({parts[0]})"]
-    else:
-        clauses = [_between(plan.periods[0])]
+def _filters(plan: Plan) -> list[str]:
+    clauses = []
     if plan.statuses:
         clauses.append(f"o.status IN ({', '.join(_literal(s) for s in plan.statuses)})")
     for dim, values in plan.filters:
         clauses.append(f"{CATEGORY_DIMS[dim].sql} IN ({', '.join(_literal(v) for v in values)})")
-    return " AND ".join(clauses)
+    return clauses
+
+
+def _where(plan: Plan) -> str:
+    column = plan.date_column
+    if plan.compared:
+        parts = [" OR ".join(f"({_between(p, column)})" for p in plan.periods)]
+        clauses = [f"({parts[0]})"]
+    else:
+        clauses = [_between(plan.periods[0], column)]
+    return " AND ".join(clauses + _filters(plan))
 
 
 def _dim_sql(plan: Plan, dim: str) -> str:
+    column = plan.date_column
     if dim == "period":
-        whens = " ".join(f"WHEN {_between(p)} THEN {_literal(p.label)}" for p in plan.periods)
+        whens = " ".join(
+            f"WHEN {_between(p, column)} THEN {_literal(p.label)}" for p in plan.periods
+        )
         return f"CASE {whens} END"
     if dim in TIME_DIMS:
-        return f"date_trunc('{dim}', o.order_date)::date"
+        return f"date_trunc('{dim}', {column})::date"
     return CATEGORY_DIMS[dim].sql
+
+
+# The order roll-up: each matching order once, with its matching lines added up inside it.
+_ROLLUP_MEASURES = {
+    "net_sales": "sum(m.line_sales)",
+    "orders": "count(*)",
+    "customers": "count(DISTINCT o.customer_id)",
+    "units": "sum(m.units)::bigint",
+    "order_value": "sum(o.subtotal)",
+}
+
+
+def _rollup_sql(plan: Plan) -> tuple[str, str]:
+    """Lines matched by product or tier, rolled up to one row per order first, so an order
+    with two matching lines counts once (and its whole value once)."""
+
+    keys = plan.group_dims
+    # Names and literals from the checked plan only (see compile_sql).
+    inner = (
+        "SELECT o.id AS order_id, sum(l.line_total) AS line_sales, sum(l.quantity) AS units"  # noqa: S608
+        f" FROM {_from(plan)} WHERE {_where(plan)} GROUP BY o.id"
+    )
+    outer = "m JOIN reporting.sales_orders o ON o.id = m.order_id"
+    if any(CATEGORY_DIMS[d].needs == "customers" for d in plan.dims if d in CATEGORY_DIMS):
+        outer += " JOIN reporting.sales_customers c ON c.id = o.customer_id"
+    measures = [f"{_ROLLUP_MEASURES[m]} AS {m}" for m in plan.queried()]
+    head = f"WITH m AS ({inner}) SELECT "
+    totals = f"{head}{', '.join(measures)} FROM {outer}"
+    if not keys:
+        return totals, totals
+    selects = [f"{_dim_sql(plan, d)} AS {d}" for d in keys] + measures
+    grouped = f"{head}{', '.join(selects)} FROM {outer}"
+    grouped += f" GROUP BY {', '.join(str(i + 1) for i in range(len(keys)))}"
+    return grouped, totals
+
+
+def _zero(expr: str, kind: Kind) -> str:
+    """An aggregate that reads 0 for a period without rows ("0.00" keeps money exact)."""
+
+    if expr.startswith("count("):
+        return expr
+    return f"coalesce({expr}, {'0.00' if kind == 'money' else '0'})"
+
+
+def _periods_sql(plan: Plan, measures: Sequence[str], source: str) -> str | None:
+    """Compared periods, one SELECT each: a period with no matching orders still has its row
+    (with zeros), so a covered day without sales is shown, not dropped."""
+
+    rest = _filters(plan)
+    parts = []
+    for period in plan.periods:
+        where = " AND ".join([_between(period, plan.date_column), *rest])
+        cells = [f"{_literal(period.label)} AS period", *measures]
+        parts.append(f"SELECT {', '.join(cells)} FROM {source} WHERE {where}")  # noqa: S608
+    sql = " UNION ALL ".join(parts)
+    return sql if len(sql) <= MAX_UNION_CHARS else None
+
+
+MAX_UNION_CHARS = 3600
+
+
+def ordered_by_derived(plan: Plan) -> bool:
+    """A top list ranked by a worked-out figure (a rate) is cut here, not by the query."""
+
+    return bool(plan.top) and plan.measures[0] == RATE.key
 
 
 def compile_sql(plan: Plan) -> tuple[str, str]:
     """(grouped query, totals query), both read-only SELECTs over the reporting views."""
 
+    if "order_value" in plan.measures:
+        return _rollup_sql(plan)
     keys = plan.group_dims
     measures = [f"{MEASURES[m].sql[plan.source]} AS {m}" for m in plan.queried()]
     where, source = _where(plan), _from(plan)
@@ -776,11 +1169,18 @@ def compile_sql(plan: Plan) -> tuple[str, str]:
     totals = f"SELECT {', '.join(measures)} FROM {source} WHERE {where}"  # noqa: S608
     if not keys:
         return totals, totals
+    if keys == ("period",):
+        zeroed = [
+            f"{_zero(MEASURES[m].sql[plan.source], MEASURES[m].kind)} AS {m}"
+            for m in plan.queried()
+        ]
+        if (each := _periods_sql(plan, zeroed, source)) is not None:
+            return each, totals
     selects = [f"{_dim_sql(plan, d)} AS {d}" for d in keys] + measures
     grouped = f"SELECT {', '.join(selects)} FROM {source} WHERE {where}"  # noqa: S608
     grouped += f" GROUP BY {', '.join(str(i + 1) for i in range(len(keys)))}"
-    if plan.top:
-        first = plan.queried()[0] if plan.measures[0] == AVERAGE.key else plan.measures[0]
+    if plan.top and not ordered_by_derived(plan):
+        first = DERIVED[plan.measures[0]][0] if plan.measures[0] in DERIVED else plan.measures[0]
         expr = MEASURES[first].sql[plan.source]
         direction = "ASC" if plan.order == "asc" else "DESC"
         grouped += f" ORDER BY {expr} {direction}, 1 LIMIT {plan.top}"
@@ -833,6 +1233,33 @@ def average(net: Decimal, orders: Decimal) -> Decimal:
     return (net / orders).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
+def rate(part: Decimal, whole: Decimal) -> Decimal | None:
+    """A percentage to two decimals (17.07), or None when the whole is zero."""
+
+    if whole == 0:
+        return None
+    return (part * 100 / whole).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def _derive(key: str, values: dict[str, Decimal]) -> Decimal | None:
+    """A worked-out figure, or None when its denominator is zero: an average over no
+    orders or a rate of no orders is not defined (never shown as zero)."""
+
+    part, whole = DERIVED[key]
+    if values[whole] == 0:
+        return None
+    if key == AVERAGE.key:
+        return average(values[part], values[whole])
+    return rate(values[part], values[whole])
+
+
+def undefined(plan: Plan, groups: Sequence[Group]) -> list[Group]:
+    """The groups whose first, worked-out figure is not defined (zero denominator)."""
+
+    first = plan.measures[0]
+    return [g for g in groups if first in DERIVED and first not in g.values]
+
+
 def _check_types(plan: Plan, columns: list[dict[str, str]], keys: tuple[str, ...]) -> None:
     names = [c["name"] for c in columns]
     if names != [*keys, *plan.queried()]:
@@ -872,24 +1299,79 @@ def read_groups(
             values["net_sales"] + values["tax"] != values["gross_sales"]
         ):
             raise ResultRejected("arithmetic_inconsistent")
-        if AVERAGE.key in plan.measures:
-            values[AVERAGE.key] = average(values["net_sales"], values["orders"])
+        for key in plan.measures:
+            if key in DERIVED and (found := _derive(key, values)) is not None:
+                values[key] = found
         parts = tuple(_key_label(plan, d, v) for d, v in zip(keys, raw_keys, strict=True))
         label = " \u00b7 ".join(parts) if parts else plan.periods[0].label
         groups.append(Group(index, tuple(raw_keys), label, parts, values))
-    if AVERAGE.key in plan.measures:
-        totals[AVERAGE.key] = average(totals["net_sales"], totals["orders"])
-    if keys and not plan.top:
+    for key in plan.measures:
+        if key in DERIVED and (found := _derive(key, totals)) is not None:
+            totals[key] = found
+    limited = bool(plan.top) and not ordered_by_derived(plan)
+    if keys and not limited:
         for key in plan.queried():
             if additive(plan, key) and sum(g.values[key] for g in groups) != totals[key]:
                 raise ResultRejected("groups_do_not_add_up")
+    if ordered_by_derived(plan):
+        groups = _top_by(plan, groups)
     groups = _sorted(plan, groups)
+    _add_shares(plan, groups, totals)
+    _add_difference(plan, groups, totals)
     return groups, totals
+
+
+def _top_by(plan: Plan, groups: list[Group]) -> list[Group]:
+    """The top N by the plan's first (worked-out) figure; a tie at the cut stays in."""
+
+    key, sign = plan.measures[0], (1 if plan.order == "asc" else -1)
+    # A group whose figure is not defined has no rank.
+    ranked = sorted(
+        (g for g in groups if key in g.values), key=lambda g: (sign * g.values[key], g.label)
+    )
+    top = plan.top or len(ranked)
+    if len(ranked) <= top:
+        return ranked
+    edge = ranked[top - 1].values[key]
+    return [g for i, g in enumerate(ranked) if i < top or g.values[key] == edge]
+
+
+def _add_shares(plan: Plan, groups: Sequence[Group], totals: dict[str, Decimal]) -> None:
+    """Each group's share of its whole, to two decimals: the total of everything counted,
+    or, split by period and item, the total of its own period."""
+
+    keys = plan.share_keys()
+    if not keys:
+        return
+    time_at = next(
+        (i for i, d in enumerate(plan.group_dims) if d == "period" or d in TIME_DIMS), None
+    )
+    for share_key in keys:
+        base = share_key[: -len("_share")]
+        wholes: dict[Any, Decimal] = {}
+        if plan.per_period_shares and time_at is not None:
+            for g in groups:
+                wholes[g.keys[time_at]] = wholes.get(g.keys[time_at], Decimal(0)) + g.values[base]
+        for g in groups:
+            whole = wholes[g.keys[time_at]] if wholes and time_at is not None else totals[base]
+            g.values[share_key] = rate(g.values[base], whole) or Decimal("0.00")
+            g.values[f"{share_key}_whole"] = whole
+
+
+def _add_difference(plan: Plan, groups: Sequence[Group], totals: dict[str, Decimal]) -> None:
+    pair = difference_pair(plan)
+    if "difference" not in plan.extras or pair is None:
+        return
+    a, b = pair
+    for values in (*(g.values for g in groups), totals):
+        values["difference"] = values[a] - values[b]
 
 
 def additive(plan: Plan, key: str) -> bool:
     """Whether the groups' values must add up to the total (each row is in one group)."""
 
+    if key == RATE.key:
+        return False
     if key in ("customers", AVERAGE.key):
         return "customer" in plan.dims and len(plan.group_dims) == 1
     if key == "orders" and plan.source == "lines":
@@ -897,18 +1379,27 @@ def additive(plan: Plan, key: str) -> bool:
     return True
 
 
+def _by_value(keys: Sequence[str]) -> bool:
+    """Whether groups by these keys are shown by value (else in time or name order)."""
+
+    return bool(keys) and keys[0] != "period" and not any(k in TIME_DIMS for k in keys)
+
+
 def _sorted(plan: Plan, groups: list[Group]) -> list[Group]:
     keys = plan.group_dims
-    if not keys or plan.top:
+    if not keys or (plan.top and not ordered_by_derived(plan)):
         return groups
     first = plan.measures[0]
     if keys[0] == "period":
         order = {p.label: i for i, p in enumerate(plan.periods)}
         return sorted(groups, key=lambda g: (order.get(str(g.keys[0]), 0), *map(str, g.keys[1:])))
-    if keys[0] in TIME_DIMS or (len(keys) == 2 and keys[1] in TIME_DIMS):
+    if not _by_value(keys):
         return sorted(groups, key=lambda g: tuple(str(k) for k in g.keys))
     sign = 1 if plan.order == "asc" else -1
-    return sorted(groups, key=lambda g: (sign * g.values[first], g.label))
+    return sorted(
+        groups,
+        key=lambda g: (first not in g.values, sign * g.values.get(first, Decimal(0)), g.label),
+    )
 
 
 # -- calculations and sentences ------------------------------------------------------------
@@ -917,6 +1408,8 @@ def _sorted(plan: Plan, groups: list[Group]) -> list[Group]:
 def display(kind: Kind, value: Decimal, currency: str) -> str:
     if kind == "integer":
         return f"{int(value):,}"
+    if kind == "percent":
+        return f"{value.quantize(Decimal('0.01'))}%"
     return f"{currency} {format_money(format(value.quantize(Decimal('0.01')), 'f'))}"
 
 
@@ -936,9 +1429,37 @@ class Fact:
     percents: tuple[Decimal, ...]
     labels: tuple[str, ...]
     cites: tuple[tuple[int, str], ...]  # (group index, measure)
-    kind: str  # "change", "highest", "lowest", "total"
+    kind: str  # "change", "highest", "lowest", "total", ...
     sign: int = 0  # a change: 1 up, -1 down
     ranks: tuple[tuple[str, str], ...] = ()  # change_rank: (series, "amount" or "percent")
+
+    @property
+    def required(self) -> bool:
+        """A calculation the question asked for: the answer must state it."""
+
+        return self.kind in REQUIRED_KINDS or (
+            self.kind in ("highest", "lowest") and len(self.labels) > 1
+        )
+
+
+# Facts that answer an explicit part of a question; they lead and are always stated.
+REQUIRED_KINDS = frozenset(
+    {
+        "partial",
+        "undefined",
+        "spread",
+        "together_asked",
+        "total_row",
+        "overlap",
+        "difference",
+        "share_change",
+        "share_gap",
+        "dependent_rank",
+        "customer_names",
+        "rate_leader",
+        "zero_base",
+    }
+)
 
 
 _AR_MEASURE = {
@@ -950,18 +1471,53 @@ _AR_MEASURE = {
     "units": "الوحدات المباعة",
     "invoiced": "قيمة الفواتير",
     "average_order": "متوسط قيمة الطلب",
+    "cancelled_orders": "الطلبات الملغاة",
+    "cancellation_rate": "نسبة الإلغاء",
+    "order_value": "صافي قيمة الطلبات المطابقة",
 }
+
+
+def _ar(plan: Plan, key: str) -> str:
+    if key == "orders" and plan.source == "invoices":
+        return "عدد الفواتير"
+    if key == "net_sales" and "order_value" in plan.measures:
+        return "صافي مبيعات بنود المنتج المطابقة"
+    return _AR_MEASURE[key]
+
+
+def _undefined_fact(plan: Plan, key: str, groups: Sequence[Group]) -> Fact:
+    """A worked-out figure with a zero denominator: not defined, never a zero."""
+
+    whole = DERIVED[key][1]
+    labels = [g.label for g in groups]
+    return Fact(
+        f"{plan.label(key)} is not defined for {_join(labels)}: there were no "
+        f"{plan.words(whole)} to divide by.",
+        f"لا يمكن حساب {_ar(plan, key)} في {'، '.join(_bdi(x) for x in labels)} "
+        f"لأن {_ar(plan, whole)} صفر.",
+        (),
+        (),
+        tuple(labels),
+        (),
+        "undefined",
+    )
 
 
 def _bdi(text: str) -> str:
     return f"\u2068{text}\u2069"
 
 
+def _pp(value: Decimal) -> Decimal:
+    return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
 def facts(  # noqa: PLR0915 - one pass over the calculations
     plan: Plan, groups: Sequence[Group], totals: dict[str, Decimal], currency: str
 ) -> list[Fact]:
     """The calculations a summary may state: totals, change over time, highest, lowest and
-    share of the total. Exact decimals; percentages to one decimal place."""
+    share of the total, and the calculations the question asked for by name (a difference,
+    an overlap, a change in share in percentage points ...). Exact decimals; changes to one
+    decimal place, shares, rates and percentage points to two."""
 
     out: list[Fact] = []
     first = plan.measures[0]
@@ -973,25 +1529,37 @@ def facts(  # noqa: PLR0915 - one pass over the calculations
     keys = plan.group_dims
     if not keys:
         g = groups[0]
+        out += _difference(plan, totals, g.label, currency)
         for key in plan.measures:
-            mm = measure(key)
+            kind = measure(key).kind
+            if key not in g.values:  # a zero denominator
+                out.append(_undefined_fact(plan, key, [g]))
+                continue
             value = g.values[key]
             out.append(
                 Fact(
-                    f"{mm.label} in {g.label}: {display(mm.kind, value, currency)}.",
-                    f"{_AR_MEASURE[key]} في {_bdi(g.label)}: "
-                    f"{_bdi(display(mm.kind, value, currency))}.",
-                    (value,),
-                    (),
+                    f"{plan.label(key)} in {g.label}: {display(kind, value, currency)}.",
+                    f"{_ar(plan, key)} في {_bdi(g.label)}: {_bdi(display(kind, value, currency))}.",
+                    (value,) if kind != "percent" else (),
+                    (value,) if kind == "percent" else (),
                     (g.label,),
                     ((0, key),),
                     "total",
                 )
             )
         return out
+    if missing := undefined(plan, groups):
+        # Not defined there (zero denominator): said once, and left out of every ranking.
+        out.append(_undefined_fact(plan, first, missing))
+        groups = [g for g in groups if g not in missing]
+        if not groups:
+            return out
     timed = len(keys) == 1 and (keys[0] == "period" or keys[0] in TIME_DIMS)
+    out += _required(plan, groups, totals, currency)
     if timed and len(groups) >= 2:
-        out.append(_change(first, groups, 0, len(groups) - 1, currency))
+        for key in plan.measures:
+            if measure(key).kind != "percent":
+                out.append(_change(plan, key, groups, 0, len(groups) - 1, currency))
     over_time = [i for i, d in enumerate(keys) if d == "period" or d in TIME_DIMS]
     if len(keys) == 2 and over_time:
         # One change per series: "Gulf: net sales rose from ... in Q1 2025 to ... in Q4 2025".
@@ -1000,7 +1568,7 @@ def facts(  # noqa: PLR0915 - one pass over the calculations
         for index, g in enumerate(groups):
             by.setdefault(g.parts[series], []).append(index)
         changes = [
-            _change(first, groups, indexes[0], indexes[-1], currency, name)
+            _change(plan, first, groups, indexes[0], indexes[-1], currency, name)
             for name, indexes in by.items()
             if len(indexes) >= 2
         ]
@@ -1008,82 +1576,116 @@ def facts(  # noqa: PLR0915 - one pass over the calculations
             out.append(_change_rank(changes, first, currency))  # first: it answers "most"
         out += changes
     if timed and len(groups) >= 3:
-        out += _steps_of(first, groups, currency, plan)
+        out += _steps_of(plan, first, groups, currency)
     if plan.top == 1 and groups:
         g = groups[0]
+        tied = [x for x in groups if x.values[first] == g.values[first]]
         most = "lowest" if plan.order == "asc" else "highest"
         ar_most = "الأقل" if most == "lowest" else "الأعلى"
+        names = _join([x.label for x in tied])
         out.append(
             Fact(
-                f"{g.label} had the {most} {m.label.lower()}: {show(g.values[first])}.",
-                f"{_bdi(g.label)} كان {ar_most} في {_AR_MEASURE[first]}: "
+                f"{names} had the {most} {plan.label(first).lower()}"
+                + (" (a tie)" if len(tied) > 1 else "")
+                + f": {show(g.values[first])}{_rate_counts(plan, first, g)}.",
+                f"{_bdi(names)} كان {ar_most} في {_ar(plan, first)}: "
                 f"{_bdi(show(g.values[first]))}.",
-                (g.values[first],),
-                (),
-                (g.label,),
-                ((0, first),),
-                most,
+                (*_plain_numbers(m.kind, g.values[first]), *_counts_of(plan, first, g)),
+                (g.values[first],) if m.kind == "percent" else (),
+                tuple(x.label for x in tied),
+                tuple((groups.index(x), first) for x in tied),
+                "rate_leader" if first == RATE.key else most,
             )
         )
     if len(groups) >= 3 or (not timed and len(groups) >= 2):
-        index_hi = max(range(len(groups)), key=lambda i: groups[i].values[first])
-        index_lo = min(range(len(groups)), key=lambda i: groups[i].values[first])
-        for index, kind in ((index_hi, "highest"), (index_lo, "lowest")):
-            g = groups[index]
-            value = g.values[first]
+        extremes = (("highest", max), ("lowest", min))
+        for side, pick in extremes:
+            value = pick(g.values[first] for g in groups)
+            tied_at = [i for i, g in enumerate(groups) if g.values[first] == value]
+            if side == "lowest" and (plan.top and plan.order != "asc"):
+                continue  # the lowest of a top N is not a finding
             share = (
                 percent(value, totals[first])
-                if not timed and additive(plan, first) and len(keys) == 1
+                if not timed and additive(plan, first) and len(keys) == 1 and len(tied_at) == 1
                 else None
             )
-            if kind == "lowest" and (plan.top and plan.order != "asc"):
-                continue  # the lowest of a top N is not a finding
+            names = _join([groups[i].label for i in tied_at])
+            tie = len(tied_at) > 1
             share_en = f", {share}% of the total {show(totals[first])}" if share is not None else ""
             share_ar = (
                 f"، أي {_bdi(f'{share}%')} من الإجمالي {_bdi(show(totals[first]))}"
                 if share is not None
                 else ""
             )
-            ar_kind = "الأعلى" if kind == "highest" else "الأقل"
+            ar_kind = "الأعلى" if side == "highest" else "الأقل"
+            english = (
+                f"The {side} {plan.label(first).lower()} was {names}: {show(value)}{share_en}."
+                if not tie
+                else f"The {side} {plan.label(first).lower()} was a tie between {names}, "
+                f"at {show(value)} each."
+            )
+            if first == RATE.key and not tie:
+                english = english[:-1] + _rate_counts(plan, first, groups[tied_at[0]]) + "."
+            arabic = (
+                f"{ar_kind} في {_ar(plan, first)} كان {_bdi(names)}: {_bdi(show(value))}{share_ar}."
+                if not tie
+                else f"{ar_kind} في {_ar(plan, first)} تعادل فيه {_bdi(names)} بقيمة "
+                f"{_bdi(show(value))} لكل منها."
+            )
             out.append(
                 Fact(
-                    f"The {kind} {m.label.lower()} was {g.label}: {show(value)}{share_en}.",
-                    f"{ar_kind} في {_AR_MEASURE[first]} كان {_bdi(g.label)}: "
-                    f"{_bdi(show(value))}{share_ar}.",
-                    (value, totals[first]) if share is not None else (value,),
-                    (share,) if share is not None else (),
-                    (g.label,),
-                    ((index, first),),
-                    kind,
+                    english,
+                    arabic,
+                    (*_plain_numbers(m.kind, value), *([totals[first]] if share else [])),
+                    ((share,) if share is not None else ())
+                    + ((value,) if m.kind == "percent" else ()),
+                    tuple(groups[i].label for i in tied_at),
+                    tuple((i, first) for i in tied_at),
+                    side,
                 )
             )
-    if len(groups) >= 2 and not (plan.top and plan.top < len(groups)):
-        out += _spread(first, groups, currency)
+    if len(groups) >= 2 and not (plan.top and plan.top < len(groups)) and m.kind != "percent":
+        spread = _spread(plan, first, groups, currency)
+        if "spread" in plan.extras:  # asked for ("by how much did it beat the lowest?")
+            spread = [replace(f, kind="spread") for f in spread]
+        out += spread
     single = len(keys) == 1 and additive(plan, first)
-    if single and (2 <= len(groups) <= 12 or plan.top) and totals[first] > 0:
+    if (
+        single
+        and keys[0] != "period"
+        and (2 <= len(groups) <= 12 or plan.top)
+        and totals[first] > 0
+    ):
         shares = [(i, g, percent(g.values[first], totals[first])) for i, g in enumerate(groups)]
         listed = ", ".join(f"{g.label} {p}%" for _i, g, p in shares)
         listed_ar = "، ".join(f"{_bdi(g.label)} {_bdi(f'{p}%')}" for _i, g, p in shares)
+        exact = tuple(g.values.get(f"{first}_share") for _i, g, _p in shares)
         out.append(
             Fact(
-                f"Share of the total {m.label.lower()} ({show(totals[first])}): {listed}.",
-                f"الحصة من إجمالي {_AR_MEASURE[first]} ({_bdi(show(totals[first]))}): {listed_ar}.",
+                f"Share of the total {plan.label(first).lower()} ({show(totals[first])}): "
+                f"{listed}.",
+                f"الحصة من إجمالي {_ar(plan, first)} ({_bdi(show(totals[first]))}): {listed_ar}.",
                 (totals[first],),
-                tuple(p for _i, _g, p in shares if p is not None),
+                tuple(p for _i, _g, p in shares if p is not None)
+                + tuple(x for x in exact if x is not None),
                 tuple(g.label for _i, g, _p in shares),
                 tuple((i, first) for i, _g, _p in shares),
                 "share",
             )
         )
     if single and plan.top and len(groups) >= 2 and totals[first] > 0:
-        out.append(_together(first, groups, totals[first], show))
+        together = _together(plan, first, groups, totals[first], show)
+        # "What percentage did those two make together?": asked for, so always stated.
+        out.append(
+            replace(together, kind="together_asked") if "together" in plan.extras else together
+        )
     if not out and groups:
         g = groups[0]
         value = g.values[first]
         out.append(
             Fact(
-                f"{m.label}, {g.label}: {show(value)}.",
-                f"{_AR_MEASURE[first]}، {_bdi(g.label)}: {_bdi(show(value))}.",
+                f"{plan.label(first)}, {g.label}: {show(value)}.",
+                f"{_ar(plan, first)}، {_bdi(g.label)}: {_bdi(show(value))}.",
                 (value,),
                 (),
                 (g.label,),
@@ -1094,17 +1696,292 @@ def facts(  # noqa: PLR0915 - one pass over the calculations
     return out
 
 
+def _plain_numbers(kind: Kind, value: Decimal) -> tuple[Decimal, ...]:
+    return () if kind == "percent" else (value,)
+
+
+def _counts_of(plan: Plan, key: str, g: Group) -> tuple[Decimal, ...]:
+    if key != RATE.key:
+        return ()
+    part, whole = DERIVED[key]
+    return (g.values[part], g.values[whole])
+
+
+def _rate_counts(plan: Plan, key: str, g: Group) -> str:
+    """ "17.07% (14 cancelled of 82 orders)": the counts a rate was worked out from."""
+
+    if key != RATE.key:
+        return ""
+    part, whole = DERIVED[key]
+    return f" ({int(g.values[part]):,} cancelled of {int(g.values[whole]):,} orders)"
+
+
+def _required(
+    plan: Plan, groups: Sequence[Group], totals: dict[str, Decimal], currency: str
+) -> list[Fact]:
+    """The calculations the question asked for by name, worked out from the table."""
+
+    out: list[Fact] = []
+    if "total_row" in plan.extras:
+        out.append(_total_row(plan, totals, currency))
+    if "overlap" in plan.extras and (found := _overlap(plan, groups, totals)) is not None:
+        out.append(found)
+    if "share_change" in plan.extras:
+        out += _share_changes(plan, groups, currency)
+    if "share_gap" in plan.extras:
+        out += _share_gaps(plan, groups, totals, currency)
+    if "dependent_rank" in plan.extras:
+        out += _dependent_rank(plan, groups, currency)
+    if "difference" in plan.extras:
+        out += _difference(plan, totals, plan.whole.label, currency)
+    return out
+
+
+def _total_row(plan: Plan, totals: dict[str, Decimal], currency: str) -> Fact:
+    """The whole period at once: "Q1 2025 to Q2 2025 as a whole: average order value
+    USD 290,978.89 (USD 120,465,262.00 net sales / 414 orders)"."""
+
+    label = plan.whole.label
+    parts, parts_ar, numbers = [], [], []
+    for key in plan.measures:
+        kind = measure(key).kind
+        value = totals[key]
+        text = f"{plan.label(key).lower()} {display(kind, value, currency)}"
+        if key == AVERAGE.key:
+            net, orders = totals["net_sales"], totals["orders"]
+            text += (
+                f" ({display('money', net, currency)} net sales ÷ {int(orders):,} orders, "
+                "so each order counts once)"
+            )
+            numbers += [net, orders]
+        if key == "customers":
+            text += " (each customer counted once)"
+        parts.append(text)
+        parts_ar.append(f"{_ar(plan, key)} {_bdi(display(kind, value, currency))}")
+        numbers += [value] if kind != "percent" else []
+    return Fact(
+        f"{label} as a whole: {_join(parts)}.",
+        f"{_bdi(label)} ككل: {'، '.join(parts_ar)}.",
+        tuple(numbers),
+        tuple(totals[k] for k in plan.measures if measure(k).kind == "percent"),
+        (label,),
+        (),
+        "total_row",
+    )
+
+
+def _overlap(plan: Plan, groups: Sequence[Group], totals: dict[str, Decimal]) -> Fact | None:
+    """Customers in each of two periods, in either, and in both (|A| + |B| - |A or B|)."""
+
+    if "customers" not in plan.measures or len(groups) != 2 or len(plan.group_dims) != 1:
+        return None
+    a, b = groups
+    ca, cb, either = a.values["customers"], b.values["customers"], totals["customers"]
+    both = ca + cb - either
+    return Fact(
+        f"Customers who ordered: {int(ca):,} in {a.label} and {int(cb):,} in {b.label}; "
+        f"{int(either):,} in either (each customer counted once) and {int(both):,} in both.",
+        f"العملاء الذين طلبوا: {_bdi(f'{int(ca):,}')} في {_bdi(a.label)} و"
+        f"{_bdi(f'{int(cb):,}')} في {_bdi(b.label)}؛ {_bdi(f'{int(either):,}')} في أي منهما "
+        f"(كل عميل مرة واحدة) و{_bdi(f'{int(both):,}')} في كليهما.",
+        (ca, cb, either, both),
+        (),
+        (a.label, b.label),
+        ((0, "customers"), (1, "customers")),
+        "overlap",
+    )
+
+
+def _series_parts(plan: Plan) -> tuple[int, int] | None:
+    keys = plan.group_dims
+    if len(keys) != 2:
+        return None
+    time_at = next((i for i, d in enumerate(keys) if d == "period" or d in TIME_DIMS), None)
+    return None if time_at is None else (time_at, 1 - time_at)
+
+
+def _share_changes(plan: Plan, groups: Sequence[Group], currency: str) -> list[Fact]:
+    """A named item's share of each period's own total, first period to last, with the
+    change in percentage points (worked out from the exact shares)."""
+
+    found = _series_parts(plan)
+    keys = plan.share_keys()
+    if found is None or not keys:
+        return []
+    time_at, series_at = found
+    share_key, base = keys[0], keys[0][: -len("_share")]
+    by: dict[str, list[int]] = {}
+    for index, g in enumerate(groups):
+        by.setdefault(g.parts[series_at], []).append(index)
+    names = [n for n in by if n in plan.focus] or list(by)[:4]
+    out = []
+    label = plan.label(base).lower()
+    for name in names:
+        indexes = by.get(name, [])
+        if len(indexes) < 2:
+            continue
+        a, b = groups[indexes[0]], groups[indexes[-1]]
+        wa, wb = a.values[f"{share_key}_whole"], b.values[f"{share_key}_whole"]
+        if wa == 0 or wb == 0:
+            continue
+        exact = b.values[base] * 100 / wb - a.values[base] * 100 / wa
+        points = _pp(exact)
+        sa, sb = a.values[share_key], b.values[share_key]
+        word = "rose" if points > 0 else "fell" if points < 0 else "did not change"
+        ar_word = "ارتفعت" if points > 0 else "انخفضت" if points < 0 else "لم تتغير"
+        pa, pb = a.parts[time_at], b.parts[time_at]
+
+        def money(value: Decimal) -> str:
+            return display(measure(base).kind, value, currency)
+
+        out.append(
+            Fact(
+                f"{name}'s share of {label} {word} from {sa}% ({money(a.values[base])} of "
+                f"{money(wa)}) in {pa} to {sb}% ({money(b.values[base])} of {money(wb)}) in "
+                f"{pb}, a change of {'+' if points > 0 else ''}{points} percentage points.",
+                f"حصة {_bdi(name)} من {_ar(plan, base)} {ar_word} من {_bdi(f'{sa}%')} "
+                f"({_bdi(money(a.values[base]))} من {_bdi(money(wa))}) في {_bdi(pa)} إلى "
+                f"{_bdi(f'{sb}%')} ({_bdi(money(b.values[base]))} من {_bdi(money(wb))}) في "
+                f"{_bdi(pb)}، بتغير قدره {_bdi(str(points))} نقطة مئوية.",
+                (a.values[base], wa, b.values[base], wb, abs(points)),
+                (sa, sb),
+                (name, a.label, b.label, pa, pb),
+                ((indexes[0], base), (indexes[-1], base)),
+                "share_change",
+                (points > 0) - (points < 0),
+            )
+        )
+    return out
+
+
+def _share_gaps(
+    plan: Plan, groups: Sequence[Group], totals: dict[str, Decimal], currency: str
+) -> list[Fact]:
+    """One item's share of two different totals (orders and net sales), each with its own
+    denominator, and the gap between the two shares in percentage points."""
+
+    keys = plan.share_keys()
+    if len(keys) < 2 or len(plan.group_dims) != 1:
+        return []
+    (ka, kb), out = keys[:2], []
+    a, b = ka[: -len("_share")], kb[: -len("_share")]
+    chosen = [i for i, g in enumerate(groups) if g.label in plan.focus] or [0]
+    for index in chosen:
+        g = groups[index]
+        if totals[a] == 0 or totals[b] == 0:
+            continue
+        exact_a, exact_b = g.values[a] * 100 / totals[a], g.values[b] * 100 / totals[b]
+        gap = _pp(abs(exact_a - exact_b))
+        sa, sb = g.values[ka], g.values[kb]
+        larger = plan.label(b if exact_b > exact_a else a).lower()
+        la, lb = plan.label(a).lower(), plan.label(b).lower()
+
+        def show(key: str, value: Decimal) -> str:
+            return display(measure(key).kind, value, currency)
+
+        verdict = (
+            f"the share of {larger} is larger by {gap} percentage points"
+            if gap
+            else "the two shares are equal"
+        )
+        out.append(
+            Fact(
+                f"{g.label}: {sa}% of {la} ({show(a, g.values[a])} of {show(a, totals[a])}) and "
+                f"{sb}% of {lb} ({show(b, g.values[b])} of {show(b, totals[b])}); {verdict}.",
+                f"{_bdi(g.label)}: {_bdi(f'{sa}%')} من {_ar(plan, a)} "
+                f"({_bdi(show(a, g.values[a]))} من {_bdi(show(a, totals[a]))}) و{_bdi(f'{sb}%')} "
+                f"من {_ar(plan, b)} ({_bdi(show(b, g.values[b]))} من "
+                f"{_bdi(show(b, totals[b]))})؛ الفرق {_bdi(str(gap))} نقطة مئوية لصالح "
+                f"{_ar(plan, b if exact_b > exact_a else a)}.",
+                (g.values[a], totals[a], g.values[b], totals[b], gap),
+                (sa, sb),
+                (g.label,),
+                ((index, a), (index, b)),
+                "share_gap",
+            )
+        )
+    return out
+
+
+def _dependent_rank(plan: Plan, groups: Sequence[Group], currency: str) -> list[Fact]:
+    """The leader by the first figure (ties named), then its rank by the second figure among
+    every group, ties sharing a rank."""
+
+    if len(plan.measures) < 2 or len(plan.group_dims) != 1 or not groups:
+        return []
+    a, b = plan.measures[0], plan.measures[1]
+    best = max(g.values[a] for g in groups)
+    leaders = [g for g in groups if g.values[a] == best]
+    out = []
+    for leader in leaders:
+        rank = 1 + sum(1 for g in groups if g.values[b] > leader.values[b])
+        level = [g.label for g in groups if g.values[b] == leader.values[b] and g is not leader]
+        tied = f", tied with {_join(level)}" if level else ""
+        tied_ar = f"، بالتساوي مع {_bdi(_join(level))}" if level else ""
+        rivals = [g.label for g in leaders if g is not leader]
+        lead = f" (tied with {_join(rivals)})" if rivals else ""
+        ka, kb = measure(a).kind, measure(b).kind
+        out.append(
+            Fact(
+                f"{leader.label} had the most {plan.label(a).lower()}{lead}: "
+                f"{display(ka, leader.values[a], currency)}. By {plan.label(b).lower()} it "
+                f"ranks {rank} of {len(groups)} ({display(kb, leader.values[b], currency)}"
+                f"{tied}).",
+                f"{_bdi(leader.label)} صاحب أعلى {_ar(plan, a)}: "
+                f"{_bdi(display(ka, leader.values[a], currency))}. وترتيبه في {_ar(plan, b)} "
+                f"{_bdi(str(rank))} من {_bdi(str(len(groups)))} "
+                f"({_bdi(display(kb, leader.values[b], currency))}{tied_ar}).",
+                (leader.values[a], leader.values[b], Decimal(rank), Decimal(len(groups))),
+                (),
+                (leader.label,),
+                ((groups.index(leader), a), (groups.index(leader), b)),
+                "dependent_rank",
+            )
+        )
+    return out
+
+
+def _difference(plan: Plan, totals: dict[str, Decimal], label: str, currency: str) -> list[Fact]:
+    pair = difference_pair(plan)
+    if "difference" not in plan.extras or pair is None:
+        return []
+    a, b = pair
+    kind = measure(a).kind
+    value = totals[a] - totals[b]
+
+    def show(x: Decimal) -> str:
+        return display(kind, x, currency)
+
+    return [
+        Fact(
+            f"In {label}, {plan.label(a).lower()} minus {plan.label(b).lower()}: "
+            f"{show(totals[a])} \u2212 {show(totals[b])} = {show(value)}.",
+            f"في {_bdi(label)}، الفرق بين {_ar(plan, a)} و{_ar(plan, b)}: "
+            f"{_bdi(show(totals[a]))} \u2212 {_bdi(show(totals[b]))} = {_bdi(show(value))}.",
+            (totals[a], totals[b], abs(value)),
+            (),
+            (label,),
+            ((0, a), (0, b)) if not plan.group_dims else (),
+            "difference",
+        )
+    ]
+
+
 MAX_LEAD_FACTS = 5
 
 
 def lead_facts(found: Sequence[Fact]) -> list[Fact]:
-    """The calculations written out when the model's summary did not pass: the first few."""
+    """The calculations written out when the model's summary did not pass: the asked-for
+    ones first, then the first few others."""
 
-    return list(found)[:MAX_LEAD_FACTS]
+    asked = [f for f in found if f.required]
+    rest = [f for f in found if not f.required]
+    return asked + rest[: max(MAX_LEAD_FACTS - len(asked), 1)]
 
 
 def _change_rank(changes: Sequence[Fact], key: str, currency: str) -> Fact:
-    """Which series rose most: by amount and by percent, which can differ."""
+    """Which series rose most: by amount and by percent, which can differ. Each leader is
+    given with both its amount and its percentage."""
 
     m = measure(key)
     by_amount = max(changes, key=lambda f: f.sign * f.numbers[2])
@@ -1112,18 +1989,27 @@ def _change_rank(changes: Sequence[Fact], key: str, currency: str) -> Fact:
     by_pct = max(with_pct, key=lambda f: f.sign * f.percents[0]) if with_pct else by_amount
     a_name, p_name = by_amount.labels[2], by_pct.labels[2]
     amount = display(m.kind, by_amount.numbers[2], currency)
+    a_pct = f", {by_amount.percents[0]}%" if by_amount.percents else ""
     a_words = "rise" if by_amount.sign > 0 else "change"
-    english = f"Largest {a_words} by amount: {a_name} ({amount})"
-    arabic = f"الأكبر بالقيمة: {_bdi(a_name)} ({_bdi(amount)})"
-    if by_pct.percents:
+    english = f"Largest {a_words} by amount: {a_name} ({amount}{a_pct})"
+    arabic = f"الأكبر بالقيمة: {_bdi(a_name)} ({_bdi(amount + a_pct)})"
+    numbers = [by_amount.numbers[2]]
+    percents = list(by_amount.percents[:1])
+    if by_pct.percents and by_pct is not by_amount:
         pct = f"{by_pct.percents[0]}%"
-        english += f"; by percent: {p_name} ({pct})"
-        arabic += f"؛ بالنسبة: {_bdi(p_name)} ({_bdi(pct)})"
+        p_amount = display(m.kind, by_pct.numbers[2], currency)
+        english += f"; by percent: {p_name} ({pct}, {p_amount})"
+        arabic += f"؛ بالنسبة: {_bdi(p_name)} ({_bdi(pct + '، ' + p_amount)})"
+        numbers.append(by_pct.numbers[2])
+        percents.append(by_pct.percents[0])
+    elif by_pct.percents:
+        english += " (also the largest by percent)"
+        arabic += " (وهو الأكبر بالنسبة أيضًا)"
     return Fact(
         english + ".",
         arabic + ".",
-        (by_amount.numbers[2],),
-        by_pct.percents[:1],
+        tuple(numbers),
+        tuple(percents),
         (a_name, p_name),
         (),
         "change_rank",
@@ -1132,12 +2018,14 @@ def _change_rank(changes: Sequence[Fact], key: str, currency: str) -> Fact:
     )
 
 
-def _steps_of(key: str, groups: Sequence[Group], currency: str, plan: Plan) -> list[Fact]:
+def _steps_of(plan: Plan, key: str, groups: Sequence[Group], currency: str) -> list[Fact]:
     """The largest rise and fall between neighbouring periods ("month to month")."""
 
-    if plan.order:  # sorted by the figure, the neighbours are not next in time
-        return []
+    if plan.order and plan.group_dims[0] not in TIME_DIMS and plan.group_dims[0] != "period":
+        return []  # sorted by the figure, the neighbours are not next in time
     m = measure(key)
+    if m.kind == "percent":
+        return []
     pairs = list(pairwise(range(len(groups))))
     out = []
     for word, ar, pick in (("rise", "ارتفاع", max), ("fall", "انخفاض", min)):
@@ -1166,24 +2054,25 @@ def _steps_of(key: str, groups: Sequence[Group], currency: str, plan: Plan) -> l
     return out
 
 
-def _spread(key: str, groups: Sequence[Group], currency: str) -> list[Fact]:
+def _spread(plan: Plan, key: str, groups: Sequence[Group], currency: str) -> list[Fact]:
     """How far the highest is above the lowest."""
 
     m = measure(key)
     hi = max(range(len(groups)), key=lambda i: groups[i].values[key])
     lo = min(range(len(groups)), key=lambda i: groups[i].values[key])
-    if hi == lo:
+    if hi == lo or groups[hi].values[key] == groups[lo].values[key]:
         return []
     gap = groups[hi].values[key] - groups[lo].values[key]
     pct = percent(gap, groups[lo].values[key])
     amount = display(m.kind, gap, currency)
     pct_text = f" ({pct}% more)" if pct is not None else ""
+    pct_ar = f" (أعلى بنسبة {pct}%)" if pct is not None else ""
     return [
         Fact(
             f"The highest, {groups[hi].label}, is {amount} above the lowest, "
             f"{groups[lo].label}{pct_text}.",
             f"الأعلى {_bdi(groups[hi].label)} يزيد على الأقل {_bdi(groups[lo].label)} بمقدار "
-            f"{_bdi(amount)}{_bdi(pct_text)}.",
+            f"{_bdi(amount)}{_bdi(pct_ar) if pct_ar else ''}.",
             (gap,),
             (pct,) if pct is not None else (),
             (groups[hi].label, groups[lo].label),
@@ -1194,19 +2083,25 @@ def _spread(key: str, groups: Sequence[Group], currency: str) -> list[Fact]:
 
 
 def _together(
-    first: str, groups: Sequence[Group], total: Decimal, show: Callable[[Decimal], str]
+    plan: Plan,
+    first: str,
+    groups: Sequence[Group],
+    total: Decimal,
+    show: Callable[[Decimal], str],
 ) -> Fact:
-    """The top groups added up, and their share of everything counted."""
+    """The top groups added up, and their share of everything counted (the denominator)."""
 
     together = sum((g.values[first] for g in groups), Decimal(0))
     part = percent(together, total)
+    exact = rate(together, total)
+    names = _join([g.label for g in groups])
     return Fact(
-        f"The top {len(groups)} together: {show(together)}"
-        + (f", {part}% of the total {show(total)}." if part is not None else "."),
-        f"أعلى {len(groups)} معًا: {_bdi(show(together))}"
-        + (f"، {_bdi(f'{part}%')} من الإجمالي." if part is not None else "."),
+        f"The top {len(groups)} together ({names}): {show(together)}"
+        + (f", {exact}% of the total {show(total)}." if exact is not None else "."),
+        f"أعلى {len(groups)} معًا ({_bdi(names)}): {_bdi(show(together))}"
+        + (f"، {_bdi(f'{exact}%')} من الإجمالي {_bdi(show(total))}." if exact is not None else "."),
         (together, total),
-        (part,) if part is not None else (),
+        tuple(x for x in (part, exact) if x is not None),
         tuple(g.label for g in groups),
         tuple((i, first) for i in range(len(groups))),
         "together",
@@ -1214,9 +2109,16 @@ def _together(
 
 
 def _change(
-    key: str, groups: Sequence[Group], ia: int, ib: int, currency: str, series: str = ""
+    plan: Plan,
+    key: str,
+    groups: Sequence[Group],
+    ia: int,
+    ib: int,
+    currency: str,
+    series: str = "",
 ) -> Fact:
-    """From the first group to the last, exact; the percentage to one decimal place."""
+    """From the first group to the last, exact; the percentage to one decimal place. From
+    a zero start there is no percentage: the sentence says so."""
 
     m = measure(key)
     a, b = groups[ia], groups[ib]
@@ -1233,17 +2135,25 @@ def _change(
         return display(m.kind, value, currency)
 
     amount = show(abs(change))
+    signed = f"\u2212{amount}" if change < 0 else amount  # "a change of minus USD 12,384.00"
     pct_text = f" ({abs(pct)}%)" if pct is not None and change != 0 else ""
-    head = f"{series}: {m.label.lower()}" if series else m.label
+    head = f"{series}: {plan.label(key).lower()}" if series else plan.label(key)
     english = f"{head} {words} from {show(va)} in {a.label} to {show(vb)} in {b.label}" + (
-        f", a change of {amount}{pct_text}." if change != 0 else "."
+        f", a change of {signed}{pct_text}." if change != 0 else "."
     )
-    ar_head = f"{_bdi(series)}: {_AR_MEASURE[key]}" if series else _AR_MEASURE[key]
+    ar_head = f"{_bdi(series)}: {_ar(plan, key)}" if series else _ar(plan, key)
     arabic = (
         f"{ar_head} {ar} من {_bdi(show(va))} في {_bdi(a.label)} إلى "
         f"{_bdi(show(vb))} في {_bdi(b.label)}"
-        + (f"، بفارق {_bdi(amount)}{_bdi(pct_text)}." if change != 0 else ".")
+        + (f"، بفارق {_bdi(amount)}{_bdi(pct_text) if pct_text else ''}." if change != 0 else ".")
     )
+    kind = "change"
+    if va == 0 and change != 0:
+        english = english[:-1] + (
+            f"; a percentage change is not defined, because {a.label} starts from zero."
+        )
+        arabic = arabic[:-1] + f"؛ ولا تُعرَّف نسبة التغير لأن {_bdi(a.label)} يبدأ من الصفر."
+        kind = "zero_base" if not series else "change"
     return Fact(
         english,
         arabic,
@@ -1251,7 +2161,7 @@ def _change(
         (abs(pct),) if pct is not None else (),
         (a.label, b.label, *([series] if series else [])),
         ((ia, key), (ib, key)),
-        "change",
+        kind,
         (change > 0) - (change < 0),
     )
 
@@ -1416,7 +2326,7 @@ def check_summary(  # noqa: PLR0915 - one checking pass over the sentences
     labels = sorted({a for names in aliases.values() for a in names}, key=len)
     labels += [p.label for p in plan.periods]
     small = {Decimal(len(groups)), Decimal(plan.top or 0), Decimal(len(plan.periods))}
-    changes = [f for f in found if f.kind == "change"]
+    changes = [f for f in found if f.kind in ("change", "zero_base")]
     series_at = {i for i, d in enumerate(plan.group_dims) if d != "period" and d not in TIME_DIMS}
     highest = next((f for f in found if f.kind == "highest"), None)
     lowest = next((f for f in found if f.kind == "lowest"), None)
@@ -1443,6 +2353,9 @@ def check_summary(  # noqa: PLR0915 - one checking pass over the sentences
         stripped = _DAY_OF_MONTH.sub(lambda m: " " * len(m.group()), stripped)
         if _CAUSE.search(sentence):
             problems.append(f"sentence {number}: state only what the figures show (no causes)")
+        if _SAME.search(sentence) and len({w.value for w in _written(stripped)}) >= 2:
+            # "grew by the same percentage, 41.3% and 41.2%"
+            problems.append(f"sentence {number}: the figures differ; do not call them the same")
         for written in _written(stripped):
             if written.value in small and _counts(sentence, written):
                 continue
@@ -1450,7 +2363,15 @@ def check_summary(  # noqa: PLR0915 - one checking pass over the sentences
             names = {g.label for g in near}
             if written.is_percent:
                 pool = [f for f in found if not names or names & set(f.labels)] or list(found)
-                if not any(_close(written, p) for f in pool for p in f.percents):
+                own_pcts = [
+                    v
+                    for g in (near or groups)
+                    for k, v in g.values.items()
+                    if k.endswith("_share") or k == RATE.key
+                ]
+                if not any(_close(written, p) for f in pool for p in f.percents) and not any(
+                    _close(written, p) for p in own_pcts
+                ):
                     problems.append(
                         f"sentence {number}: {written.value}% is not a calculated value"
                         + (f" for {_join(sorted(names))}" if names else "")
@@ -1491,6 +2412,13 @@ def check_summary(  # noqa: PLR0915 - one checking pass over the sentences
         if not relevant and len(changes) == 1:
             relevant = changes
         signs = {f.sign for f in relevant}
+        compared = _compared(sentence, named, plan.measures[0], aliases)
+        if compared is not None:
+            # "Q2 beat Q4 by ...": two groups compared with each other, not a change over
+            # time; the order of their values is what is checked.
+            signs = set()
+            if not compared[0]:
+                problems.append(f"sentence {number}: {compared[1]}")
         if len(signs) == 1:
             sign = signs.pop()
             up, down = bool(_UP.search(sentence)), bool(_DOWN.search(sentence))
@@ -1504,9 +2432,46 @@ def check_summary(  # noqa: PLR0915 - one checking pass over the sentences
             problems.append(f"sentence {number}: {one} is not the highest")
         if one and lowest and low and not high and one not in lowest.labels:
             problems.append(f"sentence {number}: {one} is not the lowest")
+        problems += [f"sentence {number}: {p}" for p in _ties(sentence, named, highest, lowest)]
+        if _mixed_units(sentence, plan, found):
+            problems.append(
+                f"sentence {number}: amounts and counts are different units; state each "
+                "change on its own instead of saying which grew most"
+            )
         problems += [f"sentence {number}: {p}" for p in _most_change(sentence, found, named_labels)]
         cites.append(list(dict.fromkeys(cited)))
     return problems, cites
+
+
+_TIE_WORDS = re.compile(r"\b(?:tie[sd]?|tying|one of|both|joint(?:ly)?|equal(?:ly)?|each)\b", re.I)
+
+
+def _ties(
+    sentence: str, named: Sequence[Group], highest: Fact | None, lowest: Fact | None
+) -> list[str]:
+    """ "The lowest was January" when January and April tie: every tied group is named."""
+
+    out = []
+    labels = {g.label for g in named}
+    for fact, words, word in ((highest, _HIGH, "highest"), (lowest, _LOW, "lowest")):
+        if fact is None or len(fact.labels) < 2 or not words.search(sentence):
+            continue
+        tied = set(fact.labels)
+        if labels & tied and not tied <= labels and not _TIE_WORDS.search(sentence):
+            out.append(f"{_join(sorted(tied))} tie for the {word}: name them all")
+    return out
+
+
+def _mixed_units(sentence: str, plan: Plan, found: Sequence[Fact]) -> bool:
+    """ "Net sales grew most": with one series and figures in different units (an amount and
+    a count) there is nothing to rank a change against."""
+
+    if not (_MOST.search(sentence) and _UP.search(sentence)) or _STEP_WORDS.search(sentence):
+        return False
+    if any(f.kind == "change_rank" for f in found):
+        return False
+    kinds = {measure(m).kind for m in plan.measures}
+    return len(kinds) > 1
 
 
 _MOST = re.compile(
@@ -1603,6 +2568,56 @@ def _part_of(alias: str, part: str) -> bool:
     return alias in (part, short) or alias.startswith(full)
 
 
+_ABOVE = re.compile(
+    r"\b(?:higher|more|greater|larger|bigger|above|ahead\s+of|beat|beats|exceed(?:s|ed)?|"
+    r"outsold|outperformed|led)\b",
+    re.I,
+)
+_BELOW = re.compile(r"\b(?:lower|less|smaller|below|behind|trailed)\b", re.I)
+_SAME = re.compile(
+    r"\bthe\s+same\s+(?:percentage|percent|rate|amount|growth|pace|share|figure|number|value)\b"
+    r"|\b(?:equal(?:ly)?|identical(?:ly)?)\b",
+    re.I,
+)
+_AGAINST = re.compile(
+    r"\bthan\b|\b(?:beat|beats|ahead\s+of|exceed(?:s|ed)?|outsold|outperformed|led|above|"
+    r"below|behind|trailed)\b",
+    re.I,
+)
+_OVER_TIME = re.compile(
+    r"\bfrom\b.+\bto\b|\b(?:rose|grew|increased|fell|declined|decreased|dropped|changed)\b",
+    re.I,
+)
+
+
+def _compared(
+    sentence: str, named: Sequence[Group], key: str, aliases: dict[str, set[str]]
+) -> tuple[bool, str] | None:
+    """A sentence comparing exactly two named groups ("Q2 was higher than Q4", "Q2 beat Q4
+    by ..."): whether the first named is on the side the wording says. None when the
+    sentence is not such a comparison."""
+
+    if len(named) != 2 or key not in named[0].values or key not in named[1].values:
+        return None
+    if _OVER_TIME.search(sentence) or not _AGAINST.search(sentence):
+        return None  # a change from one period to another, or no comparison at all
+    above, below = bool(_ABOVE.search(sentence)), bool(_BELOW.search(sentence))
+    if above == below:
+        return None
+
+    def first_at(g: Group) -> int:
+        spans = [
+            a for name in {g.label, *aliases[g.label]} for a, _ in _spans(sentence, name, aliases)
+        ]
+        return min(spans) if spans else len(sentence)
+
+    a, b = sorted(named, key=first_at)
+    va, vb = a.values[key], b.values[key]
+    right = va > vb if above else va < vb
+    side = "above" if above else "below"
+    return right, f"{a.label} is not {side} {b.label}"
+
+
 def _says(sentence: str, name: str, aliases: dict[str, set[str]] | None = None) -> bool:
     return bool(_spans(sentence, name, aliases))
 
@@ -1648,28 +2663,52 @@ class Built:
     cite_ids: dict[tuple[int, str], str] = field(default_factory=dict)
 
 
-def build_table(plan: Plan, groups: Sequence[Group], evidence_id: str, currency: str) -> Built:
-    columns = [{"key": m, "label": measure(m).label, "type": measure(m).kind} for m in plan.shown()]
+def build_table(
+    plan: Plan,
+    groups: Sequence[Group],
+    evidence_id: str,
+    currency: str,
+    totals: dict[str, Decimal] | None = None,
+    totals_id: str | None = None,
+) -> Built:
+    keys = plan.columns()
+    columns = [{"key": k, "label": plan.column_label(k), "type": plan.column_kind(k)} for k in keys]
     built = Built(columns, [], [g.label for g in groups], [])
     many = len(groups) > 1
-    for index, g in enumerate(groups):
-        cells = []
-        for key in plan.shown():
-            mm = measure(key)
+    rows: list[tuple[int, str, dict[str, Decimal], str]] = [
+        (g.row, g.label, g.values, evidence_id) for g in groups
+    ]
+    if "total_row" in plan.extras and totals is not None and totals_id is not None:
+        # The whole period as one more row, cited to the totals query.
+        rows.append((0, f"{plan.whole.label} (whole period)", totals, totals_id))
+        built.row_labels.append(rows[-1][1])
+        many = True
+    for index, (row, label_of_row, values, source_id) in enumerate(rows):
+        cells: list[dict[str, Any]] = []
+        for key in keys:
+            if key not in values:
+                continue  # no share of a whole period: the cell is left out
+            kind = plan.column_kind(key)
             cid = f"c{len(built.citations) + 1}"
             built.cite_ids[index, key] = cid
-            source_column = "net_sales" if key == AVERAGE.key else key
-            ref = {"evidence_id": evidence_id, "row": g.row, "column": source_column}
-            label = mm.label + (f", {g.label}" if many else "")
+            source_column = key
+            if key in DERIVED:
+                source_column = DERIVED[key][0]
+            elif key.endswith("_share"):
+                source_column = key[: -len("_share")]
+            elif key == "difference":
+                source_column = (difference_pair(plan) or ("orders", ""))[0]
+            ref = {"evidence_id": source_id, "row": row, "column": source_column}
+            label = plan.column_label(key) + (f", {label_of_row}" if many else "")
             if key == AVERAGE.key:
                 label += " (net sales \u00f7 orders)"
             built.citations.append({"citation_id": cid, **ref, "label": label})
-            value = g.values[key]
+            value = values[key]
             cells.append(
                 {
                     "column": key,
-                    "value": int(value) if mm.kind == "integer" else format(value, "f"),
-                    "display": display(mm.kind, value, currency),
+                    "value": int(value) if kind == "integer" else format(value, "f"),
+                    "display": display(kind, value, currency),
                     "ref": ref,
                     "citation_id": cid,
                 }
@@ -1692,7 +2731,13 @@ def chart_spec(plan: Plan, groups: Sequence[Group]) -> dict[str, Any]:
         line = next((m for m in plan.measures if m in counts), counts[0] if counts else None)
     elif chart == "line":
         bars = plan.measures[0]
-    spec: dict[str, Any] = {"kind": chart, "bars": bars, "line": line, "notes": notes}
+    spec: dict[str, Any] = {
+        "kind": chart,
+        "bars": bars,
+        "line": line,
+        "notes": notes,
+        "groups": len(groups),
+    }
     if chart == "grouped_bars" and len(plan.group_dims) == 2:
         time_second = plan.group_dims[1] in TIME_DIMS or plan.group_dims[1] == "period"
         x, series = (1, 0) if time_second else (0, 1)
@@ -1792,3 +2837,144 @@ def asked_customers(text: str) -> list[str]:
         return []
     names = _strings(filters.get("customer")) or []
     return [n for n in names if _plain(n)][:5]
+
+
+def replace_plan(plan: Plan, **changes: Any) -> Plan:
+    return Plan(**{**_fields(plan), **changes})
+
+
+def partial_fact(plan: Plan, totals: dict[str, Decimal], reference: date, currency: str) -> Fact:
+    """Which asked days the data covers, which it does not, and that the figures are only
+    for the covered days (stated before any amount)."""
+
+    covered = _join([p.label for p in plan.periods])
+    missing = _join([p.label for p in plan.uncovered])
+    first = plan.measures[0]
+    amount = display(measure(first).kind, totals[first], currency)
+    end = f"{reference.day} {calendar.month_name[reference.month]} {reference.year}"
+    return Fact(
+        f"The asked interval is only partly covered: the data ends {end}, so {covered} is "
+        f"covered and {missing} is not available. Partial {plan.label(first).lower()} for "
+        f"{covered} only: {amount}.",
+        f"الفترة المطلوبة مغطاة جزئيًا فقط: تنتهي البيانات في {_bdi(end)}، لذلك "
+        f"{_bdi(covered)} مغطاة و{_bdi(missing)} غير متاحة. القيمة الجزئية "
+        f"({_ar(plan, first)}) لـ{_bdi(covered)} فقط: {_bdi(amount)}.",
+        (totals[first],) if measure(first).kind != "percent" else (),
+        (),
+        (covered, missing),
+        (),
+        "partial",
+    )
+
+
+def customer_names_sql(plan: Plan) -> str:
+    """How many of the counted orders are under the placeholder customer of uploaded files,
+    and how many actual customers the others name."""
+
+    source = _from(plan)
+    if " reporting.sales_customers c " not in f"{source} ":
+        source += " JOIN reporting.sales_customers c ON c.id = o.customer_id"
+    placeholder = _literal(PLACEHOLDER_CUSTOMER)
+    return (
+        f"SELECT count(DISTINCT o.id) AS orders,"  # noqa: S608 - catalogue parts and _literal
+        f" count(DISTINCT o.id) FILTER (WHERE c.name = {placeholder}) AS placeholder_orders,"
+        f" count(DISTINCT c.id) FILTER (WHERE c.name <> {placeholder}) AS named_customers"
+        f" FROM {source} WHERE {_where(plan)}"
+    )
+
+
+def customer_names_fact(plan: Plan, row: Sequence[Any], evidence_index: int) -> Fact:
+    orders, placeholder, named = (Decimal(str(v or 0)) for v in row[:3])
+    where = plan.whole.label
+    if placeholder == 0:
+        english = (
+            f"Customer names: all {int(orders):,} orders in {where} name an actual customer "
+            f"({int(named):,} customers), so a breakdown by named customer is available."
+        )
+        arabic = (
+            f"أسماء العملاء: كل الطلبات ({_bdi(f'{int(orders):,}')}) في {_bdi(where)} تحمل اسم "
+            f"عميل فعلي ({_bdi(f'{int(named):,}')} عميل)، لذلك يتوفر تقسيم حسب العميل."
+        )
+    else:
+        rest = orders - placeholder
+        english = (
+            f"Customer names: {int(placeholder):,} of the {int(orders):,} orders in {where} are "
+            f"recorded under the placeholder customer “{PLACEHOLDER_CUSTOMER}”, which "
+            "is an unknown customer, not an actual name"
+            + (
+                ", so a month-by-month breakdown by named customer is not available for them."
+                if rest == 0
+                else f"; only the other {int(rest):,} orders name actual customers "
+                f"({int(named):,}), so a breakdown by named customer covers only those."
+            )
+        )
+        arabic = (
+            f"أسماء العملاء: {_bdi(f'{int(placeholder):,}')} من {_bdi(f'{int(orders):,}')} طلبًا "
+            f"في {_bdi(where)} مسجلة باسم العميل البديل «{PLACEHOLDER_CUSTOMER}»، وهو عميل غير "
+            "معروف وليس اسمًا فعليًا"
+            + (
+                "، لذلك لا يتوفر تقسيم شهري حسب العملاء المسمّين لهذه الطلبات."
+                if rest == 0
+                else f"؛ وتحمل الطلبات الأخرى ({_bdi(f'{int(rest):,}')}) أسماء عملاء فعليين."
+            )
+        )
+    return Fact(
+        english,
+        arabic,
+        (orders, placeholder, named, orders - placeholder),
+        (),
+        (where,),
+        (),
+        "customer_names",
+    )
+
+
+def required_facts(
+    found: Sequence[Fact], summary: Sequence[str], growth: bool = False
+) -> list[Fact]:
+    """The asked-for calculations a drafted summary does not state in full: each must have
+    every one of its numbers written somewhere in the summary."""
+
+    written = [w for sentence in summary for w in _written(sentence)]
+
+    def stated(fact: Fact) -> bool:
+        # In full: an asked-for figure rounded ("39.2%", "USD 39.0M") is not stated, so the
+        # exact sentence is added.
+        numbers = [n for n in fact.numbers if n != 0]
+        plain = all(
+            any(not w.is_percent and abs(w.value) == abs(n) for w in written) for n in numbers
+        )
+        pcts = all(any(w.is_percent and _as_precise(w, p) for w in written) for p in fact.percents)
+        return plain and pcts
+
+    out = []
+    for fact in found:
+        wanted = fact.required or (growth and fact.kind == "change_rank")
+        if wanted and not stated(fact):
+            out.append(fact)
+    return out
+
+
+def _as_precise(written: Written, value: Decimal) -> bool:
+    """Written exactly, or more precisely ("39.23%" states a fact's "39.2%" too)."""
+
+    exponent = value.as_tuple().exponent
+    step = Decimal(1).scaleb(exponent if isinstance(exponent, int) else 0)
+    found = abs(written.value)
+    return found == abs(value) or (
+        written.step < step and found.quantize(step, rounding=ROUND_HALF_UP) == abs(value)
+    )
+
+
+def unanswered_message(reason: str, parts: Sequence[str]) -> str:
+    """The refusal when no checked plan covers the question: what it asked for, so nothing is
+    answered by a simpler question instead."""
+
+    why = " ".join(reason.split())[:200].rstrip(".")
+    named = _join(list(parts)[:6])
+    return (
+        "I couldn't build a checked analysis that answers every part of this question"
+        + (f" ({why})" if why else "")
+        + (f". It asks for {named}" if named else "")
+        + ", and I won't replace it with a simpler total. Try asking for fewer parts at once."
+    )
