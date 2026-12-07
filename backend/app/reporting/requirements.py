@@ -92,6 +92,13 @@ _POINTS = re.compile(
     re.I,
 )
 _DIFFERENCE = re.compile(r"\bdifference\b|\bgap\b|\bminus\b|الفرق", re.I)
+# "by how much did the highest beat the lowest?"
+_SPREAD = re.compile(
+    r"\bby\s+how\s+much\b.*\b(?:beat|lead|exceed|ahead|above|more|higher|lowest)\b"
+    r"|\bhow\s+(?:far|much)\s+(?:ahead|above|higher)\b"
+    r"|\b(?:gap|difference)\s+between\s+the\s+(?:highest|top|best)\s+and\s+the\s+(?:lowest|bottom|worst)\b",
+    re.I | re.S,
+)
 _OVERLAP = re.compile(
     r"\bin\s+both\b|\bboth\s+(?:months|periods|quarters|years)\b|\boverlap\w*\b"
     r"|\brepeat\s+customers\b|\bordered\s+in\s+both\b|في\s+كلا",
@@ -179,6 +186,8 @@ class Needs:
     issue_date: bool = False
     customer_names: bool = False
     most_growth: bool = False
+    spread: bool = False  # how far the highest is above the lowest
+    ranked_by: str | None = None  # "the month with the highest cancellation rate"
     top: int | None = None
     splits: tuple[str, ...] = field(default=())  # dimensions the question splits by
 
@@ -294,6 +303,7 @@ def read_needs(question: str, vocab: an.Vocab) -> Needs:
     ) is not None:
         measures.append((at, "orders"))
     keys = [k for _at, k in sorted(measures)]
+    ranked_by = _ranked_by(text)
     top_match = _TOP.search(text)
     top = None
     if top_match:
@@ -323,9 +333,40 @@ def read_needs(question: str, vocab: an.Vocab) -> Needs:
         issue_date=bool(an._ISSUED.search(text)),
         customer_names=bool(_NAMES.search(text)),
         most_growth=bool(_GROWTH_MOST.search(text)),
+        spread=bool(_SPREAD.search(text)),
+        ranked_by=ranked_by,
         top=top,
         splits=tuple(dict.fromkeys(splits)),
     )
+
+
+_RANK_WORD = re.compile(
+    r"\b(?:highest|lowest|most|least|largest|smallest|biggest|best|worst|maximum|minimum)\b",
+    re.I,
+)
+
+
+def _ranked_by(text: str) -> str | None:
+    """The figure the question ranks by: the first one named right after its first ranking
+    word ("the highest cancellation rate", "the most fulfilled units")."""
+
+    for word in _RANK_WORD.finditer(text):
+        after = text[word.end() : word.end() + 45]
+        found = [
+            (m.start(), key)
+            for key, pattern in (
+                ("cancellation_rate", _RATE),
+                ("average_order", _AVERAGE),
+                ("units", _UNITS),
+                ("customers", _CUSTOMER_COUNT),
+                ("invoiced", _INVOICE_AMOUNT),
+                ("net_sales", _NET),
+            )
+            if (m := pattern.search(after)) is not None
+        ]
+        if found:
+            return min(found)[1]
+    return None
 
 
 def asks_sales_reps(question: str) -> bool:
@@ -378,6 +419,17 @@ def complete(plan: an.Plan, needs: Needs) -> an.Plan:
         and plan.group_dims[0] in an.CATEGORY_DIMS,
     )
     add("customer_names", needs.customer_names)
+    ranked = needs.ranked_by
+    if (
+        ranked
+        and (plan.order or plan.top)
+        and ranked in plan.measures
+        and plan.measures[0] != ranked
+    ):
+        # The plan ranks by the figure the question ranks by (the rate, not the count).
+        plan = replace(plan, measures=(ranked, *[m for m in plan.measures if m != ranked]))
+    add("together", needs.share and bool(needs.top) and bool(plan.top) and (plan.top or 0) >= 2)
+    add("spread", needs.spread and bool(plan.group_dims) and not (plan.top and plan.top < 2))
     focus = list(plan.focus)
     for dim, value in needs.entities:
         if dim in plan.dims and an.show_value(dim, value) not in focus:
@@ -441,6 +493,8 @@ def unmet(plan: an.Plan, needs: Needs) -> list[str]:
         out.append("dating invoices by their issue date")
     if needs.customer_names and "customer_names" not in plan.extras:
         out.append("whether the orders name actual customers")
+    if needs.spread and "spread" not in plan.extras:
+        out.append("how far the highest is above the lowest")
     if needs.top and plan.top and needs.top != plan.top:
         out.append(f"the top {needs.top}")
     return out

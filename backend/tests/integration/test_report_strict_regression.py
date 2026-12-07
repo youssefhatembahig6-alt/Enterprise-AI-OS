@@ -247,3 +247,51 @@ def test_p_a_range_partly_after_the_data_gives_the_covered_days_as_partial(
     text = text_of(stream)
     assert text.startswith("The asked interval is only partly covered")  # before any amount
     assert "15 to 30 June 2026 is covered" in text and "1 to 15 July 2026" in text
+
+
+def test_a_weekly_split_the_reviewer_rejects_stays_refused(
+    make_client: Callable[..., TestClient], report_db: DbHarness
+) -> None:  # case 11: the rules never override the reviewer for a split the data lacks
+    monthly = json.dumps(
+        {
+            "measures": ["net_sales"],
+            "group_by": ["month"],
+            "periods": {"one": "15 February 2026 to 10 March 2026"},
+        }
+    )
+    script = {"plan": [monthly, monthly, monthly], "plan_check": [NO, NO, NO]}
+    _, _, stream, _ = ask_as_finance(
+        make_client, report_db, script, "Sales from 15 February 2026 to 10 March 2026 by week."
+    )
+    assert stream.done["outcome"] != "published"
+    assert "weekly" in stream.raw
+
+
+def test_r_a_difference_of_two_counts_is_summarised_and_published(
+    make_client: Callable[..., TestClient], report_db: DbHarness
+) -> None:  # case R: the summary prompt once failed on the difference column
+    question = (
+        "In Q1 2026, what is the difference between the number of completed orders from the "
+        "UAE and the number of unique customers? Give me the two numbers and the difference."
+    )
+    plan = json.dumps(
+        {
+            "measures": ["orders", "customers"],
+            "group_by": [],
+            "periods": {"one": "Q1 2026"},
+            "filters": {"country": ["United Arab Emirates"]},
+        }
+    )
+    script = {"plan": [plan], "plan_check": [OK]}
+    client, token, stream, _ = ask_as_finance(make_client, report_db, script, question)
+    (row,) = rows(run_of(client, token, stream))
+    where = (
+        "FROM sales_orders o JOIN sales_customers c ON c.id = o.customer_id "
+        "WHERE o.status = 'FULFILLED' AND c.country = 'AE' "
+        "AND o.order_date BETWEEN '2026-01-01' AND '2026-03-31'"
+    )
+    orders = scalar(report_db, f"SELECT count(*) {where}")
+    customers = scalar(report_db, f"SELECT count(DISTINCT o.customer_id) {where}")
+    assert (row["orders"], row["customers"]) == (orders, customers)
+    assert row["difference"] == orders - customers
+    assert str(orders - customers) in text_of(stream)

@@ -22,7 +22,7 @@ from __future__ import annotations
 import calendar
 import re
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from itertools import pairwise
@@ -437,7 +437,7 @@ class Plan:
                 )
                 text += f", with each one's share of the total (the denominator: {whole})"
         # Splits by time are always shown in time order: say "highest first" only when true.
-        if self.order and not self.top and self.dims and self.dims[0] not in TIME_DIMS:
+        if self.order and not self.top and _by_value(self.group_dims):
             text += ", lowest first" if self.order == "asc" else ", highest first"
         if self.compared:
             text += ", " + _join([p.label for p in self.periods]) + " compared"
@@ -549,6 +549,8 @@ EXTRA_WORDS: dict[str, Callable[[Plan], str]] = {
     "share_gap": _extra_share_gap,
     "dependent_rank": _extra_rank,
     "customer_names": _extra_names,
+    "spread": lambda _plan: "how far the highest is above the lowest",
+    "together": lambda plan: f"what share the top {plan.top} make together",
 }
 PLACEHOLDER_CUSTOMER = "Uploaded file"
 
@@ -1377,6 +1379,12 @@ def additive(plan: Plan, key: str) -> bool:
     return True
 
 
+def _by_value(keys: Sequence[str]) -> bool:
+    """Whether groups by these keys are shown by value (else in time or name order)."""
+
+    return bool(keys) and keys[0] != "period" and not any(k in TIME_DIMS for k in keys)
+
+
 def _sorted(plan: Plan, groups: list[Group]) -> list[Group]:
     keys = plan.group_dims
     if not keys or (plan.top and not ordered_by_derived(plan)):
@@ -1385,7 +1393,7 @@ def _sorted(plan: Plan, groups: list[Group]) -> list[Group]:
     if keys[0] == "period":
         order = {p.label: i for i, p in enumerate(plan.periods)}
         return sorted(groups, key=lambda g: (order.get(str(g.keys[0]), 0), *map(str, g.keys[1:])))
-    if keys[0] in TIME_DIMS or (len(keys) == 2 and keys[1] in TIME_DIMS):
+    if not _by_value(keys):
         return sorted(groups, key=lambda g: tuple(str(k) for k in g.keys))
     sign = 1 if plan.order == "asc" else -1
     return sorted(
@@ -1439,6 +1447,8 @@ REQUIRED_KINDS = frozenset(
     {
         "partial",
         "undefined",
+        "spread",
+        "together_asked",
         "total_row",
         "overlap",
         "difference",
@@ -1635,7 +1645,10 @@ def facts(  # noqa: PLR0915 - one pass over the calculations
                 )
             )
     if len(groups) >= 2 and not (plan.top and plan.top < len(groups)) and m.kind != "percent":
-        out += _spread(plan, first, groups, currency)
+        spread = _spread(plan, first, groups, currency)
+        if "spread" in plan.extras:  # asked for ("by how much did it beat the lowest?")
+            spread = [replace(f, kind="spread") for f in spread]
+        out += spread
     single = len(keys) == 1 and additive(plan, first)
     if (
         single
@@ -1661,7 +1674,11 @@ def facts(  # noqa: PLR0915 - one pass over the calculations
             )
         )
     if single and plan.top and len(groups) >= 2 and totals[first] > 0:
-        out.append(_together(plan, first, groups, totals[first], show))
+        together = _together(plan, first, groups, totals[first], show)
+        # "What percentage did those two make together?": asked for, so always stated.
+        out.append(
+            replace(together, kind="together_asked") if "together" in plan.extras else together
+        )
     if not out and groups:
         g = groups[0]
         value = g.values[first]
@@ -2336,6 +2353,9 @@ def check_summary(  # noqa: PLR0915 - one checking pass over the sentences
         stripped = _DAY_OF_MONTH.sub(lambda m: " " * len(m.group()), stripped)
         if _CAUSE.search(sentence):
             problems.append(f"sentence {number}: state only what the figures show (no causes)")
+        if _SAME.search(sentence) and len({w.value for w in _written(stripped)}) >= 2:
+            # "grew by the same percentage, 41.3% and 41.2%"
+            problems.append(f"sentence {number}: the figures differ; do not call them the same")
         for written in _written(stripped):
             if written.value in small and _counts(sentence, written):
                 continue
@@ -2392,6 +2412,13 @@ def check_summary(  # noqa: PLR0915 - one checking pass over the sentences
         if not relevant and len(changes) == 1:
             relevant = changes
         signs = {f.sign for f in relevant}
+        compared = _compared(sentence, named, plan.measures[0], aliases)
+        if compared is not None:
+            # "Q2 beat Q4 by ...": two groups compared with each other, not a change over
+            # time; the order of their values is what is checked.
+            signs = set()
+            if not compared[0]:
+                problems.append(f"sentence {number}: {compared[1]}")
         if len(signs) == 1:
             sign = signs.pop()
             up, down = bool(_UP.search(sentence)), bool(_DOWN.search(sentence))
@@ -2539,6 +2566,56 @@ def _part_of(alias: str, part: str) -> bool:
     short = part.partition(" ")[0]
     full = calendar.month_name[_MONTH_ABBR[short]] if short in _MONTH_ABBR else short
     return alias in (part, short) or alias.startswith(full)
+
+
+_ABOVE = re.compile(
+    r"\b(?:higher|more|greater|larger|bigger|above|ahead\s+of|beat|beats|exceed(?:s|ed)?|"
+    r"outsold|outperformed|led)\b",
+    re.I,
+)
+_BELOW = re.compile(r"\b(?:lower|less|smaller|below|behind|trailed)\b", re.I)
+_SAME = re.compile(
+    r"\bthe\s+same\s+(?:percentage|percent|rate|amount|growth|pace|share|figure|number|value)\b"
+    r"|\b(?:equal(?:ly)?|identical(?:ly)?)\b",
+    re.I,
+)
+_AGAINST = re.compile(
+    r"\bthan\b|\b(?:beat|beats|ahead\s+of|exceed(?:s|ed)?|outsold|outperformed|led|above|"
+    r"below|behind|trailed)\b",
+    re.I,
+)
+_OVER_TIME = re.compile(
+    r"\bfrom\b.+\bto\b|\b(?:rose|grew|increased|fell|declined|decreased|dropped|changed)\b",
+    re.I,
+)
+
+
+def _compared(
+    sentence: str, named: Sequence[Group], key: str, aliases: dict[str, set[str]]
+) -> tuple[bool, str] | None:
+    """A sentence comparing exactly two named groups ("Q2 was higher than Q4", "Q2 beat Q4
+    by ..."): whether the first named is on the side the wording says. None when the
+    sentence is not such a comparison."""
+
+    if len(named) != 2 or key not in named[0].values or key not in named[1].values:
+        return None
+    if _OVER_TIME.search(sentence) or not _AGAINST.search(sentence):
+        return None  # a change from one period to another, or no comparison at all
+    above, below = bool(_ABOVE.search(sentence)), bool(_BELOW.search(sentence))
+    if above == below:
+        return None
+
+    def first_at(g: Group) -> int:
+        spans = [
+            a for name in {g.label, *aliases[g.label]} for a, _ in _spans(sentence, name, aliases)
+        ]
+        return min(spans) if spans else len(sentence)
+
+    a, b = sorted(named, key=first_at)
+    va, vb = a.values[key], b.values[key]
+    right = va > vb if above else va < vb
+    side = "above" if above else "below"
+    return right, f"{a.label} is not {side} {b.label}"
 
 
 def _says(sentence: str, name: str, aliases: dict[str, set[str]] | None = None) -> bool:
@@ -2861,9 +2938,13 @@ def required_facts(
     written = [w for sentence in summary for w in _written(sentence)]
 
     def stated(fact: Fact) -> bool:
+        # In full: an asked-for figure rounded ("39.2%", "USD 39.0M") is not stated, so the
+        # exact sentence is added.
         numbers = [n for n in fact.numbers if n != 0]
-        plain = all(any(not w.is_percent and _close(w, n) for w in written) for n in numbers)
-        pcts = all(any(_close(w, p) for w in written) for p in fact.percents)
+        plain = all(
+            any(not w.is_percent and abs(w.value) == abs(n) for w in written) for n in numbers
+        )
+        pcts = all(any(w.is_percent and _as_precise(w, p) for w in written) for p in fact.percents)
         return plain and pcts
 
     out = []
@@ -2872,6 +2953,17 @@ def required_facts(
         if wanted and not stated(fact):
             out.append(fact)
     return out
+
+
+def _as_precise(written: Written, value: Decimal) -> bool:
+    """Written exactly, or more precisely ("39.23%" states a fact's "39.2%" too)."""
+
+    exponent = value.as_tuple().exponent
+    step = Decimal(1).scaleb(exponent if isinstance(exponent, int) else 0)
+    found = abs(written.value)
+    return found == abs(value) or (
+        written.step < step and found.quantize(step, rounding=ROUND_HALF_UP) == abs(value)
+    )
 
 
 def unanswered_message(reason: str, parts: Sequence[str]) -> str:

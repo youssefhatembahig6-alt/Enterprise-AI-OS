@@ -1051,9 +1051,11 @@ class ReportWorkflow:
             self._stat(state, "rejections", f"plan_check:{problem[:80]}")
             if state.get("plan_attempt", 0) >= self.max_drafts:
                 needs = state.get("needs")
-                if needs is not None and not req.unmet(planned, needs):
+                substituted = an.no_split_reason(state["question"]) is not None
+                if needs is not None and not substituted and not req.unmet(planned, needs):
                     # Every part the question names is in the plan (checked by rules): the
-                    # reviewer's last objection is recorded, not obeyed.
+                    # reviewer's last objection is recorded, not obeyed. Never for a split
+                    # the data does not have (weekly shown by month): that stays refused.
                     self._stat(state, "rejections", "plan_check:overridden_by_rules")
                     overridden = True
                 else:
@@ -1777,6 +1779,7 @@ def _named_parts(needs: req.Needs) -> list[str]:
         (needs.dependent_rank, "a rank by a second figure"),
         (needs.issue_date, "invoices dated by issue date"),
         (needs.customer_names, "whether customers are named"),
+        (needs.spread, "how far the highest is above the lowest"),
         (bool(needs.top), f"the top {needs.top}"),
     ):
         if flag:

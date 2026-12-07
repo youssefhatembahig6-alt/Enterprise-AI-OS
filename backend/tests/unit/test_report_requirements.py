@@ -400,3 +400,181 @@ def test_a_sales_rep_ranking_goes_to_the_report_that_says_reps_are_not_recorded(
 
 def test_the_sales_rep_commission_policy_stays_a_document_question() -> None:
     assert route_chat("What is the sales rep commission policy?", None).route != "report"
+
+
+QUARTER_COLUMNS = [
+    column("quarter", "date"),
+    column("net_sales", "decimal"),
+    column("orders", "integer"),
+]
+QUARTER_ROWS = [
+    ["2025-01-01", "47720077.00", 166],
+    ["2025-04-01", "72745185.00", 248],
+    ["2025-07-01", "66567980.00", 238],
+    ["2025-10-01", "80487170.00", 298],
+]
+CASE_1 = (
+    "Which quarter of 2025 had the highest average order value, and by how much did it beat "
+    "the lowest?"
+)
+
+
+def test_how_far_the_highest_beat_the_lowest_is_part_of_the_answer() -> None:  # case 1
+    needs = req.read_needs(CASE_1, VOCAB)
+    assert needs.spread
+    raw = {"measures": ["average_order"], "group_by": ["quarter"], "periods": {"one": "2025"}}
+    p = req.complete(planned({**raw, "sort": "desc"}, CASE_1), needs)
+    assert req.unmet(p, needs) == []
+    groups, totals = an.read_groups(
+        p, QUARTER_COLUMNS, QUARTER_ROWS, QUARTER_COLUMNS[1:], [["267520412.00", 950]]
+    )
+    first = an.lead_facts(an.facts(p, groups, totals, "USD"))[0]
+    assert first.english == (
+        "The highest, Q2 2025, is USD 23,236.19 above the lowest, Q4 2025 (8.6% more)."
+    )
+    # A plan for the top quarter only is widened: the question names the lowest too.
+    top = req.complete(planned({**raw, "sort": "desc", "top": 1}, CASE_1), needs)
+    assert top.top is None and req.unmet(top, needs) == []
+
+
+@pytest.mark.parametrize(
+    ("sentence", "problem"),
+    [
+        ("Q2 2025's average order value beat Q4 2025's by USD 23.2K (8.6%).", None),
+        ("Q2 2025 was USD 23.2K higher than Q4 2025.", None),
+        ("Q4 2025's average order value was higher than Q2 2025's.", "is not above"),
+        ("Average order value fell from Q1 2025 to Q4 2025.", None),
+        ("Average order value rose from Q1 2025 to Q4 2025.", "they did not rise"),
+    ],
+)
+def test_two_groups_compared_are_checked_by_their_order_not_the_trend(
+    sentence: str, problem: str | None
+) -> None:
+    p = planned(
+        {"measures": ["average_order"], "group_by": ["quarter"], "periods": {"one": "2025"}},
+        CASE_1,
+    )
+    groups, totals = an.read_groups(
+        p, QUARTER_COLUMNS, QUARTER_ROWS, QUARTER_COLUMNS[1:], [["267520412.00", 950]]
+    )
+    found = an.facts(p, groups, totals, "USD")
+    problems, _ = an.check_summary([sentence], p, groups, totals, found)
+    if problem is None:
+        assert problems == []
+    else:
+        assert any(problem in x for x in problems), problems
+
+
+def test_two_different_figures_are_not_called_the_same() -> None:  # case 13
+    p = planned(
+        {
+            "measures": ["net_sales", "orders"],
+            "group_by": [],
+            "periods": {"each": ["Q3 2025", "Q3 2026"]},
+        },
+        "Sales last quarter compared with the same quarter last year.",
+    )
+    cols = [column("period", "text"), column("net_sales", "decimal"), column("orders", "integer")]
+    rows = [["Q3 2025", "66567980.00", 238], ["Q3 2026", "94071120.00", 336]]
+    groups, totals = an.read_groups(p, cols, rows, cols[1:], [["160639100.00", 574]])
+    found = an.facts(p, groups, totals, "USD")
+    problems, _ = an.check_summary(
+        ["Both net sales and orders grew by the same percentage, 41.3% and 41.2% respectively."],
+        p,
+        groups,
+        totals,
+        found,
+    )
+    assert any("do not call them the same" in x for x in problems), problems
+
+
+def test_a_region_by_quarter_table_is_not_labelled_highest_first() -> None:  # case 8
+    p = planned(
+        {
+            "measures": ["net_sales"],
+            "group_by": ["region", "quarter"],
+            "periods": {"one": "2025"},
+            "sort": "desc",
+        },
+        "Sales by region each quarter of 2025. Which region grew the most from Q1 to Q4?",
+    )
+    assert "highest first" not in p.describe()
+
+
+def test_the_plan_ranks_by_the_rate_the_question_ranks_by() -> None:  # case D
+    q = (
+        "For 2025, which month had the highest cancellation rate? Divide cancelled orders by "
+        "all orders placed that month, including pending orders. Give the winning month, "
+        "cancelled count, total count and percentage."
+    )
+    needs = req.read_needs(q, VOCAB)
+    assert needs.ranked_by == "cancellation_rate"
+    # The model listed the count first, so a top-1 cut ranked by cancelled orders (May).
+    p = req.complete(
+        planned(
+            {
+                "measures": ["cancelled_orders", "orders", "cancellation_rate"],
+                "group_by": ["month"],
+                "periods": {"one": "2025"},
+                "sort": "desc",
+                "top": 1,
+            },
+            q,
+        ),
+        needs,
+    )
+    assert p.measures[0] == "cancellation_rate"
+    rows = [["2025-03-01", 14, 82], ["2025-05-01", 15, 115]]
+    groups, _totals = an.read_groups(p, RATE_COLUMNS, rows, RATE_COLUMNS[1:], [[29, 197]])
+    assert [g.label for g in groups] == ["Mar 2025"]
+
+
+def test_the_leader_by_units_is_ranked_first_before_its_rank_by_sales() -> None:  # case S
+    q = (
+        "In 2025, find the product with the most fulfilled units, then give its rank by net "
+        "sales among all products that year. Name any tie."
+    )
+    assert req.read_needs(q, VOCAB).ranked_by == "units"
+
+
+def test_the_asked_combined_share_is_stated_exactly() -> None:  # case B
+    p = ruled(B)
+    assert "together" in p.extras
+    cols = [column("product", "text"), column("net_sales", "decimal")]
+    rows = [
+        ["Workflow Automation Platform 3", "7858682.00"],
+        ["Workflow Automation Platform", "7425722.00"],
+    ]
+    groups, totals = an.read_groups(p, cols, rows, cols[1:], [["38958856.00"]])
+    found = an.facts(p, groups, totals, "USD")
+    rounded = ["Together, they made up 39.2% of Enterprise-tier net sales (USD 39.0M)."]
+    (missing,) = an.required_facts(found, rounded)
+    assert missing.kind == "together_asked" and "39.23%" in missing.english
+    exact = ["Together they sold USD 15,284,404.00, 39.23% of the tier's USD 38,958,856.00."]
+    assert all(f.kind != "together_asked" for f in an.required_facts(found, exact))
+
+
+def test_the_summary_prompt_lists_a_difference_and_an_undefined_rate() -> None:  # case R
+    from app.reporting.analysis_prompts import summary_messages
+
+    q = (
+        "In Q1 2026, what is the difference between the number of completed orders from the "
+        "UAE and the number of unique customers? Give me the two numbers and the difference."
+    )
+    p = ruled(q)
+    assert "difference" in p.extras
+    cols = [column("orders", "integer"), column("customers", "integer")]
+    groups, totals = an.read_groups(p, cols, [[73, 30]], cols, [[73, 30]])
+    found = an.facts(p, groups, totals, "USD")
+    assert any(f.kind == "difference" and "43" in f.english for f in found)
+    messages = summary_messages(q, p, groups, totals, found, "USD", None)
+    assert "43" in messages[-1]["content"]
+
+    rate = planned(
+        {"measures": ["cancellation_rate"], "group_by": ["month"], "periods": {"one": "2025"}}, D
+    )
+    rows = [["2025-03-01", 14, 82], ["2025-04-01", 0, 0], ["2025-05-01", 1, 50]]
+    groups, totals = an.read_groups(rate, RATE_COLUMNS, rows, RATE_COLUMNS[1:], [[15, 132]])
+    found = an.facts(rate, groups, totals, "USD")
+    text = summary_messages(D, rate, groups, totals, found, "USD", None)[-1]["content"]
+    assert "not defined" in text

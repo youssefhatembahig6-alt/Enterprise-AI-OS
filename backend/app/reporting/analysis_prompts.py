@@ -287,7 +287,12 @@ def _table(plan: Plan, groups: Sequence[Group], currency: str) -> str:
     lines = []
     for g in groups:
         cells = "; ".join(
-            f"{measure(m).label}: {display(measure(m).kind, g.values[m], currency)}"
+            f"{measure(m).label}: "
+            + (
+                display(measure(m).kind, g.values[m], currency)
+                if m in g.values
+                else "not defined (nothing to divide by)"
+            )
             for m in plan.shown()
         )
         lines.append(f"- {g.label}: {cells}")
@@ -314,8 +319,10 @@ def summary_messages(
         "the change over the whole span.\n"
         'Reply with JSON only: {"sentences": ["...", "..."]} with 1 to 3 short sentences.'
     )
-    total_line = "; ".join(
-        f"{measure(m).label}: {display(measure(m).kind, v, currency)}" for m, v in totals.items()
+    total_line = "; ".join(  # the plan's own columns (a difference too), never helper keys
+        f"{plan.column_label(m)}: {display(plan.column_kind(m), totals[m], currency)}"
+        for m in plan.columns()
+        if m in totals
     )
     user = (
         f"Question: {question}\nAnalysis: {plan.describe()}\n"
