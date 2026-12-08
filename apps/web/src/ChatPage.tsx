@@ -61,6 +61,7 @@ import {
 import { EvidenceDetail, PassageDetail } from "./sourceViews";
 import { composerKey, nextQueued, quoteFrom, withoutChat, type Queued } from "./quoteQueue";
 import { SearchDialog } from "./SearchDialog";
+import { copyText } from "./clipboard";
 import { startTrail, stepTo, visit, type Place, type Trail } from "./trail";
 import type { SearchRow } from "./chatSearch";
 import { GENERAL_LABEL, LEGAL_LABEL, verificationText } from "./verification";
@@ -85,6 +86,8 @@ const ICONS = {
   search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>',
   menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
   panel: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/>',
+  sidebar: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>',
+  stop: '<rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor"/>',
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
   quote: '<path d="M7 7h4v4c0 3-1.5 5-4 6"/><path d="M14 7h4v4c0 3-1.5 5-4 6"/>',
   copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/>',
@@ -210,6 +213,24 @@ function CheckingNote() {
 }
 
 /** Under the composer while a question cannot be sent: still checking, or offline. */
+// Hidden sidebar: a visual preference kept on this computer (never a token, ADR 0101).
+const SIDE_KEY = "eaios-sidebar-hidden";
+function readSideHidden(): boolean {
+  try {
+    return window.localStorage.getItem(SIDE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+function writeSideHidden(hidden: boolean): void {
+  try {
+    if (hidden) window.localStorage.setItem(SIDE_KEY, "1");
+    else window.localStorage.removeItem(SIDE_KEY);
+  } catch {
+    /* storage unavailable: the choice lasts for this window only */
+  }
+}
+
 function ModelNote({ check, sendable }: { check: CheckOutcome; sendable: boolean }) {
   const notice = composerNotice(check, sendable);
   if (notice === "checking") return <CheckingNote />;
@@ -240,6 +261,7 @@ function Composer({
   onUnqueue,
   quote = null,
   onClearQuote,
+  onStop,
 }: {
   id: string;
   placeholder: string;
@@ -255,6 +277,8 @@ function Composer({
   onUnqueue?: (id: string) => void;
   quote?: string | null;
   onClearQuote?: () => void;
+  /** An answer of this chat is running: the send button becomes Stop (null: not yet stoppable). */
+  onStop?: (() => void) | null;
 }) {
   // The whole draft is kept (no maxLength, which cut a paste silently); past the API's
   // limit it says so and nothing is sent or queued until it is shortened.
@@ -316,9 +340,22 @@ function Composer({
           <Svg k="plus" />
         </button>
         <span className="sp" />
-        <button type="submit" className="send" aria-label="Ask" disabled={disabled || tooLong || !value.trim()}>
-          <Svg k="up" />
-        </button>
+        {onStop !== undefined ? (
+          <button
+            type="button"
+            className="send stop"
+            aria-label="Stop the answer"
+            title="Stop the answer"
+            disabled={onStop === null}
+            onClick={() => onStop?.()}
+          >
+            <Svg k="stop" />
+          </button>
+        ) : (
+          <button type="submit" className="send" aria-label="Ask" disabled={disabled || tooLong || !value.trim()}>
+            <Svg k="up" />
+          </button>
+        )}
       </div>
       {limit ? (
         <p id={`${id}-limit`} className={limit.over ? "limit over" : "limit"} role={limit.over ? "alert" : undefined}>
@@ -865,6 +902,8 @@ export function ChatPage({
   const [menuOpen, setMenuOpen] = useState(false);
   const [searching, setSearching] = useState(false);
   const [panelOpen, setPanelOpen] = useState(false);
+  const [sideHidden, setSideHidden] = useState(readSideHidden);
+  useEffect(() => writeSideHidden(sideHidden), [sideHidden]);
   const [ptab, setPtab] = useState<"sources" | "media">("sources");
   const [focus, setFocus] = useState<{ turnId: string; citationId: string } | null>(null);
   // Each explicit open bumps the counter, remounting the detail view so it fetches again
@@ -1212,6 +1251,11 @@ export function ChatPage({
         setSearching(true);
         return;
       }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key === ".") {
+        e.preventDefault();
+        setSideHidden((h) => !h);
+        return;
+      }
       // On a Mac, Option with an arrow moves the cursor by a word.
       if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || navigator.platform.startsWith("Mac")) return;
       if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
@@ -1227,6 +1271,10 @@ export function ChatPage({
   const badge = (identity.tenant.name || "A").slice(0, 1).toUpperCase();
   const anyRunning = turns.some((t) => t.running);
   const busy = anyRunning || chains > 0;
+  // Stop: cancels this chat's running answers (each one once its run has started).
+  const runningHere = turns.filter((t) => t.running && !t.view.done);
+  const stopRuns = runningHere.filter((t) => t.view.runId && !t.reopening);
+  const onStop = runningHere.length === 0 ? undefined : stopRuns.length === 0 ? null : () => stopRuns.forEach((t) => void cancel(t));
   const activeId = state.activeId;
 
   // The next queued question of this chat, as soon as it is free again.
@@ -1277,7 +1325,8 @@ export function ChatPage({
     document.getElementById(activeId ? "dockAsk" : "homeAsk")?.focus();
   };
   const copyPicked = () => {
-    if (picked) void navigator.clipboard?.writeText(picked.text).catch(() => undefined);
+    // Copied before the menu closes, while the selection is still there.
+    if (picked) void copyText(picked.text);
     setPicked(null);
   };
   useEffect(() => {
@@ -1324,7 +1373,9 @@ export function ChatPage({
   );
 
   return (
-    <div className={`eaios-shell app${panelOpen && view === "chat" ? " with-panel" : ""}${open ? " open" : ""}`}>
+    <div
+      className={`eaios-shell app${panelOpen && view === "chat" ? " with-panel" : ""}${open ? " open" : ""}${sideHidden ? " side-hidden" : ""}`}
+    >
       <nav className="rail" aria-label="Main">
         {railButton("chat", "chat", "Ask")}
         {railButton("files", "files", "Files and sources")}
@@ -1362,7 +1413,7 @@ export function ChatPage({
         ) : null}
       </nav>
 
-      <aside className="side" aria-label="Conversations">
+      <aside className="side" id="eaios-side" aria-label="Conversations">
         <div className="side-head">
           <span className="brand">{identity.tenant.name.replace(/\s+Solutions$/, "")} Assistant</span>
           <span className="sp" />
@@ -1375,6 +1426,20 @@ export function ChatPage({
             onClick={() => setSearching(true)}
           >
             <Svg k="search" />
+          </button>
+          <button
+            type="button"
+            className="iconbtn"
+            aria-label="Hide the sidebar"
+            title="Hide the sidebar (Ctrl+.)"
+            aria-expanded
+            aria-controls="eaios-side"
+            onClick={() => {
+              setSideHidden(true);
+              setOpen(false);
+            }}
+          >
+            <Svg k="sidebar" />
           </button>
         </div>
         <div className="side-scroll">
@@ -1443,6 +1508,17 @@ export function ChatPage({
           <div className="left">
             <button type="button" className="iconbtn menu-btn" aria-label="Open menu" onClick={() => setOpen(true)}>
               <Svg k="menu" />
+            </button>
+            <button
+              type="button"
+              className="iconbtn side-show"
+              aria-label="Show the sidebar"
+              title="Show the sidebar (Ctrl+.)"
+              aria-expanded={false}
+              aria-controls="eaios-side"
+              onClick={() => setSideHidden(false)}
+            >
+              <Svg k="sidebar" />
             </button>
             {(["back", "forward"] as const).map((way) => (
               <button
@@ -1557,6 +1633,7 @@ export function ChatPage({
                 onUnqueue={(id) => setQueue((q) => q.filter((item) => item.id !== id))}
                 quote={quote}
                 onClearQuote={() => setQuote(null)}
+                onStop={onStop}
               />
               <ModelNote check={check} sendable={sendable} />
             <p className="asknote">{INDEPENDENT_NOTE}</p>
