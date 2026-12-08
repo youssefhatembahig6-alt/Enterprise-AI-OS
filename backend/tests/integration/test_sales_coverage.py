@@ -334,3 +334,74 @@ def test_a_covered_year_without_sales_is_a_verified_zero(
     assert lead.startswith("Verified zero: the data covers 2025 in full"), lead
     assert "USD 0.00" in lead
     assert _result(zero_db, str(stream.run_id))["data_coverage"]["verified_zero"] is True
+
+
+@pytest.fixture(scope="module")
+def euro_db() -> Iterator[DbHarness]:
+    with disposable_database(seed=True) as db:
+        _dataset(db)
+        with db.owner_engine.begin() as conn:  # every MENA order of 2025 was billed in EUR
+            conn.execute(
+                text(
+                    "UPDATE sales_orders SET currency = 'EUR'"
+                    " WHERE order_date BETWEEN '2025-01-01' AND '2025-12-31'"
+                    " AND region = (SELECT min(region) FROM sales_orders)"
+                )
+            )
+        yield db
+
+
+@pytest.fixture(scope="module")
+def euro_client(
+    euro_db: DbHarness,
+    stub_http_url: str,
+    qdrant_url: str,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Iterator[TestClient]:
+    yield from _client(euro_db, stub_http_url, qdrant_url, tmp_path_factory)
+
+
+def _by_currency(db: DbHarness, start: str, end: str) -> dict[str, Decimal]:
+    with db.owner_engine.connect() as conn:
+        rows = conn.execute(
+            text(
+                "SELECT currency, sum(subtotal) FROM sales_orders WHERE status = 'FULFILLED'"
+                " AND order_date BETWEEN :a AND :b GROUP BY currency"
+            ),
+            {"a": start, "b": end},
+        ).all()
+    return {str(r[0]): Decimal(r[1]) for r in rows}
+
+
+def test_each_currency_gets_its_own_total_never_one_sum(
+    euro_client: TestClient, euro_db: DbHarness
+) -> None:
+    stream = _chat(euro_client, euro_db, "Total sales in 2025")
+    assert stream.done["outcome"] == "published", stream.raw
+    expected = _by_currency(euro_db, "2025-01-01", "2025-12-31")
+    assert set(expected) == {"EUR", "USD"}
+    said = " ".join(_sentences(stream))
+    assert "2 currencies" in said and "not added into one total" in said, said
+    for code, value in expected.items():
+        assert f"{code} {value:,.2f}" in said, (code, said)
+    mixed = f"{sum(expected.values()):,.2f}"
+    assert mixed not in said  # the two currencies are never added together
+    result = _result(euro_db, str(stream.run_id))
+    assert result["definition"]["currencies"] == ["EUR", "USD"]
+    assert result["chart"]["kind"] == "table"
+    labels = result["table"]["row_labels"]
+    assert [x.split(" · ")[0] for x in labels] == ["EUR", "USD"], labels
+    cells = [c for row in result["table"]["rows"] for c in row]
+    shown = {c["display"] for c in cells}
+    assert {f"{code} {value:,.2f}" for code, value in expected.items()} <= shown
+    with euro_db.owner_engine.connect() as conn:  # each figure is cited to its own query
+        evidence = {
+            str(r[0]): r[1]
+            for r in conn.execute(
+                text("SELECT id, semantics FROM report_evidence WHERE run_id = :r"),
+                {"r": stream.run_id},
+            )
+        }
+    for cell in cells:
+        currency = cell["display"].split(" ")[0]
+        assert evidence[cell["ref"]["evidence_id"]]["currency"] == currency
