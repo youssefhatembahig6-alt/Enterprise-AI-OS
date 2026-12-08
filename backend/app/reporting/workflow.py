@@ -1076,6 +1076,7 @@ class ReportWorkflow:
 
         reference: date = state["dataset"]["reference_date"]
         first: date | None = state["dataset"].get("first_date")
+        planned = self._years_as_span(planned, first, reference)
         periods, uncovered = [], list(planned.uncovered)
         for period in planned.periods:
             if period.kind == "days" and period.start <= reference < period.end:
@@ -1115,6 +1116,33 @@ class ReportWorkflow:
         return {
             "plan": an.replace_plan(planned, periods=tuple(periods), uncovered=tuple(uncovered))
         }
+
+    @staticmethod
+    def _years_as_span(planned: an.Plan, first: date | None, reference: date) -> an.Plan:
+        """Three or more consecutive whole years compared ("how did yearly sales change from
+        2024 to 2026?") where the data covers an end year only in part: one span split by
+        year instead, so the covered part is answered with each partial year named (a
+        compared period the data does not hold in full is refused)."""
+
+        years = planned.periods
+        if not planned.compared or planned.dims or len(years) < 3:
+            return planned
+        if not all(
+            p.start == date(p.start.year, 1, 1) and p.end == date(p.start.year, 12, 31)
+            for p in years
+        ):
+            return planned
+        if [p.start.year for p in years] != list(
+            range(years[0].start.year, years[-1].start.year + 1)
+        ):
+            return planned
+        held = all((first is None or p.start >= first) and p.end <= reference for p in years)
+        if held or (first is not None and years[-1].end < first) or years[0].start > reference:
+            return planned
+        whole = span((years[0].start.year, 1), (years[-1].start.year, 12))
+        if whole is None:
+            return planned
+        return an.replace_plan(planned, periods=(whole,), dims=("year",))
 
     def _model_call(self, state: RunState, purpose: str, answer: Any) -> None:
         self._stat(
@@ -1615,6 +1643,7 @@ class ReportWorkflow:
             for problem in problems:
                 self._stat(state, "rejections", f"summary:{problem[:80]}")
             return {"summary_attempt": attempt, "summary_feedback": problems, "summary": []}
+        sentences, cites = an.drop_repeats(sentences, cites)
         self._status(state, Step.REPORT_DRAFTING, "completed", attempt=attempt)
         self._status(
             state,

@@ -366,7 +366,8 @@ def test_a_tie_for_the_highest_names_both() -> None:  # case 10
     highest = next(f for f in facts_of(p, cols, rows, [10]) if f.kind == "highest")
     assert highest.required
     assert (
-        highest.english == "The highest orders was a tie between Jan 2025 and Apr 2025, at 4 each."
+        highest.english
+        == "The highest number of orders was a tie between Jan 2025 and Apr 2025, at 4 each."
     )
 
 

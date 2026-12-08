@@ -1629,7 +1629,9 @@ def _unplaced_fact(plan: Plan, groups: Sequence[Group], currency: str) -> Fact:
         " \u00b7 ".join(p for p, d in zip(g.parts, plan.group_dims, strict=True) if d != dim)
         for g in groups
     ]
-    where = _join([o for o in others if o]) or "some orders"
+    named = _join([o for o in others if o])
+    where = f"the orders of {named}" if named else "some orders"
+    where_ar = f"طلبات {_bdi(named)}" if named else "بعض الطلبات"
     first = plan.measures[0]
     kind = measure(first).kind
     amounts = [g.values[first] for g in groups if first in g.values]
@@ -1639,10 +1641,10 @@ def _unplaced_fact(plan: Plan, groups: Sequence[Group], currency: str) -> Fact:
         else ""
     )
     return Fact(
-        f"The {word} is not recorded for the orders of {where}{amount}: they were loaded from "
+        f"The {word} is not recorded for {where}{amount}: they were loaded from "
         f"an uploaded file, so they are shown as Unspecified and no {word} can be named or "
         f"ranked for them.",
-        f"{word_ar} غير مسجلة لطلبات {_bdi(where)}{_bdi(amount)}: حُمّلت من ملف مرفوع، لذا "
+        f"{word_ar} غير مسجلة ل{where_ar}{_bdi(amount)}: حُمّلت من ملف مرفوع، لذا "
         f"تظهر كغير محددة ولا يمكن تسمية {word_ar} أو ترتيبها لها.",
         (sum(amounts, Decimal(0)),) if amounts and kind != "percent" else (),
         (),
@@ -1660,7 +1662,30 @@ def _pp(value: Decimal) -> Decimal:
     return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
-def facts(  # noqa: PLR0915 - one pass over the calculations
+def facts(
+    plan: Plan, groups: Sequence[Group], totals: dict[str, Decimal], currency: str
+) -> list[Fact]:
+    """The calculations (see ``_facts``), each cited to its row of the published table.
+    Groups left out of the rankings (no region recorded, a zero denominator) keep their
+    table rows, so the sentences about the others are cited past them."""
+
+    found = _facts(plan, groups, totals, currency)
+    kept = list(groups)
+    if plan.group_dims:
+        if missing := undefined(plan, kept):
+            kept = [g for g in kept if g not in missing]
+        if unplaced := _unplaced(plan, kept):
+            kept = [g for g in kept if g not in unplaced]
+    if len(kept) == len(groups):
+        return found
+    rows = [next(i for i, g in enumerate(groups) if g is k) for k in kept]
+    return [
+        replace(f, cites=tuple((rows[i], key) for i, key in f.cites if i < len(rows)))
+        for f in found
+    ]
+
+
+def _facts(  # noqa: PLR0915 - one pass over the calculations
     plan: Plan, groups: Sequence[Group], totals: dict[str, Decimal], currency: str
 ) -> list[Fact]:
     """The calculations a summary may state: totals, change over time, highest, lowest and
@@ -1776,9 +1801,9 @@ def facts(  # noqa: PLR0915 - one pass over the calculations
             )
             ar_kind = "الأعلى" if side == "highest" else "الأقل"
             english = (
-                f"The {side} {plan.label(first).lower()} was {names}: {show(value)}{share_en}."
+                f"The {side} {figure_name(plan, first)} was {names}: {show(value)}{share_en}."
                 if not tie
-                else f"The {side} {plan.label(first).lower()} was a tie between {names}, "
+                else f"The {side} {figure_name(plan, first)} was a tie between {names}, "
                 f"at {show(value)} each."
             )
             if first == RATE.key and not tie:
@@ -2577,6 +2602,41 @@ def _nearest(
     return [named[i] for d, i in scored if d == best]
 
 
+_WORD = re.compile(r"[^\W\d_]+", re.U)
+
+
+def drop_repeats(
+    sentences: Sequence[str], cites: Sequence[list[tuple[int, str]]]
+) -> tuple[list[str], list[list[tuple[int, str]]]]:
+    """The summary without sentences that only restate an earlier one: the same figures
+    with mostly the same words ("Gross sales were USD 31.6M ... The total gross sales
+    amounted to USD 31.6M ...")."""
+
+    kept: list[str] = []
+    kept_cites: list[list[tuple[int, str]]] = []
+    seen: list[tuple[frozenset[str], set[str]]] = []
+    for sentence, cited in zip(sentences, cites, strict=False):
+        numbers = frozenset(m.group(1).rstrip(",.") for m in _NUMBER.finditer(sentence))
+        words = {w.lower() for w in _WORD.findall(sentence) if len(w) > 2}
+        repeat = bool(numbers) and any(
+            numbers == n and len(words & w) >= 0.4 * len(words | w) for n, w in seen
+        )
+        if repeat:
+            continue
+        seen.append((numbers, words))
+        kept.append(sentence)
+        kept_cites.append(cited)
+    return kept, kept_cites
+
+
+def figure_name(plan: Plan, key: str) -> str:
+    """The figure's name in "the highest ... was": "number of orders" for a count, so the
+    sentence reads as one thing (not "the highest orders was")."""
+
+    name = plan.label(key).lower()
+    return f"number of {name}" if measure(key).kind == "integer" else name
+
+
 def check_summary(  # noqa: PLR0915 - one checking pass over the sentences
     sentences: Sequence[str],
     plan: Plan,
@@ -3256,8 +3316,13 @@ def partial_fact(plan: Plan, totals: dict[str, Decimal], reference: date, curren
     if tail and days.start == date(year, 1, 1) and days.end.year == year:
         # "Sales of 2026" with data to 30 September: the covered part of the year.
         cut = _on(days.end, False)
+        counted = (
+            f", orders with status {_join([x.title() for x in plan.statuses])}"
+            if plan.statuses and set(plan.statuses) != {"FULFILLED"}
+            else ""
+        )
         english = (
-            f"{year} sales through {cut} were {amount} ({plan.label(first).lower()}), "
+            f"{year} sales through {cut} were {amount} ({plan.label(first).lower()}{counted}), "
             f"covering 1 January to {_on(days.end)}. This is a partial result: data after "
             f"{_on(days.end)} is unavailable (coverage cutoff {end})."
         )
@@ -3514,6 +3579,79 @@ def _day_words(day: date) -> str:
     return f"{day.day} {calendar.month_name[day.month]} {day.year}"
 
 
+def _partial_ends(plan: Plan, groups: Sequence[Group], unit: str) -> list[tuple[int, str, str]]:
+    """The first or last period the span covers only in part: (index, English, Arabic)."""
+
+    span = plan.periods[0]
+    out = []
+    if span.start != _bucket_start(span.start, unit):
+        out.append((0, f"from {_day_words(span.start)}", f"من {_day_words(span.start)}"))
+    if span.end != _bucket_end(span.end, unit):
+        out.append((len(groups) - 1, f"to {_day_words(span.end)}", f"حتى {_day_words(span.end)}"))
+    return out
+
+
+def _partial_note(label: str, unit: str, words: str, words_ar: str, left_out: bool) -> Fact:
+    tail_en = " It is left out of the comparisons below." if left_out else ""
+    tail_ar = " لذلك لا يدخل في المقارنات أدناه." if left_out else ""
+    return Fact(
+        f"{label} is a partial {unit}: its figures cover only the days {words}." + tail_en,
+        f"{_bdi(label)} {_TREND_UNIT_AR[unit]} جزئي: أرقامه تغطي الأيام {words_ar} فقط." + tail_ar,
+        (),
+        (),
+        (label,),
+        (),
+        "partial",
+    )
+
+
+def _few_whole(
+    plan: Plan,
+    groups: Sequence[Group],
+    partial: Sequence[tuple[int, str, str]],
+    key: str,
+    currency: str,
+) -> list[Fact]:
+    """Fewer than two whole periods (2024 from July, 2025, 2026 to September): each period
+    with its figure, the partial ones named, and no change worked out between them."""
+
+    unit = plan.time_dim or "month"
+    m = measure(key)
+    cut = {i: (w, a) for i, w, a in partial}
+    parts, parts_ar = [], []
+    for g in groups:
+        index = groups.index(g)
+        value = display(m.kind, g.values[key], currency)
+        words, words_ar = cut.get(index, ("", ""))
+        parts.append(f"{g.label}{f' ({words} only)' if words else ''} {value}")
+        parts_ar.append(f"{_bdi(g.label)}{f' ({words_ar} فقط)' if words_ar else ''} {_bdi(value)}")
+    whole = [g.label for i, g in enumerate(groups) if i not in cut]
+    english = (
+        f"{plan.label(key)} by {unit}: {'; '.join(parts)}. "
+        + (
+            f"Only {_join(whole)} is a whole {unit} in the data"
+            if whole
+            else f"No whole {unit} is in the data"
+        )
+        + f", so no like-for-like change between {unit}s is given."
+    )
+    arabic = (
+        f"{_ar(plan, key)} حسب الفترة: {'؛ '.join(parts_ar)}. "
+        "لا توجد فترتان كاملتان على الأقل، لذلك لا تُحسب نسبة تغير قابلة للمقارنة."
+    )
+    return [
+        Fact(
+            english,
+            arabic,
+            tuple(x for g in groups for x in _plain_numbers(m.kind, g.values[key])),
+            (),
+            tuple(g.label for g in groups),
+            tuple((i, key) for i in range(len(groups))),
+            "trend_change",
+        )
+    ]
+
+
 def trend_facts(plan: Plan, groups: Sequence[Group], currency: str) -> list[Fact]:
     """The fixed trend answer (see above). ``groups`` are in time order. A first or last
     period the data covers only in part is named and left out of the comparisons."""
@@ -3525,38 +3663,15 @@ def trend_facts(plan: Plan, groups: Sequence[Group], currency: str) -> list[Fact
     def show(value: Decimal) -> str:
         return display(m.kind, value, currency)
 
-    out: list[Fact] = []
-    span = plan.periods[0]
-    partial = []
-    if span.start != _bucket_start(span.start, unit):
-        partial.append((0, f"from {_day_words(span.start)}", f"من {_day_words(span.start)}"))
-    if span.end != _bucket_end(span.end, unit):
-        partial.append(
-            (len(groups) - 1, f"to {_day_words(span.end)}", f"حتى {_day_words(span.end)}")
-        )
+    partial = _partial_ends(plan, groups, unit)
     lo_i = 1 if any(i == 0 for i, _w, _a in partial) else 0
     hi_i = (
         len(groups) - 2 if any(i == len(groups) - 1 for i, _w, _a in partial) else len(groups) - 1
     )
-    if hi_i - lo_i < 1:  # fewer than two whole periods: compare what there is
-        lo_i, hi_i = 0, len(groups) - 1
+    if hi_i - lo_i < 1:
+        return _few_whole(plan, groups, partial, key, currency)
     left_out = lo_i > 0 or hi_i < len(groups) - 1
-    for index, words, words_ar in partial:
-        label = groups[index].label
-        tail_en = " It is left out of the comparisons below." if left_out else ""
-        tail_ar = " لذلك لا يدخل في المقارنات أدناه." if left_out else ""
-        out.append(
-            Fact(
-                f"{label} is a partial {unit}: its figures cover only the days {words}." + tail_en,
-                f"{_bdi(label)} {_TREND_UNIT_AR[unit]} جزئي: أرقامه تغطي الأيام {words_ar} فقط."
-                + tail_ar,
-                (),
-                (),
-                (label,),
-                (),
-                "partial",
-            )
-        )
+    out = [_partial_note(groups[i].label, unit, w, a, left_out) for i, w, a in partial]
     whole = list(range(lo_i, hi_i + 1))
     span_groups = [groups[i] for i in whole]
     out.append(replace(_change(plan, key, groups, lo_i, hi_i, currency), kind="trend_change"))
@@ -3591,7 +3706,7 @@ def trend_facts(plan: Plan, groups: Sequence[Group], currency: str) -> list[Fact
     lo = min(whole, key=lambda i: groups[i].values[key])
     if groups[hi].values[key] != groups[lo].values[key]:
         a, b = groups[hi], groups[lo]
-        name = plan.label(key).lower()
+        name = figure_name(plan, key)
         out.append(
             Fact(
                 f"The highest {name} was in {a.label} ({show(a.values[key])}) and the lowest"
@@ -3607,14 +3722,18 @@ def trend_facts(plan: Plan, groups: Sequence[Group], currency: str) -> list[Fact
         )
     if additive(plan, key):
         total = sum((g.values[key] for g in span_groups), Decimal(0))
-        average = (total / len(span_groups)).quantize(Decimal("0.01"))
-        shown = display("money", average, currency) if m.kind == "money" else f"{average:,}"
         whole_word = f"whole {unit}s" if left_out else f"{unit}s"
+        if m.kind == "money":
+            average = (total / len(span_groups)).quantize(Decimal("0.01"))
+            shown, of_total = display("money", average, currency), show(total)
+        else:  # a count: "112 orders" ("112.3 orders" when it does not divide evenly)
+            average = (total / len(span_groups)).quantize(Decimal("0.1")).normalize()
+            what = plan.label(key).lower()
+            shown, of_total = f"{average:,f} {what}", f"{show(total)} {what}"
         out.append(
             Fact(
-                f"Average per {unit}: {shown} ({show(total)} over {len(span_groups)} "
-                f"{whole_word}).",
-                f"المتوسط لكل {_TREND_UNIT_AR[unit]}: {_bdi(shown)} ({_bdi(show(total))} "
+                f"Average per {unit}: {shown} ({of_total} over {len(span_groups)} {whole_word}).",
+                f"المتوسط لكل {_TREND_UNIT_AR[unit]}: {_bdi(shown)} ({_bdi(of_total)} "
                 f"على {len(span_groups)}).",
                 (average, total),
                 (),

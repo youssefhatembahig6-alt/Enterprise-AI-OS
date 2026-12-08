@@ -269,3 +269,56 @@ def test_a_period_after_the_data_ends_is_refused_with_the_latest_one(
     )
     assert stream.done["outcome"] == "abstained"
     assert stream.done["abstention"]["code"] == "period_unavailable"
+
+
+def _net(db: DbHarness, start: str, end: str, statuses: tuple[str, ...]) -> Decimal:
+    with db.owner_engine.connect() as conn:
+        value = conn.execute(
+            text(
+                "SELECT sum(subtotal) FROM sales_orders WHERE status = ANY(:s)"
+                " AND order_date BETWEEN :a AND :b"
+            ),
+            {"s": list(statuses), "a": start, "b": end},
+        ).scalar_one()
+    return Decimal(value)
+
+
+def test_pending_orders_the_model_left_out_are_counted(
+    make_client: Callable[..., TestClient], report_db: DbHarness
+) -> None:
+    # Live, Dec 9: the plan kept fulfilled orders only and the answer never said so.
+    plan = json.dumps({"measures": ["net_sales"], "periods": {"one": "2025"}})
+    model = FakeModelClient({"plan": [plan], "plan_check": [OK]})
+    client = make_client(model)
+    token = token_for(client, report_db, FINANCE)
+    stream = ask(client, token, "Total sales in 2025 including pending orders")
+    assert stream.done["outcome"] == "published", stream.raw[-800:]
+    both = _net(report_db, "2025-01-01", "2025-12-31", ("FULFILLED", "PENDING"))
+    fulfilled = _net(report_db, "2025-01-01", "2025-12-31", ("FULFILLED",))
+    said = " ".join(sentences(stream))
+    assert f"USD {both:,.2f}" in said, said
+    assert f"USD {fulfilled:,.2f}" not in said
+    run = client.get(f"/api/v1/runs/{stream.run_id}", headers=auth(token)).json()
+    assert run["result"]["definition"]["included_statuses"] == ["FULFILLED", "PENDING"]
+
+
+def test_years_with_partial_ends_are_named_and_not_compared(
+    make_client: Callable[..., TestClient], report_db: DbHarness
+) -> None:
+    # Live, Dec 9: compared years were refused because 2024 starts in July.
+    plan = json.dumps({"measures": ["net_sales"], "periods": {"each": ["2024", "2025", "2026"]}})
+    model = FakeModelClient({"plan": [plan], "plan_check": [OK]})
+    client = make_client(model)
+    token = token_for(client, report_db, FINANCE)
+    stream = ask(client, token, "How did yearly sales change from 2024 to 2026?")
+    assert stream.done["outcome"] == "published", stream.raw[-800:]
+    years = _sales_by(report_db, "year", "2024-01-01", "2026-12-31")
+    assert [d for d, _v in years] == ["2024-01-01", "2025-01-01", "2026-01-01"]
+    (_a, y24), (_b, y25), (_c, y26) = years
+    said = sentences(stream)
+    line = next(s for s in said if s.startswith("Net sales (tax-exclusive) by year:"))
+    assert f"2024 (from 1 July 2024 only) USD {y24:,.2f}" in line
+    assert f"2025 USD {y25:,.2f}" in line
+    assert f"2026 (to 30 June 2026 only) USD {y26:,.2f}" in line
+    assert "Only 2025 is a whole year in the data" in line
+    assert not any(" rose from " in s or " fell from " in s for s in said), said
