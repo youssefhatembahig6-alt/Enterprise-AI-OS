@@ -98,6 +98,7 @@ def get_conversation(
                 run_id=t.run_id,
                 reply=t.reply,
                 quote=t.quote,
+                quote_hidden=t.quote_hidden,
                 created_at=t.created_at,
             )
             for t in turns

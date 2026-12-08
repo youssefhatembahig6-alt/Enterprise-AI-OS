@@ -23,7 +23,9 @@ from tests.integration.document_support import auth, wait_status
 UPLOADER = "niletech/access-admin"
 JULY = """NileTech sales orders
 July 2026 fulfilled sales
+2 orders | USD 3,000.00 net
 Includes fulfilled orders dated July 1 through July 31, regardless of invoice status.
+The following pages list all 4 July 2026 orders by order date.
 Order Order date Status Net Tax Gross
 SO-900001 2026-07-01 FULFILLED 1,000.00 140.00 1,140.00
 SO-900002 2026-07-10 FULFILLED 2,000.00 280.00 2,280.00
@@ -138,6 +140,7 @@ def test_upload_adds_orders_extends_coverage_and_delete_removes_them(
     status = _detail(client, sales_db, document_id)["sales_orders"]
     assert status["status"] == "imported" and status["orders"] == 4
     assert (status["period_start"], status["period_end"]) == ("2026-07-01", "2026-07-31")
+    assert status["coverage"] == "verified"
 
     token = login(client, sales_db, UPLOADER)
     assert client.delete(f"/api/v1/documents/{document_id}", headers=auth(token)).status_code == 204

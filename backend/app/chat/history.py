@@ -10,10 +10,20 @@ Only the question (with the text it quoted, if any), the chosen handler and the 
 run's id are stored (plus the text of a clarifying question, which has no run). Answers
 are replayed from the run, so the employee's current access is checked again every time a
 conversation is reopened. A quote is text the employee chose to send, kept as typed.
+
+Quotes taken from answers (2026-12-08 review): a quote that is text of one of the
+employee's own earlier answers keeps a reference to that answer's run
+(``chat_turns.quote_run_id``, migration 0025). Reopening the conversation, or sending
+the quote again, checks the run's content policy (``content_decision``: its dataset,
+cited documents and source files) for the caller now; when access has been revoked the
+quoted text is hidden like the answer it came from. Text the employee wrote themselves
+matches no answer and stays usable as typed.
 """
 
 from __future__ import annotations
 
+import json
+import re
 import uuid
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -54,6 +64,77 @@ class TurnRow:
     reply: str | None
     created_at: datetime
     quote: str | None = None
+    quote_hidden: bool = False  # quoted from an answer the caller may no longer see
+
+
+# A quote is matched to an answer when it is a part of the answer's text, or when most of
+# its five-word runs are (a selection across a table or several sentences).
+_SHINGLE = 5
+_MATCHED_SHARE = 0.8
+_RUNS_SEARCHED = 200
+
+
+def _normal(value: str) -> str:
+    return " ".join(re.sub(r"[\u201c\u201d\"'`*_|]", " ", value).lower().split())
+
+
+def _strings(value: object) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [s for v in value.values() for s in _strings(v)]
+    if isinstance(value, list):
+        return [s for v in value for s in _strings(v)]
+    return []
+
+
+def _shingles(words: list[str]) -> set[str]:
+    return {" ".join(words[i : i + _SHINGLE]) for i in range(max(len(words) - _SHINGLE + 1, 1))}
+
+
+def quoted_from(quote: str, result: object) -> bool:
+    """Whether ``quote`` is text of a published result (its sentences, table, citations)."""
+
+    wanted = _normal(quote)
+    if not wanted:
+        return False
+    body = _normal(" ".join(_strings(result)))
+    if wanted in body:
+        return True
+    words = wanted.split()
+    if len(words) < _SHINGLE:
+        return False
+    runs = _shingles(words)
+    found = _shingles(body.split())
+    return len(runs & found) >= _MATCHED_SHARE * len(runs)
+
+
+def quote_source(conn: Connection, ctx: AccessContext, quote: str) -> UUID | None:
+    """The newest of the caller's own published answers that ``quote`` was taken from."""
+
+    rows = conn.execute(
+        text(
+            "SELECT id, result FROM report_runs"
+            " WHERE tenant_id = :t AND owner_user_id = :u AND result IS NOT NULL"
+            " ORDER BY created_at DESC LIMIT :n"
+        ),
+        {"t": ctx.tenant_id, "u": ctx.user_id, "n": _RUNS_SEARCHED},
+    ).all()
+    for row in rows:
+        result = row.result if not isinstance(row.result, str) else json.loads(row.result)
+        if quoted_from(quote, result):
+            return UUID(str(row.id))
+    return None
+
+
+def quote_visible(conn: Connection, ctx: AccessContext, run_id: UUID) -> bool:
+    """Whether the caller may still see the answer a quote was taken from."""
+
+    from app.reporting import store as runs  # noqa: PLC0415 - avoid an import cycle
+    from app.reporting.service import content_decision  # noqa: PLC0415
+
+    run = runs.load_run(conn, run_id, ctx.user_id)
+    return run is not None and content_decision(conn, ctx.user_id, run).allowed
 
 
 def _dated(question: str, periods: list[str]) -> str:
@@ -91,8 +172,8 @@ _INSERT_TURN = (
 )
 _INSERT_QUOTED = (
     "INSERT INTO chat_turns (id, tenant_id, owner_user_id, conversation_id,"
-    " question, handler, run_id, reply, quote)"
-    " VALUES (:id, :t, :u, :c, :q, :h, :r, :reply, :quote)"
+    " question, handler, run_id, reply, quote, quote_run_id)"
+    " VALUES (:id, :t, :u, :c, :q, :h, :r, :reply, :quote, :quote_run)"
 )
 
 
@@ -148,6 +229,8 @@ def _append(
             "r": run_id,
             "reply": reply,
             "quote": quote,
+            # Migration 0025: the answer the quote was taken from (None: the employee's own text).
+            "quote_run": quote_source(conn, ctx, quote) if quote is not None else None,
         },
     )
     return conversation_id
@@ -202,17 +285,41 @@ class ChatHistory:
             conversation = _owned(conn, ctx, conversation_id)
             rows = conn.execute(
                 text(
-                    "SELECT id, question, handler, run_id, reply, created_at, quote FROM chat_turns"
+                    "SELECT id, question, handler, run_id, reply, created_at, quote,"
+                    " quote_run_id FROM chat_turns"
                     " WHERE tenant_id = :t AND owner_user_id = :u AND conversation_id = :c"
                     " ORDER BY created_at, id"
                 ),
                 {"t": ctx.tenant_id, "u": ctx.user_id, "c": conversation_id},
             ).all()
+            # A quote from an answer is shown only while that answer may be (rechecked now).
+            visible = {
+                r.quote_run_id: quote_visible(conn, ctx, r.quote_run_id)
+                for r in rows
+                if r.quote is not None and r.quote_run_id is not None
+            }
         turns = [
-            TurnRow(r.id, r.question, r.handler, r.run_id, r.reply, r.created_at, r.quote)
+            TurnRow(
+                r.id,
+                r.question,
+                r.handler,
+                r.run_id,
+                r.reply,
+                r.created_at,
+                r.quote if visible.get(r.quote_run_id, True) else None,
+                not visible.get(r.quote_run_id, True),
+            )
             for r in rows
         ]
         return conversation, turns
+
+    def quote_usable(self, ctx: AccessContext, quote: str) -> bool:
+        """Whether a quote may be sent: the employee's own text, or text of an answer they
+        may still see (checked now, before the model reads it)."""
+
+        with tenant_transaction(self._engine, ctx.tenant_id, ctx.user_id) as conn:
+            source = quote_source(conn, ctx, quote)
+            return source is None or quote_visible(conn, ctx, source)
 
     def earlier_questions(
         self, ctx: AccessContext, conversation_id: UUID, limit: int = 3

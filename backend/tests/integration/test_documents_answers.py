@@ -883,3 +883,41 @@ def test_auto_mode_routes_questions(corpus: Any, documents_db: DbHarness) -> Non
         documents_db, "SELECT kind FROM report_runs WHERE id = :i", {"i": documents.run_id}
     ).scalar_one()
     assert run == "documents"
+
+
+def test_a_part_left_out_by_verification_marks_the_answer_partial(
+    corpus: Any, documents_db: DbHarness, model: Any
+) -> None:
+    """2026-12-08 review: a multi-part question whose second part fails verification is
+    published as partial, naming the unverified part; the supported part keeps its
+    citation."""
+
+    client, _, _ = corpus
+    quote = "370 open invoices were already past their due date at the reference date."
+    answer = json.dumps(
+        {
+            "answerable": True,
+            "sentences": [
+                {
+                    "text": "370 open invoices were past their due date.",
+                    "cites": ["s1"],
+                    "quote": quote,
+                },
+                {"text": "Write-offs are approved by the board.", "cites": ["s1"], "quote": quote},
+            ],
+        }
+    )
+    guess = lambda p, h: CheckResult(0.01 if "Write-offs" in h else 0.99, 0.0, 0.0)  # noqa: E731
+    model(FakeModelClient({"answer": [answer] * 3}, checker=guess))
+    question = f"{FINANCE_Q.rstrip('?')}? And who approves invoice write-offs?"
+    stream = ask_docs(client, documents_db, "niletech/finance-reader", question)
+    assert stream.done["outcome"] == "published", stream.raw[-500:]
+    texts = [f.data for f in stream.of("token") if f.data.get("part") == "text"]
+    assert "past their due date" in texts[0]["text"] and texts[0]["citations"]
+    assert texts[-1]["text"].startswith("This answer is partial")
+    assert "who approves invoice write-offs" in texts[-1]["text"]
+    assert texts[-1]["citations"] == []
+    assert "approved by the board" not in stream.raw
+    completeness = stream.done["verification"]["completeness"]
+    assert completeness["complete"] is False and completeness["left_out_sentences"] == 1
+    assert completeness["unverified_parts"] == ["who approves invoice write-offs"]

@@ -1025,7 +1025,7 @@ def sync_uploaded_orders(conn: Connection, document_id: UUID, version: int, tabl
         }
         for row in table.rows
     ]
-    return str(
+    status = str(
         conn.execute(
             text("SELECT sales_upload_replace(:d, :v, CAST(:o AS jsonb), :s, :e, :c)"),
             {
@@ -1038,6 +1038,17 @@ def sync_uploaded_orders(conn: Connection, document_id: UUID, version: int, tabl
             },
         ).scalar_one()
     )
+    if status == "imported":
+        # Migration 0025: only a file whose control totals reconcile moves the cutoff on.
+        conn.execute(
+            text("SELECT sales_upload_set_coverage(:d, :c, :n)"),
+            {
+                "d": document_id,
+                "c": getattr(table, "coverage", "unverified"),
+                "n": getattr(table, "coverage_note", None),
+            },
+        )
+    return status
 
 
 def remove_uploaded_orders(conn: Connection, document_id: UUID) -> int:
@@ -1048,7 +1059,8 @@ def remove_uploaded_orders(conn: Connection, document_id: UUID) -> int:
 def uploaded_orders_status(conn: Connection, document_id: UUID) -> dict[str, Any] | None:
     row = conn.execute(
         text(
-            "SELECT status, order_count, period_start, period_end, currency, message"
+            "SELECT status, order_count, period_start, period_end, currency, message,"
+            " coverage, coverage_note"
             " FROM sales_upload_imports WHERE document_id = :d"
         ),
         {"d": document_id},
@@ -1062,4 +1074,6 @@ def uploaded_orders_status(conn: Connection, document_id: UUID) -> dict[str, Any
         "period_end": row.period_end.isoformat() if row.period_end else None,
         "currency": row.currency,
         "message": row.message,
+        "coverage": row.coverage,
+        "coverage_note": row.coverage_note,
     }

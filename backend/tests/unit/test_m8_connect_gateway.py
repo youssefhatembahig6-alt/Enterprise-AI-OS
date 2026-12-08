@@ -399,7 +399,7 @@ def test_each_stack_restarts_only_its_own_services(
     connect: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("DOCKER_COMPOSE", raising=False)
-    tail = ["up", "-d", "--no-deps", "--wait", "api", "worker", "scheduler"]
+    tail = ["up", "-d", "--no-deps", "--wait", "api", "worker", "worker-background", "scheduler"]
     monkeypatch.setattr(connect, "STACK", connect.STACKS["main"])
     assert connect.restart_command() == ["docker", "compose", *tail]
     monkeypatch.setattr(connect, "STACK", connect.STACKS["acceptance"])

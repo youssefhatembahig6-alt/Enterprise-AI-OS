@@ -10,7 +10,7 @@ import hashlib
 import json
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -92,8 +92,16 @@ def load_profiles(conn: Connection) -> list[ReportProfile]:
     return [ReportProfile.from_row(r.report_key, r.resource_id, r.version, r.config) for r in rows]
 
 
-def dataset_info(conn: Connection) -> dict[str, Any] | None:
-    """The tenant's imported business dataset, if any (fingerprint and coverage)."""
+def dataset_info(conn: Connection, user_id: UUID | None = None) -> dict[str, Any] | None:
+    """The tenant's imported business dataset, if any (fingerprint and coverage).
+
+    With ``user_id``, coverage is the caller's: orders loaded from an uploaded file count
+    only when the caller may read that file now. The data stops for them the day before
+    the first period of a file they may not read (its orders are never in their totals),
+    and only uploads with verified coverage (stated period and reconciled control totals,
+    ``app.documents.sales_orders``) move the cutoff on. ``uploads`` lists the imported
+    files the caller may read, with their periods, so a result can record its sources.
+    """
 
     row = conn.execute(
         text(
@@ -105,30 +113,89 @@ def dataset_info(conn: Connection) -> dict[str, Any] | None:
     if row is None:
         return None
     # Migration 0024: orders loaded from uploaded files extend the data they continue.
-    # (A database not yet upgraded to 0024 has none.)
+    # (A database not yet upgraded to 0024 has none.) Migration 0025 adds whether an
+    # upload's coverage was verified; before it every import counted.
     upgraded = conn.execute(text("SELECT to_regclass('sales_upload_imports') IS NOT NULL"))
-    uploads = (
-        conn.execute(
+    uploads: list[Any] = []
+    if upgraded.scalar_one():
+        verified = conn.execute(
+            text("SELECT to_regclass('report_run_sources') IS NOT NULL")
+        ).scalar_one()
+        coverage = "coverage" if verified else "'verified'"
+        found = conn.execute(
             text(
-                "SELECT document_id, version, period_start, period_end FROM sales_upload_imports"
+                "SELECT document_id, version, period_start, period_end,"  # noqa: S608 - fixed text
+                f" {coverage} AS coverage,"
+                " (SELECT min(o.order_date) FROM sales_order_uploads u"
+                "   JOIN sales_orders o ON o.tenant_id = u.tenant_id AND o.id = u.order_id"
+                "   WHERE u.document_id = i.document_id) AS first_order"
+                " FROM sales_upload_imports i"
                 " WHERE status = 'imported' ORDER BY period_start, document_id"
             )
         ).all()
-        if upgraded.scalar_one()
-        else []
-    )
+        uploads = list(found)
+    readable = list(uploads)
+    stop = None
+    if user_id is not None and uploads:
+        from app.documents.access import can_read  # noqa: PLC0415 - avoid an import cycle
+
+        readable = [u for u in uploads if can_read(conn, user_id, u.document_id).allowed]
+        hidden = [u for u in uploads if u not in readable]
+        starts = [min(d for d in (u.period_start, u.first_order) if d) for u in hidden]
+        if starts:
+            stop = min(starts) - timedelta(days=1)
     fingerprint = row.normalized_fingerprint
-    if uploads:
-        marks = ",".join(f"{u.document_id}:{u.version}" for u in uploads)
+    if readable:
+        marks = ",".join(f"{u.document_id}:{u.version}" for u in readable)
         fingerprint = hashlib.sha256(f"{fingerprint};{marks}".encode()).hexdigest()
+    reference = covered_until(
+        row.reference_date,
+        [(u.period_start, u.period_end) for u in readable if u.coverage == "verified"],
+    )
+    if stop is not None:
+        reference = min(reference, stop)
     return {
         "dataset": row.dataset,
         "fingerprint": fingerprint,
-        "reference_date": covered_until(
-            row.reference_date, [(u.period_start, u.period_end) for u in uploads]
-        ),
+        "reference_date": reference,
         "first_date": row.first_date,
+        "uploads": [
+            {
+                "document_id": u.document_id,
+                "start": min(d for d in (u.period_start, u.first_order) if d),
+                "end": u.period_end,
+            }
+            for u in readable
+            if u.period_start is not None or u.first_order is not None
+        ],
     }
+
+
+def record_sources(
+    conn: Connection, run_id: UUID, tenant_id: UUID, document_ids: list[UUID]
+) -> None:
+    """The uploaded files whose orders a published result may include (migration 0025)."""
+
+    for document_id in dict.fromkeys(document_ids):
+        conn.execute(
+            text(
+                "INSERT INTO report_run_sources (tenant_id, run_id, document_id)"
+                " VALUES (:t, :r, :d) ON CONFLICT DO NOTHING"
+            ),
+            {"t": tenant_id, "r": run_id, "d": document_id},
+        )
+
+
+def run_sources(conn: Connection, run_id: UUID) -> list[UUID]:
+    if not conn.execute(text("SELECT to_regclass('report_run_sources') IS NOT NULL")).scalar_one():
+        return []
+    return list(
+        conn.execute(
+            text("SELECT document_id FROM report_run_sources WHERE run_id = :r"), {"r": run_id}
+        )
+        .scalars()
+        .all()
+    )
 
 
 def create_run(

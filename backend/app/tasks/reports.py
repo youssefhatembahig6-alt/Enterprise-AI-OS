@@ -17,6 +17,7 @@ from app.db.engine import create_app_engine
 from app.logging_setup import configure_logging
 from app.reporting.factory import build_runner
 from app.reporting.service import CeleryDispatcher, ReportRunner, dispatch_due_jobs
+from app.tasks.queues import queue_for
 from app.tasks.worker import celery_app
 
 logger = logging.getLogger("eaios.tasks.reports")
@@ -57,7 +58,7 @@ def dispatch_due_report_jobs() -> int:
     try:
 
         def send(name: str, args: list[str]) -> None:
-            celery_app.send_task(name, args=args, queue="default")
+            celery_app.send_task(name, args=args, queue=queue_for(name))
 
         return dispatch_due_jobs(engine, CeleryDispatcher(engine, send))
     finally:

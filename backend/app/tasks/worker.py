@@ -15,6 +15,7 @@ from sqlalchemy import text
 
 from app.db.engine import create_app_engine
 from app.logging_setup import configure_logging
+from app.tasks.queues import DEFAULT, task_routes
 
 logger = logging.getLogger("eaios.tasks")
 
@@ -37,7 +38,10 @@ celery_app = Celery(
     ],
 )
 celery_app.conf.update(
-    task_default_queue="default",
+    task_default_queue=DEFAULT,
+    # Interactive work (chat, reports, email) and long background work (syncs,
+    # ingestion) are on separate queues and workers (app.tasks.queues).
+    task_routes=task_routes(),
     task_acks_late=True,
     task_reject_on_worker_lost=True,
     task_time_limit=60,

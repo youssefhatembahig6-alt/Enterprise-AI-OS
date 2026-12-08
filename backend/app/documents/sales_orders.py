@@ -12,6 +12,15 @@ or a CSV with those headers. Every row must be consistent (net + tax = gross to 
 cent); a file whose rows disagree, or where one order number has two different rows,
 is not loaded. The period is the one the file states ("dated July 1 through
 September 30") when present, else the whole months its orders fall in.
+
+Coverage (2026-12-08 review): the first and last order dates cannot show that a month
+is complete; a partial extract would otherwise be reported as the month's total. A
+file's coverage is ``verified`` only when it states its period and its control totals
+reconcile with the rows loaded: the register count ("list all 392 ... orders") equals
+the orders read, and the fulfilled summary ("336 orders | USD 94,086,051.00 net")
+equals the fulfilled orders' count and net. Anything else (a CSV, a register without
+totals, totals that disagree) still loads its orders but never moves the coverage
+cutoff (``covered_until`` only counts verified uploads).
 """
 
 from __future__ import annotations
@@ -60,6 +69,11 @@ _STATED = re.compile(
     re.IGNORECASE,
 )
 _CURRENCY = re.compile(r"\b(USD|EUR|GBP|EGP|AED|SAR)\b")
+# Control totals the order register states (see the module docstring).
+_REGISTER_COUNT = re.compile(r"\blist(?:s)?\s+all\s+([\d,]+)\b[^\n]*?\borders\b", re.I)
+_FULFILLED_TOTAL = re.compile(
+    rf"fulfilled sales\s*\n?\s*([\d,]+)\s+orders\s*\|\s*(?:[A-Z]{{3}}\s+)?({_MONEY})\s+net", re.I
+)
 
 
 @dataclass(frozen=True)
@@ -81,6 +95,8 @@ class OrderTable:
     period_end: date | None = None
     currency: str = "USD"
     problem: str | None = None
+    coverage: str = "unverified"  # "verified": stated period and reconciled control totals
+    coverage_note: str = "no stated period and control totals"
 
     @property
     def loadable(self) -> bool:
@@ -132,7 +148,30 @@ def _finish(rows: list[OrderRow], text: str) -> OrderTable | None:
             table.problem = "orders fall outside the period the file states"
     if table.problem is None and len(table.rows) < MIN_ROWS:
         table.problem = f"fewer than {MIN_ROWS} orders"
+    if table.problem is None:
+        table.coverage, table.coverage_note = _coverage(table, text)
     return table
+
+
+def _coverage(table: OrderTable, text: str) -> tuple[str, str]:
+    """Whether the file shows it holds every order of its period (module docstring)."""
+
+    first, last = table.rows[0].order_date, table.rows[-1].order_date
+    if _stated_period(text, first, last) is None:
+        return "unverified", "the file does not state the period it covers"
+    count = _REGISTER_COUNT.search(text)
+    total = _FULFILLED_TOTAL.search(text)
+    if count is None or total is None:
+        return "unverified", "the file states no control totals to reconcile"
+    if int(count.group(1).replace(",", "")) != len(table.rows):
+        return "unverified", (
+            f"the file lists {count.group(1)} orders but {len(table.rows)} were read"
+        )
+    fulfilled = [r for r in table.rows if r.status == "FULFILLED"]
+    net = sum((r.net for r in fulfilled), Decimal(0))
+    if int(total.group(1).replace(",", "")) != len(fulfilled) or _money(total.group(2)) != net:
+        return "unverified", "the fulfilled control total does not match the orders read"
+    return "verified", "stated period; register count and fulfilled total reconcile"
 
 
 def _whole_months(first: date, last: date) -> tuple[date, date]:

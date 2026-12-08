@@ -42,6 +42,7 @@ from app.security.passwords import PasswordVerifier
 from app.security.ratelimit import LoginRateLimiter
 from app.services.health import ReadinessChecker
 from app.services.identity import IdentityService
+from app.tasks.queues import queue_for
 
 
 def create_app(  # noqa: PLR0915
@@ -223,7 +224,7 @@ def create_app(  # noqa: PLR0915
     def send_sync(name: str, args: list[str | None]) -> None:
         from app.tasks.worker import celery_app  # noqa: PLC0415
 
-        celery_app.send_task(name, args=args, queue="default")
+        celery_app.send_task(name, args=args, queue=queue_for(name))
 
     if settings.report_dispatch.value != "inline":
         from app.tasks.worker import celery_app  # noqa: PLC0415

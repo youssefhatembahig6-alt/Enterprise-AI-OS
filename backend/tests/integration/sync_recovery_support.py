@@ -39,7 +39,7 @@ class FakeBroker:
         self.attempts += 1
         if self.down or (self.fail_after is not None and len(self.messages) >= self.fail_after):
             raise OperationalError("broker unreachable")
-        assert (name, queue) == (dispatch.SYNC_TASK, "default")
+        assert (name, queue) == (dispatch.SYNC_TASK, "background")
         self.messages.append(json.loads(json.dumps(args)))
 
 

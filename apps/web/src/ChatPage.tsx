@@ -1158,6 +1158,7 @@ export function ChatPage({
             id: `s-${t.turn_id}`,
             question: t.question,
             quote: t.quote ?? null,
+            quoteHidden: t.quote_hidden ?? false,
             view: t.run_id
               ? { ...EMPTY_RUN, runId: t.run_id, handler: t.handler, handlerLabel: t.handler_label }
               : clarifyView(t.reply ?? ""),
@@ -1657,6 +1658,8 @@ export function ChatPage({
                       <blockquote className="uquote" dir="auto">
                         {turn.quote}
                       </blockquote>
+                    ) : turn.quoteHidden ? (
+                      <blockquote className="uquote">Quoted text hidden: you no longer have access to the answer it came from.</blockquote>
                     ) : null}
                     {turn.question}
                   </div>

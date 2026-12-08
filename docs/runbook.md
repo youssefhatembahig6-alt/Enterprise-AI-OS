@@ -13,6 +13,8 @@ python3 scripts/dev.py seed          # explicit development seed (idempotent)
 ```
 
 - `up` starts PostgreSQL, Redis, Qdrant and SeaweedFS. The one-shot `migrate` service applies Alembic migrations as the owner role. Then the API, worker, scheduler and frontend start.
+- Two Celery workers (2026-12-08): `worker` takes the `interactive` queue (chat answers, reports, email) and the short `default` beat tasks; `worker-background` takes the `background` queue (connector syncs, document ingestion). A backlog of syncs or ingestion therefore never holds the slots chat and reports need (`backend/app/tasks/queues.py`). Messages already queued on `default` for a sync or ingestion before this change still run on `worker`.
+- Sales coverage (migration 0025): an uploaded order register moves the sales cutoff only when its control totals reconcile (`coverage = verified` in the document's sales-orders status). Imports made before 0025 are `unverified` until the file is reindexed (Documents → Reindex), so after upgrading, reindex the Q3/Q4 registers to restore their coverage.
 - The PostgreSQL first-run hook (`infra/postgres/init-roles.sh`) creates `eaios_owner`, `eaios_app` and the `eaios` database only when the data volume is empty.
 - Open http://localhost:3000. API: http://localhost:8000 (`/health`, `/ready`, `/docs`).
 

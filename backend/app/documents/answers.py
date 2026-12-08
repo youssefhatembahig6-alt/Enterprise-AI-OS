@@ -165,6 +165,7 @@ class DocState(TypedDict, total=False):
     planned: list[dict[str, Any]]  # legal pack: deterministic sentences from retrieval
     unverified: list[str]  # asked services no verified sentence addresses
     unstated: list[str]  # asked parts the cited documents do not state, said as such
+    partial: dict[str, Any] | None  # sentences verification left out, and the parts unsaid
 
 
 def _stem(term: str) -> str:
@@ -936,6 +937,125 @@ def unverified_services(question: str, verified: list[dict[str, Any]]) -> list[s
 
 
 _APPS = re.compile(r"\b(app|application)s$", re.I)
+
+
+# 2026-12-08 review: when verification leaves out a drafted sentence, the published
+# answer said nothing, so a multi-part question read as fully answered. The parts of the
+# question are now matched against the verified sentences; the ones none addresses are
+# named as unverified, and the answer is marked partial.
+_PART_SPLIT = re.compile(
+    r"\?\s*|;\s*|\n+|\s*\(\d\)\s*|\s+(?:and also|also|and then)\s+"
+    r"|,?\s+and\s+(?=(?:what|how|who|when|where|which|is|are|does|do|can)\b)",
+    re.I,
+)
+_PART_STOP = frozenset(
+    [
+        "a",
+        "an",
+        "the",
+        "of",
+        "to",
+        "in",
+        "on",
+        "for",
+        "and",
+        "or",
+        "is",
+        "are",
+        "was",
+        "were",
+        "be",
+        "by",
+        "with",
+        "what",
+        "how",
+        "who",
+        "when",
+        "where",
+        "which",
+        "do",
+        "does",
+        "did",
+        "can",
+        "could",
+        "should",
+        "would",
+        "will",
+        "may",
+        "must",
+        "our",
+        "we",
+        "i",
+        "you",
+        "it",
+        "its",
+        "this",
+        "that",
+        "these",
+        "those",
+        "please",
+        "tell",
+        "me",
+        "about",
+        "there",
+        "any",
+        "from",
+        "at",
+        "as",
+        "if",
+        "than",
+        "then",
+        "also",
+    ]
+)
+
+
+def _content_words(text: str) -> set[str]:
+    return {
+        w.rstrip("s")
+        for w in re.findall(r"[a-z0-9\u0600-\u06ff]+", text.lower())
+        if len(w) > 2 and w not in _PART_STOP
+    }
+
+
+def question_parts(question: str) -> list[str]:
+    """The separately asked parts of a question ("What is X? And when does Y?")."""
+
+    parts = [p.strip(" ,.") for p in _PART_SPLIT.split(question) if p and p.strip(" ,.")]
+    parts = [re.sub(r"^(?:and|also|then)\s+", "", p, flags=re.I) for p in parts]
+    return [p for p in parts if _content_words(p)]
+
+
+def unaddressed_parts(question: str, verified: list[dict[str, Any]]) -> list[str]:
+    """The asked parts the verified sentences (and their quotes) do not address."""
+
+    parts = question_parts(question)
+    if len(parts) < 2:
+        return []
+    said = (
+        set().union(
+            *(_content_words(f"{v.get('text', '')} {v.get('quote', '')}") for v in verified)
+        )
+        if verified
+        else set()
+    )
+    # Addressed: at least half of the part's content words are in a verified sentence.
+    return [p for p in parts if len(_content_words(p) & said) * 2 < len(_content_words(p))]
+
+
+def partial_sentence(parts: list[str]) -> str:
+    """Said when verification left part of the answer out (no citation: nothing verified)."""
+
+    if parts:
+        named = "; ".join(f"\u201c{p}\u201d" for p in parts[:4])
+        return (
+            "This answer is partial: I couldn\u2019t verify the following against the "
+            f"documents I checked, so it is left out: {named}."
+        )
+    return (
+        "This answer is partial: part of the drafted answer could not be verified against "
+        "the documents I checked and was left out."
+    )
 
 
 def not_verified_sentence(item: str) -> str:
@@ -1948,6 +2068,7 @@ class DocumentAnswerWorkflow(ReportWorkflow):
         if worked:
             self._stat(state, "worked_out", len(worked))
         last = state.get("answer_attempt", 0) >= self.max_drafts
+        left_out = 0
         if feedback:
             for item in feedback:
                 self._stat(state, "rejections", "answer:" + item.split(": ", 1)[1])
@@ -1955,6 +2076,7 @@ class DocumentAnswerWorkflow(ReportWorkflow):
                 return {"answer_feedback": feedback}
             # The last draft: the sentences that passed are shown, the others left out.
             self._stat(state, "sentences_left_out", len(feedback))
+            left_out = len(feedback)
         pairs = [
             (
                 checker_premise([by_id[c] for c in v["cites"]]),
@@ -1978,6 +2100,7 @@ class DocumentAnswerWorkflow(ReportWorkflow):
         weak = [i for i, s in enumerate(scores, start=1) if s.entailment < threshold]
         if weak and last and (len(weak) < len(verified) or worked):
             self._stat(state, "sentences_left_out", len(weak))
+            left_out += len(weak)
             for _ in weak:
                 self._stat(state, "rejections", "answer:claim_not_supported")
             verified = [v for i, v in enumerate(verified, start=1) if i not in weak]
@@ -2006,12 +2129,21 @@ class DocumentAnswerWorkflow(ReportWorkflow):
         unverified = unverified_services(state["question"], verified) if services else []
         documents = self.kind == "documents"
         unstated = unstated_expiry(state["question"], verified) if documents else None
+        partial: dict[str, Any] | None = None
+        if left_out:
+            missing = [
+                p
+                for p in unaddressed_parts(state["question"], verified)
+                if not any(p.lower() in u.lower() or u.lower() in p.lower() for u in unverified)
+            ]
+            partial = {"left_out_sentences": left_out, "unverified_parts": missing}
         return {
             "sentences": verified,
             "checker_scores": values,
             "answer_feedback": [],
             "unverified": unverified,
             "unstated": [unstated] if unstated else [],
+            "partial": partial,
         }
 
     def _without_unconfirmed_verdicts(
@@ -2091,6 +2223,8 @@ class DocumentAnswerWorkflow(ReportWorkflow):
             answer.append({"text": not_verified_sentence(item), "citations": []})
         for said in state.get("unstated") or []:
             answer.append({"text": said, "citations": []})
+        if (partial := state.get("partial")) is not None:
+            answer.append({"text": partial_sentence(partial["unverified_parts"]), "citations": []})
         return answer, cited
 
     def citation(self, cid: str, passage: dict[str, Any], start: int, end: int) -> dict[str, Any]:
@@ -2133,8 +2267,16 @@ class DocumentAnswerWorkflow(ReportWorkflow):
             verification["inference_label"] = FAKE_LABEL
         # Sentences with no quote: what the documents checked do not state or confirm.
         uncited = len(state.get("unverified") or []) + len(state.get("unstated") or [])
+        partial = state.get("partial")
+        if partial is not None:
+            uncited += 1
         if uncited:
             verification["uncited_sentences"] = uncited
+        verification["completeness"] = (
+            {"complete": False, **partial}
+            if partial is not None
+            else {"complete": True, "left_out_sentences": 0, "unverified_parts": []}
+        )
         return verification
 
     def _arabic(self, state: DocState, sentences: list[str]) -> list[str] | None:
