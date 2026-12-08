@@ -1076,7 +1076,7 @@ class ReportWorkflow:
 
         reference: date = state["dataset"]["reference_date"]
         first: date | None = state["dataset"].get("first_date")
-        planned = self._years_as_span(planned, first, reference)
+        planned = self._years_as_span(planned, first, reference, state["question"])
         periods, uncovered = [], list(planned.uncovered)
         for period in planned.periods:
             if period.kind == "days" and period.start <= reference < period.end:
@@ -1118,23 +1118,30 @@ class ReportWorkflow:
         }
 
     @staticmethod
-    def _years_as_span(planned: an.Plan, first: date | None, reference: date) -> an.Plan:
+    def _years_as_span(
+        planned: an.Plan, first: date | None, reference: date, question: str = ""
+    ) -> an.Plan:
         """Three or more consecutive whole years compared ("how did yearly sales change from
         2024 to 2026?") where the data covers an end year only in part: one span split by
         year instead, so the covered part is answered with each partial year named (a
-        compared period the data does not hold in full is refused)."""
+        compared period the data does not hold in full is refused). Only the two end years
+        planned count too when the question names them as a range ("from 2024 to 2026")."""
 
         years = planned.periods
-        if not planned.compared or planned.dims or len(years) < 3:
+        if not planned.compared or planned.dims or len(years) < 2:
             return planned
         if not all(
             p.start == date(p.start.year, 1, 1) and p.end == date(p.start.year, 12, 31)
             for p in years
         ):
             return planned
-        if [p.start.year for p in years] != list(
-            range(years[0].start.year, years[-1].start.year + 1)
-        ):
+        firsts = [p.start.year for p in years]
+        ranged = any(
+            [int(y) for y in m.groups() if y] == [firsts[0], firsts[-1]]
+            for m in _YEAR_RANGE.finditer(question)
+        )
+        consecutive = firsts == list(range(firsts[0], firsts[-1] + 1))
+        if not (ranged or (consecutive and len(years) >= 3)):
             return planned
         held = all((first is None or p.start >= first) and p.end <= reference for p in years)
         if held or (first is not None and years[-1].end < first) or years[0].start > reference:
@@ -2235,6 +2242,11 @@ MARGIN_MESSAGE_AR = (
 # The router's reasons that no plan can answer (the others name parts a plan covers).
 _NOT_PLANNABLE = frozenset({"forecast", "currency"})
 # A question that asks for other years without naming them.
+_YEAR_RANGE = re.compile(
+    r"\b(?:from|between)\s+(20\d\d)\s+(?:to|through|until|till|and)\s+(20\d\d)\b"
+    r"|\b(20\d\d)\s*[-\u2013]\s*(20\d\d)\b",
+    re.IGNORECASE,
+)
 _RELATIVE_YEAR = re.compile(
     r"\b(?:last|previous|prior|same|a)\s+year\b|year[- ](?:over|on)[- ]year|\byoy\b"
     r"|\byear[- ]earlier\b|\bago\b",
