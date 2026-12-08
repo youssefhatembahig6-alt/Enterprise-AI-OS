@@ -162,6 +162,7 @@ class RunState(TypedDict, total=False):
     # A plain total ("Sales of 2026", "Total sales") planned over the covered days.
     total_ask: cov.TotalAsk | None
     zero: bool  # a verified zero: the covered period records no matching orders
+    trend: bool  # one span split by time: the fixed trend answer (an.trend_facts)
 
 
 class _Cancelled(Exception):
@@ -1097,6 +1098,15 @@ class ReportWorkflow:
                     periods.append(part.covered)
                     uncovered.extend(part.uncovered)
                     continue
+            if len(planned.periods) == 1 and planned.time_dim and period.start <= reference:
+                # A trend over a span that runs past the data ("month by month from Jan to
+                # Jun" with data to 15 Jun): the covered months are shown, the last one
+                # labelled partial, and the days after the data are said to be unavailable.
+                part = cov.cover(period, first, reference)
+                if part.partial and part.covered is not None:
+                    periods.append(part.covered)
+                    uncovered.extend(part.uncovered)
+                    continue
             if (late := self._unavailable(state, period)) is not None:
                 return {"terminal": late}
             periods.append(period)
@@ -1347,6 +1357,7 @@ class ReportWorkflow:
                 "facts": part["found"],
                 "summary_attempt": 0,
                 "zero": part["zero"],
+                "trend": part["trend"],
             }
         parts = []
         for code, orders in currencies:
@@ -1368,6 +1379,7 @@ class ReportWorkflow:
             "facts": [f for p in parts for f in p["found"]],
             "summary_attempt": 0,
             "zero": all(p["zero"] for p in parts),
+            "trend": all(p["trend"] for p in parts),
         }
 
     def _checked(self, state: RunState) -> None:
@@ -1423,6 +1435,11 @@ class ReportWorkflow:
                 return evidence
             saved.append(evidence)
         found = an.facts(planned, groups, total, currency)
+        trend = an.is_trend(planned, groups)
+        if trend:
+            # The fixed trend answer, then any other calculation the question named.
+            asked = [f for f in found if f.required and f.kind not in an.TREND_KINDS]
+            found = [*an.trend_facts(planned, groups, currency), *asked]
         extra = self._coverage_facts(state, planned, total, currency, zero)
         if isinstance(extra, dict):
             return extra
@@ -1440,7 +1457,14 @@ class ReportWorkflow:
                 return evidence
             saved.append(evidence)
             found.insert(0, an.customer_names_fact(planned, names.rows[0], len(saved) - 1))
-        return {"groups": groups, "totals": total, "zero": zero, "evidence": saved, "found": found}
+        return {
+            "groups": groups,
+            "totals": total,
+            "zero": zero,
+            "evidence": saved,
+            "found": found,
+            "trend": trend,
+        }
 
     def _read_result(
         self, state: RunState, planned: an.Plan, grouped: QueryResult, totals: QueryResult
@@ -1549,6 +1573,7 @@ class ReportWorkflow:
             or state.get("zero")
             or state.get("total_ask") is not None
             or data.get("by_currency")
+            or state.get("trend")
         ):
             # Part of the asked days is after the data (or a verified zero, or a plain
             # total over the covered days): the calculated sentences say which days are
@@ -1646,7 +1671,7 @@ class ReportWorkflow:
                     narrative.append(item)
         else:
             status, label = "calculated", VerificationLabel.CALCULATED
-            for fact in an.lead_facts(found):
+            for fact in found if state.get("trend") else an.lead_facts(found):
                 ids = [built.cite_ids[c] for c in fact.cites if c in built.cite_ids]
                 narrative.append({"text": fact.english, "citations": ids})
         missing = list(state.get("unmet") or [])
@@ -1777,7 +1802,7 @@ class ReportWorkflow:
             combined.row_labels += [f"{part['currency']} · {x}" for x in built.row_labels]
             for (index, key), cid in built.cite_ids.items():
                 combined.cite_ids[offset + index, key] = renamed[cid]
-            for fact in an.lead_facts(part["found"]):
+            for fact in part["found"] if part["trend"] else an.lead_facts(part["found"]):
                 ids = [renamed[built.cite_ids[c]] for c in fact.cites if c in built.cite_ids]
                 narrative.append({"text": fact.english, "citations": ids})
         return combined, narrative

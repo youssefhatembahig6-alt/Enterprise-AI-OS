@@ -7,11 +7,14 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Iterator
+from datetime import date
 from decimal import Decimal
+from itertools import pairwise
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 
 from app.main import create_app
 from app.reporting.model_client import FakeModelClient
@@ -79,18 +82,24 @@ def steps(stream: Stream) -> list[str]:
     return [f.data["step"] for f in stream.of("status")]
 
 
+def _sales_by(db: DbHarness, unit: str, start: str, end: str) -> list[tuple[str, Decimal]]:
+    with db.owner_engine.connect() as conn:
+        rows = conn.execute(
+            text(
+                f"SELECT date_trunc('{unit}', order_date)::date, sum(subtotal) FROM sales_orders"
+                " WHERE status = 'FULFILLED' AND order_date BETWEEN :a AND :b"
+                " GROUP BY 1 ORDER BY 1"
+            ),
+            {"a": start, "b": end},
+        ).all()
+    return [(str(r[0]), Decimal(r[1])) for r in rows]
+
+
 def test_a_quarterly_trend_is_planned_checked_and_published(
     make_client: Callable[..., TestClient], report_db: DbHarness
 ) -> None:
-    summary = json.dumps(
-        {
-            "sentences": [
-                "Net sales grew 69.6% from Q1 2025 to Q1 2026, reaching USD 80.9M.",
-                "Q1 2026 had 291 orders.",
-            ]
-        }
-    )
-    model = FakeModelClient({"plan": [TREND_PLAN], "plan_check": [OK], "summary": [summary]})
+    # A drafted summary is never asked for: a trend is written by rules, in a fixed order.
+    model = FakeModelClient({"plan": [TREND_PLAN], "plan_check": [OK]})
     client = make_client(model)
     token = token_for(client, report_db, FINANCE)
     stream = ask(client, token, TREND_Q, mode="report")
@@ -105,10 +114,24 @@ def test_a_quarterly_trend_is_planned_checked_and_published(
     assert labels == ["Q1 2025", "Q2 2025", "Q3 2025", "Q4 2025", "Q1 2026"]
     last = {c["column"]: c["value"] for c in table["table"]["rows"][-1]}
     assert last == {"net_sales": NILETECH_Q1["net_sales"], "orders": NILETECH_Q1["order_count"]}
-    assert sentences(stream)[0].startswith("Net sales grew 69.6%")
+    quarters = [v for _d, v in _sales_by(report_db, "quarter", "2025-01-01", "2026-03-31")]
+    said = sentences(stream)
+    first, end = quarters[0], quarters[-1]
+    assert said[0].startswith(
+        f"Net sales (tax-exclusive) rose from USD {first:,.2f} in Q1 2025 to"
+        f" USD {end:,.2f} in Q1 2026, a change of USD {end - first:,.2f}"
+    ), said
+    ups = sum(1 for a, b in pairwise(quarters) if b > a)
+    assert said[1].startswith(
+        f"Net sales (tax-exclusive) rose in {ups} of the 4 quarter-to-quarter steps"
+    ), said
+    assert said[2].startswith("Largest rise from one quarter to the next:")
+    assert any(s.startswith("The highest net sales (tax-exclusive) was in") for s in said)
+    average = (sum(quarters, Decimal(0)) / 5).quantize(Decimal("0.01"))
+    assert f"Average per quarter: USD {average:,.2f}" in " ".join(said)
+    assert said[-1].startswith("Orders rose from")
     verification = stream.done["verification"]
-    assert verification["narrative"] == "numbers_checked"
-    assert verification["label"] == "figures_verified_summary_numbers_checked"
+    assert verification["narrative"] == "calculated"
 
     run = client.get(f"/api/v1/runs/{stream.run_id}", headers=auth(token)).json()
     result = run["result"]
@@ -118,8 +141,54 @@ def test_a_quarterly_trend_is_planned_checked_and_published(
     assert figure.status_code == 200 and figure.json()["kind"] == "bars_line"
     pdf = client.get(f"/api/v1/runs/{stream.run_id}/report.pdf", headers=auth(token))
     assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF")
-    # Model calls: one plan, one check, one summary. No SQL was written by the model.
-    assert [purpose for purpose, _ in model.calls] == ["plan", "plan_check", "summary"]
+    # Model calls: one plan and one check. No SQL or summary was written by the model.
+    assert [purpose for purpose, _ in model.calls] == ["plan", "plan_check"]
+
+
+MONTHLY_PLAN = json.dumps(
+    {
+        "measures": ["net_sales"],
+        "group_by": ["month"],
+        "periods": {"from": "Jan 2026", "to": "Jun 2026"},
+        "chart": "line",
+    }
+)
+
+
+def test_a_monthly_trend_through_the_chat_says_its_last_month_is_partial(
+    make_client: Callable[..., TestClient], report_db: DbHarness
+) -> None:
+    model = FakeModelClient({"plan": [MONTHLY_PLAN], "plan_check": [OK]})
+    client = make_client(model)
+    client.app.state.report_runner.workflow.deps.today = lambda: date(2026, 6, 15)  # type: ignore[attr-defined]
+    token = token_for(client, report_db, FINANCE)
+    stream = ask(client, token, "How did sales change month by month in 2026?")  # auto route
+    assert stream.done["outcome"] == "published", stream.raw[-800:]
+    months = _sales_by(report_db, "month", "2026-01-01", "2026-06-15")
+    said = sentences(stream)
+    total = sum((v for _d, v in months), Decimal(0))
+    assert said[0].startswith(f"2026 sales through 15 June were USD {total:,.2f}"), said
+    assert "This is a partial result" in said[0]
+    assert said[1].startswith("Jun 2026 is a partial month: its figures cover only the days")
+    assert "to 15 June 2026" in said[1]
+    assert said[1].endswith("It is left out of the comparisons below.")
+    # The comparisons run over the whole months, January to May.
+    (start, first), (_may, last) = months[0], months[-2]
+    assert start == "2026-01-01"
+    words = "rose" if last > first else "fell"
+    assert said[2].startswith(
+        f"Net sales (tax-exclusive) {words} from USD {first:,.2f} in Jan 2026"
+    ), said
+    assert f"USD {last:,.2f} in May 2026" in said[2]
+    assert "of the 4 month-to-month steps" in said[3]
+    whole = sum((v for _d, v in months[:-1]), Decimal(0))
+    assert (
+        f"Average per month: USD {whole / 5:,.2f} (USD {whole:,.2f} over 5 whole months)." in said
+    )
+    assert not any("Jun 2026" in x for x in said[2:]), said
+    assert "summary" not in [purpose for purpose, _ in model.calls]
+    again = ask(client, token, "How did sales change month by month in 2026?")
+    assert sentences(again) == said  # the same question reads the same way every time
 
 
 def test_a_summary_with_a_wrong_number_is_replaced_by_calculated_sentences(

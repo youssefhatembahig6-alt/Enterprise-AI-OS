@@ -3455,3 +3455,176 @@ def unanswered_message(reason: str, parts: Sequence[str]) -> str:
         + (f". It asks for {named}" if named else "")
         + ", and I won't replace it with a simpler total. Try asking for fewer parts at once."
     )
+
+
+# -- trend answers ------------------------------------------------------------------------
+#
+# "How did sales change month by month?": one span split by month, quarter or year. The
+# answer is written by these rules in a fixed order (never a drafted summary), so the same
+# kind of question always reads the same way, with exact figures:
+#   overall change, how many steps rose and fell, the largest rise and fall, the highest
+#   and lowest period, the average per period, then the other figures' overall change.
+
+TREND_KINDS = frozenset({"trend_change", "trend_steps", "step", "trend_peak", "trend_average"})
+_TREND_STEP_WORDS = {
+    "month": "month-to-month",
+    "quarter": "quarter-to-quarter",
+    "year": "year-to-year",
+}
+_TREND_UNIT_AR = {"month": "شهر", "quarter": "ربع", "year": "سنة"}
+
+
+def is_trend(plan: Plan, groups: Sequence[Group]) -> bool:
+    """One span split only by time, in time order, with at least three periods."""
+
+    keys = plan.group_dims
+    return (
+        len(keys) == 1
+        and keys[0] in TIME_DIMS
+        and not plan.compared
+        and not plan.top
+        and not plan.order
+        and len(groups) >= 3
+        and measure(trend_measure(plan)).kind != "percent"
+    )
+
+
+def trend_measure(plan: Plan) -> str:
+    """The figure the trend is about: net sales when asked for, else the first one."""
+
+    return "net_sales" if "net_sales" in plan.measures else plan.measures[0]
+
+
+def _bucket_start(day: date, unit: str) -> date:
+    if unit == "year":
+        return date(day.year, 1, 1)
+    if unit == "quarter":
+        return date(day.year, 3 * ((day.month - 1) // 3) + 1, 1)
+    return day.replace(day=1)
+
+
+def _bucket_end(day: date, unit: str) -> date:
+    if unit == "year":
+        return date(day.year, 12, 31)
+    month = 3 * ((day.month - 1) // 3) + 3 if unit == "quarter" else day.month
+    return date(day.year, month, calendar.monthrange(day.year, month)[1])
+
+
+def _day_words(day: date) -> str:
+    return f"{day.day} {calendar.month_name[day.month]} {day.year}"
+
+
+def trend_facts(plan: Plan, groups: Sequence[Group], currency: str) -> list[Fact]:
+    """The fixed trend answer (see above). ``groups`` are in time order. A first or last
+    period the data covers only in part is named and left out of the comparisons."""
+
+    unit = plan.time_dim or "month"
+    key = trend_measure(plan)
+    m = measure(key)
+
+    def show(value: Decimal) -> str:
+        return display(m.kind, value, currency)
+
+    out: list[Fact] = []
+    span = plan.periods[0]
+    partial = []
+    if span.start != _bucket_start(span.start, unit):
+        partial.append((0, f"from {_day_words(span.start)}", f"من {_day_words(span.start)}"))
+    if span.end != _bucket_end(span.end, unit):
+        partial.append(
+            (len(groups) - 1, f"to {_day_words(span.end)}", f"حتى {_day_words(span.end)}")
+        )
+    lo_i = 1 if any(i == 0 for i, _w, _a in partial) else 0
+    hi_i = (
+        len(groups) - 2 if any(i == len(groups) - 1 for i, _w, _a in partial) else len(groups) - 1
+    )
+    if hi_i - lo_i < 1:  # fewer than two whole periods: compare what there is
+        lo_i, hi_i = 0, len(groups) - 1
+    left_out = lo_i > 0 or hi_i < len(groups) - 1
+    for index, words, words_ar in partial:
+        label = groups[index].label
+        tail_en = " It is left out of the comparisons below." if left_out else ""
+        tail_ar = " لذلك لا يدخل في المقارنات أدناه." if left_out else ""
+        out.append(
+            Fact(
+                f"{label} is a partial {unit}: its figures cover only the days {words}." + tail_en,
+                f"{_bdi(label)} {_TREND_UNIT_AR[unit]} جزئي: أرقامه تغطي الأيام {words_ar} فقط."
+                + tail_ar,
+                (),
+                (),
+                (label,),
+                (),
+                "partial",
+            )
+        )
+    whole = list(range(lo_i, hi_i + 1))
+    span_groups = [groups[i] for i in whole]
+    out.append(replace(_change(plan, key, groups, lo_i, hi_i, currency), kind="trend_change"))
+
+    steps = [groups[i + 1].values[key] - groups[i].values[key] for i in whole[:-1]]
+    up, down = sum(1 for x in steps if x > 0), sum(1 for x in steps if x < 0)
+    flat = len(steps) - up - down
+    step_words = _TREND_STEP_WORDS[unit]
+    english = (
+        f"{plan.label(key)} rose in {up} of the {len(steps)} {step_words} steps"
+        f" and fell in {down}" + (f"; it did not change in {flat}." if flat else ".")
+    )
+    arabic = (
+        f"ارتفع {_ar(plan, key)} في {up} من {len(steps)} خطوة بين فترات متتالية "
+        f"وانخفض في {down}" + (f"، ولم يتغير في {flat}." if flat else ".")
+    )
+    out.append(
+        Fact(
+            english,
+            arabic,
+            (Decimal(up), Decimal(down), Decimal(len(steps))),
+            (),
+            (),
+            (),
+            "trend_steps",
+        )
+    )
+    for fact in _steps_of(plan, key, span_groups, currency):
+        out.append(replace(fact, cites=tuple((i + lo_i, k) for i, k in fact.cites)))
+
+    hi = max(whole, key=lambda i: groups[i].values[key])
+    lo = min(whole, key=lambda i: groups[i].values[key])
+    if groups[hi].values[key] != groups[lo].values[key]:
+        a, b = groups[hi], groups[lo]
+        name = plan.label(key).lower()
+        out.append(
+            Fact(
+                f"The highest {name} was in {a.label} ({show(a.values[key])}) and the lowest"
+                f" in {b.label} ({show(b.values[key])}).",
+                f"أعلى {_ar(plan, key)} كان في {_bdi(a.label)} ({_bdi(show(a.values[key]))}) "
+                f"والأقل في {_bdi(b.label)} ({_bdi(show(b.values[key]))}).",
+                (*_plain_numbers(m.kind, a.values[key]), *_plain_numbers(m.kind, b.values[key])),
+                (),
+                (a.label, b.label),
+                ((hi, key), (lo, key)),
+                "trend_peak",
+            )
+        )
+    if additive(plan, key):
+        total = sum((g.values[key] for g in span_groups), Decimal(0))
+        average = (total / len(span_groups)).quantize(Decimal("0.01"))
+        shown = display("money", average, currency) if m.kind == "money" else f"{average:,}"
+        whole_word = f"whole {unit}s" if left_out else f"{unit}s"
+        out.append(
+            Fact(
+                f"Average per {unit}: {shown} ({show(total)} over {len(span_groups)} "
+                f"{whole_word}).",
+                f"المتوسط لكل {_TREND_UNIT_AR[unit]}: {_bdi(shown)} ({_bdi(show(total))} "
+                f"على {len(span_groups)}).",
+                (average, total),
+                (),
+                (),
+                (),
+                "trend_average",
+            )
+        )
+    for other in plan.measures:
+        if other != key and measure(other).kind != "percent":
+            change = _change(plan, other, groups, lo_i, hi_i, currency)
+            out.append(replace(change, kind="change"))
+    return out
