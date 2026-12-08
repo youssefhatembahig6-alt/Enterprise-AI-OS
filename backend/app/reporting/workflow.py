@@ -22,6 +22,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import threading
@@ -42,6 +43,7 @@ from app.chat.understanding import read_question
 from app.config import ModelMode, Settings
 from app.db.engine import tenant_transaction
 from app.reporting import analysis as an
+from app.reporting import coverage as cov
 from app.reporting import requirements as req
 from app.reporting import store
 from app.reporting.access import authorize_dataset
@@ -157,6 +159,9 @@ class RunState(TypedDict, total=False):
     needs: req.Needs
     unmet: list[str]
     ruled: bool
+    # A plain total ("Sales of 2026", "Total sales") planned over the covered days.
+    total_ask: cov.TotalAsk | None
+    zero: bool  # a verified zero: the covered period records no matching orders
 
 
 class _Cancelled(Exception):
@@ -171,6 +176,8 @@ class WorkflowDeps:
     settings: Settings
     # Test hook: called with the node name before each node runs.
     before_node: Callable[[str, RunState], None] | None = None
+    # Today's date (tests fix it): a report never includes a day after today.
+    today: Callable[[], date] | None = None
 
 
 def _day(value: date) -> str:
@@ -244,6 +251,8 @@ class ReportWorkflow:
     def _after_route(state: RunState) -> str:
         if state.get("terminal"):
             return "finish"
+        if state.get("planning") and state.get("plan") is not None:
+            return "check_plan"  # a plain total: planned by the rules over the covered days
         return "plan" if state.get("planning") else "generate_sql"
 
     @staticmethod
@@ -421,7 +430,11 @@ class ReportWorkflow:
                 reason=decision.reason.value,
                 details={"run_id": str(run.id), "stage": "start"},
             )
-            dataset = store.dataset_info(conn)
+            # The caller's coverage: uploads they may not read are never in their totals.
+            dataset = store.dataset_info(conn, state["user_id"])
+            if dataset is not None:
+                dataset["data_end"] = dataset["reference_date"]
+                dataset["reference_date"] = cov.cutoff(dataset["reference_date"], self._today())
         self._status(state, Step.AUTHORIZATION, "completed")
         if not decision.allowed:
             return {
@@ -447,6 +460,14 @@ class ReportWorkflow:
             terminal = self._abstain(AbstentionCode.UNSUPPORTED_REQUEST, "no_cost_field")
             terminal["messages"] = (MARGIN_MESSAGE, MARGIN_MESSAGE_AR)
             return {"terminal": terminal}
+        if (
+            not state.get("fallback")
+            and self.deps.executor is not None
+            and (ask := cov.read_total_ask(state["question"])) is not None
+        ):
+            # "Sales of 2026", "Total sales": planned by the rules over the covered days,
+            # with or without the model planner (no model call is needed).
+            return self._total_plan(state, ask)
         if (
             self.deps.settings.report_planner
             and not state.get("fallback")
@@ -498,6 +519,140 @@ class ReportWorkflow:
             "form": decision.form,
             "claim": decision.claim,
         }
+
+    def _today(self) -> date:
+        return self.deps.today() if self.deps.today is not None else date.today()
+
+    def _total_plan(self, state: RunState, ask: cov.TotalAsk) -> dict[str, Any]:
+        """A plain company total, planned by the rules over the days the data covers:
+        a year partly covered is answered for its covered days (labelled partial, with the
+        exact dates and the cutoff) unless complete full-year actuals were asked for; no
+        year means every covered day."""
+
+        dataset = state["dataset"]
+        first: date | None = dataset.get("first_date")
+        last: date = dataset["reference_date"]
+        if ask.year is None:
+            whole = cov.all_data(first, last) if first is not None else None
+            if whole is None:
+                return {"terminal": self._abstain(AbstentionCode.NO_ACCESSIBLE_DATA, "no_days")}
+            covered = cov.Coverage(whole, whole, ())
+        else:
+            covered = cov.cover(cov.year_period(ask.year), first, last)
+            if covered.covered is None:
+                terminal = self._abstain(AbstentionCode.PERIOD_UNAVAILABLE, "year_not_covered")
+                terminal["messages"] = cov.uncovered_message(covered.asked, first, last)
+                return {"terminal": terminal}
+            if covered.partial and ask.full_year:
+                terminal = self._abstain(AbstentionCode.PERIOD_UNAVAILABLE, "full_year_partial")
+                terminal["messages"] = cov.full_year_message(ask.year, covered.covered, last)
+                return {"terminal": terminal}
+        assert covered.covered is not None  # noqa: S101 - checked above
+        days = covered.covered
+        vocab = self._vocab(state, [])
+        raw = {
+            "measures": ["net_sales"],
+            "group_by": [],
+            "periods": {"one": f"{days.start.isoformat()} to {days.end.isoformat()}"},
+            "filters": {},
+            "sort": None,
+            "top": None,
+            "chart": None,
+        }
+        try:
+            planned = an.read_plan(
+                json.dumps(raw), state["question"], vocab, state["profile"].included_statuses
+            )
+        except (an.PlanRejected, an.PlanUnsupported) as exc:  # pragma: no cover - fixed text
+            self._stat(state, "rejections", f"total_plan:{str(exc)[:80]}")
+            return {"planning": True, "plan_attempt": 0, "plan": None}
+        if covered.uncovered:
+            planned = an.replace_plan(planned, uncovered=covered.uncovered)
+        self._stats_for(state)["plan"] = planned.describe()
+        self._stats_for(state)["rule_plan"] = "total"
+        self._status(
+            state,
+            Step.PLANNING,
+            "completed",
+            label=f"{STEP_LABELS[Step.PLANNING]} by rules: {planned.describe()}",
+        )
+        return {
+            "planning": True,
+            "fallback": False,
+            "plan": planned,
+            "plan_attempt": 1,
+            "plan_feedback": [],
+            "ruled": True,
+            "needs": req.read_needs(state["question"], vocab),
+            "unmet": [],
+            "vocab": vocab,
+            "analysis": None,
+            "total_ask": ask,
+        }
+
+    def _covered(self, state: RunState, planned: an.Plan) -> bool:
+        """Whether the data holds every day of the plan's periods in full."""
+
+        first: date | None = state["dataset"].get("first_date")
+        last: date = state["dataset"]["reference_date"]
+        return all((first is None or p.start >= first) and p.end <= last for p in planned.periods)
+
+    def _currencies(self, state: RunState, planned: an.Plan) -> list[tuple[str, int]]:
+        """The currencies of the orders in the plan's periods (with how many orders)."""
+
+        days = " OR ".join(
+            f"(o.order_date BETWEEN DATE '{p.start.isoformat()}' AND DATE '{p.end.isoformat()}')"
+            for p in planned.periods
+        )
+        sql = validate_sql(
+            "SELECT o.currency AS currency, count(*) AS orders"  # noqa: S608 - dates only
+            f" FROM reporting.sales_orders o WHERE {days} GROUP BY o.currency ORDER BY 1"
+        )
+        rows = self._query(state, sql.deparsed).rows
+        return [(str(r[0]), int(r[1])) for r in rows]
+
+    def _empty_months(self, state: RunState, period: Period) -> list[str]:
+        """Months inside ``period`` with no order at all (any status): possible gaps."""
+
+        sql = validate_sql(
+            "SELECT date_trunc('month', o.order_date)::date AS month, count(*) AS orders"  # noqa: S608
+            f" FROM reporting.sales_orders o WHERE o.order_date BETWEEN"
+            f" DATE '{period.start.isoformat()}' AND DATE '{period.end.isoformat()}'"
+            " GROUP BY 1 ORDER BY 1"
+        )
+        seen = {str(r[0])[:7] for r in self._query(state, sql.deparsed).rows}
+        out, day = [], period.start.replace(day=1)
+        while day <= period.end:
+            if day.strftime("%Y-%m") not in seen:
+                out.append(f"{day:%B %Y}")
+            day = (day + timedelta(days=32)).replace(day=1)
+        return out
+
+    def _record_sources(self, conn: Any, state: RunState) -> Any:
+        """Record the uploaded files whose orders this result may include, after checking
+        the caller may still read each one (publication boundary). A denial is returned."""
+
+        uploads = state["dataset"].get("uploads") or []
+        planned = state.get("plan")
+        if planned is not None and state.get("analysis"):
+            periods = list(planned.periods)
+            used = [
+                u
+                for u in uploads
+                if any(u["start"] <= p.end and p.start <= u["end"] for p in periods)
+            ]
+        else:
+            used = list(uploads)  # the fixed questions: every readable upload, conservatively
+        from app.documents.access import can_read  # noqa: PLC0415 - avoid an import cycle
+
+        for upload in used:
+            decision = can_read(conn, state["user_id"], upload["document_id"])
+            if not decision.allowed:
+                return decision
+        store.record_sources(
+            conn, state["run_id"], state["tenant_id"], [u["document_id"] for u in used]
+        )
+        return None
 
     def _unavailable(self, state: RunState, period: Period) -> Terminal | None:
         """The refusal for a period the data does not hold in full, naming one that it does."""
@@ -916,12 +1071,29 @@ class ReportWorkflow:
         is refused as before."""
 
         reference: date = state["dataset"]["reference_date"]
+        first: date | None = state["dataset"].get("first_date")
         periods, uncovered = [], list(planned.uncovered)
         for period in planned.periods:
             if period.kind == "days" and period.start <= reference < period.end:
                 periods.append(day_period(period.start, reference))
                 uncovered.append(day_period(reference + timedelta(days=1), period.end))
                 continue
+            if period.kind == "range" and period.label == str(period.start.year):
+                # "Sales by month in 2026": a year the data covers only in part keeps its
+                # covered days, labelled partial; complete full-year actuals are refused
+                # with the covered part offered. Compared years are never clipped (a
+                # partial year beside a whole one would mislead).
+                part = cov.cover(period, first, reference)
+                if part.partial and cov.asks_full_year(state["question"]):
+                    terminal = self._abstain(AbstentionCode.PERIOD_UNAVAILABLE, "full_year_partial")
+                    terminal["messages"] = cov.full_year_message(
+                        period.start.year, part.covered, reference
+                    )
+                    return {"terminal": terminal}
+                if part.partial and len(planned.periods) == 1 and part.covered is not None:
+                    periods.append(part.covered)
+                    uncovered.extend(part.uncovered)
+                    continue
             if (late := self._unavailable(state, period)) is not None:
                 return {"terminal": late}
             periods.append(period)
@@ -1150,6 +1322,17 @@ class ReportWorkflow:
         if not decision.allowed:
             return {"terminal": self._revoked(decision.reason.value, "before_execution")}
         try:
+            # Amounts in different currencies are never added together (no verified
+            # conversion rule); one currency is shown as itself.
+            currencies = self._currencies(state, planned)
+        except (QueryError, SqlRejected) as exc:
+            return self._fall_back(state, f"currency_{getattr(exc, 'code', 'check')}")
+        if len(currencies) > 1:
+            terminal = self._abstain(AbstentionCode.UNSUPPORTED_REQUEST, "mixed_currencies")
+            terminal["messages"] = cov.currencies_message(currencies, planned.whole.label)
+            return {"terminal": terminal}
+        currency = currencies[0][0] if currencies else profile.currency
+        try:
             grouped = self._query(state, grouped_ok.deparsed)
             totals = self._query(state, totals_ok.deparsed)
         except QueryError as exc:
@@ -1157,14 +1340,10 @@ class ReportWorkflow:
                 return {"plan_feedback": ["too many groups: use a longer step, a filter or top"]}
             return self._fall_back(state, f"query_{exc.code}")
         self._status(state, Step.QUERY_EXECUTION, "completed")
-        try:
-            groups, total = an.read_groups(
-                planned, grouped.columns, grouped.rows, totals.columns, totals.rows
-            )
-        except an.ResultRejected as exc:
-            if exc.code == "no_matching_rows":
-                return {"terminal": self._abstain(AbstentionCode.NO_ACCESSIBLE_DATA, exc.code)}
-            return self._fall_back(state, f"result_{exc.code}")
+        read = self._read_result(state, planned, grouped, totals)
+        if "terminal" in read or "planning" in read:
+            return read
+        groups, total, zero = read["groups"], read["totals"], read["zero"]
         if len(groups) > an.MAX_GROUPS:
             if state.get("plan_attempt", 0) < self.max_drafts:
                 return {
@@ -1190,10 +1369,11 @@ class ReportWorkflow:
             if isinstance(evidence, dict) and "terminal" in evidence:
                 return evidence
             saved.append(evidence)
-        found = an.facts(planned, groups, total, profile.currency)
-        if planned.uncovered:
-            reference: date = state["dataset"]["reference_date"]
-            found.insert(0, an.partial_fact(planned, total, reference, profile.currency))
+        found = an.facts(planned, groups, total, currency)
+        extra = self._coverage_facts(state, planned, total, currency, zero)
+        if isinstance(extra, dict):
+            return extra
+        found[:0] = extra
         if "customer_names" in planned.extras:
             names_sql = validate_sql(an.customer_names_sql(planned))
             try:
@@ -1208,10 +1388,66 @@ class ReportWorkflow:
             saved.append(evidence)
             found.insert(0, an.customer_names_fact(planned, names.rows[0], len(saved) - 1))
         return {
-            "analysis": {"groups": groups, "totals": total, "evidence": saved},
+            "analysis": {
+                "groups": groups,
+                "totals": total,
+                "evidence": saved,
+                "currency": currency,
+            },
             "facts": found,
             "summary_attempt": 0,
+            "zero": zero,
         }
+
+    def _read_result(
+        self, state: RunState, planned: an.Plan, grouped: QueryResult, totals: QueryResult
+    ) -> dict[str, Any]:
+        """The checked groups and totals; a covered, unfiltered total with no matching
+        order is a verified zero, which is not the same answer as unavailable data."""
+
+        try:
+            groups, total = an.read_groups(
+                planned, grouped.columns, grouped.rows, totals.columns, totals.rows
+            )
+            return {"groups": groups, "totals": total, "zero": False}
+        except an.ResultRejected as exc:
+            if exc.code != "no_matching_rows":
+                return self._fall_back(state, f"result_{exc.code}")
+            if planned.group_dims or planned.filters or not self._covered(state, planned):
+                return {"terminal": self._abstain(AbstentionCode.NO_ACCESSIBLE_DATA, exc.code)}
+        try:
+            groups, total = an.read_groups(
+                planned, grouped.columns, grouped.rows, totals.columns, totals.rows, zero_ok=True
+            )
+        except an.ResultRejected as again:
+            return self._fall_back(state, f"result_{again.code}")
+        return {"groups": groups, "totals": total, "zero": True}
+
+    def _coverage_facts(
+        self,
+        state: RunState,
+        planned: an.Plan,
+        total: dict[str, Decimal],
+        currency: str,
+        zero: bool,
+    ) -> list[an.Fact] | dict[str, Any]:
+        """The sentences that lead with what the figures cover: the partial part of the
+        asked days, every covered day of a plain "Total sales", or a verified zero."""
+
+        found: list[an.Fact] = []
+        if zero:
+            found.append(an.zero_fact(planned, currency))
+        ask = state.get("total_ask")
+        if ask is not None and ask.year is None and not zero:
+            try:
+                empty = self._empty_months(state, planned.periods[0])
+            except (QueryError, SqlRejected) as exc:
+                return self._fall_back(state, f"gaps_{getattr(exc, 'code', 'check')}")
+            found.append(an.all_data_fact(planned, total, currency, empty))
+        if planned.uncovered:
+            reference: date = state["dataset"]["reference_date"]
+            found.append(an.partial_fact(planned, total, reference, currency))
+        return found
 
     def _save_evidence(
         self, state: RunState, sql: str, result: QueryResult, semantics: dict[str, Any]
@@ -1265,9 +1501,10 @@ class ReportWorkflow:
                 max_attempts=self.max_drafts,
             )
         groups, totals, found = data["groups"], data["totals"], state["facts"]
-        if planned.uncovered:
-            # Part of the asked days is after the data: the calculated sentences say which
-            # days are covered before any amount, so no drafted summary is used.
+        if planned.uncovered or state.get("zero") or state.get("total_ask") is not None:
+            # Part of the asked days is after the data (or a verified zero, or a plain
+            # total over the covered days): the calculated sentences say which days are
+            # covered before any amount, so no drafted summary is used.
             return {"summary_attempt": self.max_drafts, "summary_feedback": [], "summary": []}
         try:
             answer = self.deps.model.chat(
@@ -1277,7 +1514,7 @@ class ReportWorkflow:
                     groups,
                     totals,
                     found,
-                    state["profile"].currency,
+                    data.get("currency", state["profile"].currency),
                     state.get("summary_feedback"),
                 ),
                 purpose="summary",
@@ -1326,7 +1563,12 @@ class ReportWorkflow:
         groups = data["groups"]
         (evidence_id, digest), (totals_id, _totals_digest) = data["evidence"][:2]
         built = an.build_table(
-            planned, groups, evidence_id, profile.currency, data["totals"], totals_id
+            planned,
+            groups,
+            evidence_id,
+            data.get("currency", profile.currency),
+            data["totals"],
+            totals_id,
         )
         narrative = []
         found = state["facts"]
@@ -1396,9 +1638,17 @@ class ReportWorkflow:
                 ),
                 "included_statuses": list(included),
                 "excluded_statuses": [s for s in profile.status_domain if s not in included],
-                "currency": profile.currency,
+                "currency": data.get("currency", profile.currency),
                 "tax_treatment": profile.tax_treatment,
                 "grain": "by_" + "_and_".join(keys) if keys else "period_total",
+            },
+            # The days the figures cover, the asked days they do not, and the cutoff.
+            "data_coverage": {
+                "covered": [p.model_dump(mode="json") for p in planned.periods],
+                "unavailable": [p.model_dump(mode="json") for p in planned.uncovered],
+                "partial": bool(planned.uncovered),
+                "cutoff": state["dataset"]["reference_date"].isoformat(),
+                "verified_zero": bool(state.get("zero")),
             },
             "table": {
                 "columns": built.columns,
@@ -1603,6 +1853,9 @@ class ReportWorkflow:
             )
             if not decision.allowed:
                 return {"terminal": self._revoked(decision.reason.value, "publication")}
+            # Figures from uploaded files: the caller must still read every source file.
+            if (denied := self._record_sources(conn, state)) is not None:
+                return {"terminal": self._revoked(denied.reason.value, "publication_source")}
             rid, tid = state["run_id"], state["tenant_id"]
             store.append_event(
                 conn,

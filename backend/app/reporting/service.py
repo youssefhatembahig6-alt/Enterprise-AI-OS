@@ -36,6 +36,7 @@ from app.reporting.workflow import ReportWorkflow
 from app.repositories.audit import record_audit_event
 from app.security.context import AccessContext
 from app.security.policy import Decision, Reason
+from app.tasks.queues import queue_for
 from app.tenancy.config import DOCUMENT_RUN_KINDS, RUN_KIND_PACK, require_pack
 
 if TYPE_CHECKING:
@@ -224,10 +225,24 @@ def content_decision(conn: Any, user_id: UUID, run: store.RunRow) -> Decision:
         # M8: a general reply uses no company data; only its owner may see it, and it
         # can never be an email source (actions accept published reports only).
         return Decision.allow() if user_id == run.owner_user_id else Decision.deny(Reason.NO_GRANT)
-    if run.kind not in DOCUMENT_RUN_KINDS:
-        return authorize_dataset(conn, user_id, run.resource_id)
     from app.documents import access as doc_access  # noqa: PLC0415 - avoid cycle
     from app.documents import store as doc_store  # noqa: PLC0415
+
+    if run.kind not in DOCUMENT_RUN_KINDS:
+        decision = authorize_dataset(conn, user_id, run.resource_id)
+        if not decision.allowed:
+            return decision
+        # 2026-12-08 review: figures loaded from uploaded files follow those files'
+        # permissions too. Revoking a file (or deleting it) hides every result built
+        # from it, on replay, evidence, PDF, email draft and send alike.
+        for document_id in store.run_sources(conn, run.id):
+            doc = doc_store.load_document(conn, document_id)
+            if doc is None or doc.deleted_at is not None:
+                return Decision.deny(Reason.RESOURCE_INACTIVE)
+            source = doc_access.can_read(conn, user_id, document_id)
+            if not source.allowed:
+                return source
+        return decision
 
     cited = (
         conn.execute(
@@ -715,7 +730,8 @@ class ReportService:
             decision_reason = "not_found"
             allowed = False
             if row is not None and run is not None and run.status is RunStatus.PUBLISHED:
-                decision = authorize_dataset(conn, ctx.user_id, row.resource_id)
+                # The run's whole content policy: the dataset and its source files.
+                decision = content_decision(conn, ctx.user_id, run)
                 allowed, decision_reason = decision.allowed, decision.reason.value
             elif row is not None:
                 decision_reason = "run_not_published"
@@ -792,6 +808,6 @@ def build_dispatcher(
     celery_app.conf.broker_url = settings.redis_url.get_secret_value()
 
     def send(name: str, args: list[str]) -> None:
-        celery_app.send_task(name, args=args, queue="default")
+        celery_app.send_task(name, args=args, queue=queue_for(name))
 
     return CeleryDispatcher(app_engine, send, task, mark)

@@ -23,6 +23,7 @@ from app.config import get_settings
 from app.db.engine import create_app_engine
 from app.logging_setup import configure_logging
 from app.reporting.service import CeleryDispatcher, ReportService, build_dispatcher
+from app.tasks.queues import queue_for
 from app.tasks.worker import celery_app
 
 logger = logging.getLogger("eaios.tasks.actions")
@@ -53,7 +54,7 @@ def _get() -> _Components:
             )
 
             def send(name: str, args: list[str]) -> None:
-                celery_app.send_task(name, args=args, queue="default")
+                celery_app.send_task(name, args=args, queue=queue_for(name))
 
             email_dispatch = CeleryDispatcher(
                 engine, send, "app.tasks.actions.deliver_email", mark_outbox_dispatched

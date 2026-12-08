@@ -2315,6 +2315,12 @@
             "description": "The text the question quoted, if any.",
             "title": "Quote"
           },
+          "quote_hidden": {
+            "default": false,
+            "description": "True when the question quoted an earlier answer the caller may no longer see (its access was revoked or its source deleted): the quoted text is withheld.",
+            "title": "Quote Hidden",
+            "type": "boolean"
+          },
           "reply": {
             "anyOf": [
               {

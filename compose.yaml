@@ -195,7 +195,9 @@ services:
 
   worker:
     image: eaios-backend:m4
-    command: ["celery", "-A", "app.tasks.worker:celery_app", "worker", "--concurrency=2", "--loglevel=INFO", "-Q", "default"]
+    # Interactive work only (chat answers, reports, email) and the short beat tasks:
+    # long syncs and ingestion run on worker-background (app.tasks.queues).
+    command: ["celery", "-A", "app.tasks.worker:celery_app", "worker", "--concurrency=2", "--loglevel=INFO", "-Q", "interactive,default", "-n", "interactive@%h"]
     environment: *backend-env
     volumes:
       - ./var/connectors:/run/eaios/connectors:ro
@@ -207,7 +209,31 @@ services:
       mailpit:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "celery -A app.tasks.worker:celery_app inspect ping -d celery@$$HOSTNAME --timeout 10 >/dev/null"]
+      test: ["CMD-SHELL", "celery -A app.tasks.worker:celery_app inspect ping -d interactive@$$HOSTNAME --timeout 10 >/dev/null"]
+      interval: 60s
+      timeout: 20s
+      retries: 3
+      start_period: 20s
+    mem_limit: 384m
+    restart: unless-stopped
+
+  worker-background:
+    image: eaios-backend:m4
+    # Connector syncs and document ingestion (minutes each): a backlog here never takes
+    # the interactive worker's slots.
+    command: ["celery", "-A", "app.tasks.worker:celery_app", "worker", "--concurrency=1", "--loglevel=INFO", "-Q", "background", "-n", "background@%h"]
+    environment: *backend-env
+    volumes:
+      - ./var/connectors:/run/eaios/connectors:ro
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      mailpit:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A app.tasks.worker:celery_app inspect ping -d background@$$HOSTNAME --timeout 10 >/dev/null"]
       interval: 60s
       timeout: 20s
       retries: 3

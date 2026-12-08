@@ -201,7 +201,7 @@ def restart_command() -> list[str]:
         base = shlex.split(os.environ.get("DOCKER_COMPOSE", "docker compose"))
     else:
         base = [sys.executable, str(ROOT / "scripts" / "m7_acceptance.py"), "compose", "--"]
-    return [*base, "up", "-d", "--no-deps", "--wait", "api", "worker", "scheduler"]
+    return [*base, "up", "-d", "--no-deps", "--wait", "api", "worker", "worker-background", "scheduler"]
 
 
 def require_running_stack() -> None:

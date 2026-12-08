@@ -1331,16 +1331,31 @@ def read_groups(
     rows: list[list[Any]],
     total_columns: list[dict[str, str]],
     total_rows: list[list[Any]],
+    zero_ok: bool = False,
 ) -> tuple[list[Group], dict[str, Decimal]]:
-    """The result's groups and totals, after the checks that make them trustworthy."""
+    """The result's groups and totals, after the checks that make them trustworthy.
+
+    ``zero_ok``: an ungrouped total over days the data covers in full, where no order
+    matching is a verified zero (the caller checks the coverage), not missing data."""
 
     keys = plan.group_dims
     _check_types(plan, columns, keys)
     _check_types(plan, total_columns, ())
     if len(total_rows) != 1:
         raise ResultRejected("no_totals")
+    if zero_ok and not keys:
+        zeros = [
+            Decimal("0.00") if MEASURES[k].kind == "money" else Decimal(0) for k in plan.queried()
+        ]
+        # No order matched: a sum is NULL or a bare 0 (a count is 0); all are exact zeros.
+        total_rows = [[z if not v else v for v, z in zip(total_rows[0], zeros, strict=True)]]
+        rows = [[z if not v else v for v, z in zip(r, zeros, strict=True)] for r in rows]
+        rows = rows or [zeros]
     totals = dict(zip(plan.queried(), (_decimal(v) for v in total_rows[0]), strict=True))
-    if not rows or (not keys and totals.get("orders", Decimal(1)) == 0):
+    nothing = not keys and all(not v for v in total_rows[0])  # an ungrouped total of no order
+    if not zero_ok and (
+        not rows or nothing or (not keys and totals.get("orders", Decimal(1)) == 0)
+    ):
         raise ResultRejected("no_matching_rows")
     groups: list[Group] = []
     for index, row in enumerate(rows):
@@ -1525,6 +1540,8 @@ class Fact:
 REQUIRED_KINDS = frozenset(
     {
         "partial",
+        "coverage",
+        "zero",
         "unplaced",
         "undefined",
         "spread",
@@ -3215,6 +3232,10 @@ def replace_plan(plan: Plan, **changes: Any) -> Plan:
     return Plan(**{**_fields(plan), **changes})
 
 
+def _on(day: date, year: bool = True) -> str:
+    return f"{day.day} {calendar.month_name[day.month]}" + (f" {day.year}" if year else "")
+
+
 def partial_fact(plan: Plan, totals: dict[str, Decimal], reference: date, currency: str) -> Fact:
     """Which asked days the data covers, which it does not, and that the figures are only
     for the covered days (stated before any amount)."""
@@ -3223,19 +3244,98 @@ def partial_fact(plan: Plan, totals: dict[str, Decimal], reference: date, curren
     missing = _join([p.label for p in plan.uncovered])
     first = plan.measures[0]
     amount = display(measure(first).kind, totals[first], currency)
-    end = f"{reference.day} {calendar.month_name[reference.month]} {reference.year}"
+    end = _on(reference)
+    days = plan.periods[0]
+    tail = len(plan.periods) == 1 and all(p.start > days.end for p in plan.uncovered)
+    year = days.start.year
+    if tail and days.start == date(year, 1, 1) and days.end.year == year:
+        # "Sales of 2026" with data to 30 September: the covered part of the year.
+        cut = _on(days.end, False)
+        english = (
+            f"{year} sales through {cut} were {amount} ({plan.label(first).lower()}), "
+            f"covering 1 January to {_on(days.end)}. This is a partial result: data after "
+            f"{_on(days.end)} is unavailable (coverage cutoff {end})."
+        )
+        arabic = (
+            f"مبيعات {year} حتى {_bdi(cut)} بلغت {_bdi(amount)} ({_ar(plan, first)})، "
+            f"وتغطي من 1 يناير إلى {_bdi(_on(days.end))}. هذه نتيجة جزئية: البيانات بعد "
+            f"{_bdi(_on(days.end))} غير متاحة (تاريخ نهاية التغطية {_bdi(end)})."
+        )
+    else:
+        english = (
+            f"The asked interval is only partly covered: the data ends {end}, so {covered} "
+            f"is covered and {missing} is not available. Partial {plan.label(first).lower()} "
+            f"for {covered} only: {amount}."
+        )
+        arabic = (
+            f"الفترة المطلوبة مغطاة جزئيًا فقط: تنتهي البيانات في {_bdi(end)}، لذلك "
+            f"{_bdi(covered)} مغطاة و{_bdi(missing)} غير متاحة. القيمة الجزئية "
+            f"({_ar(plan, first)}) لـ{_bdi(covered)} فقط: {_bdi(amount)}."
+        )
     return Fact(
-        f"The asked interval is only partly covered: the data ends {end}, so {covered} is "
-        f"covered and {missing} is not available. Partial {plan.label(first).lower()} for "
-        f"{covered} only: {amount}.",
-        f"الفترة المطلوبة مغطاة جزئيًا فقط: تنتهي البيانات في {_bdi(end)}، لذلك "
-        f"{_bdi(covered)} مغطاة و{_bdi(missing)} غير متاحة. القيمة الجزئية "
-        f"({_ar(plan, first)}) لـ{_bdi(covered)} فقط: {_bdi(amount)}.",
+        english,
+        arabic,
         (totals[first],) if measure(first).kind != "percent" else (),
         (),
         (covered, missing),
         (),
         "partial",
+    )
+
+
+def all_data_fact(
+    plan: Plan, totals: dict[str, Decimal], currency: str, empty_months: Sequence[str]
+) -> Fact:
+    """ "Total sales" with no date: the total over every covered day, its dates, its
+    metric and any month inside them with no orders at all."""
+
+    first = plan.measures[0]
+    days = plan.periods[0]
+    amount = display(measure(first).kind, totals[first], currency)
+    gaps = (
+        f" No orders at all are recorded in {_join(list(empty_months))}; those months may be "
+        "gaps in the data."
+        if empty_months
+        else " Every month in this range has recorded orders."
+    )
+    english = (
+        f"Total {plan.label(first).lower()} across all available data, "
+        f"{_on(days.start)} to {_on(days.end)}: {amount} (orders with status "
+        f"{_join([s.title() for s in plan.statuses]) or 'any'}). Data after {_on(days.end)} "
+        f"is unavailable.{gaps}"
+    )
+    arabic = (
+        f"إجمالي {_ar(plan, first)} لكل البيانات المتاحة من {_bdi(_on(days.start))} إلى "
+        f"{_bdi(_on(days.end))}: {_bdi(amount)}. البيانات بعد {_bdi(_on(days.end))} غير متاحة."
+        + (f" لا توجد طلبات في {_bdi(_join(list(empty_months)))}." if empty_months else "")
+    )
+    return Fact(
+        english,
+        arabic,
+        (totals[first],) if measure(first).kind != "percent" else (),
+        (),
+        (days.label,),
+        ((0, first),),
+        "coverage",
+    )
+
+
+def zero_fact(plan: Plan, currency: str) -> Fact:
+    """A verified zero: every asked day is covered and no matching order exists."""
+
+    first = plan.measures[0]
+    label = plan.whole.label
+    amount = display(measure(first).kind, Decimal("0.00"), currency)
+    return Fact(
+        f"Verified zero: the data covers {label} in full and records no matching orders, so "
+        f"{plan.label(first).lower()} for {label} were {amount}.",
+        f"صفر موثق: البيانات تغطي {_bdi(label)} بالكامل ولا توجد طلبات مطابقة، لذلك "
+        f"{_ar(plan, first)} لـ{_bdi(label)}: {_bdi(amount)}.",
+        (Decimal("0.00"),),
+        (),
+        (label,),
+        ((0, first),),
+        "zero",
     )
 
 

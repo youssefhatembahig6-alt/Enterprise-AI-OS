@@ -27,6 +27,8 @@ export interface SavedTurn {
   run_id: string | null;
   reply: string | null;
   quote?: string | null;
+  /** The quote came from an answer the caller may no longer see: its text is withheld. */
+  quote_hidden?: boolean;
   created_at: string;
 }
 

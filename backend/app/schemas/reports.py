@@ -90,6 +90,11 @@ class TurnOut(StrictModel):
     )
     reply: str | None = Field(description="The clarifying question's text; null otherwise.")
     quote: str | None = Field(default=None, description="The text the question quoted, if any.")
+    quote_hidden: bool = Field(
+        default=False,
+        description="True when the question quoted an earlier answer the caller may no longer "
+        "see (its access was revoked or its source deleted): the quoted text is withheld.",
+    )
     created_at: datetime
 
 

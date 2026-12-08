@@ -13,6 +13,8 @@ export interface Turn {
   question: string;
   /** Text from the chat that the question quoted (Quote). */
   quote?: string | null;
+  /** The quote came from an answer the employee may no longer see (withheld by the server). */
+  quoteHidden?: boolean;
   view: RunView;
   failure: string | null;
   running: boolean;

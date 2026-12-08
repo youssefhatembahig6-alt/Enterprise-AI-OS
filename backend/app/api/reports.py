@@ -327,6 +327,13 @@ def chat(
     token = _token(credentials)
     question = body.question.strip()
     quote = " ".join((body.quote or "").split()) or None
+    if quote is not None and not history.quote_usable(ctx, quote):
+        # Quoted from an answer the caller may no longer see: never read by the model.
+        raise ApiError(
+            403,
+            "quote_source_revoked",
+            "The quoted text came from an answer you no longer have access to.",
+        )
     earlier: list[str] = []
     if body.conversation_id is not None:
         try:

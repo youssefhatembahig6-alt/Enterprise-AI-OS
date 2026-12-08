@@ -85,7 +85,7 @@ def mailpit() -> None:
 
 def celery(kind: str) -> None:
     args = {
-        "worker": ["worker", "--concurrency=2", "--loglevel=INFO", "-Q", "default"],
+        "worker": ["worker", "--concurrency=2", "--loglevel=INFO", "-Q", "interactive,default,background"],
         "beat": ["beat", "--loglevel=INFO", "--schedule", str(m3.RUN / "celerybeat-schedule")],
     }[kind]
     subprocess.Popen(  # noqa: S603

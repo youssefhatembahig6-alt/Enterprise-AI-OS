@@ -21,6 +21,7 @@ from app.documents import store as doc_store
 from app.logging_setup import configure_logging
 from app.reporting.factory import build_components
 from app.reporting.service import CeleryDispatcher
+from app.tasks.queues import queue_for
 from app.tasks.worker import celery_app
 
 logger = logging.getLogger("eaios.tasks.connectors")
@@ -37,7 +38,7 @@ def _get_service() -> ConnectorSyncRouter:
             engine = create_app_engine(settings.database_url.get_secret_value(), pool_size=2)
 
             def send(name: str, args: list[str]) -> None:
-                celery_app.send_task(name, args=args, queue="default")
+                celery_app.send_task(name, args=args, queue=queue_for(name))
 
             ingest = CeleryDispatcher(
                 engine, send, "app.tasks.documents.ingest_document", doc_store.mark_job_dispatched
@@ -84,7 +85,7 @@ def dispatch_due_syncs() -> int:
             celery_app.send_task(
                 "app.tasks.connectors.sync_source",
                 args=[str(row.source_id), str(row.tenant_id)],
-                queue="default",
+                queue=queue_for("app.tasks.connectors.sync_source"),
             )
         return len(due)
     finally:
@@ -97,7 +98,7 @@ def recover_manual_syncs() -> int:
     engine = create_app_engine(os.environ["DATABASE_URL"], pool_size=1)
 
     def send(name: str, args: list[str | None]) -> None:
-        celery_app.send_task(name, args=args, queue="default")
+        celery_app.send_task(name, args=args, queue=queue_for(name))
 
     try:
         return ManualSyncDispatcher(engine, send).recover()

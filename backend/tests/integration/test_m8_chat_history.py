@@ -268,14 +268,18 @@ def test_longer_periods_are_reported_and_only_when_the_data_holds_them(
     [table] = [f.data for f in half.of("token") if f.data["part"] == "table"]
     assert table["title"].endswith("January to June 2026")
     assert table["table"]["rows"][0][1]["display"] == "USD 170,775,809.00"
-    late = said("sales in 2026", "2026").done["abstention"]
-    assert late["code"] == "period_unavailable"
-    assert "The part that is complete is January to June 2026" in late["message"]
-    early = said("sales in 2024", "2024").done["abstention"]
-    assert "from 1 July 2024 up to" in early["message"]
-    assert "July to December 2024" in early["message"]
+    # 2026-12-08 review: a year the data covers in part is answered for that part.
+    late = said("sales in 2026", "2026")
+    assert late.done["outcome"] == "published"
+    text_ = [f.data["text"] for f in late.of("token") if f.data["part"] == "text"]
+    assert text_[0].startswith("2026 sales through 30 June were USD 170,775,809.00")
+    early = said("sales in 2024", "2024")
+    assert early.done["outcome"] == "published"
+    text_ = " ".join(f.data["text"] for f in early.of("token") if f.data["part"] == "text")
+    assert "1 July to 31 December 2024 is covered" in text_ or "July to December 2024" in text_
     before = said("sales in 2023", "2023").done["abstention"]
-    assert "The latest full quarter is Q2 2026" in before["message"]
+    assert before["code"] == "period_unavailable"
+    assert "not a zero-sales result" in before["message"]
 
 
 def test_a_follow_up_continues_the_employees_own_chat(
@@ -952,3 +956,37 @@ def test_a_quoted_text_is_read_with_the_question_and_saved_with_it(
     sent = [m[-1]["content"] for purpose, m in model.calls if purpose == "understand"]
     assert f"<quote>{quote}</quote>" in sent[0]
     assert sent[0].endswith("Message: and what was the average order?")
+
+
+def test_a_quote_from_an_answer_is_withheld_once_that_answer_is_revoked(
+    client: TestClient,
+    token: Callable[[str], str],
+    revoke_finance_team: Callable[[], None],
+) -> None:
+    """2026-12-08 review: a quote copied from an answer keeps its source. Reopening the
+    conversation or sending the quote again rechecks the answer's access, so revocation
+    also hides the quoted figures; the employee's own text stays usable."""
+
+    owner = token(FINANCE)
+    first = chat(client, owner, SALES_Q)
+    assert first.done["outcome"] == "published"
+    sentences = [f.data["text"] for f in first.of("token") if f.data["part"] == "text"]
+    quote = sentences[0]
+    conversation = first.headers["x-conversation-id"]
+    quoted = chat(client, owner, "hello", quote=quote, conversation_id=conversation)
+    own = chat(client, owner, "hello", quote="my own note about Q1", conversation_id=conversation)
+    assert quoted.status == 200 and own.status == 200
+    detail = client.get(f"/api/v1/conversations/{conversation}", headers=auth(owner)).json()
+    assert [t["quote"] for t in detail["turns"]] == [None, quote, "my own note about Q1"]
+
+    revoke_finance_team()
+    fresh = token(FINANCE)
+    detail = client.get(f"/api/v1/conversations/{conversation}", headers=auth(fresh)).json()
+    turns = detail["turns"]
+    assert turns[1]["quote"] is None and turns[1]["quote_hidden"] is True
+    assert turns[2]["quote"] == "my own note about Q1" and turns[2]["quote_hidden"] is False
+    assert quote not in json.dumps(detail) and "80,934,385" not in json.dumps(detail)
+    again = chat(client, fresh, "hello", quote=quote, conversation_id=conversation)
+    assert again.status == 403
+    still = chat(client, fresh, "hello", quote="my own note about Q1")
+    assert still.status == 200
