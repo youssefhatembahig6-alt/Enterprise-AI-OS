@@ -14,7 +14,6 @@ Arabic-Indic digits). One model is loaded at a time next to the running stack.
 
 from __future__ import annotations
 
-import asyncio
 import gc
 import re
 import subprocess
@@ -97,8 +96,6 @@ def edit_distance(a: list[str] | str, b: list[str] | str) -> int:
 
 def synthesise() -> list[tuple[str, str, str, bytes]]:
     subprocess.run([sys.executable, "-m", "pip", "-q", "install", "edge-tts==7.2.3"], check=True)
-    import edge_tts
-
     CLIPS.mkdir(exist_ok=True)
     rng = np.random.default_rng(0)
     out = []
@@ -106,7 +103,10 @@ def synthesise() -> list[tuple[str, str, str, bytes]]:
         for voice in voices:
             mp3 = CLIPS / f"{n:02d}-{voice}.mp3"
             if not mp3.exists():
-                asyncio.run(edge_tts.Communicate(text, voice).save(str(mp3)))
+                subprocess.run(  # the CLI: the notebook kernel already runs an event loop
+                    [sys.executable, "-m", "edge_tts", "--voice", voice, "--text", text,
+                     "--write-media", str(mp3)], check=True, capture_output=True,
+                )
             raw = subprocess.run(
                 ["ffmpeg", "-v", "error", "-i", str(mp3), "-ar", "16000", "-ac", "1", "-f", "s16le", "-"],
                 check=True, capture_output=True,
