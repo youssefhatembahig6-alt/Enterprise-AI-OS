@@ -1076,7 +1076,7 @@ class ReportWorkflow:
 
         reference: date = state["dataset"]["reference_date"]
         first: date | None = state["dataset"].get("first_date")
-        planned = self._years_as_span(planned, first, reference, state["question"])
+        planned = self._years_as_span(planned, first, reference, state.get("question", ""))
         periods, uncovered = [], list(planned.uncovered)
         for period in planned.periods:
             if period.kind == "days" and period.start <= reference < period.end:
