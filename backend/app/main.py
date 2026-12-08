@@ -18,6 +18,7 @@ from app.actions.store import mark_outbox_dispatched
 from app.admin.service import AdminService
 from app.api import actions, admin, auth, conversations, documents, health, local_folders, reports
 from app.api import model as model_api
+from app.api import voice as voice_api
 from app.api.errors import install_error_handlers
 from app.chat.history import ChatHistory
 from app.config import Settings, get_settings
@@ -304,6 +305,7 @@ def create_app(  # noqa: PLR0915
     app.include_router(reports.router)
     app.include_router(conversations.router)
     app.include_router(model_api.router)
+    app.include_router(voice_api.router)
     app.include_router(documents.router)
     app.include_router(admin.router)
     app.include_router(local_folders.router)

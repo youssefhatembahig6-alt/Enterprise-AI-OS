@@ -8,6 +8,7 @@ The backend knows one gateway **root** (`LLM_BASE_URL`, for example `https://<tu
 | `POST` | `MODEL_EMBED_PATH` (`/v1/embeddings`) | BGE-M3 | `embed(texts, cancel)` (dense), `embed_text(texts, cancel)` (dense and sparse; documents) |
 | `POST` | `MODEL_CHECK_PATH` (`/check`) | NLI checker | `check(pairs, cancel)` |
 | `POST` | `MODEL_PARSE_PATH` (`/parse`) | Docling | `parse_document(filename, data)` |
+| `POST` | `MODEL_TRANSCRIBE_PATH` (`/v1/audio/transcriptions`) | Whisper large-v3-turbo | `transcribe(wav)` (voice questions) |
 | `GET` | `MODEL_HEALTH_PATH` (`/health`) | gateway | `served_models()` |
 | `GET` | `MODEL_READY_PATH` (`/ready`) | gateway → vLLM `/health` + `/v1/models` (token required) | `ready()` (M8 model status) |
 
@@ -19,6 +20,7 @@ Implementation: `backend/app/reporting/model_client.py`; gateway: `ml/model-gate
 - **Check**: `{"model", "pairs": [{"premise", "hypothesis"}]}` → `{"results": [{"entailment", "neutral", "contradiction"}], "model", "revision", "status"}`. Over-long pairs (> 512 checker tokens) are refused with HTTP 422, never truncated.
 - **Embed**: `{"model", "input": [...], "return_sparse"?}` → `{"object": "list", "model", "revision", "data": [{"index", "embedding", "sparse"?}]}`. At most 64 inputs; the backend sends 32 at a time. `model` and `revision` are required in the response (see [Embedding identity](#embedding-identity)).
 - **Parse**: `{"filename"?, "content_base64"}` → `{"parser", "elements", "notes"}`.
+- **Transcribe**: `{"model"?, "audio_wav_base64"}` (16 kHz mono 16-bit WAV, 0.3 to 30 s) → `{"text", "language", "model", "revision", "seconds"}`. The language is English (`en`) or Arabic (`ar`), whichever Whisper finds more likely; the text is never translated. The backend requires `MODEL_SPEECH_NAME`/`MODEL_SPEECH_REVISION` in the response. Called by `POST /api/v1/transcriptions` (signed-in users); neither audio nor text is stored.
 - **Health**: `{"models": {"chat": {"model", "revision"}, "embed": {...}, "checker": {...}}, "engine": {"gpu_memory_utilization", "max_model_len", ...}}`. The backend refuses to run unless the chat model and revision equal `MODEL_CHAT_NAME`/`MODEL_CHAT_REVISION` and the engine reports utilization `0.75` and context `4096` when present; a checker, if listed, must be the pinned one. The served payload is recorded in the run's diagnostics.
 
 ### Request errors
@@ -34,12 +36,13 @@ The gateway checks the token first, then whether the capability is loaded (503),
 | 400 | `invalid_messages` | chat | `messages` is not a non-empty list of objects with a string `role` and a string `content` (content parts, `null` and tool calls without text are not supported) |
 | 400 | `invalid_input` | embed | `input` is not a string or a list of 1 to 64 strings, or `return_sparse` is not a boolean |
 | 400 | `invalid_pairs` | check | `pairs` is not a list of 1 to 16 objects, each with a string `premise` and `hypothesis`. All pairs are checked before any is scored |
+| 400 | `invalid_audio`, `invalid_audio_format`, `audio_too_long`, `audio_too_short` | transcribe | Not a base64 WAV; not 16 kHz mono 16-bit; over 30 s; under 0.3 s |
 | 400 | `invalid_content`, `invalid_filename` | parse | `content_base64` is missing, not base64, empty or over 10 MB; `filename` is not a string or contains a NUL |
 | 401 | `unauthorized` | all but `/health` | Missing or wrong token |
-| 413 | `body_too_large` | all `POST` | Over 256 KB (`/parse`: 14 MB) |
+| 413 | `body_too_large` | all `POST` | Over 256 KB (`/parse`: 14 MB; transcribe: 1.5 MB) |
 | 422 | `over_token_limit` and other checker statuses | check | The checker refused the pair |
 | 429 | `busy` | chat | All chat slots in use |
-| 503 | `embedder_not_loaded`, `checker_not_loaded`, `parser_not_loaded` | embed, check, parse | Capability disabled |
+| 503 | `embedder_not_loaded`, `checker_not_loaded`, `parser_not_loaded`, `speech_not_loaded` | embed, check, parse, transcribe | Capability disabled (the backend reports `speech_unavailable`) |
 
 The backend raises `GatewayRevisionMismatch` for `model_mismatch` and `GatewayProtocolError` with the status and code (for example `400 invalid_pairs`) for the other 400s, 413 and 422.
 

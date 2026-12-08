@@ -62,6 +62,8 @@ import { EvidenceDetail, PassageDetail } from "./sourceViews";
 import { composerKey, nextQueued, quoteFrom, withoutChat, type Queued } from "./quoteQueue";
 import { SearchDialog } from "./SearchDialog";
 import { copyText } from "./clipboard";
+import { useVoiceInput, type VoiceInput } from "./useVoiceInput";
+import { MAX_VOICE_SECONDS, withTranscript } from "./voice";
 import { startTrail, stepTo, visit, type Place, type Trail } from "./trail";
 import type { SearchRow } from "./chatSearch";
 import { GENERAL_LABEL, LEGAL_LABEL, verificationText } from "./verification";
@@ -87,6 +89,8 @@ const ICONS = {
   menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
   panel: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/>',
   sidebar: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>',
+  mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
+  check: '<path d="M5 12l5 5 9-10"/>',
   stop: '<rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor"/>',
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
   quote: '<path d="M7 7h4v4c0 3-1.5 5-4 6"/><path d="M14 7h4v4c0 3-1.5 5-4 6"/>',
@@ -213,6 +217,12 @@ function CheckingNote() {
 }
 
 /** Under the composer while a question cannot be sent: still checking, or offline. */
+/** 0:07 */
+function clock(seconds: number): string {
+  const s = Math.floor(seconds);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
 // Hidden sidebar: a visual preference kept on this computer (never a token, ADR 0101).
 const SIDE_KEY = "eaios-sidebar-hidden";
 function readSideHidden(): boolean {
@@ -262,6 +272,7 @@ function Composer({
   quote = null,
   onClearQuote,
   onStop,
+  voice,
 }: {
   id: string;
   placeholder: string;
@@ -279,6 +290,8 @@ function Composer({
   onClearQuote?: () => void;
   /** An answer of this chat is running: the send button becomes Stop (null: not yet stoppable). */
   onStop?: (() => void) | null;
+  /** Voice questions: record, then the transcript is added to the box. */
+  voice?: VoiceInput;
 }) {
   // The whole draft is kept (no maxLength, which cut a paste silently); past the API's
   // limit it says so and nothing is sent or queued until it is shortened.
@@ -331,6 +344,7 @@ function Composer({
         placeholder={busy ? "Type the next question, then Ctrl+Enter to queue it" : placeholder}
         autoComplete="off"
         aria-label="Your question"
+        dir="auto"
         aria-keyshortcuts="Control+Enter"
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={onKeyDown}
@@ -339,7 +353,39 @@ function Composer({
         <button type="button" className="iconbtn" aria-label="Upload a document" title="Upload a document" onClick={onUpload}>
           <Svg k="plus" />
         </button>
+        {voice?.phase === "recording" ? (
+          <span className="rec" role="status" aria-live="polite">
+            <span className="dot" aria-hidden />
+            Listening… {clock(voice.seconds)} / {clock(MAX_VOICE_SECONDS)}
+          </span>
+        ) : voice?.phase === "transcribing" ? (
+          <span className="rec busy" role="status" aria-live="polite">
+            <span className="spin" aria-hidden />
+            Transcribing…
+          </span>
+        ) : null}
         <span className="sp" />
+        {voice?.phase === "recording" ? (
+          <>
+            <button type="button" className="iconbtn" aria-label="Discard the recording" title="Discard" onClick={voice.discard}>
+              <Svg k="close" />
+            </button>
+            <button type="button" className="iconbtn mic on" aria-label="Done: transcribe the recording" title="Done (transcribe)" onClick={voice.finish}>
+              <Svg k="check" />
+            </button>
+          </>
+        ) : voice ? (
+          <button
+            type="button"
+            className="iconbtn mic"
+            aria-label="Ask by voice (English or Arabic)"
+            title="Ask by voice (English or Arabic)"
+            disabled={voice.phase === "transcribing"}
+            onClick={voice.start}
+          >
+            <Svg k="mic" />
+          </button>
+        ) : null}
         {onStop !== undefined ? (
           <button
             type="button"
@@ -357,6 +403,11 @@ function Composer({
           </button>
         )}
       </div>
+      {voice?.error ? (
+        <p className="limit over" role="alert">
+          {voice.error}
+        </p>
+      ) : null}
       {limit ? (
         <p id={`${id}-limit`} className={limit.over ? "limit over" : "limit"} role={limit.over ? "alert" : undefined}>
           {limit.text}
@@ -887,6 +938,11 @@ export function ChatPage({
   const stateRef = useRef(state);
   stateRef.current = state;
   const [draft, setDraft] = useState("");
+  // Voice: the transcript joins what is typed; the employee checks it, then sends it.
+  const voice = useVoiceInput(token, (heard) => {
+    setDraft((d) => withTranscript(d, heard.text));
+    window.setTimeout(() => (document.getElementById("dockAsk") ?? document.getElementById("homeAsk"))?.focus(), 0);
+  });
   // Quote: chat text the next question quotes. Queue: questions typed while an answer was
   // still coming (Ctrl+Enter), asked in order when the chat is free.
   const [quote, setQuote] = useState<string | null>(null);
@@ -1584,6 +1640,7 @@ export function ChatPage({
               onUpload={() => go("files")}
               quote={quote}
               onClearQuote={() => setQuote(null)}
+              voice={voice}
             />
             <ModelNote check={check} sendable={sendable} />
             <p className="asknote">{INDEPENDENT_NOTE}</p>
@@ -1634,6 +1691,7 @@ export function ChatPage({
                 quote={quote}
                 onClearQuote={() => setQuote(null)}
                 onStop={onStop}
+                voice={voice}
               />
               <ModelNote check={check} sendable={sendable} />
             <p className="asknote">{INDEPENDENT_NOTE}</p>

@@ -95,6 +95,12 @@ class InferenceCancelled(ModelError):
     code = "cancelled"
 
 
+class SpeechNotServed(ModelError):
+    """The gateway runs without its speech model (voice questions are off)."""
+
+    code = "speech_unavailable"
+
+
 class CancelToken:
     def __init__(self) -> None:
         self._event = threading.Event()
@@ -125,6 +131,12 @@ class CheckResult:
     entailment: float
     neutral: float
     contradiction: float
+
+
+@dataclass(frozen=True, slots=True)
+class Transcript:
+    text: str
+    language: str  # "en" or "ar"
 
 
 @dataclass
@@ -193,6 +205,8 @@ class ModelClient(Protocol):
     ) -> list[CheckResult]: ...
 
     def parse_document(self, filename: str, data: bytes) -> dict[str, Any]: ...
+
+    def transcribe(self, wav: bytes) -> Transcript: ...
 
 
 def _json_body(response: httpx.Response) -> Any:
@@ -365,6 +379,7 @@ class GatewayModelClient:
         expected = {
             "chat": (self._s.model_chat_name, self._s.model_chat_revision, True),
             "checker": (self._s.model_checker_name, self._s.model_checker_revision, False),
+            "speech": (self._s.model_speech_name, self._s.model_speech_revision, False),
         }
         for key, (name, revision, required) in expected.items():
             served = models.get(key)
@@ -598,6 +613,34 @@ class GatewayModelClient:
             raise GatewayProtocolError("malformed parse result")
         return body
 
+    def transcribe(self, wav: bytes) -> Transcript:
+        """Whisper on the gateway: the words of a short English or Arabic voice question."""
+
+        with self._errors():
+            response = self._client.post(
+                self.url(self._s.model_transcribe_path),
+                json={
+                    "model": self._s.model_speech_name,
+                    "audio_wav_base64": base64.b64encode(wav).decode(),
+                },
+                timeout=self._deadline,
+            )
+        if response.status_code == 503 and _error_code(response) == "speech_not_loaded":
+            raise SpeechNotServed("the gateway has no speech model loaded")
+        self._raise_for_status(response)
+        body = _json_body(response)
+        if not isinstance(body, dict):
+            raise GatewayProtocolError("malformed transcription")
+        if (body.get("model"), body.get("revision")) != (
+            self._s.model_speech_name,
+            self._s.model_speech_revision,
+        ):
+            raise GatewayRevisionMismatch("speech model is not the pinned revision")
+        text, language = body.get("text"), body.get("language")
+        if not isinstance(text, str) or language not in ("en", "ar"):
+            raise GatewayProtocolError("malformed transcription")
+        return Transcript(text=text.strip(), language=language)
+
 
 # --- explicit fake ---------------------------------------------------------------
 
@@ -637,6 +680,7 @@ def fake_embedding(text: str) -> TextEmbedding:
 
 
 FAKE_LABEL = "FAKE INFERENCE (deterministic development double, not model output)"
+FAKE_TRANSCRIPT = "FAKE TRANSCRIPT (no speech model in fake mode)"
 
 ScriptStep = str | Exception | Callable[[list[dict[str, str]]], str]
 
@@ -731,6 +775,11 @@ class FakeModelClient:
         if self._checker is not None:
             return [self._checker(p, h) for p, h in pairs]
         return [CheckResult(entailment=0.99, neutral=0.005, contradiction=0.005) for _ in pairs]
+
+    def transcribe(self, wav: bytes) -> Transcript:
+        """No speech model in fake mode: a labelled placeholder, never a transcript."""
+
+        return Transcript(text=FAKE_TRANSCRIPT, language="en")
 
     def parse_document(self, filename: str, data: bytes) -> dict[str, Any]:
         """No Docling in fake mode unless a test provides a canned result; ingestion then
@@ -875,6 +924,9 @@ class UnconfiguredModelClient:
         raise GatewayNotConfigured(self._reason)
 
     def parse_document(self, filename: str, data: bytes) -> dict[str, Any]:
+        raise GatewayNotConfigured(self._reason)
+
+    def transcribe(self, wav: bytes) -> Transcript:
         raise GatewayNotConfigured(self._reason)
 
 
