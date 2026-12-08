@@ -90,6 +90,17 @@ MAX_SPEECH_SECONDS = 30
 MIN_SPEECH_SECONDS = 0.3
 MAX_SPEECH_BODY_BYTES = 1536 * 1024
 SPEECH_LANGUAGES = ("en", "ar")
+# Decoding: beam search, and a short hint of this company's vocabulary per language
+# (Whisper's "prompt": earlier text it continues from). Chosen with speech_eval.py.
+SPEECH_BEAMS = 5
+SPEECH_PROMPTS = {
+    "ar": "أسئلة لشركة NileTech عن المبيعات وصافي المبيعات والطلبات والعملاء والمصروفات "
+    "والضرايب، في الربع الأول والربع التاني والربع التالت والربع الرابع، والنص الأول من "
+    "السنة، سنة 2025 و2026.",
+    "en": "Questions to NileTech about sales, net sales, orders, customers, expenses and tax, "
+    "in Q1, Q2, Q3 and Q4, the first half of the year, 2025 and 2026.",
+}
+WHISPER_TARGET_POSITIONS = 448
 
 
 class Embedder(Protocol):
@@ -595,11 +606,19 @@ class WhisperTranscriber:
     Arabic), read from the first decoder step, so a clip is never transcribed as another
     language or translated."""
 
-    def __init__(self, path: str) -> None:
+    def __init__(
+        self,
+        path: str,
+        *,
+        beams: int = SPEECH_BEAMS,
+        prompts: dict[str, str] | None = None,
+    ) -> None:
         import torch
         from transformers import WhisperForConditionalGeneration, WhisperProcessor
 
         self.torch = torch
+        self.beams = beams
+        self.prompts = SPEECH_PROMPTS if prompts is None else prompts
         self.processor = WhisperProcessor.from_pretrained(path)
         self.model = (
             WhisperForConditionalGeneration.from_pretrained(path, torch_dtype=torch.float16)
@@ -625,11 +644,19 @@ class WhisperTranscriber:
                 decoder_input_ids=torch.tensor([[self.start]], device="cuda"),
             ).logits[0, -1]
             language = max(languages, key=lambda code: float(first[self.lang_ids[code]]))
-            out = self.model.generate(
-                features, language=language, task="transcribe", max_new_tokens=400
-            )
-        text = self.processor.batch_decode(out, skip_special_tokens=True)[0]
-        return {"text": text.strip(), "language": language}
+            options: dict[str, Any] = {"language": language, "task": "transcribe",
+                                       "num_beams": self.beams}
+            prompt = self.prompts.get(language, "")
+            budget = WHISPER_TARGET_POSITIONS - 8
+            if prompt:
+                prompt_ids = self.processor.get_prompt_ids(prompt, return_tensors="pt")
+                options["prompt_ids"] = prompt_ids.to("cuda")
+                budget -= len(prompt_ids)
+            out = self.model.generate(features, max_new_tokens=budget, **options)
+        text = self.processor.batch_decode(out, skip_special_tokens=True)[0].strip()
+        if prompt and text.startswith(prompt):  # older transformers return the hint too
+            text = text[len(prompt):].strip()
+        return {"text": text, "language": language}
 
 
 def colab_app() -> FastAPI:
