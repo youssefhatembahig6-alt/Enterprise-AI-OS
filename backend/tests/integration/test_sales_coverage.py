@@ -327,7 +327,9 @@ def test_a_covered_year_without_sales_is_a_verified_zero(
         stats = conn.execute(
             text("SELECT stats FROM report_runs WHERE id = :r"), {"r": stream.run_id}
         ).scalar_one()
-    assert stream.done["outcome"] == "published", {k: v for k, v in stats.items() if k in ("rejections", "route", "private_reason")}
+    assert stream.done["outcome"] == "published", {
+        k: v for k, v in stats.items() if k in ("rejections", "route", "private_reason")
+    }
     lead = _sentences(stream)[0]
     assert lead.startswith("Verified zero: the data covers 2025 in full"), lead
     assert "USD 0.00" in lead

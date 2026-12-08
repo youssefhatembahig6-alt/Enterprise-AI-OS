@@ -1348,8 +1348,8 @@ def read_groups(
             Decimal("0.00") if MEASURES[k].kind == "money" else Decimal(0) for k in plan.queried()
         ]
         # No order matched: a sum is NULL or a bare 0 (a count is 0); all are exact zeros.
-        total_rows = [[z if not v else v for v, z in zip(total_rows[0], zeros, strict=True)]]
-        rows = [[z if not v else v for v, z in zip(r, zeros, strict=True)] for r in rows]
+        total_rows = [[v or z for v, z in zip(total_rows[0], zeros, strict=True)]]
+        rows = [[v or z for v, z in zip(r, zeros, strict=True)] for r in rows]
         rows = rows or [zeros]
     totals = dict(zip(plan.queried(), (_decimal(v) for v in total_rows[0]), strict=True))
     nothing = not keys and all(not v for v in total_rows[0])  # an ungrouped total of no order
