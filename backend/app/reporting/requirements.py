@@ -504,7 +504,11 @@ def complete(plan: an.Plan, needs: Needs) -> an.Plan:
     add("customer_names", needs.customer_names)
     add(
         "product_tier",
-        needs.tier_named and "product" in plan.group_dims and "tier" not in plan.dims,
+        needs.tier_named
+        and "product" in plan.group_dims
+        and "tier" not in plan.dims
+        # one tier filtered: every row has that tier, so the label would only repeat it
+        and len(dict(plan.filters).get("tier", ())) != 1,
     )
     ranked = needs.ranked_by
     if (

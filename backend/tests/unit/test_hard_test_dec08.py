@@ -135,3 +135,17 @@ def test_a_line_that_says_above_must_stay_above() -> None:
     assert answers._lost_sense("A receipt is needed above USD 25.", quote) is None
     feedback = answers._lost_sense("The minimum amount needing a receipt is 25.", quote)
     assert feedback is not None and "say above 25" in feedback
+
+
+def test_one_filtered_tier_is_not_repeated_beside_each_product() -> None:
+    question = "In Q4 2025, rank the two best-selling products in the Enterprise tier."
+    plan = plan_for(
+        {
+            "measures": ["net_sales"],
+            "group_by": ["product"],
+            "periods": ["Q4 2025"],
+            "filters": {"tier": ["Enterprise"]},
+        },
+        question,
+    )
+    assert "product_tier" not in plan.extras
