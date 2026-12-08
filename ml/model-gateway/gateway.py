@@ -94,14 +94,13 @@ SPEECH_LANGUAGES = ("en", "ar")
 # (Whisper's "prompt": earlier text it continues from). Chosen with speech_eval.py.
 SPEECH_BEAMS = 5
 SPEECH_PROMPTS = {
-    # Egyptian colloquial and standard Arabic; the words employees ask about.
-    "ar": "أسئلة لشركة NileTech بالعامية والفصحى: عايز أعرف، مين، كام، إيه، اللي. عن المبيعات "
-    "وصافي المبيعات والطلبات والعملاء والمصروفات والسفر والضيافة والإيصالات والضرايب، في "
-    "الربع الأول والربع التاني والربع التالت والربع الرابع، والنص الأول من السنة، في مصر "
-    "والخليج وأوروبا، سنة 2025 و2026.",
-    "en": "Questions to NileTech about sales, net sales, orders, customers, expenses, travel, "
-    "receipts and tax, in Q1, Q2, Q3 and Q4, the first half of the year, in Egypt, the Gulf "
-    "and Europe, 2025 and 2026.",
+    # Words employees ask about. Measured best on speech_eval.py (8.6 % Arabic WER, 2026-12-08);
+    # adding colloquial words ("hint v2") made it worse (10.0 %).
+    "ar": "أسئلة لشركة NileTech عن المبيعات وصافي المبيعات والطلبات والعملاء والمصروفات "
+    "والضرايب، في الربع الأول والربع التاني والربع التالت والربع الرابع، والنص الأول من "
+    "السنة، سنة 2025 و2026.",
+    "en": "Questions to NileTech about sales, net sales, orders, customers, expenses and tax, "
+    "in Q1, Q2, Q3 and Q4, the first half of the year, 2025 and 2026.",
 }
 WHISPER_TARGET_POSITIONS = 448
 

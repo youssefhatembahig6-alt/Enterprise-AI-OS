@@ -67,10 +67,20 @@ _HINT_V1 = {  # the first hint (8.6 % Arabic WER on 2026-12-08), kept for compar
     "en": "Questions to NileTech about sales, net sales, orders, customers, expenses and tax, "
     "in Q1, Q2, Q3 and Q4, the first half of the year, 2025 and 2026.",
 }
+_HINT_V2 = {  # colloquial words added: 10.0 % Arabic WER on 2026-12-08
+    "ar": "أسئلة لشركة NileTech بالعامية والفصحى: عايز أعرف، مين، كام، إيه، اللي. عن المبيعات "
+    "وصافي المبيعات والطلبات والعملاء والمصروفات والسفر والضيافة والإيصالات والضرايب، في "
+    "الربع الأول والربع التاني والربع التالت والربع الرابع، والنص الأول من السنة، في مصر "
+    "والخليج وأوروبا، سنة 2025 و2026.",
+    "en": "Questions to NileTech about sales, net sales, orders, customers, expenses, travel, "
+    "receipts and tax, in Q1, Q2, Q3 and Q4, the first half of the year, in Egypt, the Gulf "
+    "and Europe, 2025 and 2026.",
+}
 VARIANTS = [
     # (label, model key, beams, hint per language)
     ("turbo, greedy, no hint (first PR 74 version)", "turbo", 1, {}),
     ("turbo, beam 5, hint v1", "turbo", 5, _HINT_V1),
+    ("turbo, beam 5, hint v2", "turbo", 5, _HINT_V2),
     ("turbo, beam 5, gateway hint (served)", "turbo", 5, None),
 ]
 MODELS = {
