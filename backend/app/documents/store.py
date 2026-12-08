@@ -762,6 +762,34 @@ def active_point_ids(conn: Connection, document_ids: list[UUID]) -> list[UUID]:
     return [r.point_id for r in rows]
 
 
+def table_neighbours(conn: Connection, tables: list[ChunkRow]) -> list[ChunkRow]:
+    """The chunks next to each given table chunk (ordinal one before and after) that are
+    parts of the same table: same document, generation and headings. A table split over
+    two chunks ("BD1-BD3" and "BD4-BD5") is then read whole."""
+
+    out: list[ChunkRow] = []
+    for chunk in tables:
+        rows = conn.execute(
+            text(
+                """
+                SELECT point_id FROM document_chunks
+                 WHERE document_id = :doc AND generation = :gen
+                   AND ordinal IN (:before, :after) AND element_type = 'table'
+                   AND heading_path = :headings
+                """
+            ),
+            {
+                "doc": chunk.document_id,
+                "gen": chunk.generation,
+                "before": chunk.ordinal - 1,
+                "after": chunk.ordinal + 1,
+                "headings": chunk.heading_path,
+            },
+        ).all()
+        out += load_chunks(conn, [r.point_id for r in rows]).values()
+    return out
+
+
 def load_chunks(conn: Connection, point_ids: list[UUID]) -> dict[UUID, ChunkRow]:
     if not point_ids:
         return {}

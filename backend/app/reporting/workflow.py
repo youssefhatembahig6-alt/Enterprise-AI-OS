@@ -323,7 +323,10 @@ class ReportWorkflow:
             except (_Cancelled, InferenceCancelled):
                 update = {"terminal": {"kind": "cancel", "code": ErrorCode.CANCELLED}}
             except ModelError as exc:
-                logger.warning("model_error", extra={"stage": name, "code": exc.code})
+                logger.warning(
+                    "model_error",
+                    extra={"stage": name, "code": exc.code, "detail": exc.detail[:80]},
+                )
                 self._stat(state, "model_errors", f"{name}:{exc.code}")
                 update = {
                     "terminal": {
@@ -892,6 +895,21 @@ class ReportWorkflow:
             "analysis": None,
         }
 
+    def _unasked_years(self, state: RunState, planned: an.Plan) -> str | None:
+        """The years the question names, when the plan adds a period of another year that
+        the data does not hold; None when it does not (or the question asks for "last
+        year" or names no year, so other years may be meant)."""
+
+        question = state["question"]
+        named = sorted(set(an._YEAR.findall(question)))
+        if not named or _RELATIVE_YEAR.search(question):
+            return None
+        for period in planned.periods:
+            years = {str(period.start.year), str(period.end.year)}
+            if not years & set(named) and self._unavailable(state, period) is not None:
+                return " and ".join(named)
+        return None
+
     def _clip(self, state: RunState, planned: an.Plan) -> dict[str, Any]:
         """Days partly after the end of the data keep their covered part, labelled as
         partial with the exact days on each side; any other period the data does not hold
@@ -1026,6 +1044,23 @@ class ReportWorkflow:
             if attempt >= self.max_drafts:
                 return self._fall_back(
                     {**state, "needs": needs, "vocab": vocab}, "plan_incomplete", problem
+                )
+            return {
+                "plan_attempt": attempt,
+                "plan_feedback": [problem],
+                "vocab": vocab,
+                "needs": needs,
+            }
+        if (named := self._unasked_years(state, planned)) is not None:
+            # "Largest quarter-on-quarter change in 2025": a reviewer may ask for last
+            # year's quarters too, and the data may not hold them. The question named only
+            # its own years, so another year's missing period is the plan's error, not a
+            # period to refuse.
+            problem = f"the question names only {named}: plan only those periods"
+            self._stat(state, "rejections", f"plan:{problem[:80]}")
+            if attempt >= self.max_drafts:
+                return self._fall_back(
+                    {**state, "needs": needs, "vocab": vocab}, "plan_unasked_period", problem
                 )
             return {
                 "plan_attempt": attempt,
@@ -1786,6 +1821,12 @@ MARGIN_MESSAGE_AR = (
 )
 # The router's reasons that no plan can answer (the others name parts a plan covers).
 _NOT_PLANNABLE = frozenset({"forecast", "currency"})
+# A question that asks for other years without naming them.
+_RELATIVE_YEAR = re.compile(
+    r"\b(?:last|previous|prior|same|a)\s+year\b|year[- ](?:over|on)[- ]year|\byoy\b"
+    r"|\byear[- ]earlier\b|\bago\b",
+    re.IGNORECASE,
+)
 # A model's "unsupported" that is about dates after the data, not a missing figure.
 _COVERAGE_REASON = re.compile(
     r"\b(?:coverage|covered|available|availability|after the|beyond|not yet|future|"

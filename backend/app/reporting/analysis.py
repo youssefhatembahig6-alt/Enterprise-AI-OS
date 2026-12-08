@@ -108,6 +108,14 @@ MEASURES: dict[str, Measure] = {
             {"orders": "count(*) FILTER (WHERE o.status = 'CANCELLED')"},
             "cancelled orders",
         ),
+        # The single largest order's net value (not a sum: never added up across groups).
+        Measure(
+            "largest_order",
+            "Largest single order (net)",
+            "money",
+            {"orders": "max(o.subtotal)"},
+            "largest single order (net)",
+        ),
         # The whole net value of the orders that contain a matching product line, each order
         # counted once (never once per matching line): only in the order roll-up query.
         Measure(
@@ -128,12 +136,30 @@ RATE = Measure(
     {},
     "cancellation rate (cancelled orders ÷ all orders of every status)",
 )
+LARGEST_SHARE = Measure(
+    "largest_order_pct",
+    "Largest order's share of net sales (%)",
+    "percent",
+    {},
+    "the largest single order's share of net sales",
+)
+TAX_RATE = Measure(
+    "tax_pct",
+    "Tax as % of net sales",
+    "percent",
+    {},
+    "tax as a percentage of net sales",
+)
 # A derived measure and the two queried measures it is worked out from (part, whole).
 DERIVED: dict[str, tuple[str, str]] = {
     AVERAGE.key: ("net_sales", "orders"),
     RATE.key: ("cancelled_orders", "orders"),
+    LARGEST_SHARE.key: ("largest_order", "net_sales"),
+    TAX_RATE.key: ("tax", "net_sales"),
 }
-ALL_MEASURES = (*MEASURES, AVERAGE.key, RATE.key)
+# The worked-out percentages (a group's own figure, not a share of a total).
+DERIVED_PERCENTS = frozenset({RATE.key, LARGEST_SHARE.key, TAX_RATE.key})
+ALL_MEASURES = (*MEASURES, AVERAGE.key, RATE.key, LARGEST_SHARE.key, TAX_RATE.key)
 # What the model may call a measure, read as the catalogue's name.
 MEASURE_ALIASES = {
     "sales": "net_sales",
@@ -162,6 +188,17 @@ MEASURE_ALIASES = {
     "matching_order_value": "order_value",
     "orders_net_value": "order_value",
     "whole_order_value": "order_value",
+    "largest_order_value": "largest_order",
+    "max_order": "largest_order",
+    "max_order_value": "largest_order",
+    "biggest_order": "largest_order",
+    "largest_single_order": "largest_order",
+    "largest_order_share": "largest_order_pct",
+    "largest_order_percent": "largest_order_pct",
+    "tax_rate": "tax_pct",
+    "tax_percentage": "tax_pct",
+    "tax_share": "tax_pct",
+    "effective_tax_rate": "tax_pct",
 }
 
 TIME_DIMS = ("month", "quarter", "year")
@@ -486,6 +523,10 @@ def measure(key: str) -> Measure:
         return AVERAGE
     if key == RATE.key:
         return RATE
+    if key == LARGEST_SHARE.key:
+        return LARGEST_SHARE
+    if key == TAX_RATE.key:
+        return TAX_RATE
     return MEASURES[key]
 
 
@@ -554,6 +595,9 @@ EXTRA_WORDS: dict[str, Callable[[Plan], str]] = {
     "dependent_rank": _extra_rank,
     "customer_names": _extra_names,
     "spread": lambda _plan: "how far the highest is above the lowest",
+    "product_tier": lambda _plan: (
+        "each product named with its tier (a name sold in two tiers is two products)"
+    ),
     "together": lambda plan: (
         f"what share the {'bottom' if plan.order == 'asc' else 'top'} {plan.top} make together"
     ),
@@ -1094,6 +1138,9 @@ def _dim_sql(plan: Plan, dim: str) -> str:
         return f"CASE {whens} END"
     if dim in TIME_DIMS:
         return f"date_trunc('{dim}', {column})::date"
+    if dim == "product" and "product_tier" in plan.extras:
+        # The same name is sold in more than one tier (different SKUs): name each one.
+        return "p.name || ' (' || p.tier || ')'"
     return CATEGORY_DIMS[dim].sql
 
 
@@ -1402,7 +1449,7 @@ def _add_difference(plan: Plan, groups: Sequence[Group], totals: dict[str, Decim
 def additive(plan: Plan, key: str) -> bool:
     """Whether the groups' values must add up to the total (each row is in one group)."""
 
-    if key == RATE.key:
+    if key in DERIVED_PERCENTS or key == "largest_order":
         return False
     if key in ("customers", AVERAGE.key):
         return "customer" in plan.dims and len(plan.group_dims) == 1
@@ -1478,6 +1525,7 @@ class Fact:
 REQUIRED_KINDS = frozenset(
     {
         "partial",
+        "unplaced",
         "undefined",
         "spread",
         "together_asked",
@@ -1508,6 +1556,9 @@ _AR_MEASURE = {
     "cancelled_orders": "الطلبات الملغاة",
     "cancellation_rate": "نسبة الإلغاء",
     "order_value": "صافي قيمة الطلبات المطابقة",
+    "largest_order": "أكبر طلب منفرد (الصافي)",
+    "largest_order_pct": "نسبة أكبر طلب من صافي المبيعات",
+    "tax_pct": "الضريبة كنسبة من صافي المبيعات",
 }
 
 
@@ -1534,6 +1585,48 @@ def _undefined_fact(plan: Plan, key: str, groups: Sequence[Group]) -> Fact:
         tuple(labels),
         (),
         "undefined",
+    )
+
+
+_NO_PLACE = frozenset({"UNSPECIFIED", "ZZ", "", None})
+
+
+def _unplaced(plan: Plan, groups: Sequence[Group]) -> list[Group]:
+    """The groups whose region or country is not recorded (orders from an uploaded file)."""
+
+    places = [i for i, d in enumerate(plan.group_dims) if d in ("region", "country")]
+    if not places:
+        return []
+    return [g for g in groups if any(g.keys[i] in _NO_PLACE for i in places)]
+
+
+def _unplaced_fact(plan: Plan, groups: Sequence[Group], currency: str) -> Fact:
+    dim = next(d for d in plan.group_dims if d in ("region", "country"))
+    word, word_ar = ("region", "المنطقة") if dim == "region" else ("country", "الدولة")
+    others = [
+        " \u00b7 ".join(p for p, d in zip(g.parts, plan.group_dims, strict=True) if d != dim)
+        for g in groups
+    ]
+    where = _join([o for o in others if o]) or "some orders"
+    first = plan.measures[0]
+    kind = measure(first).kind
+    amounts = [g.values[first] for g in groups if first in g.values]
+    amount = (
+        f" ({display(kind, sum(amounts, Decimal(0)), currency)} {plan.words(first)})"
+        if amounts and kind != "percent"
+        else ""
+    )
+    return Fact(
+        f"The {word} is not recorded for the orders of {where}{amount}: they were loaded from "
+        f"an uploaded file, so they are shown as Unspecified and no {word} can be named or "
+        f"ranked for them.",
+        f"{word_ar} غير مسجلة لطلبات {_bdi(where)}{_bdi(amount)}: حُمّلت من ملف مرفوع، لذا "
+        f"تظهر كغير محددة ولا يمكن تسمية {word_ar} أو ترتيبها لها.",
+        (sum(amounts, Decimal(0)),) if amounts and kind != "percent" else (),
+        (),
+        tuple(o for o in others if o),
+        (),
+        "unplaced",
     )
 
 
@@ -1586,6 +1679,12 @@ def facts(  # noqa: PLR0915 - one pass over the calculations
         # Not defined there (zero denominator): said once, and left out of every ranking.
         out.append(_undefined_fact(plan, first, missing))
         groups = [g for g in groups if g not in missing]
+        if not groups:
+            return out
+    if unplaced := _unplaced(plan, groups):
+        # Uploaded orders carry no region or country: said once, never ranked as a place.
+        out.append(_unplaced_fact(plan, unplaced, currency))
+        groups = [g for g in groups if g not in unplaced]
         if not groups:
             return out
     timed = len(keys) == 1 and (keys[0] == "period" or keys[0] in TIME_DIMS)
@@ -2514,7 +2613,7 @@ def check_summary(  # noqa: PLR0915 - one checking pass over the sentences
                     v
                     for g in (near or groups)
                     for k, v in g.values.items()
-                    if k.endswith("_share") or k == RATE.key
+                    if k.endswith("_share") or k in DERIVED_PERCENTS
                 ]
                 if not any(_close(written, p) for f in pool for p in f.percents) and not any(
                     _close(written, p) for p in own_pcts

@@ -218,6 +218,9 @@ def plan_messages(
         "- units: units sold (with products); invoiced: invoice amounts (with invoices)\n"
         "- cancellation_rate: cancelled / all orders; cancelled_orders\n"
         "- order_value: whole net value of orders holding a filtered product (each once)\n"
+        "- largest_order: the single largest order's net value; largest_order_pct: that "
+        "order's share of the group's net sales\n"
+        "- tax_pct: tax as a percentage of net sales\n"
         f"group_by (0 to 2): {', '.join(ALL_DIMS)}. At most one of month, quarter, year.\n"
         'periods: {"from": "Q1 2025", "to": "Q1 2026"} for one span (split it with month, '
         'quarter or year for a trend); {"each": ["Q1 2025", "Q1 2026"]} to compare separate '
@@ -330,6 +333,11 @@ def summary_messages(
         f"Totals over everything counted: {total_line}\n"
         "Calculations:\n" + "\n".join(f"- {f.english}" for f in found)
     )
+    if "product_tier" in plan.extras:
+        user += (
+            "\nProduct names end with their tier in brackets. The same name in another tier "
+            "is a different product; do not say whether other tiers share a name."
+        )
     if feedback:
         user += "\nYour last summary was refused: " + "; ".join(feedback) + ". Fix it."
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
