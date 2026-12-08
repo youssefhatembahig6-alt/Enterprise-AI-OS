@@ -103,10 +103,18 @@ def synthesise() -> list[tuple[str, str, str, bytes]]:
         for voice in voices:
             mp3 = CLIPS / f"{n:02d}-{voice}.mp3"
             if not mp3.exists():
-                subprocess.run(  # the CLI: the notebook kernel already runs an event loop
-                    [sys.executable, "-m", "edge_tts", "--voice", voice, "--text", text,
-                     "--write-media", str(mp3)], check=True, capture_output=True,
-                )
+                for attempt in range(4):  # the CLI: the notebook kernel runs an event loop
+                    done = subprocess.run(
+                        [sys.executable, "-m", "edge_tts", "--voice", voice, "--text", text,
+                         "--write-media", str(mp3)], capture_output=True, text=True,
+                    )
+                    if done.returncode == 0:
+                        break
+                    print(f"voice service failed for {mp3.name} ({attempt + 1}/4): "
+                          f"{done.stderr.strip().splitlines()[-1:]}")
+                    time.sleep(3 * (attempt + 1))
+                else:
+                    raise RuntimeError("the voice service keeps failing; try again later")
             raw = subprocess.run(
                 ["ffmpeg", "-v", "error", "-i", str(mp3), "-ar", "16000", "-ac", "1", "-f", "s16le", "-"],
                 check=True, capture_output=True,
