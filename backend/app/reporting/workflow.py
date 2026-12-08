@@ -29,7 +29,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any, Literal, TypedDict
@@ -611,13 +611,16 @@ class ReportWorkflow:
         rows = self._query(state, sql.deparsed).rows
         return [(str(r[0]), int(r[1])) for r in rows]
 
-    def _empty_months(self, state: RunState, period: Period) -> list[str]:
+    def _empty_months(
+        self, state: RunState, period: Period, currency: str | None = None
+    ) -> list[str]:
         """Months inside ``period`` with no order at all (any status): possible gaps."""
 
+        only = f" AND o.currency = '{currency}'" if currency and currency.isalpha() else ""
         sql = validate_sql(
             "SELECT date_trunc('month', o.order_date)::date AS month, count(*) AS orders"  # noqa: S608
             f" FROM reporting.sales_orders o WHERE o.order_date BETWEEN"
-            f" DATE '{period.start.isoformat()}' AND DATE '{period.end.isoformat()}'"
+            f" DATE '{period.start.isoformat()}' AND DATE '{period.end.isoformat()}'{only}"
             " GROUP BY 1 ORDER BY 1"
         )
         seen = {str(r[0])[:7] for r in self._query(state, sql.deparsed).rows}
@@ -1308,9 +1311,9 @@ class ReportWorkflow:
     def analyse(self, state: RunState) -> dict[str, Any]:
         planned, profile = state["plan"], state["profile"]
         assert planned is not None  # noqa: S101 - set by the plan node
-        grouped_sql, totals_sql = an.compile_sql(planned)
         try:
-            grouped_ok, totals_ok = validate_sql(grouped_sql), validate_sql(totals_sql)
+            for sql in an.compile_sql(planned):
+                validate_sql(sql)
         except SqlRejected as exc:
             logger.warning("analysis_sql_rejected", extra={"code": exc.code})
             return self._fall_back(state, f"sql_{exc.code}")
@@ -1323,15 +1326,67 @@ class ReportWorkflow:
             return {"terminal": self._revoked(decision.reason.value, "before_execution")}
         try:
             # Amounts in different currencies are never added together (no verified
-            # conversion rule); one currency is shown as itself.
+            # conversion rule): each currency is reported on its own, as itself.
             currencies = self._currencies(state, planned)
         except (QueryError, SqlRejected) as exc:
             return self._fall_back(state, f"currency_{getattr(exc, 'code', 'check')}")
-        if len(currencies) > 1:
-            terminal = self._abstain(AbstentionCode.UNSUPPORTED_REQUEST, "mixed_currencies")
-            terminal["messages"] = cov.currencies_message(currencies, planned.whole.label)
-            return {"terminal": terminal}
-        currency = currencies[0][0] if currencies else profile.currency
+        if len(currencies) <= 1:
+            currency = currencies[0][0] if currencies else profile.currency
+            part = self._analyse_one(state, planned, currency)
+            if "found" not in part:
+                return part
+            self._status(state, Step.QUERY_EXECUTION, "completed")
+            self._checked(state)
+            return {
+                "analysis": {
+                    "groups": part["groups"],
+                    "totals": part["totals"],
+                    "evidence": part["evidence"],
+                    "currency": currency,
+                },
+                "facts": part["found"],
+                "summary_attempt": 0,
+                "zero": part["zero"],
+            }
+        parts = []
+        for code, orders in currencies:
+            part = self._analyse_one(state, replace(planned, currency=code), code)
+            if "found" not in part:
+                return part
+            parts.append({**part, "currency": code, "orders": orders})
+        self._status(state, Step.QUERY_EXECUTION, "completed")
+        self._checked(state)
+        first = parts[0]
+        return {
+            "analysis": {
+                "groups": first["groups"],
+                "totals": first["totals"],
+                "evidence": [e for p in parts for e in p["evidence"]],
+                "currency": first["currency"],
+                "by_currency": parts,
+            },
+            "facts": [f for p in parts for f in p["found"]],
+            "summary_attempt": 0,
+            "zero": all(p["zero"] for p in parts),
+        }
+
+    def _checked(self, state: RunState) -> None:
+        self._status(
+            state,
+            Step.QUERY_VERIFICATION,
+            "completed",
+            label="Checked the figures add up to the totals",
+        )
+
+    def _analyse_one(self, state: RunState, planned: an.Plan, currency: str) -> dict[str, Any]:
+        """Run, check and save one plan (one currency): its groups, totals, evidence and
+        calculated sentences, or the dict that ends or re-plans the run."""
+
+        grouped_sql, totals_sql = an.compile_sql(planned)
+        try:
+            grouped_ok, totals_ok = validate_sql(grouped_sql), validate_sql(totals_sql)
+        except SqlRejected as exc:
+            return self._fall_back(state, f"sql_{exc.code}")
         try:
             grouped = self._query(state, grouped_ok.deparsed)
             totals = self._query(state, totals_ok.deparsed)
@@ -1339,7 +1394,6 @@ class ReportWorkflow:
             if exc.code == "too_many_rows" and state.get("plan_attempt", 0) < self.max_drafts:
                 return {"plan_feedback": ["too many groups: use a longer step, a filter or top"]}
             return self._fall_back(state, f"query_{exc.code}")
-        self._status(state, Step.QUERY_EXECUTION, "completed")
         read = self._read_result(state, planned, grouped, totals)
         if "terminal" in read or "planning" in read:
             return read
@@ -1353,13 +1407,12 @@ class ReportWorkflow:
                     ]
                 }
             return self._fall_back(state, "too_many_groups")
-        self._status(
-            state,
-            Step.QUERY_VERIFICATION,
-            "completed",
-            label="Checked the figures add up to the totals",
-        )
-        record = {"analysis_plan": planned.describe(), "profile_version": profile.version}
+        record: dict[str, Any] = {
+            "analysis_plan": planned.describe(),
+            "profile_version": state["profile"].version,
+        }
+        if planned.currency:
+            record["currency"] = planned.currency
         saved = []
         for sql, result, what in (
             (grouped_ok, grouped, "grouped"),
@@ -1387,17 +1440,7 @@ class ReportWorkflow:
                 return evidence
             saved.append(evidence)
             found.insert(0, an.customer_names_fact(planned, names.rows[0], len(saved) - 1))
-        return {
-            "analysis": {
-                "groups": groups,
-                "totals": total,
-                "evidence": saved,
-                "currency": currency,
-            },
-            "facts": found,
-            "summary_attempt": 0,
-            "zero": zero,
-        }
+        return {"groups": groups, "totals": total, "zero": zero, "evidence": saved, "found": found}
 
     def _read_result(
         self, state: RunState, planned: an.Plan, grouped: QueryResult, totals: QueryResult
@@ -1440,7 +1483,7 @@ class ReportWorkflow:
         ask = state.get("total_ask")
         if ask is not None and ask.year is None and not zero:
             try:
-                empty = self._empty_months(state, planned.periods[0])
+                empty = self._empty_months(state, planned.periods[0], planned.currency)
             except (QueryError, SqlRejected) as exc:
                 return self._fall_back(state, f"gaps_{getattr(exc, 'code', 'check')}")
             found.append(an.all_data_fact(planned, total, currency, empty))
@@ -1501,10 +1544,16 @@ class ReportWorkflow:
                 max_attempts=self.max_drafts,
             )
         groups, totals, found = data["groups"], data["totals"], state["facts"]
-        if planned.uncovered or state.get("zero") or state.get("total_ask") is not None:
+        if (
+            planned.uncovered
+            or state.get("zero")
+            or state.get("total_ask") is not None
+            or data.get("by_currency")
+        ):
             # Part of the asked days is after the data (or a verified zero, or a plain
             # total over the covered days): the calculated sentences say which days are
-            # covered before any amount, so no drafted summary is used.
+            # covered before any amount, so no drafted summary is used. Figures in more
+            # than one currency are written out per currency by rules too.
             return {"summary_attempt": self.max_drafts, "summary_feedback": [], "summary": []}
         try:
             answer = self.deps.model.chat(
@@ -1561,19 +1610,25 @@ class ReportWorkflow:
         planned, data, profile = state["plan"], state["analysis"], state["profile"]
         assert planned is not None  # noqa: S101 - published only with a plan
         groups = data["groups"]
-        (evidence_id, digest), (totals_id, _totals_digest) = data["evidence"][:2]
-        built = an.build_table(
-            planned,
-            groups,
-            evidence_id,
-            data.get("currency", profile.currency),
-            data["totals"],
-            totals_id,
-        )
-        narrative = []
+        evidence_id, digest = data["evidence"][0]
+        parts = data.get("by_currency") or []
+        narrative: list[dict[str, Any]] = []
         found = state["facts"]
         needs = state.get("needs")
-        if state.get("summary"):
+        if parts:
+            built, narrative = self._currency_tables(planned, parts)
+        else:
+            built = an.build_table(
+                planned,
+                groups,
+                evidence_id,
+                data.get("currency", profile.currency),
+                data["totals"],
+                data["evidence"][1][0],
+            )
+        if parts:  # written out per currency by rules (see _currency_tables)
+            status, label = "calculated", VerificationLabel.CALCULATED
+        elif state.get("summary"):
             status, label = "numbers_checked", VerificationLabel.NUMBERS_CHECKED
             summary = list(state["summary"])
             for sentence, cited in zip(summary, state.get("summary_cites") or [], strict=False):
@@ -1625,6 +1680,9 @@ class ReportWorkflow:
             verification["coverage"] = {"complete": True, "unanswered": []}
         keys = planned.group_dims
         fingerprint = self._fingerprint(state)
+        chart = an.chart_spec(planned, groups)
+        if parts:  # one axis cannot hold amounts in two currencies: the table shows them
+            chart |= {"kind": "table", "notes": ["Currencies are not drawn on one chart."]}
         result = {
             "message_id": str(message_id),
             "report_key": profile.report_key,
@@ -1638,7 +1696,12 @@ class ReportWorkflow:
                 ),
                 "included_statuses": list(included),
                 "excluded_statuses": [s for s in profile.status_domain if s not in included],
-                "currency": data.get("currency", profile.currency),
+                "currency": (
+                    " and ".join(p["currency"] for p in parts) + " (each shown separately)"
+                    if parts
+                    else data.get("currency", profile.currency)
+                ),
+                **({"currencies": [p["currency"] for p in parts]} if parts else {}),
                 "tax_treatment": profile.tax_treatment,
                 "grain": "by_" + "_and_".join(keys) if keys else "period_total",
             },
@@ -1653,7 +1716,7 @@ class ReportWorkflow:
             "table": {
                 "columns": built.columns,
                 "rows": built.rows,
-                **({"row_labels": built.row_labels} if keys else {}),
+                **({"row_labels": built.row_labels} if keys or parts else {}),
             },
             "narrative": narrative,
             "citations": built.citations,
@@ -1672,9 +1735,52 @@ class ReportWorkflow:
                 "measures": list(planned.measures),
                 "group_by": list(keys),
             },
-            "chart": an.chart_spec(planned, groups),
+            "chart": chart,
         }
         return result, built.citations
+
+    @staticmethod
+    def _currency_tables(
+        planned: an.Plan, parts: list[dict[str, Any]]
+    ) -> tuple[an.Built, list[dict[str, Any]]]:
+        """One table with each currency's rows (cited to that currency's queries) and the
+        calculated sentences of each currency, after one that says they are kept apart."""
+
+        listed = ", ".join(f"{p['currency']} ({p['orders']:,} orders)" for p in parts)
+        narrative: list[dict[str, Any]] = [
+            {
+                "text": f"The orders in {planned.whole.label} are in {len(parts)} currencies: "
+                f"{listed}. There is no verified conversion rule, so each currency's figures "
+                "are shown separately and are not added into one total.",
+                "citations": [],
+            }
+        ]
+        combined = an.Built([], [], [], [])
+        for part in parts:
+            one = replace(planned, currency=part["currency"])
+            (grouped_id, _d), (totals_id, _t) = part["evidence"][:2]
+            built = an.build_table(
+                one, part["groups"], grouped_id, part["currency"], part["totals"], totals_id
+            )
+            combined.columns = combined.columns or built.columns
+            offset = len(combined.rows)
+            renamed: dict[str, str] = {}
+            for cite in built.citations:
+                new_id = f"c{len(combined.citations) + 1}"
+                renamed[cite["citation_id"]] = new_id
+                label = f"{cite['label']} ({part['currency']})"
+                combined.citations.append({**cite, "citation_id": new_id, "label": label})
+            for row in built.rows:
+                combined.rows.append(
+                    [{**cell, "citation_id": renamed[cell["citation_id"]]} for cell in row]
+                )
+            combined.row_labels += [f"{part['currency']} · {x}" for x in built.row_labels]
+            for (index, key), cid in built.cite_ids.items():
+                combined.cite_ids[offset + index, key] = renamed[cid]
+            for fact in an.lead_facts(part["found"]):
+                ids = [renamed[built.cite_ids[c]] for c in fact.cites if c in built.cite_ids]
+                narrative.append({"text": fact.english, "citations": ids})
+        return combined, narrative
 
     # -- endings -------------------------------------------------------------------
 

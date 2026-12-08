@@ -85,8 +85,6 @@ def test_full_year_and_unavailable_messages_say_what_is_covered() -> None:
     assert arabic
     english, _ = cov.uncovered_message(cov.year_period(2027), date(2024, 7, 1), date(2026, 6, 30))
     assert "not a zero-sales result" in english
-    english, _ = cov.currencies_message([("EUR", 3), ("USD", 10)], "2026")
-    assert "EUR (3 orders), USD (10 orders)" in english and "conversion rule" in english
 
 
 REGISTER = """NileTech sales orders
@@ -233,3 +231,18 @@ def test_a_background_backlog_cannot_take_the_interactive_workers_slots() -> Non
         assert consumers, task
         if queue["queue"] == INTERACTIVE:
             assert consumers == ["worker"]
+
+
+def test_a_plan_for_one_currency_reads_only_that_currencys_orders() -> None:
+    import json
+    from dataclasses import replace
+
+    from app.reporting.sql_guard import validate_sql
+    from tests.unit.test_analysis_plan import VOCAB
+
+    raw = {"measures": ["net_sales"], "periods": {"one": "2025"}, "group_by": ["region"]}
+    planned = an.read_plan(json.dumps(raw), "Sales by region in 2025", VOCAB)
+    for sql in an.compile_sql(replace(planned, currency="EUR")):
+        assert "o.currency = 'EUR'" in sql
+        validate_sql(sql)
+    assert all("currency" not in sql for sql in an.compile_sql(planned))

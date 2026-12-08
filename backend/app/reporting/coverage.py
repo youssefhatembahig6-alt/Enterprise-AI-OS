@@ -258,19 +258,3 @@ def uncovered_message(asked: Period, first: date | None, last: date) -> tuple[st
         "هذه ليست نتيجة مبيعات صفرية؛ لا يوجد رقم."
     )
     return english, arabic
-
-
-def currencies_message(found: list[tuple[str, int]], label: str) -> tuple[str, str]:
-    """Orders in more than one currency: kept apart (no verified conversion rule)."""
-
-    parts = ", ".join(f"{code} ({count} orders)" for code, count in found)
-    english = (
-        f"The orders in {label} are in more than one currency: {parts}. There is no "
-        "verified conversion rule, so I won't add them into one total. Ask for one currency "
-        "at a time."
-    )
-    arabic = (
-        f"الطلبات في {label} بأكثر من عملة: {parts}. لا توجد قاعدة تحويل موثقة، "
-        "لذلك لن أجمعها في إجمالي واحد. اسأل عن عملة واحدة في كل مرة."
-    )
-    return english, arabic

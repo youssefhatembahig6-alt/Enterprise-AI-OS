@@ -327,6 +327,9 @@ class Plan:
     focus: tuple[str, ...] = ()  # group labels the question names ("Gulf")
     # The asked days after the end of the data (the periods hold only the covered part).
     uncovered: tuple[Period, ...] = ()
+    # Orders in this currency only: data in more than one currency is reported one currency
+    # at a time (no verified conversion rule), never added into one total.
+    currency: str | None = None
 
     @property
     def compared(self) -> bool:
@@ -1114,6 +1117,8 @@ def _filters(plan: Plan) -> list[str]:
     clauses = []
     if plan.statuses:
         clauses.append(f"o.status IN ({', '.join(_literal(s) for s in plan.statuses)})")
+    if plan.currency:
+        clauses.append(f"o.currency = {_literal(plan.currency)}")
     for dim, values in plan.filters:
         clauses.append(f"{CATEGORY_DIMS[dim].sql} IN ({', '.join(_literal(v) for v in values)})")
     return clauses
