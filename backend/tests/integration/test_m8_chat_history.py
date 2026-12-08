@@ -275,8 +275,11 @@ def test_longer_periods_are_reported_and_only_when_the_data_holds_them(
     assert text_[0].startswith("2026 sales through 30 June were USD 170,775,809.00")
     early = said("sales in 2024", "2024")
     assert early.done["outcome"] == "published"
-    text_ = " ".join(f.data["text"] for f in early.of("token") if f.data["part"] == "text")
-    assert "1 July to 31 December 2024 is covered" in text_ or "July to December 2024" in text_
+    early_text = " ".join(f.data["text"] for f in early.of("token") if f.data["part"] == "text")
+    assert (
+        "1 July to 31 December 2024 is covered" in early_text
+        or "July to December 2024" in early_text
+    )
     before = said("sales in 2023", "2023").done["abstention"]
     assert before["code"] == "period_unavailable"
     assert "not a zero-sales result" in before["message"]
