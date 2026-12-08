@@ -102,13 +102,15 @@ def synthesise() -> list[tuple[str, str, str, bytes]]:
     for n, (lang, voices, text) in enumerate(QUESTIONS):
         for voice in voices:
             mp3 = CLIPS / f"{n:02d}-{voice}.mp3"
-            if not mp3.exists():
+            if not mp3.exists() or mp3.stat().st_size < 1000:
+                part = mp3.with_suffix(".part.mp3")
                 for attempt in range(4):  # the CLI: the notebook kernel runs an event loop
                     done = subprocess.run(
                         [sys.executable, "-m", "edge_tts", "--voice", voice, "--text", text,
-                         "--write-media", str(mp3)], capture_output=True, text=True,
+                         "--write-media", str(part)], capture_output=True, text=True,
                     )
-                    if done.returncode == 0:
+                    if done.returncode == 0 and part.exists() and part.stat().st_size >= 1000:
+                        part.replace(mp3)  # never leave a half-written clip behind
                         break
                     print(f"voice service failed for {mp3.name} ({attempt + 1}/4): "
                           f"{done.stderr.strip().splitlines()[-1:]}")
