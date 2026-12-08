@@ -25,9 +25,15 @@ from pathlib import Path
 
 import numpy as np
 
+import importlib.util
+
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
-import gateway  # noqa: E402
+# A fresh copy: the notebook kernel already imported the running gateway's version.
+_spec = importlib.util.spec_from_file_location("gateway_speech_eval", HERE / "gateway.py")
+assert _spec and _spec.loader
+gateway = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = gateway
+_spec.loader.exec_module(gateway)
 
 CLIPS = Path("/content/speech-eval")
 SNR_DB = 20.0
