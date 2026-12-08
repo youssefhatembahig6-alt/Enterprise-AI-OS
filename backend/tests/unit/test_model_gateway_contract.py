@@ -729,3 +729,24 @@ def test_bad_recordings_are_refused_before_whisper(
 def test_thirty_seconds_fits_the_speech_body_limit() -> None:
     gateway = load_gateway()
     assert len(b64(wav_bytes(30.0))) + 200 < gateway.MAX_SPEECH_BODY_BYTES
+
+
+@pytest.mark.parametrize(
+    ("text", "detected", "label"),
+    [
+        ("What is the expense policy for travel?", "ar", "en"),  # Egyptian accent
+        ("أريد مبيعات الربع الأول 2026", "en", "ar"),
+        ("عايز net sales بتاعة الربع الأول", "en", "ar"),
+        ("2026", "ar", "ar"),
+        ("", "en", "en"),
+    ],
+)
+def test_the_language_label_follows_the_written_text(text: str, detected: str, label: str) -> None:
+    assert load_gateway().written_language(text, detected) == label
+
+
+def test_the_hint_leaves_room_for_the_answer() -> None:
+    gateway = load_gateway()
+    for prompt in gateway.SPEECH_PROMPTS.values():
+        # Whisper's tokenizer needs at most ~3 tokens per Arabic word here; 448 positions.
+        assert len(prompt.split()) * 3 < gateway.WHISPER_TARGET_POSITIONS - 200

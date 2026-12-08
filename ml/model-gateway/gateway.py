@@ -94,11 +94,14 @@ SPEECH_LANGUAGES = ("en", "ar")
 # (Whisper's "prompt": earlier text it continues from). Chosen with speech_eval.py.
 SPEECH_BEAMS = 5
 SPEECH_PROMPTS = {
-    "ar": "أسئلة لشركة NileTech عن المبيعات وصافي المبيعات والطلبات والعملاء والمصروفات "
-    "والضرايب، في الربع الأول والربع التاني والربع التالت والربع الرابع، والنص الأول من "
-    "السنة، سنة 2025 و2026.",
-    "en": "Questions to NileTech about sales, net sales, orders, customers, expenses and tax, "
-    "in Q1, Q2, Q3 and Q4, the first half of the year, 2025 and 2026.",
+    # Egyptian colloquial and standard Arabic; the words employees ask about.
+    "ar": "أسئلة لشركة NileTech بالعامية والفصحى: عايز أعرف، مين، كام، إيه، اللي. عن المبيعات "
+    "وصافي المبيعات والطلبات والعملاء والمصروفات والسفر والضيافة والإيصالات والضرايب، في "
+    "الربع الأول والربع التاني والربع التالت والربع الرابع، والنص الأول من السنة، في مصر "
+    "والخليج وأوروبا، سنة 2025 و2026.",
+    "en": "Questions to NileTech about sales, net sales, orders, customers, expenses, travel, "
+    "receipts and tax, in Q1, Q2, Q3 and Q4, the first half of the year, in Egypt, the Gulf "
+    "and Europe, 2025 and 2026.",
 }
 WHISPER_TARGET_POSITIONS = 448
 
@@ -601,6 +604,17 @@ class NliChecker:
         return {"status": "ok", "tokens": tokens, "probs": normalized}
 
 
+def written_language(text: str, detected: str) -> str:
+    """The language the text is written in: English spoken with an Arabic accent can be
+    detected as Arabic and still come out in English letters."""
+
+    arabic = sum(1 for c in text if "\u0600" <= c <= "\u06ff")
+    latin = sum(1 for c in text if c.isascii() and c.isalpha())
+    if arabic == latin:
+        return detected
+    return "ar" if arabic > latin else "en"
+
+
 class WhisperTranscriber:
     """Whisper on the GPU. The language is the more likely of the allowed ones (English or
     Arabic), read from the first decoder step, so a clip is never transcribed as another
@@ -656,7 +670,7 @@ class WhisperTranscriber:
         text = self.processor.batch_decode(out, skip_special_tokens=True)[0].strip()
         if prompt and text.startswith(prompt):  # older transformers return the hint too
             text = text[len(prompt):].strip()
-        return {"text": text, "language": language}
+        return {"text": text, "language": written_language(text, language)}
 
 
 def colab_app() -> FastAPI:

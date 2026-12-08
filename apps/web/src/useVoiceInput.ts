@@ -76,9 +76,11 @@ export function useVoiceInput(token: string, onText: (heard: Transcription) => v
       return;
     }
     void navigator.mediaDevices
-      .getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } })
+      // The browser's noise suppression smears speech for recognition; Whisper copes with
+      // room noise itself. Loudness levelling stays on.
+      .getUserMedia({ audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: true } })
       .then((stream) => {
-        const recorder = new MediaRecorder(stream);
+        const recorder = new MediaRecorder(stream, { audioBitsPerSecond: 128_000 });
         const r: Recording = { recorder, stream, chunks: [], timer: 0, started: Date.now(), discarded: false };
         recorder.ondataavailable = (e) => {
           if (e.data.size) r.chunks.push(e.data);

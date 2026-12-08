@@ -60,13 +60,18 @@ QUESTIONS: list[tuple[str, tuple[str, ...], str]] = [
     ("en", AR_EG[:1], "What is the expense policy for travel"),  # English, Egyptian voice
 ]
 
+_HINT_V1 = {  # the first hint (8.6 % Arabic WER on 2026-12-08), kept for comparison
+    "ar": "أسئلة لشركة NileTech عن المبيعات وصافي المبيعات والطلبات والعملاء والمصروفات "
+    "والضرايب، في الربع الأول والربع التاني والربع التالت والربع الرابع، والنص الأول من "
+    "السنة، سنة 2025 و2026.",
+    "en": "Questions to NileTech about sales, net sales, orders, customers, expenses and tax, "
+    "in Q1, Q2, Q3 and Q4, the first half of the year, 2025 and 2026.",
+}
 VARIANTS = [
-    # (label, model key, beams, use the vocabulary hint)
-    ("turbo, greedy (before)", "turbo", 1, False),
-    ("turbo, beam 5", "turbo", 5, False),
-    ("turbo, beam 5 + hint", "turbo", 5, True),
-    ("large-v3, beam 5", "large-v3", 5, False),
-    ("large-v3, beam 5 + hint", "large-v3", 5, True),
+    # (label, model key, beams, hint per language)
+    ("turbo, greedy, no hint (first PR 74 version)", "turbo", 1, {}),
+    ("turbo, beam 5, hint v1", "turbo", 5, _HINT_V1),
+    ("turbo, beam 5, gateway hint (served)", "turbo", 5, None),
 ]
 MODELS = {
     "turbo": ("openai/whisper-large-v3-turbo", "41f01f3fe87f28c78e2fbf8b568835947dd65ed9"),
@@ -141,6 +146,9 @@ def load(key: str) -> str:
 
 def main() -> None:
     import torch
+    import transformers
+
+    transformers.logging.set_verbosity_error()
 
     clips = synthesise()
     print(f"{len(clips)} clips; GPU free {torch.cuda.mem_get_info()[0] / 2**30:.1f} GiB")
@@ -148,12 +156,12 @@ def main() -> None:
     for key in dict.fromkeys(v[1] for v in VARIANTS):
         path = load(key)
         model = None
-        for label, vkey, beams, hint in VARIANTS:
+        for label, vkey, beams, hint in VARIANTS:  # hint None: the gateway's own
             if vkey != key:
                 continue
             if model is None:
-                model = gateway.WhisperTranscriber(path, beams=beams, prompts=None if hint else {})
-            model.beams, model.prompts = beams, (gateway.SPEECH_PROMPTS if hint else {})
+                model = gateway.WhisperTranscriber(path)
+            model.beams, model.prompts = beams, (gateway.SPEECH_PROMPTS if hint is None else hint)
             rows = []
             started = time.monotonic()
             for lang, voice, text, pcm in clips:
