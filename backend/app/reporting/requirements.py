@@ -201,6 +201,8 @@ class Needs:
     top: int | None = None
     splits: tuple[str, ...] = field(default=())  # dimensions the question splits by
     tier_named: bool = False  # "give the tier": products named with their tier
+    # Order statuses the question names ("including pending orders"): () means the default.
+    statuses: tuple[str, ...] = ()
 
     @property
     def beyond_totals(self) -> bool:
@@ -218,6 +220,7 @@ class Needs:
             or self.customer_names
             or self.top
             or self.splits
+            or self.statuses
             or len(self.periods) > 1
         )
 
@@ -350,10 +353,53 @@ def read_needs(question: str, vocab: an.Vocab) -> Needs:
         top=top,
         splits=tuple(dict.fromkeys(splits)),
         tier_named=bool(_TIER_WORD.search(text)),
+        statuses=asked_statuses(text),
     )
 
 
 _TIER_WORD = re.compile(r"\btiers?\b|\bفئ[ةه]\b", re.I)
+
+# Order statuses named in the question. "including pending orders" adds them to the
+# fulfilled orders; "pending orders" alone means those orders only; "all orders" or
+# "every status" means every status. A cancellation *rate* is a measure, not a filter.
+_STATUS_WORDS = {
+    "PENDING": re.compile(r"\bpending\b|\bمعلق[ةه]?\b", re.I),
+    "CANCELLED": re.compile(r"\bcancell?ed\b|\bملغا[ةه]\b|\bملغي[ةه]?\b", re.I),  # noqa: RUF001
+    "FULFILLED": re.compile(r"\bfulfill?ed\b|\bcompleted\b|\bمنفذ[ةه]?\b", re.I),
+}
+_STATUS_ADD = re.compile(
+    r"\b(?:includ(?:e|es|ing)|plus|as well as|together with|along with|and)\s+(?:the\s+)?$",
+    re.I,
+)
+_EVERY_STATUS = re.compile(
+    r"\b(?:all|every|any)\s+(?:order\s+)?status(?:es)?\b|\bregardless of (?:order )?status\b",
+    re.I,
+)
+_STATUS_NOT = re.compile(r"\b(?:exclud(?:e|es|ing)|without|not|except|no)\s+(?:the\s+)?$", re.I)
+
+
+def asked_statuses(text: str, default: tuple[str, ...] = ("FULFILLED",)) -> tuple[str, ...]:
+    """The order statuses the question asks to count, or () when it names none."""
+
+    if _EVERY_STATUS.search(text):
+        return ("CANCELLED", "FULFILLED", "PENDING")
+    named, added = set(), False
+    for status, pattern in _STATUS_WORDS.items():
+        for m in pattern.finditer(text):
+            if re.match(r"\s+rates?\b", text[m.end() :]):
+                continue  # "cancellation rate" style wording is a measure
+            before = text[: m.start()][-30:]
+            if _STATUS_NOT.search(before):
+                continue  # "excluding pending orders": the default already does
+            named.add(status)
+            added = added or bool(_STATUS_ADD.search(before))
+    if not named:
+        return ()
+    if added:
+        named |= set(default)
+    found = tuple(sorted(named))
+    return () if found == tuple(sorted(default)) else found  # "fulfilled sales": the default
+
 
 _RANK_WORD = re.compile(
     r"\b(?:highest|lowest|most|least|largest|smallest|biggest|best|worst|maximum|minimum)\b",
@@ -526,7 +572,15 @@ def complete(plan: an.Plan, needs: Needs) -> an.Plan:
         if dim in plan.dims and an.show_value(dim, value) not in focus:
             focus.append(an.show_value(dim, value))
     shares = plan_with_shares.shares if {"share_change", "share_gap"} & set(extras) else plan.shares
-    return replace(plan, extras=tuple(extras), focus=tuple(focus), shares=shares)
+    statuses = plan.statuses
+    if (
+        needs.statuses
+        and plan.statuses  # () already counts every status (split by status, a rate)
+        and plan.source != "invoices"
+        and "order_status" not in plan.dims
+    ):
+        statuses = needs.statuses  # "including pending orders": the rules set it
+    return replace(plan, extras=tuple(extras), focus=tuple(focus), shares=shares, statuses=statuses)
 
 
 def _covers_period(plan: an.Plan, period: Period) -> bool:
@@ -599,6 +653,9 @@ def unmet(plan: an.Plan, needs: Needs) -> list[str]:
         out.append("how far the highest is above the lowest")
     if needs.top and plan.top and needs.top != plan.top:
         out.append(f"the top {needs.top}")
+    if needs.statuses and plan.statuses and not set(needs.statuses) <= set(plan.statuses):
+        missing = [s.lower() for s in needs.statuses if s not in plan.statuses]
+        out.append(f"counting {' and '.join(missing)} orders")
     return out
 
 
