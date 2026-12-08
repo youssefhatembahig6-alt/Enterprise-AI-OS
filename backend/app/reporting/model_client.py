@@ -420,6 +420,31 @@ class GatewayModelClient:
         max_tokens: int,
         cancel: CancelToken | None = None,
     ) -> ChatResult:
+        """One chat completion, tried once more after a brief tunnel failure (a dropped
+        connection, a 502/503/504/429 from the tunnel, an engine error event). The reply is
+        collected whole before anyone sees it, so a retry never shows half an answer twice;
+        it is skipped once half the deadline has gone."""
+
+        started = time.monotonic()
+        for last in (False, True):
+            try:
+                return self._chat_once(
+                    messages, purpose=purpose, max_tokens=max_tokens, cancel=cancel
+                )
+            except GatewayUnavailable:
+                if last or time.monotonic() - started > self._deadline / 2:
+                    raise
+            time.sleep(RETRY_PAUSE_SECONDS)
+        raise AssertionError("unreachable")
+
+    def _chat_once(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        purpose: Purpose,
+        max_tokens: int,
+        cancel: CancelToken | None = None,
+    ) -> ChatResult:
         body = {
             "model": self._s.model_chat_name,
             "messages": messages,

@@ -43,7 +43,7 @@ from app.chat.arabic import to_arabic
 from app.config import ModelMode, RelevanceFilter, RetrievalMode
 from app.documents import access, store
 from app.documents import worked as wk
-from app.documents.qdrant import QdrantClient, SparseVector
+from app.documents.qdrant import Hit, QdrantClient, SparseVector
 from app.reporting import store as runs
 from app.reporting.claims import _NUMBER as NUMBER_PATTERN
 from app.reporting.contracts import (
@@ -224,7 +224,36 @@ def locate_quote(span_text: str, quote: str) -> tuple[int, int] | None:
         match = re.search(pattern, span_text)
     if match:
         return match.start(), match.end()
-    return _covering_span(span_text, quote)
+    return _plain_span(span_text, quote) or _covering_span(span_text, quote)
+
+
+_LOOSE = frozenset("*:|")
+
+
+def _plain_span(span_text: str, quote: str) -> tuple[int, int] | None:
+    """The quote found with bold marks, colons and table borders left out of both texts
+    ("Accrue every item of USD 10,000 or more;" in "... of **USD 10,000 or more**;", "BD3:
+    Book accruals" in "| BD3 | Book accruals"): the same words in the same order, nothing
+    else added, and the span is the source's own text."""
+
+    kept: list[str] = []
+    where: list[int] = []
+    for index, char in enumerate(span_text):
+        if char == "*":
+            continue  # bold marks are dropped: "more**;" is "more;"
+        mapped = " " if char in _LOOSE or char.isspace() else char
+        if mapped == " " and (not kept or kept[-1] == " "):
+            continue
+        kept.append(mapped)
+        where.append(index)
+    plain = "".join(kept)
+    wanted = " ".join("".join(" " if c in _LOOSE else c for c in quote.replace("*", "")).split())
+    if len(wanted) < MIN_QUOTE_CHARS:
+        return None
+    position = plain.find(wanted)
+    if position < 0:
+        return None
+    return where[position], where[position + len(wanted) - 1] + 1
 
 
 def _covering_span(span_text: str, quote: str) -> tuple[int, int] | None:
@@ -493,6 +522,124 @@ def stated_comparison(quote: str, question: str) -> str | None:
         said = f"{said} {unit[:-1] if said == '1' else unit} ({value.normalize():f} {key_unit})"
     where = "the same as" if value == limit else "above" if value > limit else "below"
     return f"Your {said} is {where} {stated.group(2)}."
+
+
+# -- "Key: value" lines restated --------------------------------------------------------
+
+_KEY_SENSE = (
+    (re.compile(r"\b(?:above|over|exceed\w*|more\s+than)\b", re.I), "above"),
+    (re.compile(r"\b(?:below|under|less\s+than)\b", re.I), "below"),
+)
+_CURRENCY_LINE = re.compile(
+    r"^[\s\-*\u2022]*\**currency\**\s*:\s*\**([A-Z]{3})\**\s*$", re.I | re.M
+)
+_AMOUNT_KEY = re.compile(
+    r"threshold|limit|budget|amount|cost|price|fee|cap|above|below|max|min", re.I
+)
+
+
+def _lost_sense(text_: str, quote: str) -> str | None:
+    """Feedback when a sentence restates a "Receipt Required Above: 25" line without its
+    above or below ("the minimum is 25" says 25 itself counts, which the line does not)."""
+
+    stated = _STATED.match(quote.strip())
+    if stated is None:
+        return None
+    key = stated.group(1)
+    for pattern, word in _KEY_SENSE:
+        if pattern.search(key) and not pattern.search(text_):
+            return (
+                f"the line says \u201c{key.strip()}: {stated.group(2)}\u201d: say {word} "
+                f"{stated.group(2)} as it does, not a minimum or maximum"
+            )
+    return None
+
+
+def _with_currency(text_: str, quote: str, passage: dict[str, Any]) -> str:
+    """ "The approval threshold is 500." -> "... is USD 500." when the quoted line is a bare
+    amount and the same source states its currency on a "Currency: USD" line."""
+
+    stated = _STATED.match(quote.strip())
+    if stated is None or not _AMOUNT_KEY.search(stated.group(1)):
+        return text_
+    currency = _CURRENCY_LINE.search(passage["span_text"])
+    if currency is None:
+        return text_
+    code = currency.group(1).upper()
+    if re.search(rf"\b{code}\b|\$", text_):
+        return text_
+    number = re.escape(stated.group(2))
+    return re.sub(rf"(?<![\w.,]){number}(?![\w.,]*\d)", f"{code} {stated.group(2)}", text_, count=1)
+
+
+# -- a limit written in a sentence: "Accrue every item of USD 10,000 or more" -------------
+
+_MONEY = r"(?:(usd|egp|aed|\$)\s*)?(\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:\s*(usd|egp|aed))?"
+_LIMIT_AFTER = re.compile(
+    rf"(?<![\w.]){_MONEY}\s+(or\s+more|or\s+above|or\s+higher|and\s+above|or\s+less|or\s+below"
+    r"|and\s+below|or\s+under)\b",
+    re.I,
+)
+_LIMIT_BEFORE = re.compile(
+    rf"\b(at\s+least|at\s+most|more\s+than|less\s+than|above|over|below|under|up\s+to)\s+{_MONEY}",
+    re.I,
+)
+_QUESTION_MONEY = re.compile(rf"(?<![\w.]){_MONEY}(?![\d,])", re.I)
+_AT_LEAST = ("or more", "or above", "or higher", "and above", "at least")
+_AT_MOST = ("or less", "or below", "and below", "or under", "at most", "up to")
+_OVER = ("more than", "above", "over")
+
+
+def _currency(*parts: str | None) -> str | None:
+    found = next((p for p in parts if p), None)
+    return None if found is None else ("USD" if found == "$" else found.upper())
+
+
+def prose_comparison(quote: str, question: str) -> str | None:
+    """Where the employee's own amount stands against one limit a source states in a
+    sentence ("Accrue every item of USD 10,000 or more"), worked out by fixed rules: "Your
+    USD 12,000 is within “USD 10,000 or more”." Only for one limit in the quote and one
+    amount in the question, in the same currency."""
+
+    limits = [
+        (
+            m.group(0),
+            " ".join(m.group(4).lower().split()),
+            _currency(m.group(1), m.group(3)),
+            m.group(2),
+        )
+        for m in _LIMIT_AFTER.finditer(quote)
+    ] + [
+        (
+            m.group(0),
+            " ".join(m.group(1).lower().split()),
+            _currency(m.group(2), m.group(4)),
+            m.group(3),
+        )
+        for m in _LIMIT_BEFORE.finditer(quote)
+    ]
+    if len(limits) != 1:
+        return None
+    ((phrase, word, currency, number),) = limits
+    asked = [
+        (m.group(2), _currency(m.group(1), m.group(3)))
+        for m in _QUESTION_MONEY.finditer(question)
+        if _currency(m.group(1), m.group(3)) is not None
+    ]
+    if currency is None or len(asked) != 1 or asked[0][1] != currency:
+        return None
+    said = asked[0][0]
+    value, limit = Decimal(said.replace(",", "")), Decimal(number.replace(",", ""))
+    if word in _AT_LEAST:
+        inside = value >= limit
+    elif word in _AT_MOST:
+        inside = value <= limit
+    elif word in _OVER:
+        inside = value > limit
+    else:  # below, under, less than
+        inside = value < limit
+    verdict = "within" if inside else "outside"
+    return f"Your {currency} {said} is {verdict} \u201c{phrase.strip()}\u201d."
 
 
 # -- a time window: "- Core Hours: 10:00-16:00" ----------------------------------------
@@ -1424,7 +1571,13 @@ def _check_sentence(
         shown = None  # one Yes or No per answer
     if shown and any(v["text"] == shown for v in verified):
         return None  # two sentences of the same rule: it is said once
-    compared = None if shown else stated_comparison(quote, question)
+    if (sense := _lost_sense(sentence["text"], quote)) is not None:
+        return sense
+    if not shown:
+        sentence = {**sentence, "text": _with_currency(sentence["text"], quote, passage)}
+    compared = (
+        None if shown else stated_comparison(quote, question) or prose_comparison(quote, question)
+    )
     window = None if shown or compared else window_comparison(quote, question)
     if window:
         compared = window.sentence
@@ -1460,6 +1613,8 @@ def _check_sentence(
         # does not have. So the sentence is the line itself, then where the employee's
         # number stands, both made by rules: the checker judges the line.
         line = window.line if window else quote.strip().lstrip("-*\u2022 ").strip()
+        if not window and "|" in line:
+            line = line.replace("**", "").strip(" |")  # a table row, shown without its borders
         text = f"{passage['title']}: \u201c{line}\u201d. {compared}"
         if any(v["text"] == text for v in verified):
             return None
@@ -1579,6 +1734,20 @@ class DocumentAnswerWorkflow(ReportWorkflow):
             wanted = [UUID(h.point_id) for h in hits]
             with self._tx(state) as conn:
                 chunks = store.load_chunks(conn, wanted)
+                # The rest of a table that was split over chunks, read with its found part
+                # (only chunks the user may search: the same eligibility as the search).
+                allowed = set(elig.point_ids)
+                found_tables = [
+                    (hit, chunks[UUID(hit.point_id)])
+                    for hit in hits
+                    if UUID(hit.point_id) in chunks
+                    and chunks[UUID(hit.point_id)].element_type == "table"
+                ]
+                for hit, table in found_tables:
+                    for near in store.table_neighbours(conn, [table]):
+                        if near.point_id not in chunks and near.point_id in allowed:
+                            chunks[near.point_id] = near
+                            hits.append(Hit(str(near.point_id), hit.score, {}))
                 checked: dict[UUID, tuple[bool, store.DocumentRow | None]] = {}
                 for hit in hits:
                     chunk = chunks.get(UUID(hit.point_id))

@@ -76,6 +76,11 @@ _RATE = re.compile(
     r"|\bcancell?ed\s+(?:orders\s+)?(?:rate|percentage|ratio)\b|\brate\s+of\s+cancell?ation",
     re.I,
 )
+_LARGEST_ORDER = re.compile(
+    r"\b(?:single\s+)?(?:largest|biggest)\s+(?:single\s+)?orders?\b|\bmax(?:imum)?\s+order\b"
+    r"|أكبر\s+طلب",
+    re.I,
+)
 _ORDER_VALUE = re.compile(
     r"\b(?:entire|whole|full|total)\s+(?:net\s+)?value\s+of\s+(?:the\s+)?(?:matching\s+)?orders\b"
     r"|\bbasket\s+(?:value|revenue|sales)\b|\bwhole[- ]order\s+(?:value|revenue|sales)\b",
@@ -195,6 +200,7 @@ class Needs:
     ranked_by: str | None = None  # "the month with the highest cancellation rate"
     top: int | None = None
     splits: tuple[str, ...] = field(default=())  # dimensions the question splits by
+    tier_named: bool = False  # "give the tier": products named with their tier
 
     @property
     def beyond_totals(self) -> bool:
@@ -300,6 +306,7 @@ def read_needs(question: str, vocab: an.Vocab) -> Needs:
         ("cancellation_rate", _RATE),
         ("order_value", _ORDER_VALUE),
         ("invoiced", _INVOICE_AMOUNT),
+        ("largest_order", _LARGEST_ORDER),
     ):
         if (at := _positions(pattern, text)) is not None:
             measures.append((at, key))
@@ -342,8 +349,11 @@ def read_needs(question: str, vocab: an.Vocab) -> Needs:
         ranked_by=ranked_by,
         top=top,
         splits=tuple(dict.fromkeys(splits)),
+        tier_named=bool(_TIER_WORD.search(text)),
     )
 
+
+_TIER_WORD = re.compile(r"\btiers?\b|\bفئ[ةه]\b", re.I)
 
 _RANK_WORD = re.compile(
     r"\b(?:highest|lowest|most|least|largest|smallest|biggest|best|worst|maximum|minimum)\b",
@@ -437,6 +447,28 @@ def complete(plan: an.Plan, needs: Needs) -> an.Plan:
     """The plan with the calculations the question names attached where the plan's shape
     allows them (the rules add these; the model is not asked to)."""
 
+    if (
+        needs.share
+        and "largest_order" in needs.measures
+        and "largest_order" in plan.measures
+        and an.LARGEST_SHARE.key not in plan.measures
+    ):
+        # "What share of their total came from their largest order": the order's share of
+        # the group's own net sales (worked out here), not a share of the company total.
+        measures = [an.LARGEST_SHARE.key if m == "largest_order" else m for m in plan.measures]
+        if "net_sales" not in measures and len(measures) < an.MAX_MEASURES:
+            measures.insert(0, "net_sales")
+        plan = replace(plan, measures=tuple(measures), shares=False)
+    if (
+        needs.share
+        and "tax" in plan.measures
+        and an.TAX_RATE.key not in plan.measures
+        and not plan.group_dims
+        and len(plan.measures) < an.MAX_MEASURES
+    ):
+        # "Tax, and what percentage of net sales it is": a ratio of two figures, not a
+        # share of a total split into groups.
+        plan = replace(plan, measures=(*plan.measures, an.TAX_RATE.key), shares=False)
     extras = list(plan.extras)
     timed = bool(plan.time_dim) or plan.compared
 
@@ -470,6 +502,14 @@ def complete(plan: an.Plan, needs: Needs) -> an.Plan:
         and plan.group_dims[0] in an.CATEGORY_DIMS,
     )
     add("customer_names", needs.customer_names)
+    add(
+        "product_tier",
+        needs.tier_named
+        and "product" in plan.group_dims
+        and "tier" not in plan.dims
+        # one tier filtered: every row has that tier, so the label would only repeat it
+        and len(dict(plan.filters).get("tier", ())) != 1,
+    )
     ranked = needs.ranked_by
     if (
         ranked
@@ -535,7 +575,11 @@ def unmet(plan: an.Plan, needs: Needs) -> list[str]:
             continue  # "In Q1 2026, ... in January and in February": Q1 2026 sets the year
         if not _covers_period(plan, period):
             out.append(f"the period {period.label}")
-    if needs.share and not plan.share_keys():
+    if (
+        needs.share
+        and not plan.share_keys()
+        and not {an.LARGEST_SHARE.key, an.TAX_RATE.key} & set(plan.measures)
+    ):
         out.append("each one's share of the total")
     if needs.points and not {"share_change", "share_gap"} & set(plan.extras):
         out.append("the change or gap in percentage points")
@@ -651,6 +695,7 @@ def _positions_of(key: str, text: str) -> int | None:
         "average_order": _AVERAGE,
         "order_value": _ORDER_VALUE,
         "invoiced": _INVOICE_AMOUNT,
+        "largest_order": _LARGEST_ORDER,
         "orders": _ORDER_COUNT,
         "cancelled_orders": _RATE,
     }.get(key)
