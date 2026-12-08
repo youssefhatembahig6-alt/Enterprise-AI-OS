@@ -9,6 +9,7 @@ The backend talks to models through one gateway root URL (`LLM_BASE_URL`). This 
 | `POST /v1/chat/completions` | local vLLM, streamed relay | yes: router fallback, SQL drafts, report sentences |
 | `POST /v1/embeddings` | BGE-M3; the response states the served `model` and `revision`, and the backend refuses vectors without the pinned ones | no (M3); separate route so it is never conflated with chat |
 | `POST /check` | DeBERTa-v3-base-mnli-fever-anli | yes: narrative claim scores (development baseline, not the M7 checker) |
+| `POST /v1/audio/transcriptions` | openai/whisper-large-v3-turbo @ `41f01f3f…`, fp16 in this kernel (about 1.6 GB) | Voice questions: English or Arabic speech to text (16 kHz mono WAV, up to 30 s); enabled when `SPEECH_PATH` is set (`colab_launch.py` always sets it) |
 | `POST /parse` | Docling 2.151.1 (M1 pins) in its own venv, `docling_worker.py` per document | M3: PDF ingestion (layout, tables, OCR); enabled when `DOCLING_PYTHON` is set |
 
 Every route except `/health` requires `Authorization: Bearer $GATEWAY_TOKEN`. Closing a chat stream closes the upstream vLLM stream, which aborts the request (measured in M1). The checker refuses inputs longer than 512 tokens instead of truncating them; the backend then withholds the narrative and publishes only the deterministically verified table. Malformed requests and requests for another model get a 400 with an error code before any model runs ([codes](../../docs/contracts/model-gateway.md#request-errors)).

@@ -22,6 +22,7 @@ import { pathToFileURL } from "node:url";
 import { AccountStore, type Vault } from "./accounts";
 import { editMenu } from "./editMenu";
 import { FolderManager } from "./folders";
+import { allowPermission } from "./permissions";
 import { runSmoke } from "./smoke";
 import { HttpTransport } from "./sync/transport";
 
@@ -190,7 +191,10 @@ app.on("second-instance", () => {
 void app.whenReady().then(async () => {
   if (!FIRST) return;
   serveWebApp();
-  session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
+  // Refuse every web permission except the microphone for voice questions (permissions.ts).
+  session.defaultSession.setPermissionRequestHandler((_wc, permission, callback, details) =>
+    callback(allowPermission(permission, details, `${SCHEME}://${HOST}/`)),
+  );
   if (SMOKE) {
     // The smoke drives its own folder manager; the renderer's session call is a no-op.
     ipcMain.handle("eaios:session", () => undefined);

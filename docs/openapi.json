@@ -2242,6 +2242,39 @@
         "title": "TokenResponse",
         "type": "object"
       },
+      "TranscriptionIn": {
+        "properties": {
+          "audio_wav_base64": {
+            "maxLength": 1300000,
+            "minLength": 1,
+            "title": "Audio Wav Base64",
+            "type": "string"
+          }
+        },
+        "required": [
+          "audio_wav_base64"
+        ],
+        "title": "TranscriptionIn",
+        "type": "object"
+      },
+      "TranscriptionOut": {
+        "properties": {
+          "language": {
+            "title": "Language",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "language"
+        ],
+        "title": "TranscriptionOut",
+        "type": "object"
+      },
       "TurnOut": {
         "additionalProperties": false,
         "properties": {
@@ -7599,6 +7632,53 @@
         "summary": "Tenant Settings",
         "tags": [
           "admin"
+        ]
+      }
+    },
+    "/api/v1/transcriptions": {
+      "post": {
+        "description": "Speech to text for the signed-in employee's question box.",
+        "operationId": "transcribe_api_v1_transcriptions_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TranscriptionIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TranscriptionOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Transcribe",
+        "tags": [
+          "voice"
         ]
       }
     },

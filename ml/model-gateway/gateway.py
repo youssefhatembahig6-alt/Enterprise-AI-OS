@@ -8,6 +8,7 @@ One root URL, four routes (docs/contracts/model-gateway.md):
     POST /v1/embeddings          BGE-M3 vectors with the served model and revision
     POST /check                  NLI claim checker (public DeBERTa baseline, development only)
     POST /parse                  Docling PDF conversion to canonical elements (M3)
+    POST /v1/audio/transcriptions  Whisper speech to text, English or Arabic (voice questions)
 
 Every route except /health requires ``Authorization: Bearer $GATEWAY_TOKEN``. The
 gateway is an inference service, not an authority: it receives only the text the
@@ -24,10 +25,12 @@ from __future__ import annotations
 import asyncio
 import base64
 import hmac
+import io
 import json
 import os
 import subprocess
 import tempfile
+import wave
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -57,6 +60,11 @@ PINNED = {
         "revision": "6f5cf0a2b59cabb106aca4c287eed12e357e90eb",
         "status": "development_baseline_not_final_trained_checker",
     },
+    # Voice questions: Whisper large-v3-turbo (about 1.6 GB in fp16), English or Arabic.
+    "speech": {
+        "model": "openai/whisper-large-v3-turbo",
+        "revision": "41f01f3fe87f28c78e2fbf8b568835947dd65ed9",
+    },
 }
 VLLM_ARGS = {
     # Naming "awq" forces vLLM's slow AWQ path. The 8B keeps it because it was measured that way;
@@ -75,6 +83,26 @@ MAX_EMBED_INPUTS = 64
 # /parse carries a whole document: 10 MB upload limit, base64-encoded, plus JSON.
 MAX_PARSE_BODY_BYTES = 14 * 1024 * 1024
 MAX_PARSE_BYTES = 10 * 1024 * 1024
+# A voice question: 16 kHz mono 16-bit WAV, at most 30 s (Whisper's window): 960 kB,
+# about 1.3 MB in base64.
+SPEECH_RATE = 16_000
+MAX_SPEECH_SECONDS = 30
+MIN_SPEECH_SECONDS = 0.3
+MAX_SPEECH_BODY_BYTES = 1536 * 1024
+SPEECH_LANGUAGES = ("en", "ar")
+# Decoding: beam search, and a short hint of this company's vocabulary per language
+# (Whisper's "prompt": earlier text it continues from). Chosen with speech_eval.py.
+SPEECH_BEAMS = 5
+SPEECH_PROMPTS = {
+    # Words employees ask about. Measured best on speech_eval.py (8.6 % Arabic WER, 2026-12-08);
+    # adding colloquial words ("hint v2") made it worse (10.0 %).
+    "ar": "أسئلة لشركة NileTech عن المبيعات وصافي المبيعات والطلبات والعملاء والمصروفات "
+    "والضرايب، في الربع الأول والربع التاني والربع التالت والربع الرابع، والنص الأول من "
+    "السنة، سنة 2025 و2026.",
+    "en": "Questions to NileTech about sales, net sales, orders, customers, expenses and tax, "
+    "in Q1, Q2, Q3 and Q4, the first half of the year, 2025 and 2026.",
+}
+WHISPER_TARGET_POSITIONS = 448
 
 
 class Embedder(Protocol):
@@ -91,6 +119,34 @@ class Checker(Protocol):
 
 class DocumentParser(Protocol):
     def parse(self, filename: str, data: bytes) -> dict[str, Any]: ...
+
+
+class Transcriber(Protocol):
+    def transcribe(self, pcm16: bytes, languages: tuple[str, ...]) -> dict[str, Any]:
+        """16 kHz mono little-endian 16-bit samples -> {"text", "language"}."""
+        ...
+
+
+def _speech_pcm(content: Any) -> bytes:
+    """The samples of a base64 WAV that is 16 kHz, mono, 16-bit PCM and 0.3-30 s long."""
+
+    if not isinstance(content, str):
+        raise BadRequest("invalid_audio")
+    try:
+        data = base64.b64decode(content, validate=True)
+        with wave.open(io.BytesIO(data)) as wav:
+            if (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()) != (1, 2, SPEECH_RATE):
+                raise BadRequest("invalid_audio_format")
+            frames = wav.getnframes()
+            pcm = wav.readframes(frames)
+    except (ValueError, EOFError, wave.Error) as exc:
+        raise BadRequest("invalid_audio") from exc
+    seconds = len(pcm) / 2 / SPEECH_RATE
+    if seconds > MAX_SPEECH_SECONDS:
+        raise BadRequest("audio_too_long")
+    if seconds < MIN_SPEECH_SECONDS:
+        raise BadRequest("audio_too_short")
+    return pcm
 
 
 @dataclass
@@ -175,9 +231,11 @@ def create_app(
     embedder: Embedder | None,
     checker: Checker | None,
     parser: DocumentParser | None = None,
+    transcriber: Transcriber | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> FastAPI:
     parse_slot = asyncio.Semaphore(1)  # one Docling conversion at a time
+    speech_slot = asyncio.Semaphore(1)  # one transcription at a time (short clips)
     chat_slots = asyncio.Semaphore(config.max_concurrent_chats)
     upstream = httpx.AsyncClient(
         base_url=config.vllm_url,
@@ -215,7 +273,10 @@ def create_app(
         if request.url.path != "/health" and not authorized(request):
             return _error(401, "unauthorized")
         length = request.headers.get("content-length")
-        limit = MAX_PARSE_BODY_BYTES if request.url.path == "/parse" else MAX_BODY_BYTES
+        limit = {
+            "/parse": MAX_PARSE_BODY_BYTES,
+            "/v1/audio/transcriptions": MAX_SPEECH_BODY_BYTES,
+        }.get(request.url.path, MAX_BODY_BYTES)
         if length is not None and int(length) > limit:
             return _error(413, "body_too_large")
         return await call_next(request)
@@ -227,6 +288,8 @@ def create_app(
             models.pop("embed", None)
         if checker is None:
             models.pop("checker", None)
+        if transcriber is None:
+            models.pop("speech", None)
         if parser is not None:
             models["parser"] = getattr(parser, "info", {"model": "docling"})
         return {
@@ -386,6 +449,23 @@ def create_app(
             except ParseError as exc:
                 return _error(502, f"parse_failed: {exc}")
 
+    @app.post("/v1/audio/transcriptions")
+    async def transcriptions(request: Request) -> Any:
+        if transcriber is None:
+            return _error(503, "speech_not_loaded")
+        served = config.served["speech"]
+        body = await _json_object(request)
+        _require_model(body, served)
+        pcm = _speech_pcm(body.get("audio_wav_base64"))
+        async with speech_slot:
+            heard = await asyncio.to_thread(transcriber.transcribe, pcm, SPEECH_LANGUAGES)
+        language = heard.get("language")
+        text = heard.get("text")
+        if language not in SPEECH_LANGUAGES or not isinstance(text, str):
+            return _error(502, "speech_failed")
+        return {"text": text.strip(), "language": language, "model": served["model"],
+                "revision": served["revision"], "seconds": round(len(pcm) / 2 / SPEECH_RATE, 2)}
+
     return app
 
 
@@ -523,6 +603,75 @@ class NliChecker:
         return {"status": "ok", "tokens": tokens, "probs": normalized}
 
 
+def written_language(text: str, detected: str) -> str:
+    """The language the text is written in: English spoken with an Arabic accent can be
+    detected as Arabic and still come out in English letters."""
+
+    arabic = sum(1 for c in text if "\u0600" <= c <= "\u06ff")
+    latin = sum(1 for c in text if c.isascii() and c.isalpha())
+    if arabic == latin:
+        return detected
+    return "ar" if arabic > latin else "en"
+
+
+class WhisperTranscriber:
+    """Whisper on the GPU. The language is the more likely of the allowed ones (English or
+    Arabic), read from the first decoder step, so a clip is never transcribed as another
+    language or translated."""
+
+    def __init__(
+        self,
+        path: str,
+        *,
+        beams: int = SPEECH_BEAMS,
+        prompts: dict[str, str] | None = None,
+    ) -> None:
+        import torch
+        from transformers import WhisperForConditionalGeneration, WhisperProcessor
+
+        self.torch = torch
+        self.beams = beams
+        self.prompts = SPEECH_PROMPTS if prompts is None else prompts
+        self.processor = WhisperProcessor.from_pretrained(path)
+        self.model = (
+            WhisperForConditionalGeneration.from_pretrained(path, torch_dtype=torch.float16)
+            .to("cuda")
+            .eval()
+        )
+        tok = self.processor.tokenizer
+        self.start = tok.convert_tokens_to_ids("<|startoftranscript|>")
+        self.lang_ids = {
+            code: tok.convert_tokens_to_ids(f"<|{code}|>") for code in SPEECH_LANGUAGES
+        }
+
+    def transcribe(self, pcm16: bytes, languages: tuple[str, ...]) -> dict[str, Any]:
+        import numpy as np
+
+        torch = self.torch
+        audio = np.frombuffer(pcm16, dtype="<i2").astype(np.float32) / 32768.0
+        features = self.processor(audio, sampling_rate=SPEECH_RATE, return_tensors="pt")
+        features = features.input_features.to("cuda", torch.float16)
+        with torch.inference_mode():
+            first = self.model(
+                input_features=features,
+                decoder_input_ids=torch.tensor([[self.start]], device="cuda"),
+            ).logits[0, -1]
+            language = max(languages, key=lambda code: float(first[self.lang_ids[code]]))
+            options: dict[str, Any] = {"language": language, "task": "transcribe",
+                                       "num_beams": self.beams}
+            prompt = self.prompts.get(language, "")
+            budget = WHISPER_TARGET_POSITIONS - 8
+            if prompt:
+                prompt_ids = self.processor.get_prompt_ids(prompt, return_tensors="pt")
+                options["prompt_ids"] = prompt_ids.to("cuda")
+                budget -= len(prompt_ids)
+            out = self.model.generate(features, max_new_tokens=budget, **options)
+        text = self.processor.batch_decode(out, skip_special_tokens=True)[0].strip()
+        if prompt and text.startswith(prompt):  # older transformers return the hint too
+            text = text[len(prompt):].strip()
+        return {"text": text, "language": written_language(text, language)}
+
+
 def colab_app() -> FastAPI:
     """Build the gateway from environment variables inside the Colab kernel."""
 
@@ -540,5 +689,8 @@ def colab_app() -> FastAPI:
             DoclingSubprocess(os.environ["DOCLING_PYTHON"],
                               float(os.environ.get("DOCLING_TIMEOUT", "900")))
             if os.environ.get("DOCLING_PYTHON") else None
+        ),
+        transcriber=(
+            WhisperTranscriber(os.environ["SPEECH_PATH"]) if os.environ.get("SPEECH_PATH") else None
         ),
     )

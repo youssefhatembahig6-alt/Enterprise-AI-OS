@@ -293,7 +293,13 @@ def test_qwen_down_while_gateway_up_is_not_ready_and_recovers(gateway_client: An
 
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
 CHAT_MODEL = "Qwen/Qwen3-8B-AWQ"
-POST_ROUTES = ["/v1/chat/completions", "/v1/embeddings", "/check", "/parse"]
+POST_ROUTES = [
+    "/v1/chat/completions",
+    "/v1/embeddings",
+    "/check",
+    "/parse",
+    "/v1/audio/transcriptions",
+]
 
 
 class Untouched:
@@ -304,7 +310,7 @@ class Untouched:
     def _fail(self, *_: Any) -> Any:
         raise AssertionError("a refused request reached a model")
 
-    encode = encode_with_sparse = score = parse = _fail
+    encode = encode_with_sparse = score = parse = transcribe = _fail
 
 
 @pytest.fixture
@@ -318,6 +324,7 @@ def strict_gateway() -> Any:
         embedder=stub,
         checker=stub,
         parser=stub,
+        transcriber=stub,
         transport=httpx.MockTransport(stub._fail),
     )
     with TestClient(app, base_url=ROOT) as client:
@@ -461,6 +468,7 @@ def test_auth_and_disabled_capabilities_come_before_the_body() -> None:
         "/v1/embeddings": "embedder_not_loaded",
         "/check": "checker_not_loaded",
         "/parse": "parser_not_loaded",
+        "/v1/audio/transcriptions": "speech_not_loaded",
     }
     with TestClient(app, base_url=ROOT) as client:
         for route in POST_ROUTES:
@@ -606,3 +614,139 @@ def test_a_check_survives_one_brief_tunnel_failure(monkeypatch: pytest.MonkeyPat
         with pytest.raises(expected):
             client.ready()
         assert calls == count
+
+
+# --- voice questions (Whisper) ------------------------------------------------------------
+
+
+def wav_bytes(seconds: float, *, rate: int = 16_000, channels: int = 1, width: int = 2) -> bytes:
+    import io
+    import wave
+
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as out:
+        out.setnchannels(channels)
+        out.setsampwidth(width)
+        out.setframerate(rate)
+        out.writeframes(b"\x01\x00" * int(seconds * rate) * channels * (width // 2 or 1))
+    return buffer.getvalue()
+
+
+def b64(data: bytes) -> str:
+    import base64
+
+    return base64.b64encode(data).decode()
+
+
+class StubTranscriber:
+    def __init__(self, language: str = "ar") -> None:
+        self.language = language
+        self.seen: list[tuple[int, tuple[str, ...]]] = []
+
+    def transcribe(self, pcm16: bytes, languages: tuple[str, ...]) -> dict[str, Any]:
+        self.seen.append((len(pcm16), languages))
+        text = "ما هي سياسة المصروفات؟" if self.language == "ar" else "What is the expense policy?"
+        return {"text": f"  {text} ", "language": self.language}
+
+
+def speech_gateway(transcriber: Any) -> Any:
+    gateway = load_gateway()
+    app = gateway.create_app(
+        gateway.GatewayConfig(token=TOKEN), embedder=None, checker=None, transcriber=transcriber
+    )
+    return gateway, app
+
+
+@pytest.mark.parametrize("language", ["en", "ar"])
+def test_backend_transcribes_english_and_arabic_through_the_gateway(language: str) -> None:
+    stub = StubTranscriber(language)
+    gateway, app = speech_gateway(stub)
+    with TestClient(app, base_url=ROOT) as client:
+        assert client.get("/health").json()["models"]["speech"] == gateway.PINNED["speech"]
+        heard = backend_client(client).transcribe(wav_bytes(2.0))
+    assert heard.language == language and heard.text == heard.text.strip() and heard.text
+    # Only English and Arabic are offered to the model; 2 s of 16 kHz 16-bit samples.
+    assert stub.seen == [(64_000, ("en", "ar"))]
+
+
+def test_backend_pins_the_whisper_model_it_expects() -> None:
+    gateway = load_gateway()
+    assert gateway.PINNED["speech"] == {
+        "model": "openai/whisper-large-v3-turbo",
+        "revision": "41f01f3fe87f28c78e2fbf8b568835947dd65ed9",
+    }
+    fields = Settings.model_fields
+    assert fields["model_speech_name"].default == gateway.PINNED["speech"]["model"]
+    assert fields["model_speech_revision"].default == gateway.PINNED["speech"]["revision"]
+
+
+def test_backend_refuses_another_speech_revision() -> None:
+    gateway = load_gateway()
+    other = {"model": "openai/whisper-large-v3-turbo", "revision": "0" * 40}
+    app = gateway.create_app(
+        gateway.GatewayConfig(token=TOKEN, served={**gateway.PINNED, "speech": other}),
+        embedder=None,
+        checker=None,
+        transcriber=StubTranscriber(),
+    )
+    with TestClient(app, base_url=ROOT) as client, pytest.raises(GatewayRevisionMismatch):
+        backend_client(client).transcribe(wav_bytes(1.0))
+
+
+def test_a_gateway_without_whisper_says_so() -> None:
+    from app.reporting.model_client import SpeechNotServed
+
+    _, app = speech_gateway(None)
+    with TestClient(app, base_url=ROOT) as client:
+        assert "speech" not in client.get("/health").json()["models"]
+        with pytest.raises(SpeechNotServed):
+            backend_client(client).transcribe(wav_bytes(1.0))
+
+
+@pytest.mark.parametrize(
+    ("body", "code"),
+    [
+        ({}, "invalid_audio"),
+        ({"audio_wav_base64": 5}, "invalid_audio"),
+        ({"audio_wav_base64": "not base64!"}, "invalid_audio"),
+        ({"audio_wav_base64": b64(b"RIFF....not a wav")}, "invalid_audio"),
+        ({"audio_wav_base64": b64(wav_bytes(1.0, rate=44_100))}, "invalid_audio_format"),
+        ({"audio_wav_base64": b64(wav_bytes(1.0, channels=2))}, "invalid_audio_format"),
+        ({"audio_wav_base64": b64(wav_bytes(30.5))}, "audio_too_long"),
+        ({"audio_wav_base64": b64(wav_bytes(0.1))}, "audio_too_short"),
+        (
+            {"model": "openai/whisper-small", "audio_wav_base64": b64(wav_bytes(1.0))},
+            "model_mismatch",
+        ),
+    ],
+)
+def test_bad_recordings_are_refused_before_whisper(
+    strict_gateway: Any, body: Any, code: str
+) -> None:
+    assert refused(strict_gateway, "/v1/audio/transcriptions", body) == code
+
+
+def test_thirty_seconds_fits_the_speech_body_limit() -> None:
+    gateway = load_gateway()
+    assert len(b64(wav_bytes(30.0))) + 200 < gateway.MAX_SPEECH_BODY_BYTES
+
+
+@pytest.mark.parametrize(
+    ("text", "detected", "label"),
+    [
+        ("What is the expense policy for travel?", "ar", "en"),  # Egyptian accent
+        ("أريد مبيعات الربع الأول 2026", "en", "ar"),
+        ("عايز net sales بتاعة الربع الأول", "en", "ar"),
+        ("2026", "ar", "ar"),
+        ("", "en", "en"),
+    ],
+)
+def test_the_language_label_follows_the_written_text(text: str, detected: str, label: str) -> None:
+    assert load_gateway().written_language(text, detected) == label
+
+
+def test_the_hint_leaves_room_for_the_answer() -> None:
+    gateway = load_gateway()
+    for prompt in gateway.SPEECH_PROMPTS.values():
+        # Whisper's tokenizer needs at most ~3 tokens per Arabic word here; 448 positions.
+        assert len(prompt.split()) * 3 < gateway.WHISPER_TARGET_POSITIONS - 200

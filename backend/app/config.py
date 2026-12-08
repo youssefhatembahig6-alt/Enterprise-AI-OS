@@ -94,6 +94,16 @@ class Settings(BaseSettings):
     model_ready_path: str = Field(default="/ready", alias="MODEL_READY_PATH")
     # M3: Docling (M1 parser choice for PDFs) runs behind the gateway.
     model_parse_path: str = Field(default="/parse", alias="MODEL_PARSE_PATH")
+    # Voice questions: Whisper behind the gateway (English or Arabic speech to text).
+    model_transcribe_path: str = Field(
+        default="/v1/audio/transcriptions", alias="MODEL_TRANSCRIBE_PATH"
+    )
+    model_speech_name: str = Field(
+        default="openai/whisper-large-v3-turbo", alias="MODEL_SPEECH_NAME"
+    )
+    model_speech_revision: str = Field(
+        default="41f01f3fe87f28c78e2fbf8b568835947dd65ed9", alias="MODEL_SPEECH_REVISION"
+    )
     docling_timeout_seconds: float = Field(
         default=600.0, alias="DOCLING_TIMEOUT_SECONDS", gt=0, le=1800
     )
@@ -305,6 +315,7 @@ class Settings(BaseSettings):
         "model_health_path",
         "model_ready_path",
         "model_parse_path",
+        "model_transcribe_path",
     )
     @classmethod
     def _path(cls, value: str) -> str:

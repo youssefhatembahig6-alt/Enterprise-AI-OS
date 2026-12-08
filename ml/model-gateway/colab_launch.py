@@ -7,9 +7,10 @@ notebook does (ml/gpu-feasibility/vllm-env-pins.txt in /content/vllm-env):
     os.environ["GATEWAY_TOKEN"] = secrets.token_urlsafe(32)   # copy into the backend .env
     %run /content/Enterprise-AI-OS/ml/model-gateway/colab_launch.py
 
-It downloads the three models at their pinned revisions, starts vLLM on 127.0.0.1 with
-the measured flags (gpu_memory_utilization 0.75, max_model_len 4096), loads BGE-M3
-and the DeBERTa development checker in this kernel, and serves the gateway on
+It downloads the four models (chat, embeddings, checker, Whisper for voice questions) at
+their pinned revisions, starts vLLM on 127.0.0.1 with
+the measured flags (gpu_memory_utilization 0.75, max_model_len 4096), loads BGE-M3,
+the DeBERTa development checker and Whisper in this kernel, and serves the gateway on
 127.0.0.1:8100. M3: set ``DOCLING_PYTHON`` to the Docling venv's interpreter (M1
 pins, ``ml/parser-benchmark/colab-docling-pins.txt``) to enable ``POST /parse``;
 without it the backend uses the documented text-layer fallback. Exposing port 8100 through a tunnel is a separate, explicit step
@@ -66,6 +67,7 @@ def main() -> None:
     if not token or len(token) < 32:
         raise SystemExit("set GATEWAY_TOKEN (at least 32 characters) before launching")
     chat_path, embed_path, checker_path = download("chat"), download("embed"), download("checker")
+    speech_path = download("speech")
 
     vllm_key = secrets.token_urlsafe(24)
     command = gateway.vllm_command(chat_path, VLLM_PORT, vllm_key, str(VLLM_ENV / "bin" / "vllm"))
@@ -79,7 +81,7 @@ def main() -> None:
 
     os.environ.update(
         VLLM_URL=f"http://127.0.0.1:{VLLM_PORT}", VLLM_API_KEY=vllm_key,
-        EMBED_PATH=embed_path, CHECKER_PATH=checker_path,
+        EMBED_PATH=embed_path, CHECKER_PATH=checker_path, SPEECH_PATH=speech_path,
     )
     import uvicorn
 
