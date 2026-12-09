@@ -117,3 +117,22 @@ def test_a_summary_sentence_that_only_repeats_another_is_dropped() -> None:
     kept, kept_cites = an.drop_repeats(sentences, cites)
     assert kept == [sentences[0], sentences[3]]
     assert kept_cites == [[(0, "gross")], [(0, "net")]]
+
+
+def test_a_year_range_planned_as_its_two_ends_is_one_span() -> None:
+    # The live model plans "from 2024 to 2026" as the two end years only.
+    question = "How did yearly sales change from 2024 to 2026?"
+    ends = planned({"measures": ["net_sales"], "periods": {"each": ["2024", "2026"]}}, question)
+    first, cutoff = date(2024, 7, 1), date(2026, 9, 30)
+    spanned = ReportWorkflow._years_as_span(ends, first, cutoff, question)
+    assert spanned.time_dim == "year" and len(spanned.periods) == 1
+    assert (spanned.periods[0].start, spanned.periods[0].end) == (
+        date(2024, 1, 1),
+        date(2026, 12, 31),
+    )
+    dashed = "Yearly net sales 2024-2026"
+    assert ReportWorkflow._years_as_span(ends, first, cutoff, dashed).time_dim == "year"
+    # Two years compared without a range keep the comparison (and its refusal).
+    two = "Compare 2024 and 2026 sales"
+    assert ReportWorkflow._years_as_span(ends, first, cutoff, two) is ends
+    assert ReportWorkflow._years_as_span(ends, first, cutoff) is ends
