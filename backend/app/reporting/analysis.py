@@ -1736,10 +1736,23 @@ def _facts(  # noqa: PLR0915 - one pass over the calculations
             return out
     timed = len(keys) == 1 and (keys[0] == "period" or keys[0] in TIME_DIMS)
     out += _required(plan, groups, totals, currency)
-    if timed and len(groups) >= 2:
+    # A span the data covers only in part at either end (2024 from July, 2026 to September):
+    # its partial first or last period is left out of every change worked out over time, as
+    # in the trend answer (live Dec 10: "each year from 2023 to 2026" compared them as whole).
+    lo_i, hi_i = 0, len(groups) - 1
+    # (A plain trend gets its own fixed answer with these notes: see trend_facts.)
+    if timed and keys[0] in TIME_DIMS and len(plan.periods) == 1 and not is_trend(plan, groups):
+        partial = _partial_ends(plan, groups, keys[0])
+        lo_i = 1 if any(i == 0 for i, _w, _a in partial) else 0
+        hi_i -= 1 if any(i == len(groups) - 1 for i, _w, _a in partial) else 0
+        if partial and hi_i - lo_i < 1:
+            out += _few_whole(plan, groups, partial, first, currency)
+        elif partial:
+            out += [_partial_note(groups[i].label, keys[0], w, a, True) for i, w, a in partial]
+    if timed and hi_i - lo_i >= 1:
         for key in plan.measures:
             if measure(key).kind != "percent":
-                out.append(_change(plan, key, groups, 0, len(groups) - 1, currency))
+                out.append(_change(plan, key, groups, lo_i, hi_i, currency))
     over_time = [i for i, d in enumerate(keys) if d == "period" or d in TIME_DIMS]
     if len(keys) == 2 and over_time:
         # One change per series: "Gulf: net sales rose from ... in Q1 2025 to ... in Q4 2025".
@@ -1755,8 +1768,10 @@ def _facts(  # noqa: PLR0915 - one pass over the calculations
         if len(changes) >= 2:
             out.append(_change_rank(changes, first, currency))  # first: it answers "most"
         out += changes
-    if timed and len(groups) >= 3:
-        out += _steps_of(plan, first, groups, currency)
+    if timed and hi_i - lo_i >= 2:
+        whole = groups[lo_i : hi_i + 1]
+        for fact in _steps_of(plan, first, whole, currency):
+            out.append(replace(fact, cites=tuple((i + lo_i, k) for i, k in fact.cites)))
     if plan.top == 1 and groups:
         g = groups[0]
         tied = [x for x in groups if x.values[first] == g.values[first]]
