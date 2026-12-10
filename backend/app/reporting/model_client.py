@@ -394,10 +394,15 @@ class GatewayModelClient:
             util is not None
             and abs(float(util) - self._s.model_expected_gpu_memory_utilization) > 1e-9
         ):
-            raise GatewayRevisionMismatch(f"gpu_memory_utilization {util}")
+            raise GatewayRevisionMismatch(
+                f"gpu_memory_utilization {util}, expected "
+                f"{self._s.model_expected_gpu_memory_utilization}"
+            )
         max_len = engine.get("max_model_len")
         if max_len is not None and int(max_len) != self._s.model_expected_max_model_len:
-            raise GatewayRevisionMismatch(f"max_model_len {max_len}")
+            raise GatewayRevisionMismatch(
+                f"max_model_len {max_len}, expected {self._s.model_expected_max_model_len}"
+            )
         return ServedModels(raw=body)
 
     def ready(self, cancel: CancelToken | None = None) -> dict[str, Any]:

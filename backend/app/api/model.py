@@ -7,8 +7,9 @@ every real run makes (``ModelClient.served_models``) and then the gateway's auth
 ``/ready``, which asks the chat server itself (vLLM's /health and /v1/models), so
 ``verified`` means the gateway accepted the server's bearer token AND the actual Qwen
 chat server is up serving the pinned model and revision (``/health`` alone is public). The
-web UI shows the served model or a typed failure. It returns model names, revisions and
-a failure class only; never the gateway URL or token.
+web UI shows the served model or a typed failure. It returns model names, revisions, a
+failure class and, for a revision mismatch, which pinned value differs; never the gateway
+URL or token.
 """
 
 from __future__ import annotations
@@ -22,7 +23,12 @@ from pydantic import BaseModel
 
 from app.api.deps import CurrentContext
 from app.config import ModelMode
-from app.reporting.model_client import FAKE_LABEL, ModelClient, ModelError
+from app.reporting.model_client import (
+    FAKE_LABEL,
+    GatewayRevisionMismatch,
+    ModelClient,
+    ModelError,
+)
 
 router = APIRouter(prefix="/api/v1", tags=["model"])
 CACHE_SECONDS = 15.0
@@ -42,6 +48,9 @@ class ModelStatus(BaseModel):
     checker: ServedModel | None = None
     engine: dict[str, Any] | None = None
     error: str | None = None  # model failure class, e.g. "unavailable", "revision_mismatch"
+    # For revision_mismatch only: which pinned value differs, e.g. "gpu_memory_utilization
+    # 0.65, expected 0.75" (model names, revisions and engine values; never a URL or token).
+    detail: str | None = None
     label: str | None = None
     checked_at: float
 
@@ -67,7 +76,10 @@ def check_status(model: ModelClient) -> ModelStatus:
         raw = model.served_models().summary()
         model.ready()  # authenticated: the gateway accepted the token AND vLLM serves Qwen
     except ModelError as exc:
-        return ModelStatus(mode="gateway", verified=False, error=exc.code, checked_at=now)
+        detail = exc.detail if isinstance(exc, GatewayRevisionMismatch) and exc.detail else None
+        return ModelStatus(
+            mode="gateway", verified=False, error=exc.code, detail=detail, checked_at=now
+        )
     models_raw, engine_raw = raw.get("models"), raw.get("engine")
     models: dict[str, Any] = models_raw if isinstance(models_raw, dict) else {}
     engine: dict[str, Any] = engine_raw if isinstance(engine_raw, dict) else {}

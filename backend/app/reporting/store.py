@@ -10,7 +10,7 @@ import hashlib
 import json
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -406,6 +406,14 @@ def cancel_requested(conn: Connection, run_id: UUID) -> bool:
 # -- evidence ---------------------------------------------------------------------
 
 
+def evidence_time(value: datetime) -> str:
+    """``executed_at`` as hashed: always in UTC, so the digest does not depend on the
+    database session's timezone (review Dec 10, F6). Evidence was always written from a
+    UTC timestamp, so existing digests still match."""
+
+    return value.astimezone(UTC).isoformat()
+
+
 def evidence_payload(
     *,
     evidence_id: UUID,
@@ -425,7 +433,7 @@ def evidence_payload(
         "rows": result.rows,
         "dataset_fingerprint": dataset_fingerprint,
         "policy_epoch": policy_epoch,
-        "executed_at": result.executed_at.isoformat(),
+        "executed_at": evidence_time(result.executed_at),
     }
 
 
@@ -519,7 +527,7 @@ class EvidenceRow:
                 "rows": self.rows,
                 "dataset_fingerprint": self.dataset_fingerprint,
                 "policy_epoch": self.policy_epoch,
-                "executed_at": self.executed_at.isoformat(),
+                "executed_at": evidence_time(self.executed_at),
             }
         )
 
