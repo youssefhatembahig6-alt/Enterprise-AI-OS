@@ -36,6 +36,7 @@ from app.reporting.workflow import ReportWorkflow
 from app.repositories.audit import record_audit_event
 from app.security.context import AccessContext
 from app.security.policy import Decision, Reason
+from app.services.identity import AuthenticationFailed
 from app.tasks.queues import queue_for
 from app.tenancy.config import DOCUMENT_RUN_KINDS, RUN_KIND_PACK, require_pack
 
@@ -521,9 +522,12 @@ class ReportService:
         row survives the exception and is stored before the stream ends.
         """
 
+        # Only a failed sign-in ends the session. A database or Redis error while checking
+        # it is not a sign-out: it propagates, and the API answers 503 so the client keeps
+        # retrying (review Dec 10, F4).
         try:
             ctx = self._reauthenticate(token)
-        except Exception as exc:
+        except AuthenticationFailed as exc:
             raise AccessLost("session") from exc
         decision = Decision.allow()
         with tenant_transaction(self._engine, ctx.tenant_id, ctx.user_id) as conn:

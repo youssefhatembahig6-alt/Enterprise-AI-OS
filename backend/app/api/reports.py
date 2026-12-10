@@ -25,7 +25,7 @@ from app.actions.figure import FigureUnavailable, render_figure
 from app.actions.pdf import PdfRenderError, render_report_pdf
 from app.api.admin import capability_disabled
 from app.api.deps import CurrentContext
-from app.api.errors import ApiError, unauthenticated
+from app.api.errors import ApiError, temporarily_unavailable, unauthenticated
 from app.chat.arabic import CLARIFY, to_arabic, with_arabic
 from app.chat.history import ChatHistory, ConversationNotFound
 from app.chat.routing import ChatRoute, clarifying_question, is_settled, route_chat
@@ -47,7 +47,7 @@ from app.reporting.contracts import (
 )
 from app.reporting.model_client import ModelClient
 from app.reporting.router import _TOPIC, _YEAR_ONLY, extract_periods, unsupported_reason
-from app.reporting.service import ReportService, RunNotFound, sse_frame
+from app.reporting.service import AccessLost, ReportService, RunNotFound, sse_frame
 from app.schemas.auth import ErrorResponse
 from app.schemas.reports import ChatRequest, EvidenceOut, RunFigureOut, RunOut
 from app.security.context import AccessContext
@@ -408,8 +408,12 @@ def run_events(
         ctx = service.open_stream(token, run_id)
     except RunNotFound as exc:
         raise _not_found() from exc
-    except Exception as exc:
+    except AccessLost as exc:
         raise unauthenticated() from exc
+    except Exception as exc:
+        # Not a sign-out: the session could not be checked (review Dec 10, F4).
+        logger.warning("run_events_access_check_failed", exc_info=True)
+        raise temporarily_unavailable() from exc
     return StreamingResponse(
         service.stream(token, ctx, run_id, after),
         media_type="text/event-stream",

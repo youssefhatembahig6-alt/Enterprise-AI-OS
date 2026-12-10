@@ -292,6 +292,13 @@ export async function resumeReport(
     if (signal.aborted) throw err;
     return "dropped";
   }
+  if (response.status === 503) {
+    // The server could not check the session just now (a database or Redis blip): that is
+    // not a sign-out, so resume again instead of saying the session ended (review Dec 10).
+    const err = await errorFrom(response);
+    if (err.code === "temporarily_unavailable") return "dropped";
+    throw err;
+  }
   return readStream(response, onEvent, signal);
 }
 
