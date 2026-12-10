@@ -28,3 +28,18 @@ const LABELS: Record<string, string> = {
 export function draftStatusLabel(status: string): string {
   return LABELS[status] ?? status;
 }
+
+/**
+ * The recipient choices for one report (review Dec 10, F8): people who may not see it are
+ * shown but cannot be chosen, with the reason in their label.
+ */
+export function recipientChoice(r: { display_name: string; email: string; can_receive?: boolean | null }): {
+  label: string;
+  disabled: boolean;
+} {
+  const blocked = r.can_receive === false;
+  return {
+    label: `${r.display_name} (${r.email})${blocked ? " — cannot see this report" : ""}`,
+    disabled: blocked,
+  };
+}

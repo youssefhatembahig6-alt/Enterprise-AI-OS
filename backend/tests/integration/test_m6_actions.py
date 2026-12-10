@@ -2407,3 +2407,26 @@ def test_stored_attachments_cannot_be_changed_and_a_mismatch_blocks_delivery(
     row = outbox(actions_db, draft["action_id"])
     assert row.status == "blocked" and row.status_reason == "attachment_integrity"
     assert mailpit_messages(mailpit[2], row.message_id) == []
+
+
+def test_recipients_for_a_report_mark_who_may_see_it(
+    make_client: Callable[..., TestClient], actions_db: DbHarness
+) -> None:
+    """Review Dec 10 (F8): ?run_id= marks each person with the send check's decision."""
+
+    client = make_client()
+    token = login(client, actions_db, FINANCE)
+    run_id = publish_q1(client, token)
+    plain = client.get("/api/v1/actions/recipients", headers=auth(token))
+    assert plain.status_code == 200
+    assert all(r["can_receive"] is None for r in plain.json())
+    marked = client.get(f"/api/v1/actions/recipients?run_id={run_id}", headers=auth(token))
+    assert marked.status_code == 200
+    can = {r["user_id"]: r["can_receive"] for r in marked.json()}
+    assert can[user_id(actions_db, FINANCE)] is True
+    assert can[user_id(actions_db, "niletech/board-member")] is False
+    assert can[user_id(actions_db, "niletech/denied-reader")] is False
+    # Someone else's report is not found, and reveals nothing.
+    sales = login(client, actions_db, "niletech/sales-reader")
+    r = client.get(f"/api/v1/actions/recipients?run_id={run_id}", headers=auth(sales))
+    assert r.status_code == 404

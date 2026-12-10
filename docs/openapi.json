@@ -1547,6 +1547,17 @@
       },
       "RecipientOut": {
         "properties": {
+          "can_receive": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Can Receive"
+          },
           "display_name": {
             "title": "Display Name",
             "type": "string"
@@ -3532,6 +3543,27 @@
       "get": {
         "description": "Active users of the caller's organization (the only recipients allowed).",
         "operationId": "recipients_api_v1_actions_recipients_get",
+        "parameters": [
+          {
+            "description": "Your published report: mark who may see it (can_receive).",
+            "in": "query",
+            "name": "run_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Your published report: mark who may see it (can_receive).",
+              "title": "Run Id"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
