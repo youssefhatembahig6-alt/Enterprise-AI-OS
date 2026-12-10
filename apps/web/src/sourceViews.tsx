@@ -7,6 +7,7 @@
 import { Alert, StatusPill } from "@eaios/ui";
 import { useEffect, useRef, useState } from "react";
 import { ApiError } from "./api";
+import { isMarkdownFile, plainMarkdown, startsLine } from "./markdownText";
 import {
   fetchCitationFile,
   fetchDocumentCitation,
@@ -230,6 +231,8 @@ export function PassageDetail({
   useEffect(() => {
     if (whole && passage) mark.current?.scrollIntoView({ block: "center" });
   }, [whole, passage]);
+  const markdown = isMarkdownFile(passage?.filename);
+  const shown = (text: string, atLineStart: boolean) => (markdown ? plainMarkdown(text, atLineStart) : text);
   return (
     <>
       {error ? <Alert>{error}</Alert> : null}
@@ -255,11 +258,13 @@ export function PassageDetail({
           >
             <span className="text-muted-fg">
               {whole ? "" : "…"}
-              {passage.before}
+              {shown(passage.before, true)}
             </span>
-            <mark ref={mark} className="bg-warn-bg text-warn-fg">{passage.quote}</mark>
+            <mark ref={mark} className="bg-warn-bg text-warn-fg">
+              {shown(passage.quote, startsLine(passage.before))}
+            </mark>
             <span className="text-muted-fg">
-              {passage.after}
+              {shown(passage.after, startsLine(passage.before + passage.quote))}
               {whole ? "" : "…"}
             </span>
           </blockquote>
