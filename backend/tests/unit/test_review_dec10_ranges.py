@@ -134,3 +134,5 @@ def test_partial_end_years_are_left_out_of_ordinary_changes_too() -> None:
     assert "Only 2025 is a whole year in the data" in text
     assert "2024 (from 1 July 2024 only)" in text
     assert "Largest rise" not in text and "174.0%" not in text
+    # Nor ranked: 2024 is lowest only because the data starts in July.
+    assert "lowest" not in text and "176.7%" not in text

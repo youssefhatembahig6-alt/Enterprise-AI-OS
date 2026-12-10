@@ -1792,11 +1792,14 @@ def _facts(  # noqa: PLR0915 - one pass over the calculations
                 "rate_leader" if first == RATE.key else most,
             )
         )
-    if len(groups) >= 3 or (not timed and len(groups) >= 2):
+    # Ranked only among whole periods: a partial first or last period is low because the
+    # data covers only part of it, not because sales were low (live Dec 10).
+    rank = list(range(lo_i, hi_i + 1))
+    if len(rank) >= 3 or (not timed and len(rank) >= 2):
         extremes = (("highest", max), ("lowest", min))
         for side, pick in extremes:
-            value = pick(g.values[first] for g in groups)
-            tied_at = [i for i, g in enumerate(groups) if g.values[first] == value]
+            value = pick(groups[i].values[first] for i in rank)
+            tied_at = [i for i in rank if groups[i].values[first] == value]
             if side == "lowest" and (plan.top and plan.order != "asc"):
                 continue  # the lowest of a top N is not a finding
             if side == "highest" and (plan.top and plan.order == "asc"):
@@ -1841,8 +1844,11 @@ def _facts(  # noqa: PLR0915 - one pass over the calculations
                     side,
                 )
             )
-    if len(groups) >= 2 and not (plan.top and plan.top < len(groups)) and m.kind != "percent":
-        spread = _spread(plan, first, groups, currency)
+    if len(rank) >= 2 and not (plan.top and plan.top < len(groups)) and m.kind != "percent":
+        spread = [
+            replace(f, cites=tuple((i + lo_i, k) for i, k in f.cites))
+            for f in _spread(plan, first, groups[lo_i : hi_i + 1], currency)
+        ]
         if "spread" in plan.extras:  # asked for ("by how much did it beat the lowest?")
             spread = [replace(f, kind="spread") for f in spread]
         out += spread
