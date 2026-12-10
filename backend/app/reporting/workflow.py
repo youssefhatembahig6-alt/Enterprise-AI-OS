@@ -1076,7 +1076,21 @@ class ReportWorkflow:
 
         reference: date = state["dataset"]["reference_date"]
         first: date | None = state["dataset"].get("first_date")
-        planned = self._years_as_span(planned, first, reference, state.get("question", ""))
+        question = state.get("question", "")
+        spanned = self._years_as_span(planned, first, reference, question)
+        if spanned is not planned and cov.asks_full_year(question):
+            # "Full-year actuals from 2024 to 2026": complete years are required, as for a
+            # single year, so a range the data holds only in part is refused with the
+            # partial figures offered (review Dec 10, F2).
+            years = [p.start.year for p in planned.periods]
+            whole = cov.cover(cov.span_of_years(years[0], years[-1]), first, reference)
+            if whole.covered is None or whole.uncovered:
+                terminal = self._abstain(AbstentionCode.PERIOD_UNAVAILABLE, "full_year_partial")
+                terminal["messages"] = cov.full_years_message(
+                    years[0], years[-1], whole.covered, reference
+                )
+                return {"terminal": terminal}
+        planned = spanned
         periods, uncovered = [], list(planned.uncovered)
         for period in planned.periods:
             if period.kind == "days" and period.start <= reference < period.end:
@@ -1125,7 +1139,10 @@ class ReportWorkflow:
         2024 to 2026?") where the data covers an end year only in part: one span split by
         year instead, so the covered part is answered with each partial year named (a
         compared period the data does not hold in full is refused). Only the two end years
-        planned count too when the question names them as a range ("from 2024 to 2026")."""
+        planned count too when the question names them as a range ("from 2024 to 2026"):
+        every year between them is included whether or not the data holds them in full
+        (review Dec 10, F2), unless the question asks for just those two years ("between
+        2024 and 2026 only")."""
 
         years = planned.periods
         if not planned.compared or planned.dims or len(years) < 2:
@@ -1136,13 +1153,18 @@ class ReportWorkflow:
         ):
             return planned
         firsts = [p.start.year for p in years]
-        ranged = any(
+        ranged = not _JUST_TWO_YEARS.search(question) and any(
             [int(y) for y in m.groups() if y] == [firsts[0], firsts[-1]]
             for m in _YEAR_RANGE.finditer(question)
         )
         consecutive = firsts == list(range(firsts[0], firsts[-1] + 1))
         if not (ranged or (consecutive and len(years) >= 3)):
             return planned
+        if ranged and not consecutive:
+            # The planner kept only the range's end years: compare every year in it.
+            every = tuple(cov.year_period(y) for y in range(firsts[0], firsts[-1] + 1))
+            planned = an.replace_plan(planned, periods=every)
+            years = planned.periods
         held = all((first is None or p.start >= first) and p.end <= reference for p in years)
         if held or (first is not None and years[-1].end < first) or years[0].start > reference:
             return planned
@@ -2245,6 +2267,12 @@ _NOT_PLANNABLE = frozenset({"forecast", "currency"})
 _YEAR_RANGE = re.compile(
     r"\b(?:from|between)\s+(20\d\d)\s+(?:to|through|until|till|and)\s+(20\d\d)\b"
     r"|\b(20\d\d)\s*[-\u2013]\s*(20\d\d)\b",
+    re.IGNORECASE,
+)
+# "between 2024 and 2026 only", "just 2024 and 2026": those two years, not the range.
+_JUST_TWO_YEARS = re.compile(
+    r"\b20\d\d\s+(?:and|&)\s+20\d\d\s+only\b"
+    r"|\b(?:only|just)\s+(?:the\s+years?\s+|in\s+|for\s+)?20\d\d\s+(?:and|&)\s+20\d\d\b",
     re.IGNORECASE,
 )
 _RELATIVE_YEAR = re.compile(

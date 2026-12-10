@@ -921,3 +921,41 @@ def test_a_part_left_out_by_verification_marks_the_answer_partial(
     completeness = stream.done["verification"]["completeness"]
     assert completeness["complete"] is False and completeness["left_out_sentences"] == 1
     assert completeness["unverified_parts"] == ["who approves invoice write-offs"]
+
+
+def test_a_sentence_saying_the_documents_are_silent_is_a_gap_not_a_citation(
+    corpus: Any, documents_db: DbHarness, model: Any
+) -> None:
+    """Review 2026-12-10 (F3): live, "The deadline ... is not specified in the provided
+    sources." was published citing an unrelated passage and the answer said it was
+    complete. A drafted absence sentence is now published without a citation, and the
+    answer is marked incomplete with the gap named."""
+
+    client, _, _ = corpus
+    quote = "370 open invoices were already past their due date at the reference date."
+    silent = "The deadline to approve write-offs is not specified in the provided sources."
+    answer = json.dumps(
+        {
+            "answerable": True,
+            "sentences": [
+                {
+                    "text": "370 open invoices were past their due date.",
+                    "cites": ["s1"],
+                    "quote": quote,
+                },
+                {"text": silent, "cites": ["s1"], "quote": quote},
+            ],
+        }
+    )
+    model(FakeModelClient({"answer": [answer] * 3}, checker=lambda p, h: CheckResult(0.99, 0, 0)))
+    question = f"{FINANCE_Q.rstrip('?')}? And what is the deadline to approve write-offs?"
+    stream = ask_docs(client, documents_db, "niletech/finance-reader", question)
+    assert stream.done["outcome"] == "published", stream.raw[-500:]
+    texts = [f.data for f in stream.of("token") if f.data.get("part") == "text"]
+    assert texts[0]["citations"] and "past their due date" in texts[0]["text"]
+    gap = [t for t in texts if t["text"] == silent]
+    assert gap and gap[0]["citations"] == []
+    assert len(stream.of("citation")) == 1
+    completeness = stream.done["verification"]["completeness"]
+    assert completeness["complete"] is False
+    assert completeness["unstated"] == [silent]

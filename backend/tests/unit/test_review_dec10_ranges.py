@@ -1,0 +1,72 @@
+"""Review Dec 10 2026 (F2): a named range of years includes every year in it, keeps a
+request for complete full-year actuals, and two years asked for "only" stay two years."""
+
+from __future__ import annotations
+
+from datetime import date
+from typing import Any
+
+from app.reporting.workflow import ReportWorkflow
+from tests.unit.test_report_requirements import planned
+
+RANGE_Q = "How did yearly sales change from 2024 to 2026?"
+FIRST, CUTOFF = date(2024, 7, 1), date(2026, 9, 30)
+
+
+def _ends(question: str) -> Any:
+    return planned({"measures": ["net_sales"], "periods": {"each": ["2024", "2026"]}}, question)
+
+
+def _clip(question: str, first: date, reference: date) -> dict[str, Any]:
+    workflow = ReportWorkflow.__new__(ReportWorkflow)  # _clip reads only the run's dataset
+    state: Any = {
+        "question": question,
+        "dataset": {"reference_date": reference, "first_date": first},
+    }
+    return workflow._clip(state, _ends(question))
+
+
+def test_a_fully_covered_range_planned_as_its_ends_compares_every_year() -> None:
+    held = ReportWorkflow._years_as_span(
+        _ends(RANGE_Q), date(2023, 1, 1), date(2027, 1, 31), RANGE_Q
+    )
+    assert [p.label for p in held.periods] == ["2024", "2025", "2026"]
+    assert held.compared and held.time_dim is None  # compared as whole years, not a span
+
+
+def test_a_partly_covered_range_is_one_span_by_year() -> None:
+    spanned = ReportWorkflow._years_as_span(_ends(RANGE_Q), FIRST, CUTOFF, RANGE_Q)
+    assert spanned.time_dim == "year" and len(spanned.periods) == 1
+    assert (spanned.periods[0].start, spanned.periods[0].end) == (
+        date(2024, 1, 1),
+        date(2026, 12, 31),
+    )
+    result = _clip(RANGE_Q, FIRST, CUTOFF)
+    assert "plan" in result  # partial years are answered, each one named
+
+
+def test_full_year_actuals_over_a_partly_covered_range_are_refused() -> None:
+    question = "Compare full-year sales actuals from 2024 to 2026"
+    result = _clip(question, FIRST, CUTOFF)
+    terminal = result["terminal"]
+    assert terminal["kind"] == "abstain" and terminal["private"] == "full_year_partial"
+    english, arabic = terminal["messages"]
+    assert "Full-year actuals for 2024 to 2026 are not available" in english
+    assert "1 July 2024 to 30 September 2026" in english
+    assert "2024 إلى 2026" in arabic
+
+
+def test_full_year_actuals_over_a_fully_covered_range_are_answered() -> None:
+    question = "Compare full-year sales actuals from 2024 to 2026"
+    result = _clip(question, date(2023, 1, 1), date(2027, 1, 31))
+    assert [p.label for p in result["plan"].periods] == ["2024", "2025", "2026"]
+
+
+def test_two_years_asked_for_only_stay_two_years() -> None:
+    for question in (
+        "Compare sales between 2024 and 2026 only",
+        "Net sales for just 2024 and 2026",
+        "Sales in only the years 2024 and 2026",
+    ):
+        ends = _ends(question)
+        assert ReportWorkflow._years_as_span(ends, FIRST, CUTOFF, question) is ends, question

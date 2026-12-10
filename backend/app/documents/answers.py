@@ -165,6 +165,7 @@ class DocState(TypedDict, total=False):
     planned: list[dict[str, Any]]  # legal pack: deterministic sentences from retrieval
     unverified: list[str]  # asked services no verified sentence addresses
     unstated: list[str]  # asked parts the cited documents do not state, said as such
+    unanswered: list[str]  # asked parts no published sentence addresses (review Dec 10)
     partial: dict[str, Any] | None  # sentences verification left out, and the parts unsaid
 
 
@@ -1086,6 +1087,38 @@ EXPIRY_TEXT = re.compile(
 _PRONOUN_SUBJECT = re.compile(r"^(?:it|they|them|those|these|that|this)$", re.I)
 
 
+# A drafted sentence saying the documents do not state something ("The deadline ... is
+# not specified in the provided sources."). A quote cannot show an absence, so such a
+# sentence is never published with a citation: it becomes a stated gap and the answer is
+# not complete (review Dec 10, F3: the live answer cited "All leave requires manager
+# approval" for a deadline the policy does not give, and reported itself complete).
+_ABSENCE = re.compile(
+    r"\b(?:is|are|was|were)\s+not\s+(?:specified|stated|mentioned|provided|given|defined"
+    r"|indicated|addressed|covered|listed)\b"
+    r"|\b(?:does|do|did)\s+not\s+(?:specify|state|mention|say|provide|give|define|indicate"
+    r"|address|cover|list)\b"
+    r"|\bno\s+(?:information|mention|details?)\s+(?:is|are|was|were|about|on|of|regarding)\b",
+    re.I,
+)
+
+
+def absence_gaps(verified: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
+    """(the verified sentences that state something, the texts of those that only say the
+    documents are silent). A sentence whose own quote states the absence is kept. When
+    every sentence is such a gap, nothing is moved (the answer keeps its quotes)."""
+
+    kept: list[dict[str, Any]] = []
+    gaps: list[str] = []
+    for v in verified:
+        if _ABSENCE.search(str(v.get("text", ""))) and not _ABSENCE.search(str(v.get("quote", ""))):
+            gaps.append(str(v["text"]))
+        else:
+            kept.append(v)
+    if not kept:
+        return verified, []
+    return kept, gaps
+
+
 def unstated_expiry(question: str, verified: list[dict[str, Any]]) -> str | None:
     """The sentence saying that the cited document does not state the expiry the question
     asks about, or None: when nothing asks for one, no sentence was verified, a verified
@@ -1496,6 +1529,26 @@ def unsure_row(quote: str, question: str) -> bool:
     return len(asked) == 1 and other_amounts(question) and bool(percent_ranges(quote))
 
 
+def range_comparison(quote: str, question: str) -> str | None:
+    """Where the question's one percentage falls when the quote is a table row with one
+    percentage range that includes it: "Your 15% is in the row “Above 10% up to 20%”."
+    (review Dec 10, F12). The 8B model keeps the employee's "15%" in its sentence, which no
+    row states; the published sentence is then the row itself plus this, both made by rules,
+    and the checker judges the row."""
+
+    asked = {Decimal(m.group(1)) for m in _ASKED_PCT.finditer(question)}
+    if len(asked) != 1 or other_amounts(question) or _NEGATION_WORDS.search(question):
+        return None
+    cells = [c.strip() for c in quote.replace("**", "").strip().strip("|").split("|")]
+    if len(cells) < 2 or not cells[0]:
+        return None
+    (value,) = asked
+    ranges = percent_ranges(cells[0])
+    if len(ranges) != 1 or not ranges[0].holds(value) or percent_ranges(" ".join(cells[1:])):
+        return None
+    return f"Your {value.normalize():f}% is in the row \u201c{cells[0]}\u201d."
+
+
 def outside_range(quote: str, question: str) -> str | None:
     """The question's one percentage when the quote states ranges and none includes it: the
     quote is a different row of the rule ("above 10% up to 20%" for a 25% discount)."""
@@ -1696,7 +1749,11 @@ def _check_sentence(
     if not shown:
         sentence = {**sentence, "text": _with_currency(sentence["text"], quote, passage)}
     compared = (
-        None if shown else stated_comparison(quote, question) or prose_comparison(quote, question)
+        None
+        if shown
+        else stated_comparison(quote, question)
+        or prose_comparison(quote, question)
+        or range_comparison(quote, question)
     )
     window = None if shown or compared else window_comparison(quote, question)
     if window:
@@ -2128,21 +2185,28 @@ class DocumentAnswerWorkflow(ReportWorkflow):
         # not finding it in the documents checked does not show the company lacks it.
         unverified = unverified_services(state["question"], verified) if services else []
         documents = self.kind == "documents"
-        unstated = unstated_expiry(state["question"], verified) if documents else None
+        gaps: list[str] = []
+        if documents:
+            verified, gaps = absence_gaps(verified)
+        unstated = None if gaps or not documents else unstated_expiry(state["question"], verified)
+        said = [*gaps, *([unstated] if unstated else [])]
+        # Asked parts nothing published addresses, not even a stated gap: always checked,
+        # not only when verification left a sentence out (review Dec 10, F3).
+        missing = [
+            p
+            for p in unaddressed_parts(state["question"], [*verified, *({"text": g} for g in said)])
+            if not any(p.lower() in u.lower() or u.lower() in p.lower() for u in unverified)
+        ]
         partial: dict[str, Any] | None = None
         if left_out:
-            missing = [
-                p
-                for p in unaddressed_parts(state["question"], verified)
-                if not any(p.lower() in u.lower() or u.lower() in p.lower() for u in unverified)
-            ]
             partial = {"left_out_sentences": left_out, "unverified_parts": missing}
         return {
             "sentences": verified,
             "checker_scores": values,
             "answer_feedback": [],
             "unverified": unverified,
-            "unstated": [unstated] if unstated else [],
+            "unstated": said,
+            "unanswered": [] if partial is not None else missing,
             "partial": partial,
         }
 
@@ -2272,11 +2336,23 @@ class DocumentAnswerWorkflow(ReportWorkflow):
             uncited += 1
         if uncited:
             verification["uncited_sentences"] = uncited
-        verification["completeness"] = (
-            {"complete": False, **partial}
-            if partial is not None
-            else {"complete": True, "left_out_sentences": 0, "unverified_parts": []}
-        )
+        unstated = list(state.get("unstated") or [])
+        unanswered = list(state.get("unanswered") or [])
+        if partial is not None:
+            completeness: dict[str, Any] = {"complete": False, **partial}
+        elif unstated or unanswered:
+            # Something asked is not in the documents checked (said as a gap) or not
+            # addressed at all: the answer is not complete.
+            completeness = {
+                "complete": False,
+                "left_out_sentences": 0,
+                "unverified_parts": unanswered,
+            }
+        else:
+            completeness = {"complete": True, "left_out_sentences": 0, "unverified_parts": []}
+        if unstated:
+            completeness["unstated"] = unstated
+        verification["completeness"] = completeness
         return verification
 
     def _arabic(self, state: DocState, sentences: list[str]) -> list[str] | None:

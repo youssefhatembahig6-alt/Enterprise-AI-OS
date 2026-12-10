@@ -190,6 +190,12 @@ def year_period(year: int) -> Period:
     return found
 
 
+def span_of_years(first_year: int, last_year: int) -> Period:
+    found = span((first_year, 1), (last_year, 12))
+    assert found is not None  # noqa: S101 - years come from planned whole-year periods
+    return found
+
+
 def cover(asked: Period, first: date | None, last: date) -> Coverage:
     """Split ``asked`` at the data's first day and at the cutoff ``last``."""
 
@@ -240,6 +246,39 @@ def full_year_message(year: int, covered: Period | None, last: date) -> tuple[st
         f"{_day(covered.start, False)} إلى {_day(covered.end)}، والبيانات بعد "
         f"{_day(last)} غير متاحة. يمكنني إعطاء الإجمالي الجزئي الموثق لهذه الفترة: "
         f"اسأل “مبيعات {year}”."
+    )
+    return english, arabic
+
+
+def full_years_message(
+    first_year: int, last_year: int, covered: Period | None, last: date
+) -> tuple[str, str]:
+    """The refusal for complete full-year actuals over a range of years the data holds
+    only in part, offering the verified partial figures by year."""
+
+    years = f"{first_year} to {last_year}"
+    years_ar = f"{first_year} إلى {last_year}"
+    if covered is None:
+        english = (
+            f"Full-year actuals for {years} are not available: the sales data has no "
+            f"verified days in those years (data is complete through {_day(last)})."
+        )
+        arabic = (
+            f"الأرقام الكاملة للأعوام من {years_ar} غير متاحة: لا توجد أيام موثقة في "
+            f"هذه الأعوام (البيانات مكتملة حتى {_day(last)})."
+        )
+        return english, arabic
+    english = (
+        f"Full-year actuals for {years} are not available: verified sales data covers "
+        f"{_day(covered.start)} to {_day(covered.end)}, so not every year is complete. "
+        f"I can give the verified figures by year, with each partial year named: ask "
+        f"“How did yearly sales change from {years}?”."
+    )
+    arabic = (
+        f"الأرقام الكاملة للأعوام من {years_ar} غير متاحة: البيانات الموثقة تغطي من "
+        f"{_day(covered.start)} إلى {_day(covered.end)}، فليست كل الأعوام مكتملة. "
+        f"يمكنني إعطاء الأرقام الموثقة لكل عام مع تسمية الأعوام الجزئية: "
+        f"اسأل “كيف تغيرت المبيعات السنوية من {years_ar}؟”."
     )
     return english, arabic
 
