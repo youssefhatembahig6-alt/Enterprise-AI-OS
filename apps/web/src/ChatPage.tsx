@@ -358,6 +358,11 @@ function Composer({
             <span className="dot" aria-hidden />
             Listening… {clock(voice.seconds)} / {clock(MAX_VOICE_SECONDS)}
           </span>
+        ) : voice?.phase === "requesting" ? (
+          <span className="rec busy" role="status" aria-live="polite">
+            <span className="spin" aria-hidden />
+            Waiting for the microphone…
+          </span>
         ) : voice?.phase === "transcribing" ? (
           <span className="rec busy" role="status" aria-live="polite">
             <span className="spin" aria-hidden />
@@ -380,7 +385,7 @@ function Composer({
             className="iconbtn mic"
             aria-label="Ask by voice (English or Arabic)"
             title="Ask by voice (English or Arabic)"
-            disabled={voice.phase === "transcribing"}
+            disabled={voice.phase !== "idle"}
             onClick={voice.start}
           >
             <Svg k="mic" />

@@ -9,8 +9,9 @@ import {
   VOICE_RATE,
   voiceErrorText,
 } from "./voice";
+import { type RecorderLike, VoiceCapture } from "./voiceCapture";
 
-export type VoicePhase = "idle" | "recording" | "transcribing";
+export type VoicePhase = "idle" | "requesting" | "recording" | "transcribing";
 
 export interface VoiceInput {
   phase: VoicePhase;
@@ -23,105 +24,100 @@ export interface VoiceInput {
   discard: () => void;
 }
 
-interface Recording {
-  recorder: MediaRecorder;
-  stream: MediaStream;
-  chunks: Blob[];
-  timer: number;
-  started: number;
-  discarded: boolean;
-}
-
 /** Microphone recording for the question box; ``onText`` gets the transcript. */
 export function useVoiceInput(token: string, onText: (heard: Transcription) => void): VoiceInput {
   const [phase, setPhase] = useState<VoicePhase>("idle");
   const [seconds, setSeconds] = useState(0);
   const [error, setError] = useState<string | null>(null);
-  const current = useRef<Recording | null>(null);
   const onTextRef = useRef(onText);
   onTextRef.current = onText;
   const tokenRef = useRef(token);
   tokenRef.current = token;
+  const live = useRef(true);
 
-  const done = async (r: Recording) => {
-    window.clearInterval(r.timer);
-    r.stream.getTracks().forEach((t) => t.stop()); // the microphone light goes off
-    if (current.current === r) current.current = null;
-    if (r.discarded) {
-      setPhase("idle");
-      return;
-    }
+  const transcribeClip = async (chunks: Blob[], mimeType: string, forToken: string) => {
     setPhase("transcribing");
     try {
-      const samples = await toVoiceSamples(new Blob(r.chunks, { type: r.recorder.mimeType }));
+      const samples = await toVoiceSamples(new Blob(chunks, { type: mimeType }));
       if (samples.length < MIN_VOICE_SECONDS * VOICE_RATE) {
         setError("The recording was too short. Hold on a little longer.");
         return;
       }
-      const heard = await transcribe(tokenRef.current, encodeWav(samples));
+      // Never send a clip recorded under one sign-in with another (or after sign-out).
+      if (!live.current || tokenRef.current !== forToken) return;
+      const heard = await transcribe(forToken, encodeWav(samples));
+      if (!live.current || tokenRef.current !== forToken) return;
       if (heard.text.trim()) onTextRef.current(heard);
       else setError("No speech was heard. Try again a little closer to the microphone.");
     } catch (err) {
       setError(voiceErrorText(err));
     } finally {
-      setPhase("idle");
+      if (live.current) setPhase("idle");
     }
   };
 
+  const capture = useRef<VoiceCapture | null>(null);
+  const recordingToken = useRef(token);
+  if (capture.current === null) {
+    capture.current = new VoiceCapture(
+      {
+        getUserMedia: (c) => navigator.mediaDevices.getUserMedia(c),
+        // A BlobEvent carries ``data``, which is all RecorderLike reads.
+        createRecorder: (stream) =>
+          new MediaRecorder(stream, { audioBitsPerSecond: 128_000 }) as unknown as RecorderLike,
+        setInterval: (fn, ms) => window.setInterval(fn, ms),
+        clearInterval: (id) => window.clearInterval(id),
+        now: () => Date.now(),
+      },
+      {
+        onRecording: () => {
+          setSeconds(0);
+          setPhase("recording");
+        },
+        onTick: setSeconds,
+        onClip: (chunks, mimeType) => void transcribeClip(chunks, mimeType, recordingToken.current),
+        onIdle: () => setPhase("idle"),
+        onError: (err) => {
+          setPhase("idle");
+          setError(voiceErrorText(err));
+        },
+      },
+      MAX_VOICE_SECONDS,
+    );
+  }
+
   const start = () => {
-    if (phase !== "idle" || current.current) return;
+    const c = capture.current;
+    if (!c || phase !== "idle" || c.busy) return;
     setError(null);
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
       setError("This browser cannot record audio.");
       return;
     }
-    void navigator.mediaDevices
-      // The browser's noise suppression smears speech for recognition; Whisper copes with
-      // room noise itself. Loudness levelling stays on.
-      .getUserMedia({ audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: true } })
-      .then((stream) => {
-        const recorder = new MediaRecorder(stream, { audioBitsPerSecond: 128_000 });
-        const r: Recording = { recorder, stream, chunks: [], timer: 0, started: Date.now(), discarded: false };
-        recorder.ondataavailable = (e) => {
-          if (e.data.size) r.chunks.push(e.data);
-        };
-        recorder.onstop = () => void done(r);
-        recorder.start();
-        r.timer = window.setInterval(() => {
-          const s = (Date.now() - r.started) / 1000;
-          setSeconds(s);
-          if (s >= MAX_VOICE_SECONDS && recorder.state === "recording") recorder.stop();
-        }, 200);
-        current.current = r;
-        setSeconds(0);
-        setPhase("recording");
-      })
-      .catch((err: unknown) => setError(voiceErrorText(err)));
+    recordingToken.current = token;
+    if (c.start()) setPhase("requesting");
   };
 
-  const finish = () => {
-    const r = current.current;
-    if (r && r.recorder.state === "recording") r.recorder.stop();
-  };
+  const finish = () => capture.current?.finish();
+  const discard = () => capture.current?.discard();
 
-  const discard = () => {
-    const r = current.current;
-    if (!r) return;
-    r.discarded = true;
-    if (r.recorder.state === "recording") r.recorder.stop();
-  };
+  // A new sign-in (or sign-out) stops any request or recording made under the old one.
+  useEffect(() => {
+    if (recordingToken.current !== token && capture.current?.busy) {
+      capture.current.cancel();
+      setPhase("idle");
+    }
+  }, [token]);
 
-  // Leaving the page (or signing out) never leaves the microphone on.
-  useEffect(
-    () => () => {
-      const r = current.current;
-      if (!r) return;
-      r.discarded = true;
-      if (r.recorder.state === "recording") r.recorder.stop();
-      r.stream.getTracks().forEach((t) => t.stop());
-    },
-    [],
-  );
+  // Leaving the page (or signing out) never leaves the microphone on, even while the
+  // browser is still asking for permission.
+  useEffect(() => {
+    live.current = true;
+    return () => {
+      live.current = false;
+      capture.current?.cancel();
+    };
+  }, []);
 
   return { phase, seconds, error, start, finish, discard };
 }
