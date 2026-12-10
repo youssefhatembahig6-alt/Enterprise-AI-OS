@@ -108,7 +108,7 @@ export function statusButton(outcome: CheckOutcome, allowFake = false): StatusBu
       return {
         label: "Real model offline",
         tone: "crit",
-        title: `${REASONS[s.error ?? ""] ?? "The model gateway is not available."} New questions are paused; your saved chats stay available. Click to check again.`,
+        title: `${REASONS[s.error ?? ""] ?? "The model gateway is not available."}${s.detail ? ` (${s.detail})` : ""} New questions are paused; your saved chats stay available. Click to check again.`,
       };
     }
   }

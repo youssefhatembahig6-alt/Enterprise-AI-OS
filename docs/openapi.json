@@ -1343,6 +1343,17 @@
               }
             ]
           },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
           "embed": {
             "anyOf": [
               {

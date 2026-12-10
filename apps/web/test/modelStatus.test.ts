@@ -90,3 +90,12 @@ test("after the answer: healthy is no note; a real offline state is offline", ()
     assert.equal(composerNotice(offline, canSend(offline)), "offline");
   }
 });
+
+test("a revision mismatch names the differing pinned value in the tooltip (review Dec 10)", () => {
+  const b = statusButton({
+    kind: "status",
+    status: status({ error: "revision_mismatch", detail: "gpu_memory_utilization 0.65, expected 0.75" }),
+  });
+  assert.equal(b.label, "Real model offline");
+  assert.match(b.title, /not serving the pinned model and revision\. \(gpu_memory_utilization 0\.65, expected 0\.75\)/);
+});
