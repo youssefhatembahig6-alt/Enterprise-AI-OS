@@ -4,6 +4,7 @@ import { admin } from "./admin";
 import { ApiError, type Identity } from "./api";
 import { deleteDocument, listDocuments, uploadDocument, type DocumentSummary } from "./reports";
 import {
+  failedFiles,
   addFiles,
   chosenLabel,
   deleteQuestion,
@@ -171,7 +172,7 @@ export function DocumentsPanel({
       }
       setResults([...done]);
     }
-    setFiles(queue.filter((f) => done.some((r) => r.name === f.name && !r.ok)));
+    setFiles(failedFiles(queue, done));
     setProgress(null);
     await refresh();
   };

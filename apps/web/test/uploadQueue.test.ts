@@ -6,6 +6,7 @@ import { test } from "node:test";
 import {
   addFiles,
   chosenLabel,
+  failedFiles,
   deleteQuestion,
   departmentLabel,
   groupOptions,
@@ -158,4 +159,18 @@ test("deleting asks first and says the orders leave the sales data", () => {
     'Delete "Q3 orders"? The assistant will no longer find it. Its 1,200 orders will be removed from the sales data.',
   );
   assert.equal(deleteQuestion("Memo", null), 'Delete "Memo"? The assistant will no longer find it.');
+});
+
+test("a retry offers only the files whose own upload failed (review Dec 10)", () => {
+  // Two different files with the same name (different folders, different sizes).
+  const first = f("report.pdf", 1000);
+  const second = f("report.pdf", 2000);
+  const results = [
+    { name: "report.pdf", ok: true },
+    { name: "report.pdf", ok: false },
+  ];
+  const again = failedFiles([first, second], results);
+  assert.equal(again.length, 1);
+  assert.strictEqual(again[0], second);
+  assert.deepEqual(failedFiles([first, second], [{ ok: true }]), []); // not reached yet
 });
