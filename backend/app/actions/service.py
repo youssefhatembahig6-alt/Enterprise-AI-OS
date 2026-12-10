@@ -207,12 +207,32 @@ class ActionService:
 
     # -- recipients ----------------------------------------------------------------
 
-    def recipients(self, ctx: AccessContext) -> list[RecipientOut]:
+    def recipients(self, ctx: AccessContext, run_id: UUID | None = None) -> list[RecipientOut]:
+        """Active users of the organization; with ``run_id`` (the caller's own published
+        report, still readable by the caller), each marked with whether they may see it
+        now, the same decision the send check makes."""
+
         with tenant_transaction(self.engine, ctx.tenant_id, ctx.user_id) as conn:
             if reason := gate.capability(conn, delivery=False):
                 raise gate_error(reason)
+            run = None
+            if run_id is not None:
+                run = report_store.load_run(conn, run_id, ctx.user_id)
+                if (
+                    run is None
+                    or run.result is None
+                    or not content_decision(conn, ctx.user_id, run).allowed
+                ):
+                    raise not_found()
             return [
-                RecipientOut(user_id=u.id, display_name=u.display_name, email=u.email)
+                RecipientOut(
+                    user_id=u.id,
+                    display_name=u.display_name,
+                    email=u.email,
+                    can_receive=(
+                        None if run is None else content_decision(conn, u.id, run).allowed
+                    ),
+                )
                 for u in store.list_active_users(conn)
             ]
 

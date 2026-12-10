@@ -10,6 +10,8 @@ export interface Recipient {
   user_id: string;
   display_name: string;
   email: string;
+  /** Asked with a report: whether this person may see it (null otherwise). */
+  can_receive?: boolean | null;
 }
 
 export interface Delivery {
@@ -147,7 +149,8 @@ export async function fetchAttachment(token: string, d: Draft): Promise<FetchedA
 const ref = (d: Draft) => ({ version: d.version, draft_sha256: d.draft_sha256 });
 
 export const actions = {
-  recipients: (token: string) => call<Recipient[]>(token, "/recipients"),
+  recipients: (token: string, runId?: string) =>
+    call<Recipient[]>(token, runId ? `/recipients?run_id=${encodeURIComponent(runId)}` : "/recipients"),
   drafts: (token: string) => call<Draft[]>(token, "/email-drafts"),
   draft: (token: string, id: string) => call<Draft>(token, `/email-drafts/${id}`),
   create: (token: string, sourceRunId: string, recipientUserId: string) =>

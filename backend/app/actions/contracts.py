@@ -65,6 +65,9 @@ class RecipientOut(BaseModel):
     user_id: UUID
     display_name: str
     email: str
+    # With ?run_id=: whether this person may see that report now (review Dec 10, F8), so
+    # the form can mark people the send check would refuse. None without a run.
+    can_receive: bool | None = None
 
 
 class ApprovalOut(BaseModel):

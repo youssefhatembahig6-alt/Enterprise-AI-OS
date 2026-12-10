@@ -58,6 +58,10 @@ QUESTION = "Which train tickets need approval?"
 TENANT = "niletech"
 OWNER = "finance.reader@niletech.example"
 OTHER = "sales.reader@niletech.example"
+# The amount in travel.md after the Electron smoke's last edit (apps/desktop/src/smoke.ts
+# writes 40, then 50, then 60 USD). Review Dec 10 (F11): this waited for 50 USD and failed
+# while the cited file correctly said 60 USD.
+FINAL_AMOUNT = "60 USD"
 
 
 def electron_binary() -> str:
@@ -225,7 +229,7 @@ def run_smoke(
     while time.monotonic() < deadline:
         result = ask(base, owner, QUESTION)
         if result["outcome"] == "published" and any(
-            "50 USD" in q for q in result["quotes"]
+            FINAL_AMOUNT in q for q in result["quotes"]
         ):
             break
         time.sleep(2)
@@ -233,7 +237,7 @@ def run_smoke(
         {
             "name": "owner_answer_cites_folder_file",
             "ok": result.get("outcome") == "published"
-            and any("50 USD" in q for q in result["quotes"]),
+            and any(FINAL_AMOUNT in q for q in result["quotes"]),
             "detail": {"quotes": result.get("quotes")},
         }
     )
@@ -251,7 +255,7 @@ def run_smoke(
         folder_docs = {i["document_id"] for i in items or [] if i.get("document_id")}
     other = ask(base, login(base, OTHER, passwords[OTHER]), QUESTION)
     leaked = folder_docs & set(other["document_ids"]) or any(
-        "50 USD" in q for q in other["quotes"]
+        FINAL_AMOUNT in q for q in other["quotes"]
     )
     checks.append(
         {

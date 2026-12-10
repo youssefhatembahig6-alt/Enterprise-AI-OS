@@ -41,7 +41,7 @@ import {
   type Turn,
 } from "./chatState";
 import { actions, type Recipient } from "./actions";
-import { prepareEmailDraft } from "./emailDraft";
+import { prepareEmailDraft, recipientChoice } from "./emailDraft";
 import { history } from "./history";
 import { cancelReport, fetchRunFigure, fetchRunPdf, type ChatStart, type Citation, type RunFigure, type RunPdf } from "./reports";
 import { askNext, executeChatTurn, replayRun } from "./runStream";
@@ -445,10 +445,10 @@ function EmailDraftForm({
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     if (!open || recipients) return;
-    actions.recipients(token).then(setRecipients, (err: unknown) =>
+    actions.recipients(token, runId).then(setRecipients, (err: unknown) =>
       setError(err instanceof ApiError ? err.message : "Could not load recipients."),
     );
-  }, [open, recipients, token]);
+  }, [open, recipients, token, runId]);
   if (!open) {
     return (
       <button type="button" className="btn small" onClick={() => setOpen(true)}>
@@ -472,13 +472,24 @@ function EmailDraftForm({
     <div className="emailform" role="group" aria-label={`Email ${title}`}>
       <label>
         <span>Email “{title}” to</span>
-        <select aria-label="Recipient" value={to} onChange={(e) => setTo(e.target.value)} disabled={!recipients}>
+        <select
+          aria-label="Recipient"
+          value={to}
+          onChange={(e) => {
+            setTo(e.target.value);
+            setError(null); // the last error was about the previous choice
+          }}
+          disabled={!recipients}
+        >
           <option value="">{recipients ? "Choose a recipient…" : "Loading…"}</option>
-          {(recipients ?? []).map((r) => (
-            <option key={r.user_id} value={r.user_id}>
-              {r.display_name} ({r.email})
-            </option>
-          ))}
+          {(recipients ?? []).map((r) => {
+            const choice = recipientChoice(r);
+            return (
+              <option key={r.user_id} value={r.user_id} disabled={choice.disabled}>
+                {choice.label}
+              </option>
+            );
+          })}
         </select>
       </label>
       <div className="acts">

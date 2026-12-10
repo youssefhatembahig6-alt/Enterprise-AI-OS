@@ -66,6 +66,16 @@ export function addFiles<F extends ChosenFile>(
   return { chosen: next, rejected };
 }
 
+/**
+ * The files to offer again after an upload round: exactly those whose own upload failed.
+ * ``results`` is in queue order. Review Dec 10 (F7): matching by file name re-offered a
+ * successful file that shared its name (but not its size) with a failed one, so a retry
+ * stored it twice.
+ */
+export function failedFiles<F>(queue: readonly F[], results: readonly { ok: boolean }[]): F[] {
+  return queue.filter((_, i) => results[i] !== undefined && !results[i].ok);
+}
+
 export function chosenLabel(count: number): string {
   if (count === 0) return "No files chosen";
   return count === 1 ? "1 file chosen" : `${count} files chosen`;

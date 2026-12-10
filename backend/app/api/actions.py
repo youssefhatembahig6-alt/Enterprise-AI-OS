@@ -66,10 +66,17 @@ def _call[T](service: ActionService, ctx: AccessContext, fn: Callable[[], T]) ->
 
 
 @router.get("/recipients", response_model=list[RecipientOut], responses=_ERRORS)
-def recipients(ctx: CurrentContext, service: Service) -> list[RecipientOut]:
+def recipients(
+    ctx: CurrentContext,
+    service: Service,
+    run_id: Annotated[
+        UUID | None,
+        Query(description="Your published report: mark who may see it (can_receive)."),
+    ] = None,
+) -> list[RecipientOut]:
     """Active users of the caller's organization (the only recipients allowed)."""
 
-    return _call(service, ctx, lambda: service.recipients(ctx))
+    return _call(service, ctx, lambda: service.recipients(ctx, run_id))
 
 
 @router.post(

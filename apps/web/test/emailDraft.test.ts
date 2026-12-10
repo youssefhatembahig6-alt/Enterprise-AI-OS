@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { type Draft, fetchAttachment, sha256Hex, STATUS_TEXT } from "../src/actions.js";
-import { draftStatusLabel, prepareEmailDraft } from "../src/emailDraft.js";
+import { draftStatusLabel, prepareEmailDraft, recipientChoice } from "../src/emailDraft.js";
 import { executeChatTurn } from "../src/runStream.js";
 import type { RunView } from "../src/runView.js";
 
@@ -161,4 +161,13 @@ test("a revoked source keeps the PDF closed and says why", async () => {
     assert.match((err as Error).message, /no longer have access/);
     return true;
   });
+});
+
+test("people who cannot see the report are shown but cannot be chosen (review Dec 10)", () => {
+  const blocked = recipientChoice({ display_name: "Sales Reader", email: "s@x", can_receive: false });
+  assert.equal(blocked.disabled, true);
+  assert.match(blocked.label, /cannot see this report/);
+  const ok = recipientChoice({ display_name: "Fin", email: "f@x", can_receive: true });
+  assert.deepEqual(ok, { label: "Fin (f@x)", disabled: false });
+  assert.equal(recipientChoice({ display_name: "Any", email: "a@x" }).disabled, false);
 });
