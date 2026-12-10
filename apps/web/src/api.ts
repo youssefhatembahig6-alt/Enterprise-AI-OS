@@ -94,6 +94,8 @@ export interface ModelStatus {
   chat: { model: string | null; revision: string | null } | null;
   engine: Record<string, unknown> | null;
   error: string | null;
+  /** For revision_mismatch: which pinned value differs (e.g. GPU memory share). */
+  detail?: string | null;
   label: string | null;
   checked_at: number;
 }

@@ -48,6 +48,17 @@ def unauthenticated() -> ApiError:
     )
 
 
+def temporarily_unavailable() -> ApiError:
+    """A dependency (PostgreSQL, Redis) failed while checking access: retry, not sign in."""
+
+    return ApiError(
+        503,
+        "temporarily_unavailable",
+        "The server could not check your access just now. Try again shortly.",
+        {"Retry-After": "2"},
+    )
+
+
 def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(ApiError)
     async def _api_error(_: Request, exc: ApiError) -> JSONResponse:

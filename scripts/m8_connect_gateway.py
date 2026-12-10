@@ -266,7 +266,8 @@ def describe(s: dict[str, Any]) -> str:
     chat = s.get("chat") or {}
     if s.get("verified") and s.get("authenticated"):
         return f"Connected · {chat.get('model')}@{chat.get('revision')}"
-    return f"Model offline ({s.get('error')})"
+    detail = f": {s['detail']}" if s.get("detail") else ""
+    return f"Model offline ({s.get('error')}{detail})"
 
 
 def connect(url: str, new_token: bool = False) -> None:
