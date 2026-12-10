@@ -165,6 +165,7 @@ class DocState(TypedDict, total=False):
     planned: list[dict[str, Any]]  # legal pack: deterministic sentences from retrieval
     unverified: list[str]  # asked services no verified sentence addresses
     unstated: list[str]  # asked parts the cited documents do not state, said as such
+    unanswered: list[str]  # asked parts no published sentence addresses (review Dec 10)
     partial: dict[str, Any] | None  # sentences verification left out, and the parts unsaid
 
 
@@ -1084,6 +1085,38 @@ EXPIRY_TEXT = re.compile(
     re.I,
 )
 _PRONOUN_SUBJECT = re.compile(r"^(?:it|they|them|those|these|that|this)$", re.I)
+
+
+# A drafted sentence saying the documents do not state something ("The deadline ... is
+# not specified in the provided sources."). A quote cannot show an absence, so such a
+# sentence is never published with a citation: it becomes a stated gap and the answer is
+# not complete (review Dec 10, F3: the live answer cited "All leave requires manager
+# approval" for a deadline the policy does not give, and reported itself complete).
+_ABSENCE = re.compile(
+    r"\b(?:is|are|was|were)\s+not\s+(?:specified|stated|mentioned|provided|given|defined"
+    r"|indicated|addressed|covered|listed)\b"
+    r"|\b(?:does|do|did)\s+not\s+(?:specify|state|mention|say|provide|give|define|indicate"
+    r"|address|cover|list)\b"
+    r"|\bno\s+(?:information|mention|details?)\s+(?:is|are|was|were|about|on|of|regarding)\b",
+    re.I,
+)
+
+
+def absence_gaps(verified: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
+    """(the verified sentences that state something, the texts of those that only say the
+    documents are silent). A sentence whose own quote states the absence is kept. When
+    every sentence is such a gap, nothing is moved (the answer keeps its quotes)."""
+
+    kept: list[dict[str, Any]] = []
+    gaps: list[str] = []
+    for v in verified:
+        if _ABSENCE.search(str(v.get("text", ""))) and not _ABSENCE.search(str(v.get("quote", ""))):
+            gaps.append(str(v["text"]))
+        else:
+            kept.append(v)
+    if not kept:
+        return verified, []
+    return kept, gaps
 
 
 def unstated_expiry(question: str, verified: list[dict[str, Any]]) -> str | None:
@@ -2128,21 +2161,28 @@ class DocumentAnswerWorkflow(ReportWorkflow):
         # not finding it in the documents checked does not show the company lacks it.
         unverified = unverified_services(state["question"], verified) if services else []
         documents = self.kind == "documents"
-        unstated = unstated_expiry(state["question"], verified) if documents else None
+        gaps: list[str] = []
+        if documents:
+            verified, gaps = absence_gaps(verified)
+        unstated = None if gaps or not documents else unstated_expiry(state["question"], verified)
+        said = [*gaps, *([unstated] if unstated else [])]
+        # Asked parts nothing published addresses, not even a stated gap: always checked,
+        # not only when verification left a sentence out (review Dec 10, F3).
+        missing = [
+            p
+            for p in unaddressed_parts(state["question"], [*verified, *({"text": g} for g in said)])
+            if not any(p.lower() in u.lower() or u.lower() in p.lower() for u in unverified)
+        ]
         partial: dict[str, Any] | None = None
         if left_out:
-            missing = [
-                p
-                for p in unaddressed_parts(state["question"], verified)
-                if not any(p.lower() in u.lower() or u.lower() in p.lower() for u in unverified)
-            ]
             partial = {"left_out_sentences": left_out, "unverified_parts": missing}
         return {
             "sentences": verified,
             "checker_scores": values,
             "answer_feedback": [],
             "unverified": unverified,
-            "unstated": [unstated] if unstated else [],
+            "unstated": said,
+            "unanswered": [] if partial is not None else missing,
             "partial": partial,
         }
 
@@ -2272,11 +2312,23 @@ class DocumentAnswerWorkflow(ReportWorkflow):
             uncited += 1
         if uncited:
             verification["uncited_sentences"] = uncited
-        verification["completeness"] = (
-            {"complete": False, **partial}
-            if partial is not None
-            else {"complete": True, "left_out_sentences": 0, "unverified_parts": []}
-        )
+        unstated = list(state.get("unstated") or [])
+        unanswered = list(state.get("unanswered") or [])
+        if partial is not None:
+            completeness: dict[str, Any] = {"complete": False, **partial}
+        elif unstated or unanswered:
+            # Something asked is not in the documents checked (said as a gap) or not
+            # addressed at all: the answer is not complete.
+            completeness = {
+                "complete": False,
+                "left_out_sentences": 0,
+                "unverified_parts": unanswered,
+            }
+        else:
+            completeness = {"complete": True, "left_out_sentences": 0, "unverified_parts": []}
+        if unstated:
+            completeness["unstated"] = unstated
+        verification["completeness"] = completeness
         return verification
 
     def _arabic(self, state: DocState, sentences: list[str]) -> list[str] | None:
