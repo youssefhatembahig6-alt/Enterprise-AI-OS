@@ -1529,6 +1529,26 @@ def unsure_row(quote: str, question: str) -> bool:
     return len(asked) == 1 and other_amounts(question) and bool(percent_ranges(quote))
 
 
+def range_comparison(quote: str, question: str) -> str | None:
+    """Where the question's one percentage falls when the quote is a table row with one
+    percentage range that includes it: "Your 15% is in the row “Above 10% up to 20%”."
+    (review Dec 10, F12). The 8B model keeps the employee's "15%" in its sentence, which no
+    row states; the published sentence is then the row itself plus this, both made by rules,
+    and the checker judges the row."""
+
+    asked = {Decimal(m.group(1)) for m in _ASKED_PCT.finditer(question)}
+    if len(asked) != 1 or other_amounts(question) or _NEGATION_WORDS.search(question):
+        return None
+    cells = [c.strip() for c in quote.replace("**", "").strip().strip("|").split("|")]
+    if len(cells) < 2 or not cells[0]:
+        return None
+    (value,) = asked
+    ranges = percent_ranges(cells[0])
+    if len(ranges) != 1 or not ranges[0].holds(value) or percent_ranges(" ".join(cells[1:])):
+        return None
+    return f"Your {value.normalize():f}% is in the row \u201c{cells[0]}\u201d."
+
+
 def outside_range(quote: str, question: str) -> str | None:
     """The question's one percentage when the quote states ranges and none includes it: the
     quote is a different row of the rule ("above 10% up to 20%" for a 25% discount)."""
@@ -1729,7 +1749,11 @@ def _check_sentence(
     if not shown:
         sentence = {**sentence, "text": _with_currency(sentence["text"], quote, passage)}
     compared = (
-        None if shown else stated_comparison(quote, question) or prose_comparison(quote, question)
+        None
+        if shown
+        else stated_comparison(quote, question)
+        or prose_comparison(quote, question)
+        or range_comparison(quote, question)
     )
     window = None if shown or compared else window_comparison(quote, question)
     if window:
