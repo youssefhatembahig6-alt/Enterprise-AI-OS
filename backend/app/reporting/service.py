@@ -766,7 +766,7 @@ class ReportService:
             "semantics": row.semantics,
             "dataset_fingerprint": row.dataset_fingerprint,
             "policy_epoch": row.policy_epoch,
-            "executed_at": row.executed_at.isoformat(),
+            "executed_at": store.evidence_time(row.executed_at),
             "result_sha256": row.result_sha256,
             "integrity": "verified" if recomputed == row.result_sha256 else "mismatch",
         }
