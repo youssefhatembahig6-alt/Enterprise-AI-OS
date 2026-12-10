@@ -70,3 +70,69 @@ def test_two_years_asked_for_only_stay_two_years() -> None:
     ):
         ends = _ends(question)
         assert ReportWorkflow._years_as_span(ends, FIRST, CUTOFF, question) is ends, question
+
+
+EACH_Q = "Compare total sales revenue for each year from 2023 to 2026"
+
+
+def _every_year(question: str) -> Any:
+    years = ["2023", "2024", "2025", "2026"]
+    return planned({"measures": ["net_sales"], "periods": {"each": years}}, question)
+
+
+def test_years_inside_a_named_range_are_asked_for() -> None:
+    """Live Dec 10: the plan check refused 2024 and 2025 as years the question did not name,
+    so 'each year from 2023 to 2026' could never be answered."""
+
+    workflow = ReportWorkflow.__new__(ReportWorkflow)
+    state: Any = {"question": EACH_Q, "dataset": {"reference_date": CUTOFF, "first_date": FIRST}}
+    assert workflow._unasked_years(state, _every_year(EACH_Q)) is None
+    result = workflow._clip(state, _every_year(EACH_Q))
+    assert "plan" in result, result  # the covered part is answered, by year
+
+
+def test_two_years_asked_for_only_still_flag_an_added_year() -> None:
+    question = "Compare sales between 2024 and 2026 only"
+    workflow = ReportWorkflow.__new__(ReportWorkflow)
+    state: Any = {"question": question, "dataset": {"reference_date": CUTOFF, "first_date": FIRST}}
+    extra = planned({"measures": ["net_sales"], "periods": {"each": ["2023", "2026"]}}, question)
+    assert workflow._unasked_years(state, extra) == "2024 and 2026"
+
+
+def _year_groups() -> list[Any]:
+    from decimal import Decimal
+
+    from app.reporting import analysis as an
+
+    figures = [("2024", "96667025"), ("2025", "267520412"), ("2026", "264861860")]
+    return [
+        an.Group(i, (y,), y, (y,), {"net_sales": Decimal(v)}) for i, (y, v) in enumerate(figures)
+    ]
+
+
+def test_partial_end_years_are_left_out_of_ordinary_changes_too() -> None:
+    """Live Dec 10: when the model's plan was not a plain trend (here: ordered), the answer
+    said 'rose 174% from 2024 to 2026' and 'largest rise 2024 to 2025' between partial years."""
+
+    from dataclasses import replace
+
+    from app.reporting import analysis as an
+
+    workflow = ReportWorkflow.__new__(ReportWorkflow)
+    state: Any = {"question": EACH_Q, "dataset": {"reference_date": CUTOFF, "first_date": FIRST}}
+    plan = replace(workflow._clip(state, _every_year(EACH_Q))["plan"], order="desc")
+    assert not an.is_trend(plan, _year_groups())
+    text = " ".join(
+        f.english
+        for f in an.facts(
+            plan,
+            _year_groups(),
+            {"net_sales": sum(g.values["net_sales"] for g in _year_groups())},
+            "USD",
+        )
+    )
+    assert "Only 2025 is a whole year in the data" in text
+    assert "2024 (from 1 July 2024 only)" in text
+    assert "Largest rise" not in text and "174.0%" not in text
+    # Nor ranked: 2024 is lowest only because the data starts in July.
+    assert "lowest" not in text and "176.7%" not in text

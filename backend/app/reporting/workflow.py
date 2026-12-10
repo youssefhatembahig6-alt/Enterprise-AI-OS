@@ -1063,9 +1063,10 @@ class ReportWorkflow:
         named = sorted(set(an._YEAR.findall(question)))
         if not named or _RELATIVE_YEAR.search(question):
             return None
+        asked = set(named) | ranged_years(question)
         for period in planned.periods:
             years = {str(period.start.year), str(period.end.year)}
-            if not years & set(named) and self._unavailable(state, period) is not None:
+            if not years & asked and self._unavailable(state, period) is not None:
                 return " and ".join(named)
         return None
 
@@ -2269,6 +2270,23 @@ _YEAR_RANGE = re.compile(
     r"|\b(20\d\d)\s*[-\u2013]\s*(20\d\d)\b",
     re.IGNORECASE,
 )
+
+
+def ranged_years(question: str) -> set[str]:
+    """Every year inside a range the question names ("each year from 2023 to 2026" asks for
+    2024 and 2025 too), unless it asks for just the two years. Live Dec 10: the plan check
+    rejected 2024 and 2025 as years the question did not name."""
+
+    if _JUST_TWO_YEARS.search(question):
+        return set()
+    found: set[str] = set()
+    for m in _YEAR_RANGE.finditer(question):
+        ends = [int(y) for y in m.groups() if y]
+        if len(ends) == 2 and ends[0] < ends[1] <= ends[0] + 20:
+            found |= {str(y) for y in range(ends[0], ends[1] + 1)}
+    return found
+
+
 # "between 2024 and 2026 only", "just 2024 and 2026": those two years, not the range.
 _JUST_TWO_YEARS = re.compile(
     r"\b20\d\d\s+(?:and|&)\s+20\d\d\s+only\b"
