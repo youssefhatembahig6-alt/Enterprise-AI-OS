@@ -1875,7 +1875,7 @@ def test_task_requests_are_validated(
 ) -> None:
     client = make_client()
     token = login(client, actions_db, FINANCE)
-    bad = [
+    bad: list[dict[str, Any]] = [
         {"recipient_user_id": recipient, "to_manager": True},  # both recipients
         {"recipient_user_id": recipient, "timezone": None},  # half a clock rule
         {"recipient_user_id": recipient, "weekdays": 0},

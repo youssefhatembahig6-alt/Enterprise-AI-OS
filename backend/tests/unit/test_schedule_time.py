@@ -18,8 +18,8 @@ from app.actions.schedule_time import (
 CAIRO = "Africa/Cairo"
 
 
-def at(*args: int) -> datetime:
-    return datetime(*args, tzinfo=UTC)
+def at(year: int, month: int, day: int, hour: int = 0, minute: int = 0) -> datetime:
+    return datetime(year, month, day, hour, minute, tzinfo=UTC)
 
 
 def test_later_today_when_the_time_has_not_passed() -> None:
