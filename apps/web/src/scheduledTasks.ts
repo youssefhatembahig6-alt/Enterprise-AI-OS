@@ -171,6 +171,9 @@ function clockOf(text: string): string {
   return `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
 }
 
+const DELIVERY =
+  /^\s*(?:please\s+)?(?:send|e-?mail|mail)(?:\s+(?:to\s+)?(?:my\s+manager|me|the\s+team|us))?(?:\s+(?:with|a\s+copy\s+of))?\s+|^\s*(?:ابعت|ابعث|ارسل|أرسل)(?:\s*(?:لمديري|لمدير|لي|ليا))?\s+/iu;
+
 /** The question each run asks: the request without its "every day at 9" part. */
 function runQuestion(text: string): string {
   let q = text;
@@ -178,6 +181,8 @@ function runQuestion(text: string): string {
   for (const [re] of DAY_WORDS) q = q.replace(new RegExp(re.source, "gi"), " ");
   q = q.replace(/\b(?:and\s+)?(?:sun|mon|tues|wednes|thurs|fri|satur)days?\b/gi, " ");
   q = q.replace(new RegExp(CLOCK.source, "gi"), " ").replace(/\b(?:in\s+the\s+)?(?:morning|evening)\b/gi, " ");
+  // The delivery is the task's job, not the question's: "send my manager X" asks only X.
+  q = q.replace(DELIVERY, " ").replace(/\s+to\s+(?:my\s+manager|me)\s*([.?!]?)\s*$/i, "$1");
   q = q.replace(/\s+([,.?!])/g, "$1").replace(/^[\s,.]+|[\s,]+$/g, "").replace(/\s{2,}/g, " ");
   return q ? q.charAt(0).toUpperCase() + q.slice(1) : text.trim();
 }

@@ -20,7 +20,7 @@ test("an everyday request to the manager fills the form", () => {
   assert.equal(t.weekdays, EVERY_DAY);
   assert.equal(t.runTime, "09:00");
   assert.equal(t.toManager, true);
-  assert.equal(t.question, "Send my manager yesterday's sales report");
+  assert.equal(t.question, "Yesterday's sales report");
   assert.equal(t.timezone, TZ);
   assert.equal(t.autoSend, false, "sending without review is always the employee's choice");
 });
@@ -39,6 +39,14 @@ test("Arabic requests are read too", () => {
   assert.equal(t.weekdays, EVERY_DAY);
   assert.equal(t.runTime, "10:00");
   assert.equal(t.toManager, true);
+});
+
+test("the question leaves out who gets the email", () => {
+  const q = (text: string) => suggestTask(text, TZ)?.question;
+  assert.equal(q("Every Sunday at 9am send my manager NileTech's net fulfilled sales for Q3 2026"), "NileTech's net fulfilled sales for Q3 2026");
+  assert.equal(q("every working day email me yesterday's sales"), "Yesterday's sales");
+  assert.equal(q("daily at 8 send the sales for last week to my manager"), "The sales for last week");
+  assert.equal(q("ابعت لمديري تقرير مبيعات امبارح كل يوم الساعة 10"), "تقرير مبيعات امبارح");
 });
 
 test("one-off questions are not suggestions", () => {
