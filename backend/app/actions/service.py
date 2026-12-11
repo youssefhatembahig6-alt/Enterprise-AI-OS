@@ -23,7 +23,7 @@ import secrets
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -41,6 +41,7 @@ from app.actions.contracts import (
     RecipientOut,
     ScheduleCreate,
     ScheduleOut,
+    ScheduleUpdate,
     SendRequest,
     VersionRef,
 )
@@ -56,6 +57,7 @@ from app.actions.render import (
     render_short_email,
     source_sha256,
 )
+from app.actions.schedule_time import BadTimezone, describe, next_slot, zone
 from app.config import Settings
 from app.db.engine import tenant_transaction
 from app.reporting import store as report_store
@@ -224,6 +226,7 @@ class ActionService:
                     or not content_decision(conn, ctx.user_id, run).allowed
                 ):
                     raise not_found()
+            manager = store.manager_of(conn, ctx.user_id)
             return [
                 RecipientOut(
                     user_id=u.id,
@@ -232,6 +235,7 @@ class ActionService:
                     can_receive=(
                         None if run is None else content_decision(conn, u.id, run).allowed
                     ),
+                    is_my_manager=u.id == manager,
                 )
                 for u in store.list_active_users(conn)
             ]
@@ -586,35 +590,98 @@ class ActionService:
             assert row is not None  # noqa: S101 - checked by attachment_problem
             return row
 
-    # -- briefing schedules ----------------------------------------------------------
+    # -- scheduled tasks (briefing schedules) ----------------------------------------
+
+    def _resolve_recipient(
+        self, conn: Any, owner: UUID, recipient_user_id: UUID | None, to_manager: bool
+    ) -> store.UserRow:
+        if to_manager:
+            manager = store.manager_of(conn, owner)
+            if manager is None:
+                raise ActionError(
+                    422,
+                    "no_manager",
+                    "No manager is recorded for you. Ask an administrator to set one, or"
+                    " choose the person to send to.",
+                    "no_manager",
+                )
+            recipient_user_id = manager
+        assert recipient_user_id is not None  # noqa: S101 - the request model requires one
+        recipient = store.load_user(conn, recipient_user_id)
+        if recipient is None or not recipient.active:
+            raise gate_error("recipient_not_found" if recipient is None else "recipient_inactive")
+        return recipient
+
+    @staticmethod
+    def _check_question(question: str, kind_of: Callable[[str], str]) -> None:
+        if kind_of(question) != "report":
+            raise ActionError(
+                422,
+                "unsupported_question",
+                "Scheduled tasks can send verified sales reports only. Ask for sales"
+                ' figures for a period, for example "yesterday\'s sales" or "sales for'
+                ' last week".',
+            )
+
+    @staticmethod
+    def _check_zone(timezone: str | None) -> None:
+        if timezone is None:
+            return
+        try:
+            zone(timezone)
+        except BadTimezone as exc:
+            raise ActionError(422, "invalid_timezone", "Unknown time zone.") from exc
+
+    def _audit_auto_send(self, conn: Any, ctx: AccessContext, schedule_id: UUID, on: bool) -> None:
+        """The owner's standing approval (or its withdrawal), given in this session."""
+
+        self._audit(
+            conn,
+            ctx,
+            tenant_id=ctx.tenant_id,
+            user_id=ctx.user_id,
+            action="briefing.auto_send",
+            decision="allow" if on else "info",
+            reason="auto_send_approved" if on else "auto_send_withdrawn",
+            details={"schedule_id": str(schedule_id), "session_id": str(ctx.session_id)},
+        )
 
     def create_schedule(
         self, ctx: AccessContext, body: ScheduleCreate, kind_of: Callable[[str], str]
     ) -> ScheduleOut:
         with tenant_transaction(self.engine, ctx.tenant_id, ctx.user_id) as conn:
-            if reason := gate.capability(conn, delivery=False):
+            if reason := gate.capability(conn, delivery=body.auto_send):
                 raise gate_error(reason)
-            if kind_of(body.question) != "report":
-                raise ActionError(
-                    422,
-                    "unsupported_question",
-                    "Scheduled briefings support verified sales report questions only.",
-                )
-            recipient = store.load_user(conn, body.recipient_user_id)
-            if recipient is None or not recipient.active:
-                raise gate_error(
-                    "recipient_not_found" if recipient is None else "recipient_inactive"
-                )
+            self._check_question(body.question, kind_of)
+            self._check_zone(body.timezone)
+            recipient = self._resolve_recipient(
+                conn, ctx.user_id, body.recipient_user_id, body.to_manager
+            )
+            now = datetime.now(UTC)
+            if body.run_time is not None:
+                assert body.weekdays is not None and body.timezone is not None  # noqa: S101
+                first = next_slot(now, body.run_time, body.weekdays, body.timezone)
+                interval = 86400
+            else:
+                assert body.first_run_at is not None  # noqa: S101
+                assert body.interval_seconds is not None  # noqa: S101
+                first, interval = body.first_run_at, body.interval_seconds
             row = store.ScheduleRow(
                 uuid.uuid4(),
                 ctx.tenant_id,
                 ctx.user_id,
                 recipient.id,
                 body.question.strip(),
-                body.interval_seconds,
-                body.first_run_at,
+                interval,
+                first,
                 True,
-                datetime.now(UTC),
+                now,
+                title=body.title.strip() if body.title else None,
+                run_time=body.run_time,
+                weekdays=body.weekdays,
+                timezone=body.timezone,
+                to_manager=body.to_manager,
+                auto_send=body.auto_send,
             )
             store.insert_schedule(conn, row)
             self._audit(
@@ -625,8 +692,16 @@ class ActionService:
                 action="briefing.create",
                 decision="info",
                 reason="schedule_created",
-                details={"schedule_id": str(row.id), "interval_seconds": row.interval_seconds},
+                details={
+                    "schedule_id": str(row.id),
+                    "interval_seconds": row.interval_seconds,
+                    "rule": rule_text(row),
+                    "to_manager": row.to_manager,
+                    "auto_send": row.auto_send,
+                },
             )
+            if row.auto_send:
+                self._audit_auto_send(conn, ctx, row.id, True)
             saved = store.load_schedule(conn, row.id, ctx.user_id)
             assert saved is not None  # noqa: S101
             return _schedule_out(conn, saved)
@@ -635,29 +710,154 @@ class ActionService:
         with tenant_transaction(self.engine, ctx.tenant_id, ctx.user_id) as conn:
             return [_schedule_out(conn, s) for s in store.list_schedules(conn, ctx.user_id)]
 
-    def deactivate_schedule(self, ctx: AccessContext, schedule_id: UUID) -> ScheduleOut:
+    def _owned(self, conn: Any, ctx: AccessContext, schedule_id: UUID) -> store.ScheduleRow:
+        schedule = store.lock_owned_schedule(conn, schedule_id, ctx.user_id)
+        if schedule is None:
+            raise not_found()
+        return schedule
+
+    def update_schedule(
+        self,
+        ctx: AccessContext,
+        schedule_id: UUID,
+        body: ScheduleUpdate,
+        kind_of: Callable[[str], str],
+    ) -> ScheduleOut:
+        fields = body.model_fields_set
         with tenant_transaction(self.engine, ctx.tenant_id, ctx.user_id) as conn:
-            schedule = store.load_schedule(conn, schedule_id, ctx.user_id)
-            if schedule is None:
-                raise not_found()
+            schedule = self._owned(conn, ctx, schedule_id)
+            changes: dict[str, Any] = {}
+            if "title" in fields:
+                changes["title"] = body.title.strip() if body.title else None
+            if body.question is not None:
+                self._check_question(body.question, kind_of)
+                changes["question"] = body.question.strip()
+            if body.to_manager is not None or body.recipient_user_id is not None:
+                to_manager = bool(body.to_manager)
+                recipient = self._resolve_recipient(
+                    conn, ctx.user_id, body.recipient_user_id, to_manager
+                )
+                changes["recipient_user_id"] = recipient.id
+                changes["to_manager"] = to_manager
+            if body.run_time is not None:
+                assert body.weekdays is not None and body.timezone is not None  # noqa: S101
+                self._check_zone(body.timezone)
+                changes.update(
+                    run_time=body.run_time,
+                    weekdays=body.weekdays,
+                    timezone=body.timezone,
+                    interval_seconds=86400,
+                    next_run_at=next_slot(
+                        datetime.now(UTC), body.run_time, body.weekdays, body.timezone
+                    ),
+                )
+            if body.auto_send is not None and body.auto_send != schedule.auto_send:
+                if body.auto_send and (reason := gate.capability(conn, delivery=True)):
+                    raise gate_error(reason)
+                changes["auto_send"] = body.auto_send
+            if not changes:
+                raise ActionError(422, "no_changes", "Nothing to change.")
+            store.update_schedule(conn, schedule.id, **changes)
+            self._audit(
+                conn,
+                ctx,
+                tenant_id=ctx.tenant_id,
+                user_id=ctx.user_id,
+                action="briefing.update",
+                decision="info",
+                reason="schedule_updated",
+                details={"schedule_id": str(schedule.id), "fields": sorted(changes)},
+            )
+            if "auto_send" in changes:
+                self._audit_auto_send(conn, ctx, schedule.id, changes["auto_send"])
+            saved = store.load_schedule(conn, schedule.id, ctx.user_id)
+            assert saved is not None  # noqa: S101
+            return _schedule_out(conn, saved)
+
+    def set_schedule_active(
+        self, ctx: AccessContext, schedule_id: UUID, active: bool
+    ) -> ScheduleOut:
+        """Pause, or resume from the next future slot (paused slots are not replayed)."""
+
+        with tenant_transaction(self.engine, ctx.tenant_id, ctx.user_id) as conn:
+            schedule = self._owned(conn, ctx, schedule_id)
+            changes: dict[str, Any] = {"active": active}
+            if active and not schedule.active:
+                changes["next_run_at"] = upcoming(schedule, datetime.now(UTC))
+            store.update_schedule(conn, schedule.id, **changes)
+            self._audit(
+                conn,
+                ctx,
+                tenant_id=ctx.tenant_id,
+                user_id=ctx.user_id,
+                action="briefing.activate" if active else "briefing.deactivate",
+                decision="info",
+                reason="schedule_resumed" if active else "schedule_deactivated",
+                details={"schedule_id": str(schedule.id)},
+            )
+            saved = store.load_schedule(conn, schedule.id, ctx.user_id)
+            assert saved is not None  # noqa: S101
+            return _schedule_out(conn, saved)
+
+    def deactivate_schedule(self, ctx: AccessContext, schedule_id: UUID) -> ScheduleOut:
+        return self.set_schedule_active(ctx, schedule_id, False)
+
+    def delete_schedule(self, ctx: AccessContext, schedule_id: UUID) -> None:
+        """Hide and stop the task. The row and its runs stay for the audit trail."""
+
+        with tenant_transaction(self.engine, ctx.tenant_id, ctx.user_id) as conn:
+            schedule = self._owned(conn, ctx, schedule_id)
+            store.update_schedule(conn, schedule.id, active=False, deleted=True)
+            self._audit(
+                conn,
+                ctx,
+                tenant_id=ctx.tenant_id,
+                user_id=ctx.user_id,
+                action="briefing.delete",
+                decision="info",
+                reason="schedule_deleted",
+                details={"schedule_id": str(schedule.id)},
+            )
+
+    def run_now(self, ctx: AccessContext, schedule_id: UUID) -> ScheduleOut:
+        """Start one run now, outside the rule (the next due time is unchanged). The
+        action worker picks it up within its next pass, as it does a due run."""
+
+        with tenant_transaction(self.engine, ctx.tenant_id, ctx.user_id) as conn:
+            schedule = self._owned(conn, ctx, schedule_id)
+            if reason := gate.capability(conn, delivery=False):
+                raise gate_error(reason)
+            if store.has_running_occurrence(conn, schedule.id):
+                raise ActionError(
+                    409, "already_running", "This task is already running. Wait for it to finish."
+                )
+            epoch = int(
+                conn.execute(
+                    text("SELECT policy_epoch FROM tenants WHERE id = :t"), {"t": ctx.tenant_id}
+                ).scalar_one()
+            )
+            occurrence_id = uuid.uuid4()
             conn.execute(
                 text(
-                    "UPDATE briefing_schedules SET active = false, updated_at = clock_timestamp()"
-                    " WHERE id = :id"
+                    """
+                    INSERT INTO briefing_occurrences (id, tenant_id, schedule_id, due_at,
+                                                      policy_epoch, status, manual)
+                    VALUES (:id, :t, :s, clock_timestamp(), :epoch, 'running', true)
+                    """
                 ),
-                {"id": schedule_id},
+                {"id": occurrence_id, "t": ctx.tenant_id, "s": schedule.id, "epoch": epoch},
             )
             self._audit(
                 conn,
                 ctx,
                 tenant_id=ctx.tenant_id,
                 user_id=ctx.user_id,
-                action="briefing.deactivate",
+                action="briefing.run_now",
                 decision="info",
-                reason="schedule_deactivated",
-                details={"schedule_id": str(schedule_id)},
+                reason="manual_run_started",
+                details={"schedule_id": str(schedule.id), "occurrence_id": str(occurrence_id)},
             )
-            saved = store.load_schedule(conn, schedule_id, ctx.user_id)
+            saved = store.load_schedule(conn, schedule.id, ctx.user_id)
             assert saved is not None  # noqa: S101
             return _schedule_out(conn, saved)
 
@@ -763,6 +963,97 @@ def create_draft_in(
     return action
 
 
+@dataclass(frozen=True, slots=True)
+class StandingSend:
+    """The result of an auto-send attempt: queued (``execution_key``) or a reason."""
+
+    execution_key: UUID | None
+    reason: str | None
+
+
+def queue_standing_send(
+    conn: Any,
+    settings: Settings,
+    *,
+    tenant_id: UUID,
+    schedule: store.ScheduleRow,
+    action_id: UUID,
+) -> StandingSend:
+    """Send a scheduled task's new draft without a review, on the owner's standing
+    approval (``auto_send``, given in a signed-in session when the task was saved or
+    edited; ADR 0603). Runs in the scheduler's tenant transaction.
+
+    The same current-state checks as an interactive send run here, under the tenant
+    policy-epoch lock: sender, packs and the mail connector, source access and the
+    recipient's access. The approval row is bound to the schedule instead of a session,
+    is never handed out as a token, and is consumed in this transaction together with the
+    outbox row, so delivery treats it exactly as a consumed session approval."""
+
+    conn.execute(text("SELECT lock_tenant_policy_epoch()"))
+    action = store.load_action(conn, action_id, schedule.owner_user_id, lock=True)
+    if action is None or action.status != "draft":
+        return StandingSend(None, "action_unavailable")
+    current = store.load_version(conn, action.id, action.version)
+    assert current is not None  # noqa: S101
+    result = gate.check(
+        conn,
+        owner_user_id=schedule.owner_user_id,
+        source_run_id=action.source_run_id,
+        recipient_user_id=current.recipient_user_id,
+        delivery=True,
+        expected_source_sha=current.source_sha256,
+        expected_email=current.recipient_email,
+    )
+    if not result.ok:
+        return StandingSend(None, result.reason or "blocked")
+    approval_id = uuid.uuid4()
+    store.insert_approval(
+        conn,
+        approval_id=approval_id,
+        tenant_id=tenant_id,
+        action_id=action.id,
+        version=current.version,
+        draft_sha=current.draft_sha256,
+        actor=schedule.owner_user_id,
+        session_id=None,
+        # Never handed out: nobody can present it to the send endpoint.
+        token_sha=token_hash(secrets.token_urlsafe(32)),
+        ttl_seconds=settings.action_approval_ttl_seconds,
+        schedule_id=schedule.id,
+    )
+    if not store.consume_approval(conn, approval_id):
+        return StandingSend(None, "approval_rejected")
+    key = uuid.uuid4()
+    store.insert_outbox(
+        conn,
+        execution_key=key,
+        tenant_id=tenant_id,
+        action_id=action.id,
+        version=current.version,
+        approval_id=approval_id,
+        message_id=f"<{key}@{settings.mail_message_id_domain}>",
+    )
+    store.set_action(conn, action.id, status="queued")
+    record_audit_event(
+        conn,
+        request_id=None,
+        tenant_id=tenant_id,
+        user_id=schedule.owner_user_id,
+        event_type="action.email",
+        action="email.send",
+        decision="allow",
+        reason="queued_auto_send",
+        details={
+            "action_id": str(action.id),
+            "approval_id": str(approval_id),
+            "schedule_id": str(schedule.id),
+            "execution_key": str(key),
+            "version": current.version,
+        },
+    )
+    return StandingSend(key, None)
+
+
 def _delivery(outbox: store.OutboxRow | None) -> DeliveryOut | None:
     if outbox is None:
         return None
@@ -779,17 +1070,57 @@ def _delivery(outbox: store.OutboxRow | None) -> DeliveryOut | None:
     )
 
 
+def rule_text(s: store.ScheduleRow) -> str:
+    if s.run_time is not None and s.weekdays is not None:
+        return describe(s.run_time, s.weekdays)
+    days, rest = divmod(s.interval_seconds, 86400)
+    if rest == 0:
+        return "Every day" if days == 1 else f"Every {days} days"
+    hours = s.interval_seconds // 3600
+    return "Every hour" if hours == 1 else f"Every {hours} hours"
+
+
+def upcoming(s: store.ScheduleRow, now: datetime) -> datetime:
+    """The first slot of the schedule's rule strictly after ``now``."""
+
+    if s.run_time is not None and s.weekdays is not None and s.timezone is not None:
+        return next_slot(now, s.run_time, s.weekdays, s.timezone)
+    step = timedelta(seconds=s.interval_seconds)
+    if s.next_run_at > now:
+        return s.next_run_at
+    behind = (now - s.next_run_at) // step + 1
+    return s.next_run_at + step * behind
+
+
 def _schedule_out(conn: Any, s: store.ScheduleRow) -> ScheduleOut:
     recipient = store.load_user(conn, s.recipient_user_id)
+    occurrences = store.list_occurrences(conn, s.id)
+    email: dict[UUID, str] = {}
+    action_ids = [o.action_id for o in occurrences if o.action_id is not None]
+    if action_ids:
+        email = {
+            r.id: r.status
+            for r in conn.execute(
+                text("SELECT id, status FROM email_actions WHERE id = ANY(:ids)"),
+                {"ids": action_ids},
+            ).all()
+        }
     return ScheduleOut(
         schedule_id=s.id,
+        title=s.title,
         question=s.question,
         recipient=RecipientOut(
             user_id=s.recipient_user_id,
             display_name=recipient.display_name if recipient else "",
             email=recipient.email if recipient else "",
         ),
+        to_manager=s.to_manager,
         interval_seconds=s.interval_seconds,
+        run_time=s.run_time,
+        weekdays=s.weekdays,
+        timezone=s.timezone,
+        rule=rule_text(s),
+        auto_send=s.auto_send,
         next_run_at=s.next_run_at,
         active=s.active,
         created_at=s.created_at,
@@ -801,7 +1132,10 @@ def _schedule_out(conn: Any, s: store.ScheduleRow) -> ScheduleOut:
                 status_reason=o.status_reason,
                 run_id=o.run_id,
                 action_id=o.action_id,
+                manual=o.manual,
+                email_status=email.get(o.action_id) if o.action_id else None,
+                finished_at=o.updated_at if o.status != "running" else None,
             )
-            for o in store.list_occurrences(conn, s.id)
+            for o in occurrences
         ],
     )

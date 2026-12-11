@@ -127,11 +127,11 @@ def decode_audit_cursor(cursor: str) -> tuple[datetime, UUID]:
 
 _USERS_ALL = (
     "SELECT u.id, u.email, u.display_name, u.status, u.clearance, u.country,"
-    " u.department, u.updated_at FROM users u ORDER BY u.email"
+    " u.department, u.manager_user_id, u.updated_at FROM users u ORDER BY u.email"
 )
 _USERS_ONE = (
     "SELECT u.id, u.email, u.display_name, u.status, u.clearance, u.country,"
-    " u.department, u.updated_at FROM users u WHERE u.id = :uid"
+    " u.department, u.manager_user_id, u.updated_at FROM users u WHERE u.id = :uid"
 )
 
 
@@ -258,6 +258,7 @@ class AdminService:
                 "clearance": row.clearance,
                 "country": row.country,
                 "department": row.department,
+                "manager_user_id": str(row.manager_user_id) if row.manager_user_id else None,
                 "roles": roles.get(row.id, []),
                 "groups": groups.get(row.id, []),
                 "external_accounts": accounts.get(row.id, {}),
@@ -331,7 +332,14 @@ class AdminService:
         self, ctx: AccessContext, user_id: UUID, changes: dict[str, Any]
     ) -> dict[str, Any]:
         scope = _require(ctx, Capability.IDENTITY_ADMIN)
-        allowed = {"status", "clearance", "country", "department", "display_name"}
+        allowed = {
+            "status",
+            "clearance",
+            "country",
+            "department",
+            "display_name",
+            "manager_user_id",
+        }
         changes = {k: v for k, v in changes.items() if k in allowed}
         if not changes:
             raise AdminInvalid("no_changes", "Nothing to change.")
@@ -345,6 +353,15 @@ class AdminService:
                 raise AdminInvalid("cannot_deactivate_self", "You cannot deactivate yourself.")
             if "department" in changes and not _in_scope(scope, changes["department"]):
                 raise AdminForbidden
+            if changes.get("manager_user_id") is not None:
+                # "My manager" for scheduled tasks. Only someone this administrator can see,
+                # active, and not the user themself.
+                manager = changes["manager_user_id"]
+                if manager == user_id:
+                    raise AdminInvalid("manager_is_self", "A user cannot be their own manager.")
+                target = self._target(conn, scope, manager)
+                if target.status != "active":
+                    raise AdminInvalid("manager_inactive", "The manager must be an active user.")
             sets = ", ".join(f"{k} = :{k}" for k in sorted(changes))
             try:
                 conn.execute(

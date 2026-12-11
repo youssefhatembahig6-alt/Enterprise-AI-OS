@@ -65,7 +65,7 @@ def _get() -> _Components:
                 engine,
                 settings,
                 delivery,
-                BriefingRunner(engine, reports.create_run_for),
+                BriefingRunner(engine, reports.create_run_for, settings),
                 email_dispatch.dispatch,
             )
             _components = _Components(delivery, worker)

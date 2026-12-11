@@ -1,0 +1,78 @@
+// Dec 11 2026: scheduled tasks — chat suggestions, presets and run results.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  EVERY_DAY,
+  MON,
+  repeatOf,
+  runResult,
+  SUN,
+  SUN_THU,
+  suggestTask,
+  WED,
+} from "../src/scheduledTasks.js";
+
+const TZ = "Africa/Cairo";
+
+test("an everyday request to the manager fills the form", () => {
+  const t = suggestTask("Every day at 9 send my manager yesterday's sales report", TZ);
+  assert.ok(t);
+  assert.equal(t.weekdays, EVERY_DAY);
+  assert.equal(t.runTime, "09:00");
+  assert.equal(t.toManager, true);
+  assert.equal(t.question, "Send my manager yesterday's sales report");
+  assert.equal(t.timezone, TZ);
+  assert.equal(t.autoSend, false, "sending without review is always the employee's choice");
+});
+
+test("times, weekdays and working days are read", () => {
+  assert.equal(suggestTask("daily at 5:30 pm email the sales figures for last week", TZ)?.runTime, "17:30");
+  assert.equal(suggestTask("every Monday and Wednesday send the sales report for last week", TZ)?.weekdays, MON | WED);
+  assert.equal(suggestTask("every working day send me yesterday's sales report", TZ)?.weekdays, SUN_THU);
+  assert.equal(suggestTask("weekly send the team the sales report for last week", TZ)?.weekdays, SUN);
+  assert.equal(suggestTask("every morning send the sales report", TZ)?.runTime, "08:00");
+});
+
+test("Arabic requests are read too", () => {
+  const t = suggestTask("ابعت لمديري تقرير مبيعات امبارح كل يوم الساعة 10", TZ);
+  assert.ok(t);
+  assert.equal(t.weekdays, EVERY_DAY);
+  assert.equal(t.runTime, "10:00");
+  assert.equal(t.toManager, true);
+});
+
+test("one-off questions are not suggestions", () => {
+  assert.equal(suggestTask("What were net sales for Q1 2026?", TZ), null);
+  assert.equal(suggestTask("Send my manager the sales report for March", TZ), null);
+  assert.equal(suggestTask("How many days do I get every year?", TZ), null);
+  assert.equal(suggestTask("", TZ), null);
+});
+
+test("weekday presets", () => {
+  assert.equal(repeatOf(EVERY_DAY), "daily");
+  assert.equal(repeatOf(SUN_THU), "workdays");
+  assert.equal(repeatOf(MON), "weekly");
+  assert.equal(repeatOf(MON | WED), "custom");
+});
+
+const occ = (status: string, extra: Record<string, unknown> = {}) => ({
+  occurrence_id: "o",
+  due_at: "2026-12-11T06:00:00Z",
+  status,
+  status_reason: null,
+  run_id: null,
+  action_id: null,
+  ...extra,
+});
+
+test("run results read as plain words", () => {
+  assert.deepEqual(runResult(occ("sent", { email_status: "delivered" })), { tone: "ok", text: "Sent" });
+  assert.equal(runResult(occ("sent", { email_status: "queued" })).text, "Sending…");
+  assert.equal(runResult(occ("review")).text, "Waiting for your review in Approvals");
+  assert.match(
+    runResult(occ("review", { status_reason: "auto_send_stopped:recipient_not_authorized" })).text,
+    /^Not sent: the recipient is not allowed to see this report\./,
+  );
+  assert.equal(runResult(occ("blocked", { status_reason: "no_manager" })).text, "Stopped: no manager is recorded for you");
+  assert.match(runResult(occ("failed", { status_reason: "run_denied:x" })).text, /could not produce a verified report/);
+});
