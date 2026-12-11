@@ -1018,14 +1018,18 @@ export function ChatPage({
   const startResize = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     e.preventDefault();
-    const handle = e.currentTarget;
-    handle.setPointerCapture(e.pointerId);
     const left = sideRef.current?.getBoundingClientRect().left ?? 56;
+    const before = sideWidth;
+    let hidden = false;
     setResizing(true);
+    // Window listeners: the handle disappears with the sidebar when a drag hides it.
     const move = (ev: PointerEvent) => {
+      if (hidden) return; // until the button is released (no text selection meanwhile)
       const target = dragTarget(ev.clientX - left, window.innerWidth);
       if (target.hide) {
-        stop();
+        // Hidden, not shrunk: "Show the sidebar" brings it back at its earlier width.
+        hidden = true;
+        setSideWidth(before);
         setSideHidden(true);
         return;
       }
@@ -1033,14 +1037,13 @@ export function ChatPage({
     };
     const stop = () => {
       setResizing(false);
-      handle.removeEventListener("pointermove", move);
-      handle.removeEventListener("pointerup", stop);
-      handle.removeEventListener("pointercancel", stop);
-      if (handle.hasPointerCapture(e.pointerId)) handle.releasePointerCapture(e.pointerId);
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", stop);
+      window.removeEventListener("pointercancel", stop);
     };
-    handle.addEventListener("pointermove", move);
-    handle.addEventListener("pointerup", stop);
-    handle.addEventListener("pointercancel", stop);
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", stop);
+    window.addEventListener("pointercancel", stop);
   };
   const resizeKey = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     const next = keyWidth(sideWidth, e.key, e.shiftKey, window.innerWidth);
