@@ -27,6 +27,8 @@
     "src/sessionToken.ts",
     "src/api.ts",
     "src/uploadQueue.ts",
+    "src/sideWidth.ts",
+    "src/scheduledTasks.ts",
     "test"
   ]
 }

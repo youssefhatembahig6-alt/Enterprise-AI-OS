@@ -1,7 +1,9 @@
-"""Scheduled briefings: run the owner's question with the owner's *current* identity and
-permissions, then turn a published, verified result into a draft for review.
+"""Scheduled tasks (briefings): run the owner's question with the owner's *current*
+identity and permissions, then turn a published, verified result into an email draft.
 
-Nothing here can approve or send. Each occurrence reloads the owner from PostgreSQL
+A draft waits for the owner's review, unless the owner gave the task a standing approval
+(``auto_send``, ADR 0603): then it is queued for delivery here, after the same current-
+state checks as an interactive send. Each occurrence reloads the owner from PostgreSQL
 (active user and tenant, packs, policy epoch); the report run then authorizes the
 dataset at every step as any run does; the draft re-checks source and recipient. A
 saved access context from schedule creation is never reused.
@@ -20,7 +22,7 @@ from sqlalchemy import Engine, text
 
 from app.actions import store
 from app.actions.delivery import EmailDelivery, due_work
-from app.actions.service import Denied, create_draft_in
+from app.actions.service import Denied, create_draft_in, queue_standing_send, upcoming
 from app.config import Settings
 from app.db.engine import tenant_transaction
 from app.reporting import store as report_store
@@ -38,6 +40,9 @@ CreateRun = Callable[..., report_store.RunRow]
 class BriefingRunner:
     engine: Engine
     create_run: CreateRun
+    # Needed for auto-send tasks (approval expiry, Message-ID domain). Without it they
+    # stop at review, as every briefing did before ADR 0603.
+    settings: Settings | None = None
 
     def _audit(
         self,
@@ -87,7 +92,7 @@ class BriefingRunner:
                     INSERT INTO briefing_occurrences (id, tenant_id, schedule_id, due_at,
                                                       policy_epoch, status)
                     VALUES (:id, :t, :s, :due, :epoch, 'running')
-                    ON CONFLICT (tenant_id, schedule_id, due_at) DO NOTHING
+                    ON CONFLICT (tenant_id, schedule_id, due_at) WHERE NOT manual DO NOTHING
                     RETURNING id
                     """
                 ),
@@ -100,18 +105,8 @@ class BriefingRunner:
                 },
             ).scalar_one_or_none()
             # Skip missed slots: the next run is the first slot strictly in the future.
-            conn.execute(
-                text(
-                    """
-                    UPDATE briefing_schedules SET updated_at = clock_timestamp(),
-                        next_run_at = next_run_at + make_interval(secs => interval_seconds) *
-                            (floor(extract(epoch FROM clock_timestamp() - next_run_at)
-                                   / interval_seconds) + 1)
-                     WHERE id = :id
-                    """
-                ),
-                {"id": schedule_id},
-            )
+            now = conn.execute(text("SELECT clock_timestamp()")).scalar_one()
+            store.update_schedule(conn, schedule_id, next_run_at=upcoming(schedule, now))
             if inserted is None:
                 return "occurrence_exists"
             occurrence_id: UUID = inserted
@@ -219,6 +214,25 @@ class BriefingRunner:
                     )
                     return "failed"
                 owner = store.load_user(conn, schedule.owner_user_id)
+                recipient_id = schedule.recipient_user_id
+                if schedule.to_manager:
+                    # "My manager" means the manager recorded now, not at creation.
+                    manager = store.manager_of(conn, schedule.owner_user_id)
+                    if manager is None:
+                        store.update_occurrence(
+                            conn, occurrence_id, status="blocked", status_reason="no_manager"
+                        )
+                        self._audit(
+                            conn,
+                            tenant_id,
+                            schedule.owner_user_id,
+                            "deny",
+                            "no_manager",
+                            occurrence_id=occurrence_id,
+                            run_id=run.id,
+                        )
+                        return "blocked"
+                    recipient_id = manager
                 try:
                     with conn.begin_nested():
                         action = create_draft_in(
@@ -226,7 +240,7 @@ class BriefingRunner:
                             tenant_id=tenant_id,
                             owner_user_id=schedule.owner_user_id,
                             source_run_id=run.id,
-                            recipient_user_id=schedule.recipient_user_id,
+                            recipient_user_id=recipient_id,
                             origin="briefing",
                             sender_name=owner.display_name if owner else "",
                             request_id=None,
@@ -245,6 +259,54 @@ class BriefingRunner:
                         run_id=run.id,
                     )
                     return "blocked"
+                if schedule.auto_send and self.settings is not None:
+                    with conn.begin_nested():
+                        sent = queue_standing_send(
+                            conn,
+                            self.settings,
+                            tenant_id=tenant_id,
+                            schedule=schedule,
+                            action_id=action.id,
+                        )
+                    if sent.execution_key is not None:
+                        store.update_occurrence(
+                            conn,
+                            occurrence_id,
+                            status="sent",
+                            status_reason="queued_auto_send",
+                            action_id=action.id,
+                        )
+                        self._audit(
+                            conn,
+                            tenant_id,
+                            schedule.owner_user_id,
+                            "info",
+                            "sent_without_review",
+                            occurrence_id=occurrence_id,
+                            run_id=run.id,
+                            action_id=action.id,
+                            execution_key=sent.execution_key,
+                        )
+                        return "sent"
+                    # Not sendable now: keep the draft for review, and say why.
+                    store.update_occurrence(
+                        conn,
+                        occurrence_id,
+                        status="review",
+                        status_reason=f"auto_send_stopped:{sent.reason}"[:120],
+                        action_id=action.id,
+                    )
+                    self._audit(
+                        conn,
+                        tenant_id,
+                        schedule.owner_user_id,
+                        "deny",
+                        sent.reason or "blocked",
+                        occurrence_id=occurrence_id,
+                        run_id=run.id,
+                        action_id=action.id,
+                    )
+                    return "review"
                 store.update_occurrence(
                     conn,
                     occurrence_id,

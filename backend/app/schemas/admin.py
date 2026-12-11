@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Literal
+from uuid import UUID
 
 from pydantic import Field
 
@@ -24,6 +25,8 @@ class UserPatchIn(StrictModel):
     country: str | None = Field(default=None, pattern=r"^[A-Z]{2}$")
     department: str | None = Field(default=None, pattern=DEPARTMENT)
     display_name: str | None = Field(default=None, min_length=1, max_length=200)
+    # The user's manager ("my manager" for scheduled tasks); null clears it.
+    manager_user_id: UUID | None = None
 
 
 class RoleAssignmentIn(StrictModel):

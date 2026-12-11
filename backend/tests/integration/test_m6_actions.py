@@ -926,7 +926,7 @@ class _NoChatHistory:
 def pre_0023_drafts() -> Iterator[None]:
     """Stand in for workers older than migration 0023 on an older schema: draft versions
     are written and read without the attachment columns, with the hash those workers
-    computed. After the upgrade such drafts are exactly the "existing drafts" the current
+    computed, and approvals without migration 0026's schedule_id. After the upgrade such drafts are exactly the "existing drafts" the current
     code must still approve and send as plain text."""
 
     from app.actions import store as action_store
@@ -966,10 +966,37 @@ def pre_0023_drafts() -> Iterator[None]:
         ).one_or_none()
         return action_store.VersionRow(*row) if row else None
 
+    def insert_approval(conn: Any, **kw: Any) -> Any:
+        # Before migration 0026: session approvals only, no schedule_id column.
+        assert kw.pop("schedule_id", None) is None
+        return conn.execute(
+            text(
+                "INSERT INTO email_approvals (id, tenant_id, action_id, version, draft_sha256,"
+                " actor_user_id, session_id, token_sha256, expires_at) VALUES (:id, :t, :a, :v,"
+                " :d, :u, :s, :tok, clock_timestamp() + make_interval(secs => :ttl))"
+                " RETURNING expires_at"
+            ),
+            {
+                "id": kw["approval_id"],
+                "t": kw["tenant_id"],
+                "a": kw["action_id"],
+                "v": kw["version"],
+                "d": kw["draft_sha"],
+                "u": kw["actor"],
+                "s": kw["session_id"],
+                "tok": kw["token_sha"],
+                "ttl": kw["ttl_seconds"],
+            },
+        ).scalar_one()
+
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(action_store, "insert_version", insert_version)
         patch.setattr(action_store, "load_version", load_version)
         patch.setattr(action_store, "insert_attachment", lambda *a, **k: None)
+        patch.setattr(action_store, "insert_approval", insert_approval)
+        patch.setattr(
+            action_store, "_APPROVAL", action_store._APPROVAL.replace(", schedule_id", "")
+        )
         yield
 
 
@@ -1562,6 +1589,365 @@ def test_briefings_accept_report_questions_only(
         headers=auth(token),
     )
     assert r.status_code == 422 and r.json()["error"]["code"] == "unsupported_question"
+
+
+# -- scheduled tasks (ADR 0603): clock rules, auto-send, "my manager", run now ----------
+
+ADMIN = "niletech/access-admin"
+
+
+def create_task(client: TestClient, token: str, **over: Any) -> httpx2.Response:
+    body: dict[str, Any] = {
+        "title": "Daily Q1 numbers",
+        "question": Q1,
+        "run_time": "08:00",
+        "weekdays": 127,
+        "timezone": "Africa/Cairo",
+        **over,
+    }
+    return client.post("/api/v1/actions/briefings", json=body, headers=auth(token))
+
+
+def make_due(db: DbHarness, schedule_id: str) -> None:
+    owner_exec(
+        db,
+        "UPDATE briefing_schedules SET next_run_at = clock_timestamp() - interval '1 second'"
+        " WHERE id = :s",
+        {"s": schedule_id},
+    )
+
+
+def set_manager(db: DbHarness, ref: str, manager: str | None) -> None:
+    owner_exec(
+        db,
+        "UPDATE users SET manager_user_id = :m WHERE id = :u",
+        {"m": manager, "u": user_id(db, ref)},
+    )
+
+
+def test_clock_rule_runs_at_the_next_local_time(
+    make_client: Callable[..., TestClient], actions_db: DbHarness, recipient: str
+) -> None:
+    client = make_client()
+    token = login(client, actions_db, FINANCE)
+    r = create_task(client, token, recipient_user_id=recipient, weekdays=1 | 2 | 4 | 8 | 64)
+    assert r.status_code == 201, r.text
+    task = r.json()
+    assert task["rule"] == "Sun-Thu at 08:00" and task["timezone"] == "Africa/Cairo"
+    assert task["auto_send"] is False and task["title"] == "Daily Q1 numbers"
+    from zoneinfo import ZoneInfo
+
+    nxt = datetime.fromisoformat(task["next_run_at"]).astimezone(ZoneInfo("Africa/Cairo"))
+    assert (nxt.hour, nxt.minute) == (8, 0) and nxt.weekday() not in (4, 5)
+    assert timedelta(0) < nxt - datetime.now(UTC) <= timedelta(days=3)
+
+    # After a run, the next time is again the next 08:00 on a working day.
+    make_due(actions_db, task["schedule_id"])
+    occ = run_schedule(client, actions_db, task["schedule_id"])
+    assert occ.status == "review" and occ.status_reason == "awaiting_human_approval"
+    (listed,) = [
+        t
+        for t in client.get("/api/v1/actions/briefings", headers=auth(token)).json()
+        if t["schedule_id"] == task["schedule_id"]
+    ]
+    again = datetime.fromisoformat(listed["next_run_at"]).astimezone(ZoneInfo("Africa/Cairo"))
+    assert (again.hour, again.minute) == (8, 0) and again > datetime.now(UTC)
+    assert listed["occurrences"][0]["email_status"] == "draft"
+
+
+def test_auto_send_task_emails_the_report_without_a_review(
+    make_client: Callable[..., TestClient],
+    actions_db: DbHarness,
+    recipient: str,
+    mailpit: tuple[str, int, str],
+) -> None:
+    client = make_client()
+    token = login(client, actions_db, FINANCE)
+    r = create_task(client, token, recipient_user_id=recipient, auto_send=True)
+    assert r.status_code == 201, r.text
+    task = r.json()
+    assert task["auto_send"] is True
+    make_due(actions_db, task["schedule_id"])
+    occ = run_schedule(client, actions_db, task["schedule_id"])
+    assert occ.status == "sent" and occ.status_reason == "queued_auto_send"
+    action = str(occ.action_id)
+    # The standing approval: bound to the task, not to a session, already consumed.
+    approval = owner_exec(
+        actions_db,
+        "SELECT session_id, schedule_id, status, actor_user_id FROM email_approvals"
+        " WHERE action_id = :a",
+        {"a": action},
+    ).one()
+    assert approval.session_id is None and str(approval.schedule_id) == task["schedule_id"]
+    assert approval.status == "consumed"
+    assert str(approval.actor_user_id) == user_id(actions_db, FINANCE)
+    app_state(client).action_worker.tick()
+    row = wait_outbox(actions_db, action, {"delivered"})
+    (message,) = mailpit_messages(mailpit[2], row.message_id)
+    assert message["To"][0]["Address"] == recipient_email(actions_db)
+    ((_, content),) = mailpit_attachments(mailpit[2], message["ID"])
+    assert Q1_NET in pdf_text(content)
+    assert "email.send:allow:queued_auto_send" in audit_reasons(actions_db, action)
+    # Saving the task was recorded as the owner's approval, with the session it came from.
+    given = owner_exec(
+        actions_db,
+        "SELECT details FROM audit_events WHERE action = 'briefing.auto_send'"
+        " AND details->>'schedule_id' = :s",
+        {"s": task["schedule_id"]},
+    ).scalar_one()
+    assert given["session_id"]
+
+
+def test_auto_send_stops_at_review_when_sending_is_no_longer_allowed(
+    make_client: Callable[..., TestClient], actions_db: DbHarness, recipient: str
+) -> None:
+    client = make_client()
+    token = login(client, actions_db, FINANCE)
+    task = create_task(client, token, recipient_user_id=recipient, auto_send=True).json()
+    tenant = actions_db.foundation.tenants["niletech"].id
+    connectors = owner_exec(
+        actions_db,
+        "SELECT enabled_connectors FROM tenant_settings WHERE tenant_id = :t",
+        {"t": tenant},
+    ).scalar_one()
+    owner_exec(
+        actions_db,
+        "UPDATE tenant_settings SET enabled_connectors = array_remove(enabled_connectors,"
+        " 'mailpit') WHERE tenant_id = :t",
+        {"t": tenant},
+    )
+    try:
+        make_due(actions_db, task["schedule_id"])
+        occ = run_schedule(client, actions_db, task["schedule_id"])
+    finally:
+        owner_exec(
+            actions_db,
+            "UPDATE tenant_settings SET enabled_connectors = :c WHERE tenant_id = :t",
+            {"c": list(connectors), "t": tenant},
+        )
+    assert occ.status == "review"
+    assert occ.status_reason == "auto_send_stopped:connector_disabled"
+    assert outbox(actions_db, str(occ.action_id)) is None
+    assert (
+        owner_exec(
+            actions_db,
+            "SELECT count(*) FROM email_approvals WHERE action_id = :a",
+            {"a": str(occ.action_id)},
+        ).scalar_one()
+        == 0
+    )
+
+
+def test_standing_approval_cannot_be_used_by_the_send_endpoint(
+    make_client: Callable[..., TestClient], actions_db: DbHarness, recipient: str
+) -> None:
+    """The token of a standing approval is never handed out; a session send of an
+    auto-sent draft finds nothing to use."""
+
+    client = make_client()
+    token = login(client, actions_db, FINANCE)
+    task = create_task(client, token, recipient_user_id=recipient, auto_send=True).json()
+    make_due(actions_db, task["schedule_id"])
+    occ = run_schedule(client, actions_db, task["schedule_id"])
+    draft = client.get(f"/api/v1/actions/email-drafts/{occ.action_id}", headers=auth(token)).json()
+    assert draft["status"] in {"queued", "sending", "delivered"}
+    assert send(client, token, draft, secrets.token_urlsafe(32)).status_code == 409
+
+
+def test_my_manager_is_resolved_at_each_run(
+    make_client: Callable[..., TestClient], actions_db: DbHarness, recipient: str
+) -> None:
+    client = make_client()
+    token = login(client, actions_db, FINANCE)
+    set_manager(actions_db, FINANCE, None)
+    r = create_task(client, token, to_manager=True)
+    assert r.status_code == 422 and r.json()["error"]["code"] == "no_manager"
+
+    board = user_id(actions_db, "niletech/board-member")
+    set_manager(actions_db, FINANCE, board)
+    try:
+        listed = client.get("/api/v1/actions/recipients", headers=auth(token)).json()
+        assert [p["user_id"] for p in listed if p["is_my_manager"]] == [board]
+        task = create_task(client, token, to_manager=True).json()
+        assert task["to_manager"] is True and task["recipient"]["user_id"] == board
+        # The manager changes after the task was saved: the run uses the current one.
+        set_manager(actions_db, FINANCE, recipient)
+        make_due(actions_db, task["schedule_id"])
+        occ = run_schedule(client, actions_db, task["schedule_id"])
+        assert occ.status == "review", occ.status_reason
+        draft = client.get(
+            f"/api/v1/actions/email-drafts/{occ.action_id}", headers=auth(token)
+        ).json()
+        assert draft["recipient"]["user_id"] == recipient
+
+        # No manager at run time: blocked, with the reason.
+        set_manager(actions_db, FINANCE, None)
+        r = client.post(f"/api/v1/actions/briefings/{task['schedule_id']}/run", headers=auth(token))
+        assert r.status_code == 202, r.text
+        worker = app_state(client).action_worker
+        worker.tick()
+        latest = owner_exec(
+            actions_db,
+            "SELECT * FROM briefing_occurrences WHERE schedule_id = :s AND manual",
+            {"s": task["schedule_id"]},
+        ).one()
+        if latest.run_id is not None:
+            wait_for_run(actions_db, str(latest.run_id))
+            worker.tick()
+        latest = owner_exec(
+            actions_db,
+            "SELECT * FROM briefing_occurrences WHERE id = :o",
+            {"o": latest.id},
+        ).one()
+        assert latest.status == "blocked" and latest.status_reason == "no_manager"
+    finally:
+        set_manager(actions_db, FINANCE, None)
+
+
+def test_run_now_pause_resume_edit_and_delete(
+    make_client: Callable[..., TestClient], actions_db: DbHarness, recipient: str
+) -> None:
+    client = make_client()
+    token = login(client, actions_db, FINANCE)
+    task = create_task(client, token, recipient_user_id=recipient).json()
+    sid, base = task["schedule_id"], f"/api/v1/actions/briefings/{task['schedule_id']}"
+    due = task["next_run_at"]
+
+    # Run now: one manual occurrence, the next due time unchanged; a second waits.
+    r = client.post(f"{base}/run", headers=auth(token))
+    assert r.status_code == 202 and r.json()["next_run_at"] == due
+    assert client.post(f"{base}/run", headers=auth(token)).status_code == 409
+    occ = run_schedule(client, actions_db, sid)
+    assert occ.manual and occ.status == "review"
+
+    # Pause: not picked up when due. Resume: from the next future time.
+    paused = client.post(f"{base}/deactivate", headers=auth(token)).json()
+    assert paused["active"] is False
+    make_due(actions_db, sid)
+    app_state(client).action_worker.tick()
+    assert len(occurrences(actions_db, sid)) == 1
+    resumed = client.post(f"{base}/activate", headers=auth(token)).json()
+    assert resumed["active"] is True
+    assert datetime.fromisoformat(resumed["next_run_at"]) > datetime.now(UTC)
+
+    # Edit: new time and title; the question must still be a sales report.
+    r = client.patch(
+        base,
+        json={"title": "Weekly", "run_time": "17:30", "weekdays": 1, "timezone": "Africa/Cairo"},
+        headers=auth(token),
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["rule"] == "Mon at 17:30" and r.json()["title"] == "Weekly"
+    r = client.patch(base, json={"question": "What is the leave policy?"}, headers=auth(token))
+    assert r.status_code == 422 and r.json()["error"]["code"] == "unsupported_question"
+    r = client.patch(base, json={"auto_send": True}, headers=auth(token))
+    assert r.status_code == 200 and r.json()["auto_send"] is True
+
+    # Delete: gone from the list, never runs, rows kept for the audit trail.
+    assert client.delete(base, headers=auth(token)).status_code == 204
+    listed = client.get("/api/v1/actions/briefings", headers=auth(token)).json()
+    assert sid not in {t["schedule_id"] for t in listed}
+    assert client.post(f"{base}/run", headers=auth(token)).status_code == 404
+    make_due(actions_db, sid)
+    app_state(client).action_worker.tick()
+    assert len(occurrences(actions_db, sid)) == 1
+
+
+def test_tasks_belong_to_their_owner(
+    make_client: Callable[..., TestClient], actions_db: DbHarness, recipient: str
+) -> None:
+    client = make_client()
+    token = login(client, actions_db, FINANCE)
+    task = create_task(client, token, recipient_user_id=recipient).json()
+    base = f"/api/v1/actions/briefings/{task['schedule_id']}"
+    other = login(client, actions_db, ADMIN)
+    assert client.post(f"{base}/run", headers=auth(other)).status_code == 404
+    assert client.patch(base, json={"title": "x"}, headers=auth(other)).status_code == 404
+    assert client.delete(base, headers=auth(other)).status_code == 404
+    assert task["schedule_id"] not in {
+        t["schedule_id"]
+        for t in client.get("/api/v1/actions/briefings", headers=auth(other)).json()
+    }
+
+
+def test_task_requests_are_validated(
+    make_client: Callable[..., TestClient], actions_db: DbHarness, recipient: str
+) -> None:
+    client = make_client()
+    token = login(client, actions_db, FINANCE)
+    bad: list[dict[str, Any]] = [
+        {"recipient_user_id": recipient, "to_manager": True},  # both recipients
+        {"recipient_user_id": recipient, "timezone": None},  # half a clock rule
+        {"recipient_user_id": recipient, "weekdays": 0},
+        {"recipient_user_id": recipient, "run_time": "08:00+02:00"},
+        {"recipient_user_id": recipient, "title": "two\nlines"},
+        {"recipient_user_id": recipient, "recipient_email": "x@example.com"},
+    ]
+    for over in bad:
+        assert create_task(client, token, **over).status_code == 422, over
+    r = create_task(client, token, recipient_user_id=recipient, timezone="Mars/Olympus")
+    assert r.status_code == 422 and r.json()["error"]["code"] == "invalid_timezone"
+
+
+def test_admin_sets_a_manager(
+    make_client: Callable[..., TestClient], actions_db: DbHarness
+) -> None:
+    client = make_client()
+    token = login(client, actions_db, ADMIN)
+    finance, board = user_id(actions_db, FINANCE), user_id(actions_db, "niletech/board-member")
+    try:
+        r = client.patch(
+            f"/api/v1/admin/users/{finance}",
+            json={"manager_user_id": finance},
+            headers=auth(token),
+        )
+        assert r.status_code == 422 and r.json()["error"]["code"] == "manager_is_self"
+        r = client.patch(
+            f"/api/v1/admin/users/{finance}",
+            json={"manager_user_id": board},
+            headers=auth(token),
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["manager_user_id"] == board
+        r = client.patch(
+            f"/api/v1/admin/users/{finance}", json={"manager_user_id": None}, headers=auth(token)
+        )
+        assert r.status_code == 200 and r.json()["manager_user_id"] is None
+    finally:
+        set_manager(actions_db, FINANCE, None)
+
+
+def test_migration_0026_upgrades_and_downgrades_cleanly() -> None:
+    from alembic import command
+    from alembic.config import Config
+
+    from tests.integration.conftest import migrate
+
+    with disposable_database(seed=True, revision="0025_sales_coverage_and_sources") as db:
+        migrate(db, "head")
+        columns = set(
+            owner_exec(
+                db,
+                "SELECT column_name FROM information_schema.columns"
+                " WHERE table_name = 'briefing_schedules'",
+            ).scalars()
+        )
+        assert {"run_time", "weekdays", "timezone", "to_manager", "auto_send"} <= columns
+        config = Config("alembic.ini")
+        config.attributes["url"] = db.owner_url
+        with pytest.MonkeyPatch.context() as env:
+            env.setenv("EAIOS_APP_DB_ROLE", db.app_role)
+            env.setenv("EAIOS_REPORT_DB_ROLE", db.report_role)
+            command.downgrade(config, "0025_sales_coverage_and_sources")
+            columns = set(
+                owner_exec(
+                    db,
+                    "SELECT column_name FROM information_schema.columns"
+                    " WHERE table_name IN ('briefing_schedules', 'users', 'email_approvals')",
+                ).scalars()
+            )
+            assert not {"run_time", "auto_send", "manager_user_id", "schedule_id"} & columns
+            command.upgrade(config, "head")
 
 
 def test_migration_0012_upgrades_and_downgrades_cleanly() -> None:

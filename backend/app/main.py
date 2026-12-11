@@ -168,7 +168,7 @@ def create_app(  # noqa: PLR0915
         engine,
         settings,
         delivery,
-        BriefingRunner(engine, app.state.reports.create_run_for),
+        BriefingRunner(engine, app.state.reports.create_run_for, settings),
         None,
     )
     app.state.ingestion_runner = components.ingestion if components else None

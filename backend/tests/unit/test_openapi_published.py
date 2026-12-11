@@ -87,7 +87,10 @@ def test_published_openapi_matches_app() -> None:
         "/api/v1/actions/email-drafts/{action_id}/send",
         "/api/v1/actions/email-drafts/{action_id}/cancel",
         "/api/v1/actions/briefings",
+        "/api/v1/actions/briefings/{schedule_id}",
         "/api/v1/actions/briefings/{schedule_id}/deactivate",
+        "/api/v1/actions/briefings/{schedule_id}/activate",
+        "/api/v1/actions/briefings/{schedule_id}/run",
     }
     chat = generated["paths"]["/api/v1/chat"]["post"]["responses"]["200"]["content"]
     assert "text/event-stream" in chat

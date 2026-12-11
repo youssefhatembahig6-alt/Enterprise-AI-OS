@@ -2,6 +2,8 @@ import { Alert, Button, Card, StatusPill, type StatusTone } from "@eaios/ui";
 import { useCallback, useEffect, useState } from "react";
 import { admin, type TenantSettings } from "./admin";
 import { ActionsPanel } from "./ActionsPanel";
+import type { TaskFields } from "./actions";
+import { ScheduledTasksPanel } from "./ScheduledTasksPanel";
 import { AdminPanel } from "./AdminPanel";
 import { AppearanceSettings } from "./AppearanceSettings";
 import { useAppearance } from "./useAppearance";
@@ -112,6 +114,9 @@ export function App() {
   const [view, setView] = useState<ShellView>("chat");
   // A draft prepared from a chat answer ("Send email") opens in Approvals as Pending approval.
   const [focusDraft, setFocusDraft] = useState<string | null>(null);
+  // A recurring request from the chat, filling the Scheduled tasks form (never saved by itself).
+  const [taskPrefill, setTaskPrefill] = useState<TaskFields | null>(null);
+  const prefillUsed = useCallback(() => setTaskPrefill(null), []);
 
   useEffect(() => {
     let current = true;
@@ -213,6 +218,10 @@ export function App() {
         setFocusDraft(draftId);
         setView("approvals");
       }}
+      onScheduleTask={(fields) => {
+        setTaskPrefill(fields);
+        setView("tasks");
+      }}
       onSignOut={() => void signOut()}
       onSessionEnded={onSessionEnded}
       pages={{
@@ -251,6 +260,20 @@ export function App() {
             </p>
             {settings?.enabled_packs.includes("actions") ? (
               <ActionsPanel token={session.token} focusDraftId={focusDraft} />
+            ) : (
+              <p className="note">The actions pack is not enabled for your organization.</p>
+            )}
+          </>
+        ),
+        tasks: (
+          <>
+            <h1>Scheduled tasks</h1>
+            <p className="note">
+              The assistant answers a sales question on a schedule, with your access at that moment, and emails the
+              verified report as a PDF. You choose whether each email waits for your review or is sent automatically.
+            </p>
+            {settings?.enabled_packs.includes("actions") ? (
+              <ScheduledTasksPanel token={session.token} prefill={taskPrefill} onPrefillUsed={prefillUsed} />
             ) : (
               <p className="note">The actions pack is not enabled for your organization.</p>
             )}

@@ -1,5 +1,5 @@
 """M6 action routes: email drafts from verified reports, human approval, send through
-the outbox, cancellation, and review-only briefing schedules.
+the outbox, cancellation, and scheduled tasks (briefing schedules).
 
 Foreign, unknown and other tenants' drafts, approvals and schedules return the same 404
 or the same generic approval rejection. Identity always comes from the session.
@@ -22,6 +22,7 @@ from app.actions.contracts import (
     RecipientOut,
     ScheduleCreate,
     ScheduleOut,
+    ScheduleUpdate,
     SendRequest,
     VersionRef,
 )
@@ -171,6 +172,13 @@ def cancel_draft(action_id: UUID, ctx: CurrentContext, service: Service) -> Draf
     return _call(service, ctx, lambda: service.cancel(ctx, action_id))
 
 
+def _kind_of(question: str) -> str:
+    try:
+        return choose_kind(question, "auto", None)
+    except CapabilityDisabled:
+        return "unsupported"
+
+
 @router.post(
     "/briefings",
     response_model=ScheduleOut,
@@ -178,16 +186,12 @@ def cancel_draft(action_id: UUID, ctx: CurrentContext, service: Service) -> Draf
     responses=_ERRORS,
 )
 def create_briefing(body: ScheduleCreate, ctx: CurrentContext, service: Service) -> ScheduleOut:
-    """Schedule a recurring briefing. Each run produces a draft for review; nothing is
-    ever sent without a separate human approval."""
+    """Create a scheduled task. Each run asks the question as you, with your access at
+    that time, and makes an email of the verified report for the recipient. Without
+    ``auto_send`` the email waits for your review; with it, saving the task is your
+    approval to send each run's email without a review (ADR 0603)."""
 
-    def kind_of(question: str) -> str:
-        try:
-            return choose_kind(question, "auto", None)
-        except CapabilityDisabled:
-            return "unsupported"
-
-    return _call(service, ctx, lambda: service.create_schedule(ctx, body, kind_of))
+    return _call(service, ctx, lambda: service.create_schedule(ctx, body, _kind_of))
 
 
 @router.get("/briefings", response_model=list[ScheduleOut], responses=_ERRORS)
@@ -195,6 +199,47 @@ def list_briefings(ctx: CurrentContext, service: Service) -> list[ScheduleOut]:
     return _call(service, ctx, lambda: service.list_schedules(ctx))
 
 
+@router.patch("/briefings/{schedule_id}", response_model=ScheduleOut, responses=_ERRORS)
+def update_briefing(
+    schedule_id: UUID, body: ScheduleUpdate, ctx: CurrentContext, service: Service
+) -> ScheduleOut:
+    """Change a scheduled task. Turning ``auto_send`` on here is your approval, in this
+    session, to send its emails without a review."""
+
+    return _call(service, ctx, lambda: service.update_schedule(ctx, schedule_id, body, _kind_of))
+
+
 @router.post("/briefings/{schedule_id}/deactivate", response_model=ScheduleOut, responses=_ERRORS)
 def deactivate_briefing(schedule_id: UUID, ctx: CurrentContext, service: Service) -> ScheduleOut:
-    return _call(service, ctx, lambda: service.deactivate_schedule(ctx, schedule_id))
+    """Pause the task."""
+
+    return _call(service, ctx, lambda: service.set_schedule_active(ctx, schedule_id, False))
+
+
+@router.post("/briefings/{schedule_id}/activate", response_model=ScheduleOut, responses=_ERRORS)
+def activate_briefing(schedule_id: UUID, ctx: CurrentContext, service: Service) -> ScheduleOut:
+    """Resume the task from its next time (missed times are not made up)."""
+
+    return _call(service, ctx, lambda: service.set_schedule_active(ctx, schedule_id, True))
+
+
+@router.post(
+    "/briefings/{schedule_id}/run",
+    response_model=ScheduleOut,
+    status_code=status.HTTP_202_ACCEPTED,
+    responses=_ERRORS,
+)
+def run_briefing_now(schedule_id: UUID, ctx: CurrentContext, service: Service) -> ScheduleOut:
+    """Run the task once now; its next time is unchanged."""
+
+    return _call(service, ctx, lambda: service.run_now(ctx, schedule_id))
+
+
+@router.delete(
+    "/briefings/{schedule_id}", status_code=status.HTTP_204_NO_CONTENT, responses=_ERRORS
+)
+def delete_briefing(schedule_id: UUID, ctx: CurrentContext, service: Service) -> Response:
+    """Delete the task. Its past runs stay in the audit trail."""
+
+    _call(service, ctx, lambda: service.delete_schedule(ctx, schedule_id))
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

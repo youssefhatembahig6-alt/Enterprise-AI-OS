@@ -7,7 +7,6 @@ import {
   type Approval,
   type Draft,
   type Recipient,
-  type Schedule,
 } from "./actions";
 import { ApiError } from "./api";
 import { draftStatusLabel } from "./emailDraft";
@@ -322,27 +321,21 @@ function DraftEditor({
 }
 
 /**
- * Approvals: the employee's email drafts and scheduled briefings. Drafts are prepared from
+ * Approvals: the employee's email drafts (from the chat and from scheduled tasks). Drafts are prepared from
  * a verified report in the chat ("Send email"); `focusDraftId` opens the one just prepared.
  */
 export function ActionsPanel({ token, focusDraftId }: { token: string; focusDraftId: string | null }) {
   const [recipients, setRecipients] = useState<Recipient[]>([]);
   const [drafts, setDrafts] = useState<Draft[]>([]);
-  const [schedules, setSchedules] = useState<Schedule[]>([]);
   const [open, setOpen] = useState<string | null>(focusDraftId);
   const focused = useRef<HTMLLIElement | null>(null);
-  const [question, setQuestion] = useState("");
-  const [briefTo, setBriefTo] = useState("");
-  const [interval, setInterval_] = useState(86400);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
-      const [r, d, s] = await Promise.all([actions.recipients(token), actions.drafts(token), actions.schedules(token)]);
+      const [r, d] = await Promise.all([actions.recipients(token), actions.drafts(token)]);
       setRecipients(r);
       setDrafts(d);
-      setSchedules(s);
     } catch (err) {
       setError(message(err));
     }
@@ -373,22 +366,8 @@ export function ActionsPanel({ token, focusDraftId }: { token: string; focusDraf
 
   const replace = (d: Draft) => setDrafts((all) => all.map((x) => (x.action_id === d.action_id ? d : x)));
 
-  const createSchedule = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      await actions.schedule(token, question.trim(), briefTo, interval, new Date(Date.now() + 60_000));
-      setQuestion("");
-      await refresh();
-    } catch (err) {
-      setError(message(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
   return (
-    <Card title="Email and briefings">
+    <Card title="Email drafts">
       <p className="mb-4 text-sm text-muted-fg">
         To email a verified report, press <b>Send email</b> under it in the chat: the draft appears here as{" "}
         <b>Pending approval</b>. Nothing is sent until you approve the exact version and press <b>Send now</b>.
@@ -427,67 +406,10 @@ export function ActionsPanel({ token, focusDraftId }: { token: string; focusDraf
         ))}
       </ul>
 
-      <h3 className="mt-8 mb-2 text-sm font-semibold">Scheduled briefings</h3>
-      <p className="mb-3 text-xs text-muted-fg">
-        Each run uses your permissions at that moment and produces a draft for review. Nothing is sent automatically.
+      <p className="mt-8 text-xs text-muted-fg">
+        Emails from your scheduled tasks that wait for your review appear in this list too. Set up and manage the
+        tasks themselves on the <b>Scheduled tasks</b> page.
       </p>
-      <div className="flex flex-col gap-3">
-        <Field
-          id="briefing-question"
-          label="Report question"
-          placeholder="Net fulfilled sales for Q1 2026"
-          value={question}
-          onChange={(e) => setQuestion(e.target.value)}
-        />
-        <RecipientSelect id="briefing-to" recipients={recipients} value={briefTo} onChange={setBriefTo} />
-        <div className="flex flex-col gap-1.5">
-          <label htmlFor="briefing-interval" className="text-sm font-medium">
-            Every
-          </label>
-          <select
-            id="briefing-interval"
-            className="h-10 rounded-md border border-border bg-transparent px-3 text-sm"
-            value={interval}
-            onChange={(e) => setInterval_(Number(e.target.value))}
-          >
-            <option value={86400}>day</option>
-            <option value={604800}>week</option>
-          </select>
-        </div>
-        <div>
-          <Button disabled={busy || !question.trim() || !briefTo} onClick={() => void createSchedule()}>
-            Schedule briefing
-          </Button>
-        </div>
-      </div>
-      <ul className="mt-4 flex flex-col gap-2">
-        {schedules.map((s) => (
-          <li key={s.schedule_id} className="rounded-md border border-border p-3 text-sm">
-            <div className="flex flex-wrap items-center gap-2">
-              <StatusPill tone={s.active ? "ok" : "unknown"}>{s.active ? "active" : "stopped"}</StatusPill>
-              <span className="font-medium">{s.question}</span>
-            </div>
-            <p className="text-xs text-muted-fg">
-              To {s.recipient.display_name} · next {new Date(s.next_run_at).toLocaleString()}
-            </p>
-            {s.occurrences.map((o) => (
-              <p key={o.occurrence_id} className="text-xs">
-                {new Date(o.due_at).toLocaleString()}: {o.status}
-                {o.status_reason ? ` (${o.status_reason})` : ""}
-              </p>
-            ))}
-            {s.active ? (
-              <Button
-                variant="secondary"
-                className="mt-2"
-                onClick={() => void actions.deactivate(token, s.schedule_id).then(refresh, (e: unknown) => setError(message(e)))}
-              >
-                Stop
-              </Button>
-            ) : null}
-          </li>
-        ))}
-      </ul>
     </Card>
   );
 }

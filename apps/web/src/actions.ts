@@ -1,6 +1,6 @@
 /**
  * M6 actions API: email drafts from verified reports, approval, send, cancel and
- * review-only scheduled briefings. Approval tokens are kept in memory only.
+ * scheduled tasks (ADR 0603). Approval tokens are kept in memory only.
  */
 
 import { API_BASE_URL, ApiError, type ApiErrorBody, FETCH_CREDENTIALS } from "./api.js";
@@ -12,6 +12,8 @@ export interface Recipient {
   email: string;
   /** Asked with a report: whether this person may see it (null otherwise). */
   can_receive?: boolean | null;
+  /** The signed-in employee's manager, as an administrator recorded it. */
+  is_my_manager?: boolean;
 }
 
 export interface Delivery {
@@ -70,17 +72,58 @@ export interface Occurrence {
   status_reason: string | null;
   run_id: string | null;
   action_id: string | null;
+  /** A "Run now" run rather than a due one. */
+  manual?: boolean;
+  /** The email's own state (draft, queued, delivered, ...) when the run made one. */
+  email_status?: string | null;
+  finished_at?: string | null;
 }
 
+/** A scheduled task (the API calls them briefings). */
 export interface Schedule {
   schedule_id: string;
+  title?: string | null;
   question: string;
   recipient: Recipient;
+  to_manager?: boolean;
   interval_seconds: number;
+  /** "08:00:00" local time in `timezone`, on the `weekdays` bitmask (Mon = 1 ... Sun = 64). */
+  run_time?: string | null;
+  weekdays?: number | null;
+  timezone?: string | null;
+  /** "Every day at 08:00", "Sun-Thu at 09:30". */
+  rule?: string;
+  auto_send?: boolean;
   next_run_at: string;
   active: boolean;
   created_at: string;
   occurrences: Occurrence[];
+}
+
+/** What the Scheduled tasks form sends (create, or the changed fields of an edit). */
+export interface TaskFields {
+  title: string | null;
+  question: string;
+  /** null with toManager. */
+  recipientUserId: string | null;
+  toManager: boolean;
+  /** "HH:MM" */
+  runTime: string;
+  weekdays: number;
+  timezone: string;
+  autoSend: boolean;
+}
+
+function taskBody(t: TaskFields): Record<string, unknown> {
+  return {
+    title: t.title?.trim() ? t.title.trim() : null,
+    question: t.question.trim(),
+    ...(t.toManager ? { to_manager: true } : { recipient_user_id: t.recipientUserId }),
+    run_time: t.runTime,
+    weekdays: t.weekdays,
+    timezone: t.timezone,
+    auto_send: t.autoSend,
+  };
 }
 
 async function call<T>(token: string, path: string, method = "GET", body?: unknown): Promise<T> {
@@ -175,21 +218,14 @@ export const actions = {
   cancel: (token: string, d: Draft) =>
     call<Draft>(token, `/email-drafts/${d.action_id}/cancel`, "POST"),
   schedules: (token: string) => call<Schedule[]>(token, "/briefings"),
-  schedule: (
-    token: string,
-    question: string,
-    recipientUserId: string,
-    intervalSeconds: number,
-    firstRunAt: Date,
-  ) =>
-    call<Schedule>(token, "/briefings", "POST", {
-      question,
-      recipient_user_id: recipientUserId,
-      interval_seconds: intervalSeconds,
-      first_run_at: firstRunAt.toISOString(),
-    }),
+  createTask: (token: string, t: TaskFields) => call<Schedule>(token, "/briefings", "POST", taskBody(t)),
+  updateTask: (token: string, id: string, t: TaskFields) =>
+    call<Schedule>(token, `/briefings/${id}`, "PATCH", taskBody(t)),
   deactivate: (token: string, id: string) =>
     call<Schedule>(token, `/briefings/${id}/deactivate`, "POST"),
+  activate: (token: string, id: string) => call<Schedule>(token, `/briefings/${id}/activate`, "POST"),
+  runNow: (token: string, id: string) => call<Schedule>(token, `/briefings/${id}/run`, "POST"),
+  deleteTask: (token: string, id: string) => call<null>(token, `/briefings/${id}`, "DELETE"),
 };
 
 /** Plain-language delivery states, including the explicit uncertain state. */

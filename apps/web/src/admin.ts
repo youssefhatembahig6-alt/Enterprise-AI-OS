@@ -25,6 +25,8 @@ export interface AdminUser {
   clearance: string | null;
   country: string | null;
   department: string | null;
+  /** "My manager" for this user's scheduled tasks (null: none recorded). */
+  manager_user_id?: string | null;
   roles: { role: string; scope_department: string | null }[];
   external_accounts?: { github?: string };
   groups: string[];

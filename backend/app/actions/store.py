@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, time
 from typing import Any
 from uuid import UUID
 
@@ -66,10 +66,12 @@ class ApprovalRow:
     version: int
     draft_sha256: str
     actor_user_id: UUID
-    session_id: UUID
+    # None for a standing approval (an auto-send scheduled task, bound to ``schedule_id``).
+    session_id: UUID | None
     status: str
     expires_at: datetime
     expired: bool
+    schedule_id: UUID | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,6 +104,14 @@ def load_user(conn: Connection, user_id: UUID) -> UserRow | None:
         {"id": user_id},
     ).one_or_none()
     return UserRow(row.id, row.email, row.display_name, row.active) if row else None
+
+
+def manager_of(conn: Connection, user_id: UUID) -> UUID | None:
+    """The user's manager as recorded now (``users.manager_user_id``), or None."""
+
+    return conn.execute(
+        text("SELECT manager_user_id FROM users WHERE id = :id"), {"id": user_id}
+    ).scalar_one_or_none()
 
 
 def list_active_users(conn: Connection) -> list[UserRow]:
@@ -310,7 +320,7 @@ def load_version(conn: Connection, action_id: UUID, version: int) -> VersionRow 
 
 
 _APPROVAL = """id, action_id, version, draft_sha256, actor_user_id, session_id, status,
-    expires_at, expires_at <= clock_timestamp() AS expired"""
+    expires_at, expires_at <= clock_timestamp() AS expired, schedule_id"""
 
 
 def _approval(row: Any) -> ApprovalRow:
@@ -324,6 +334,7 @@ def _approval(row: Any) -> ApprovalRow:
         row.status,
         row.expires_at,
         row.expired,
+        row._mapping.get("schedule_id"),  # absent before migration 0026
     )
 
 
@@ -346,17 +357,21 @@ def insert_approval(
     version: int,
     draft_sha: str,
     actor: UUID,
-    session_id: UUID,
+    session_id: UUID | None,
     token_sha: str,
     ttl_seconds: int,
+    schedule_id: UUID | None = None,
 ) -> datetime:
+    """A session approval (``session_id``), or a standing one for one occurrence of an
+    auto-send task (``schedule_id``); the database requires exactly one of the two."""
+
     expires: datetime = conn.execute(
         text(
             """
             INSERT INTO email_approvals (id, tenant_id, action_id, version, draft_sha256,
-                actor_user_id, session_id, token_sha256, expires_at)
+                actor_user_id, session_id, token_sha256, expires_at, schedule_id)
             VALUES (:id, :t, :a, :v, :d, :u, :s, :tok,
-                    clock_timestamp() + make_interval(secs => :ttl))
+                    clock_timestamp() + make_interval(secs => :ttl), :sch)
             RETURNING expires_at
             """
         ),
@@ -370,6 +385,7 @@ def insert_approval(
             "s": session_id,
             "tok": token_sha,
             "ttl": ttl_seconds,
+            "sch": schedule_id,
         },
     ).scalar_one()
     return expires
@@ -559,6 +575,15 @@ class ScheduleRow:
     next_run_at: datetime
     active: bool
     created_at: datetime
+    # Scheduled tasks (migration 0026). A clock rule (run_time, weekdays, timezone) or,
+    # for older schedules, the interval alone.
+    title: str | None = None
+    run_time: time | None = None
+    weekdays: int | None = None
+    timezone: str | None = None
+    to_manager: bool = False
+    auto_send: bool = False
+    deleted: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -571,10 +596,14 @@ class OccurrenceRow:
     action_id: UUID | None
     status: str
     status_reason: str | None
+    manual: bool = False
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
 
 
 _SCHEDULE = """id, tenant_id, owner_user_id, recipient_user_id, question, interval_seconds,
-    next_run_at, active, created_at"""
+    next_run_at, active, created_at, title, run_time, weekdays, timezone, to_manager,
+    auto_send, deleted"""
 
 
 def _schedule(row: Any) -> ScheduleRow:
@@ -588,6 +617,13 @@ def _schedule(row: Any) -> ScheduleRow:
         row.next_run_at,
         row.active,
         row.created_at,
+        row.title,
+        row.run_time,
+        row.weekdays,
+        row.timezone,
+        row.to_manager,
+        row.auto_send,
+        row.deleted,
     )
 
 
@@ -596,8 +632,9 @@ def insert_schedule(conn: Connection, s: ScheduleRow) -> None:
         text(
             """
             INSERT INTO briefing_schedules (id, tenant_id, owner_user_id, recipient_user_id,
-                question, interval_seconds, next_run_at)
-            VALUES (:id, :t, :o, :r, :q, :i, :n)
+                question, interval_seconds, next_run_at, active, title, run_time, weekdays,
+                timezone, to_manager, auto_send)
+            VALUES (:id, :t, :o, :r, :q, :i, :n, :active, :title, :rt, :wd, :tz, :tm, :auto)
             """
         ),
         {
@@ -608,7 +645,45 @@ def insert_schedule(conn: Connection, s: ScheduleRow) -> None:
             "q": s.question,
             "i": s.interval_seconds,
             "n": s.next_run_at,
+            "active": s.active,
+            "title": s.title,
+            "rt": s.run_time,
+            "wd": s.weekdays,
+            "tz": s.timezone,
+            "tm": s.to_manager,
+            "auto": s.auto_send,
         },
+    )
+
+
+_SCHEDULE_COLUMNS = frozenset(
+    {
+        "title",
+        "question",
+        "recipient_user_id",
+        "interval_seconds",
+        "run_time",
+        "weekdays",
+        "timezone",
+        "to_manager",
+        "auto_send",
+        "active",
+        "next_run_at",
+        "deleted",
+    }
+)
+
+
+def update_schedule(conn: Connection, schedule_id: UUID, **values: Any) -> None:
+    sets, params = ["updated_at = clock_timestamp()"], {"id": schedule_id}
+    for key, value in values.items():
+        if key not in _SCHEDULE_COLUMNS:
+            raise ValueError(key)
+        sets.append(f"{key} = :{key}")
+        params[key] = value
+    conn.execute(
+        text(f"UPDATE briefing_schedules SET {', '.join(sets)} WHERE id = :id"),  # noqa: S608
+        params,
     )
 
 
@@ -618,7 +693,7 @@ def load_schedule(
     sql = f"SELECT {_SCHEDULE} FROM briefing_schedules WHERE id = :id"  # noqa: S608
     params: dict[str, Any] = {"id": schedule_id}
     if owner is not None:
-        sql += " AND owner_user_id = :o"
+        sql += " AND owner_user_id = :o AND NOT deleted"
         params["o"] = owner
     if lock:
         sql += " FOR UPDATE SKIP LOCKED"
@@ -626,18 +701,32 @@ def load_schedule(
     return _schedule(row) if row else None
 
 
+def lock_owned_schedule(conn: Connection, schedule_id: UUID, owner: UUID) -> ScheduleRow | None:
+    """The owner's (not deleted) schedule, locked; waits for a worker holding it."""
+
+    row = conn.execute(
+        text(
+            f"SELECT {_SCHEDULE} FROM briefing_schedules"  # noqa: S608
+            " WHERE id = :id AND owner_user_id = :o AND NOT deleted FOR UPDATE"
+        ),
+        {"id": schedule_id, "o": owner},
+    ).one_or_none()
+    return _schedule(row) if row else None
+
+
 def list_schedules(conn: Connection, owner: UUID) -> list[ScheduleRow]:
     rows = conn.execute(
         text(
-            f"SELECT {_SCHEDULE} FROM briefing_schedules WHERE owner_user_id = :o"  # noqa: S608
-            " ORDER BY created_at DESC"
+            f"SELECT {_SCHEDULE} FROM briefing_schedules"  # noqa: S608
+            " WHERE owner_user_id = :o AND NOT deleted ORDER BY created_at DESC"
         ),
         {"o": owner},
     ).all()
     return [_schedule(r) for r in rows]
 
 
-_OCCURRENCE = "id, schedule_id, due_at, policy_epoch, run_id, action_id, status, status_reason"
+_OCCURRENCE = """id, schedule_id, due_at, policy_epoch, run_id, action_id, status,
+    status_reason, manual, created_at, updated_at"""
 
 
 def _occurrence(row: Any) -> OccurrenceRow:
@@ -650,6 +739,9 @@ def _occurrence(row: Any) -> OccurrenceRow:
         row.action_id,
         row.status,
         row.status_reason,
+        row.manual,
+        row.created_at,
+        row.updated_at,
     )
 
 
@@ -657,11 +749,23 @@ def list_occurrences(conn: Connection, schedule_id: UUID, limit: int = 20) -> li
     rows = conn.execute(
         text(
             f"SELECT {_OCCURRENCE} FROM briefing_occurrences"  # noqa: S608
-            " WHERE schedule_id = :s ORDER BY due_at DESC LIMIT :n"
+            " WHERE schedule_id = :s ORDER BY created_at DESC, due_at DESC LIMIT :n"
         ),
         {"s": schedule_id, "n": limit},
     ).all()
     return [_occurrence(r) for r in rows]
+
+
+def has_running_occurrence(conn: Connection, schedule_id: UUID) -> bool:
+    return bool(
+        conn.execute(
+            text(
+                "SELECT EXISTS (SELECT 1 FROM briefing_occurrences"
+                " WHERE schedule_id = :s AND status = 'running')"
+            ),
+            {"s": schedule_id},
+        ).scalar_one()
+    )
 
 
 def load_occurrence(

@@ -35,8 +35,10 @@ select option:checked { background-color: var(--surface-2); color: var(--fg); }
 .eaios-shell svg.i { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .eaios-shell :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-/* App grid (full window instead of the prototype's framed window) */
-.eaios-shell.app { height: 100dvh; display: grid; grid-template-columns: 56px 264px minmax(0, 1fr); min-height: 0; position: relative; background: var(--bg); color: var(--fg); overflow: hidden; }
+/* App grid (full window instead of the prototype's framed window). --side-w is the dragged
+   sidebar width; --side-col caps it so the chat canvas keeps 420px (476 = rail 56 + 420). */
+.eaios-shell.app { --side-col: clamp(200px, var(--side-w, 264px), max(200px, calc(100vw - 476px))); }
+.eaios-shell.app { height: 100dvh; display: grid; grid-template-columns: 56px var(--side-col) minmax(0, 1fr); min-height: 0; position: relative; background: var(--bg); color: var(--fg); overflow: hidden; }
 .eaios-shell .rail { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 12px 0; border-right: 1px solid var(--line); background: var(--bg); position: relative; }
 .eaios-shell .rail > button { width: 38px; height: 38px; border-radius: 10px; display: grid; place-items: center; color: var(--muted); position: relative; background: none; border: 0; cursor: pointer; }
 .eaios-shell .rail > button:hover { background: var(--surface-2); color: var(--fg); }
@@ -49,7 +51,14 @@ select option:checked { background-color: var(--surface-2); color: var(--fg); }
 .eaios-shell .menu .who { padding: 8px 10px 10px; border-bottom: 1px solid var(--line); margin-bottom: 4px; }
 .eaios-shell .menu .who small { display: block; color: var(--muted); font-size: 12px; }
 
-.eaios-shell .side { background: var(--side); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.eaios-shell .side { background: var(--side); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; overflow: hidden; position: relative; }
+/* Drag handle on the sidebar's right edge (wide screens; narrow ones use the drawer). */
+.eaios-shell .side-resize { position: absolute; top: 0; right: 0; bottom: 0; width: 6px; z-index: 5; cursor: col-resize; touch-action: none; background: transparent; transition: background-color .15s; }
+.eaios-shell .side-resize::after { content: ""; position: absolute; top: 0; bottom: 0; right: 0; width: 2px; background: transparent; transition: background-color .15s; }
+.eaios-shell .side-resize:hover::after, .eaios-shell .side-resize:focus-visible::after, .eaios-shell.app.resizing .side-resize::after { background: var(--accent); }
+.eaios-shell .side-resize:focus-visible { outline: none; }
+/* While dragging: the whole window shows the resize cursor and no text gets selected. */
+.eaios-shell.app.resizing, .eaios-shell.app.resizing * { cursor: col-resize !important; user-select: none; }
 .eaios-shell .side-head { display: flex; align-items: center; gap: 6px; padding: 12px 12px 6px; }
 .eaios-shell .brand { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 15.5px; padding: 4px 6px; border-radius: 8px; white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .eaios-shell .side-head .sp { flex: 1; }
@@ -186,7 +195,7 @@ select option:checked { background-color: var(--surface-2); color: var(--fg); }
 .eaios-shell .page h1 { font-size: 24px; font-weight: 600; margin: 4px 0 0; letter-spacing: -.01em; }
 
 /* Right panel: sources and media */
-.eaios-shell.app.with-panel { grid-template-columns: 56px 264px minmax(0, 1fr) 360px; }
+.eaios-shell.app.with-panel { --side-col: clamp(200px, var(--side-w, 264px), max(200px, calc(100vw - 836px))); grid-template-columns: 56px var(--side-col) minmax(0, 1fr) 360px; }
 .eaios-shell .panel { display: none; flex-direction: column; min-height: 0; min-width: 0; border-left: 1px solid var(--line); background: var(--side); }
 .eaios-shell.app.with-panel .panel { display: flex; }
 .eaios-shell .panel-head { display: flex; align-items: center; gap: 8px; padding: 10px 10px 8px 12px; border-bottom: 1px solid var(--line); }
@@ -237,11 +246,12 @@ select option:checked { background-color: var(--surface-2); color: var(--fg); }
 }
 
 @media (max-width: 1180px) {
-  .eaios-shell.app.with-panel { grid-template-columns: 56px 264px minmax(0, 1fr); }
+  .eaios-shell.app.with-panel { --side-col: clamp(200px, var(--side-w, 264px), max(200px, calc(100vw - 476px))); grid-template-columns: 56px var(--side-col) minmax(0, 1fr); }
   .eaios-shell .panel { position: absolute; right: 0; top: 0; bottom: 0; width: min(360px, 92%); z-index: 35; box-shadow: -10px 0 40px -12px color-mix(in srgb, var(--fg) 40%, transparent); }
 }
 @media (max-width: 900px) {
   .eaios-shell.app, .eaios-shell.app.with-panel { grid-template-columns: 56px minmax(0, 1fr); }
+  .eaios-shell .side-resize { display: none; }
   .eaios-shell .side { position: absolute; left: 56px; top: 0; bottom: 0; width: min(270px, 78%); z-index: 30; transform: translateX(-130%); transition: transform .2s; box-shadow: 0 10px 40px -10px color-mix(in srgb, var(--fg) 40%, transparent); }
   .eaios-shell.app.open .side { transform: none; }
   .eaios-shell.app.open .scrim { display: block; position: absolute; inset: 0; z-index: 20; background: color-mix(in srgb, var(--fg) 25%, transparent); }
@@ -341,3 +351,7 @@ select option:checked { background-color: var(--surface-2); color: var(--fg); }
 .eaios-shell .composer .queued li { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 14px; padding: 2px 4px; }
 .eaios-shell .composer .queued .qtext { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .eaios-shell .composer .queued .qtext em { font-style: normal; opacity: .8; }
+
+/* Under an answer to a recurring request: offer a scheduled task (ADR 0603). */
+.eaios-shell .task-hint { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: -4px 0 12px; padding: 8px 12px; border: 1px dashed var(--line); border-radius: 10px; font-size: 13px; color: var(--muted); }
+.eaios-shell .task-hint .btn.small { align-self: center; margin-left: auto; }
