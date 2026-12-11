@@ -1438,6 +1438,34 @@
             "title": "Due At",
             "type": "string"
           },
+          "email_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email Status"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "manual": {
+            "default": false,
+            "title": "Manual",
+            "type": "boolean"
+          },
           "occurrence_id": {
             "format": "uuid",
             "title": "Occurrence Id",
@@ -1576,6 +1604,11 @@
           "email": {
             "title": "Email",
             "type": "string"
+          },
+          "is_my_manager": {
+            "default": false,
+            "title": "Is My Manager",
+            "type": "boolean"
           },
           "user_id": {
             "format": "uuid",
@@ -1831,17 +1864,37 @@
       },
       "ScheduleCreate": {
         "additionalProperties": false,
+        "description": "A scheduled task. The rule is either a clock time (``run_time`` in ``timezone`` on\nthe ``weekdays`` bitmask, Monday = 1 ... Sunday = 64) or, as for the first scheduled\nbriefings, an interval from ``first_run_at``.\n\nThe recipient is a user id, or ``to_manager``: the owner's manager as recorded at\neach run. ``auto_send`` is the owner's standing approval, given in this signed-in\nsession, to send each run's verified report without reviewing it (ADR 0603).",
         "properties": {
+          "auto_send": {
+            "default": false,
+            "title": "Auto Send",
+            "type": "boolean"
+          },
           "first_run_at": {
-            "format": "date-time",
-            "title": "First Run At",
-            "type": "string"
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Run At"
           },
           "interval_seconds": {
-            "maximum": 2678400.0,
-            "minimum": 3600.0,
-            "title": "Interval Seconds",
-            "type": "integer"
+            "anyOf": [
+              {
+                "maximum": 2678400.0,
+                "minimum": 3600.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Interval Seconds"
           },
           "question": {
             "maxLength": 2000,
@@ -1850,16 +1903,76 @@
             "type": "string"
           },
           "recipient_user_id": {
-            "format": "uuid",
-            "title": "Recipient User Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recipient User Id"
+          },
+          "run_time": {
+            "anyOf": [
+              {
+                "format": "time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Time"
+          },
+          "timezone": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "pattern": "^[A-Za-z_+-]+(/[A-Za-z0-9_+-]+){0,2}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timezone"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "to_manager": {
+            "default": false,
+            "title": "To Manager",
+            "type": "boolean"
+          },
+          "weekdays": {
+            "anyOf": [
+              {
+                "maximum": 127.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Weekdays"
           }
         },
         "required": [
-          "question",
-          "recipient_user_id",
-          "interval_seconds",
-          "first_run_at"
+          "question"
         ],
         "title": "ScheduleCreate",
         "type": "object"
@@ -1868,6 +1981,11 @@
         "properties": {
           "active": {
             "title": "Active",
+            "type": "boolean"
+          },
+          "auto_send": {
+            "default": false,
+            "title": "Auto Send",
             "type": "boolean"
           },
           "created_at": {
@@ -1899,10 +2017,65 @@
           "recipient": {
             "$ref": "#/components/schemas/RecipientOut"
           },
+          "rule": {
+            "default": "",
+            "title": "Rule",
+            "type": "string"
+          },
+          "run_time": {
+            "anyOf": [
+              {
+                "format": "time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Time"
+          },
           "schedule_id": {
             "format": "uuid",
             "title": "Schedule Id",
             "type": "string"
+          },
+          "timezone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timezone"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "to_manager": {
+            "default": false,
+            "title": "To Manager",
+            "type": "boolean"
+          },
+          "weekdays": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Weekdays"
           }
         },
         "required": [
@@ -1915,6 +2088,112 @@
           "created_at"
         ],
         "title": "ScheduleOut",
+        "type": "object"
+      },
+      "ScheduleUpdate": {
+        "additionalProperties": false,
+        "description": "Change a scheduled task: any field of ScheduleCreate's clock form. A change of rule\ngives all three of run_time, weekdays and timezone; a change of recipient gives\nrecipient_user_id or to_manager=true.",
+        "properties": {
+          "auto_send": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Send"
+          },
+          "question": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Question"
+          },
+          "recipient_user_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recipient User Id"
+          },
+          "run_time": {
+            "anyOf": [
+              {
+                "format": "time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Time"
+          },
+          "timezone": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "pattern": "^[A-Za-z_+-]+(/[A-Za-z0-9_+-]+){0,2}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timezone"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "to_manager": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "To Manager"
+          },
+          "weekdays": {
+            "anyOf": [
+              {
+                "maximum": 127.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Weekdays"
+          }
+        },
+        "title": "ScheduleUpdate",
         "type": "object"
       },
       "SendRequest": {
@@ -2532,6 +2811,18 @@
             ],
             "title": "Display Name"
           },
+          "manager_user_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manager User Id"
+          },
           "status": {
             "anyOf": [
               {
@@ -2739,7 +3030,7 @@
         ]
       },
       "post": {
-        "description": "Schedule a recurring briefing. Each run produces a draft for review; nothing is\never sent without a separate human approval.",
+        "description": "Create a scheduled task. Each run asks the question as you, with your access at\nthat time, and makes an email of the verified report for the recipient. Without\n``auto_send`` the email waits for your review; with it, saving the task is your\napproval to send each run's email without a review (ADR 0603).",
         "operationId": "create_briefing_api_v1_actions_briefings_post",
         "requestBody": {
           "content": {
@@ -2814,8 +3105,247 @@
         ]
       }
     },
+    "/api/v1/actions/briefings/{schedule_id}": {
+      "delete": {
+        "description": "Delete the task. Its past runs stay in the audit trail.",
+        "operationId": "delete_briefing_api_v1_actions_briefings__schedule_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "schedule_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Schedule Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Delete Briefing",
+        "tags": [
+          "actions"
+        ]
+      },
+      "patch": {
+        "description": "Change a scheduled task. Turning ``auto_send`` on here is your approval, in this\nsession, to send its emails without a review.",
+        "operationId": "update_briefing_api_v1_actions_briefings__schedule_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "schedule_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Schedule Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScheduleUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Update Briefing",
+        "tags": [
+          "actions"
+        ]
+      }
+    },
+    "/api/v1/actions/briefings/{schedule_id}/activate": {
+      "post": {
+        "description": "Resume the task from its next time (missed times are not made up).",
+        "operationId": "activate_briefing_api_v1_actions_briefings__schedule_id__activate_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "schedule_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Schedule Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Activate Briefing",
+        "tags": [
+          "actions"
+        ]
+      }
+    },
     "/api/v1/actions/briefings/{schedule_id}/deactivate": {
       "post": {
+        "description": "Pause the task.",
         "operationId": "deactivate_briefing_api_v1_actions_briefings__schedule_id__deactivate_post",
         "parameters": [
           {
@@ -2887,6 +3417,85 @@
           }
         ],
         "summary": "Deactivate Briefing",
+        "tags": [
+          "actions"
+        ]
+      }
+    },
+    "/api/v1/actions/briefings/{schedule_id}/run": {
+      "post": {
+        "description": "Run the task once now; its next time is unchanged.",
+        "operationId": "run_briefing_now_api_v1_actions_briefings__schedule_id__run_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "schedule_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Schedule Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Run Briefing Now",
         "tags": [
           "actions"
         ]

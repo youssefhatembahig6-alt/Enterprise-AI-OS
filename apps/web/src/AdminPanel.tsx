@@ -328,7 +328,7 @@ function Chips({ items, label }: { items: string[]; label: string }) {
   );
 }
 
-function UserRow({ token, user, onChange, canGroups, authority }: { token: string; user: AdminUser; onChange: () => Promise<void>; canGroups: boolean; authority: RowAuthority }) {
+function UserRow({ token, user, people, onChange, canGroups, authority }: { token: string; user: AdminUser; people: AdminUser[]; onChange: () => Promise<void>; canGroups: boolean; authority: RowAuthority }) {
   const { isSelf, grants, roleCapabilities } = authority;
   const editable = (a: Assignment) =>
     !isSelf && roleCapabilities !== null && canAssign(grants, roleCapabilities, a);
@@ -368,6 +368,26 @@ function UserRow({ token, user, onChange, canGroups, authority }: { token: strin
         <div className="text-xs text-muted-fg">
           {user.department ?? "—"} · {user.country ?? "—"} · {user.clearance ?? "—"}
         </div>
+        <label className="mt-1 flex items-center gap-1.5 text-xs text-muted-fg">
+          Manager
+          <select
+            aria-label={`Manager of ${user.email}`}
+            className="h-7 max-w-44 rounded-md border border-border bg-transparent px-1 text-xs"
+            value={user.manager_user_id ?? ""}
+            onChange={(e) =>
+              void act(() => admin.updateUser(token, user.user_id, { manager_user_id: e.target.value || null }))
+            }
+          >
+            <option value="">None</option>
+            {people
+              .filter((p) => p.user_id !== user.user_id && (p.status === "active" || p.user_id === user.manager_user_id))
+              .map((p) => (
+                <option key={p.user_id} value={p.user_id}>
+                  {p.display_name}
+                </option>
+              ))}
+          </select>
+        </label>
         {error ? <div className="text-xs text-error-fg">{error}</div> : null}
       </td>
       <td className="py-2 pr-3">
@@ -438,6 +458,7 @@ function UsersTab({ token, canGroups, identity }: { token: string; canGroups: bo
             key={`${u.user_id}:${u.roles.map(formatAssignment).join(",")}:${u.groups.length}:${u.status}:${roles ? 1 : 0}`}
             token={token}
             user={u}
+            people={users ?? []}
             onChange={refresh}
             canGroups={canGroups}
             authority={{ isSelf: u.user_id === identity.user_id, grants: identity.capabilities, roleCapabilities }}

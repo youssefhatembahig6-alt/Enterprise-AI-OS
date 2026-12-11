@@ -1,6 +1,6 @@
 # ADR 0602 — Scheduled briefings produce drafts for review
 
-Status: Accepted for M6 (pending planning review). Relates to: FR-08, FR-06, roadmap "Scheduled monitoring writes permission-scoped briefings; execution reloads current identities and permissions instead of reusing a stale saved access context." Implementation: `backend/app/actions/briefings.py`, migration 0012.
+Status: Accepted for M6 (pending planning review). Item 5 amended by [ADR 0603](0603-scheduled-tasks.md): the owner may opt a task into sending without a review. Relates to: FR-08, FR-06, roadmap "Scheduled monitoring writes permission-scoped briefings; execution reloads current identities and permissions instead of reusing a stale saved access context." Implementation: `backend/app/actions/briefings.py`, migration 0012.
 
 ## Decision
 
