@@ -201,7 +201,7 @@ MEASURE_ALIASES = {
     "effective_tax_rate": "tax_pct",
 }
 
-TIME_DIMS = ("month", "quarter", "year")
+TIME_DIMS = ("day", "month", "quarter", "year")
 
 
 @dataclass(frozen=True, slots=True)
@@ -483,7 +483,7 @@ class Plan:
             text += ", " + _join([p.label for p in self.periods]) + " compared"
         else:
             text += f", {self.periods[0].label}"
-            if self.periods[0].kind == "days" and self.time_dim:
+            if self.periods[0].kind == "days" and self.time_dim not in (None, "day"):
                 text += f" (only those days, in each {self.time_dim})"
         for key, values in self.filters:
             shown = _join([show_value(key, v) for v in values], "or")
@@ -739,6 +739,8 @@ def _months(period: Period) -> int:
 
 
 def _steps(period: Period, grain: str) -> int:
+    if grain == "day":
+        return (period.end - period.start).days + 1
     if grain == "month":
         return _months(period)
     if grain == "quarter":
@@ -781,8 +783,7 @@ def read_plan(  # noqa: PLR0915 - one checking pass over the plan
     notes: list[str] = []
     asked_split = _ASKED_NO_SPLIT.search(question)
     if asked_split and "month" in dims and not any(d.lower() in _NO_SUCH_SPLIT for d in dims):
-        kind = "weekly" if "week" in asked_split.group(0).lower() else "daily"
-        notes.append(f"The data has no {kind} split; shown by month.")
+        notes.append("The data has no weekly split; shown by month.")
     for i, dim in enumerate(dims):
         near = _NEAREST_DIM.get(dim.strip().lower())
         if near is not None:
@@ -798,7 +799,7 @@ def read_plan(  # noqa: PLR0915 - one checking pass over the plan
     if len(dims) > 2:
         problems.append("group by at most two things")
     if sum(d in TIME_DIMS for d in dims) > 1:
-        problems.append("use only one of month, quarter and year")
+        problems.append("use only one of day, month, quarter and year")
     if dims and dims[0] in TIME_DIMS and len(dims) == 2:
         dims = [dims[1], dims[0]]  # the category first, so "top" applies to it
 
@@ -937,6 +938,13 @@ def read_plan(  # noqa: PLR0915 - one checking pass over the plan
                     f"the question names {', '.join(sorted(years))}, not {', '.join(outside)}"
                 )
         time = next((d for d in dims if d in TIME_DIMS), None)
+        if time == "day" and len(periods) == 1 and _steps(periods[0], "day") > MAX_GROUPS:
+            # Too many days to list one by one: the nearest split that fits is the month.
+            dims = ["month" if d == "day" else d for d in dims]
+            time = "month"
+            notes.append(
+                f"More than {MAX_GROUPS} days cannot be listed one by one; shown by month."
+            )
         if time and len(periods) == 1 and _steps(periods[0], time) > MAX_GROUPS:
             problems.append(f"that is more than {MAX_GROUPS} {time}s; use a longer step")
 
@@ -966,6 +974,8 @@ def read_plan(  # noqa: PLR0915 - one checking pass over the plan
 def _is_step(period: Period, grain: str) -> bool:
     """Whether a period is one whole step of a split ("Q1 2025" for quarter)."""
 
+    if grain == "day":
+        return period.start == period.end
     if grain == "month":
         return period.kind == "month"
     if grain == "quarter":
@@ -986,13 +996,12 @@ _NO_SUCH_SPLIT = {
     "week": "weekly",
     "weekly": "weekly",
     "weeks": "weekly",
-    "day": "daily",
-    "daily": "daily",
-    "days": "daily",
-    "date": "daily",
 }
 _NEAREST_DIM = {
     **dict.fromkeys(_NO_SUCH_SPLIT, "month"),
+    "daily": "day",
+    "days": "day",
+    "date": "day",
     "monthly": "month",
     "months": "month",
     "quarterly": "quarter",
@@ -1015,9 +1024,7 @@ _DAY_OF_MONTH = re.compile(
     rf"\b\d{{1,2}}(?:st|nd|rd|th)?\s+(?:{_MONTH_WORDS})\b|\b(?:{_MONTH_WORDS})\s+\d{{1,2}}(?:st|nd|rd|th)?\b"
 )
 # "by week", "daily"; not "each day's amount" for named days, which are periods compared.
-_ASKED_NO_SPLIT = re.compile(
-    r"\b(?:by|per|each|every)\s+(?:week|day)\b(?!['\u2019])|\b(?:weekly|daily)\b", re.I
-)
+_ASKED_NO_SPLIT = re.compile(r"\b(?:by|per|each|every)\s+week\b(?!['\u2019])|\bweekly\b", re.I)
 # A share of a whole: "share", "what percentage of sales", "% of the total". Not a
 # percentage change or a rate ("percentage growth", "cancellation percentage").
 _SHARE_ASK = re.compile(
@@ -1278,6 +1285,8 @@ def _key_label(plan: Plan, dim: str, value: Any) -> str:
         return str(value)
     if dim in TIME_DIMS:
         day = date.fromisoformat(str(value))
+        if dim == "day":
+            return f"{day.day} {calendar.month_abbr[day.month]} {day.year}"
         if dim == "month":
             return f"{calendar.month_abbr[day.month]} {day.year}"
         if dim == "quarter":
@@ -1562,6 +1571,7 @@ REQUIRED_KINDS = frozenset(
         "customer_names",
         "rate_leader",
         "zero_base",
+        "empty_days",
     }
 )
 
@@ -1712,7 +1722,7 @@ def _facts(  # noqa: PLR0915 - one pass over the calculations
             value = g.values[key]
             out.append(
                 Fact(
-                    f"{plan.label(key)} in {g.label}: {display(kind, value, currency)}.",
+                    f"{plan.label(key)} {_at(plan)} {g.label}: {display(kind, value, currency)}.",
                     f"{_ar(plan, key)} في {_bdi(g.label)}: {_bdi(display(kind, value, currency))}.",
                     (value,) if kind != "percent" else (),
                     (value,) if kind == "percent" else (),
@@ -2452,7 +2462,8 @@ def _change(
     signed = f"\u2212{amount}" if change < 0 else amount  # "a change of minus USD 12,384.00"
     pct_text = f" ({abs(pct)}%)" if pct is not None and change != 0 else ""
     head = f"{series}: {plan.label(key).lower()}" if series else plan.label(key)
-    english = f"{head} {words} from {show(va)} in {a.label} to {show(vb)} in {b.label}" + (
+    at = _at(plan)
+    english = f"{head} {words} from {show(va)} {at} {a.label} to {show(vb)} {at} {b.label}" + (
         f", a change of {signed}{pct_text}." if change != 0 else "."
     )
     ar_head = f"{_bdi(series)}: {_ar(plan, key)}" if series else _ar(plan, key)
@@ -3238,15 +3249,14 @@ FORECAST = re.compile(r"\b(?:forecast|predict|project(?:ed|ion)?|estimate|expect
 
 
 def no_split_reason(question: str) -> str | None:
-    """For "by week" or "daily": what to ask instead, since the data has months at most."""
+    """For "by week": what to ask instead, since the data has no weekly split."""
 
     found = _ASKED_NO_SPLIT.search(question)
     if found is None:
         return None
-    kind = "weekly" if "week" in found.group(0).lower() else "daily"
     asked = _ASKED_NO_SPLIT.sub("", question).strip().rstrip(".?! ")
     return (
-        f"the data has no {kind} split; ask for the same period by month, for example "
+        "the data has no weekly split; ask for the same period by month, for example "
         f"\u201cMonthly {asked[:1].lower()}{asked[1:]}\u201d"
     )
 
@@ -3259,9 +3269,9 @@ def unplanned_message(reason: str) -> str:
         "I couldn't build a checked analysis for this question"
         + (f" ({why})" if why else "")
         + ". Try asking it more directly. The sales data holds net, tax and gross sales, "
-        "orders, units, customers, average order value and invoiced amounts, by month, "
-        "quarter or year, region, country, customer, product, product tier or status, as "
-        "totals, trends, top lists, comparisons and shares."
+        "orders, units, customers, average order value and invoiced amounts, by day (up to "
+        f"{MAX_GROUPS} days), month, quarter or year, region, country, customer, product, "
+        "product tier or status, as totals, trends, top lists, comparisons and shares."
     )
 
 
@@ -3553,11 +3563,12 @@ def unanswered_message(reason: str, parts: Sequence[str]) -> str:
 
 TREND_KINDS = frozenset({"trend_change", "trend_steps", "step", "trend_peak", "trend_average"})
 _TREND_STEP_WORDS = {
+    "day": "day-to-day",
     "month": "month-to-month",
     "quarter": "quarter-to-quarter",
     "year": "year-to-year",
 }
-_TREND_UNIT_AR = {"month": "شهر", "quarter": "ربع", "year": "سنة"}
+_TREND_UNIT_AR = {"day": "يوم", "month": "شهر", "quarter": "ربع", "year": "سنة"}
 
 
 def is_trend(plan: Plan, groups: Sequence[Group]) -> bool:
@@ -3572,7 +3583,41 @@ def is_trend(plan: Plan, groups: Sequence[Group]) -> bool:
         and not plan.order
         and len(groups) >= 3
         and measure(trend_measure(plan)).kind != "percent"
+        and not (keys[0] == "day" and empty_days(plan, groups))
     )
+
+
+def _at(plan: Plan) -> str:
+    """ "on 3 Mar 2026" for a day, "in Mar 2026" for anything longer."""
+
+    return "on" if plan.time_dim == "day" else "in"
+
+
+def empty_days(plan: Plan, groups: Sequence[Group]) -> list[date]:
+    """The days of a span split only by day that have no row: no matching order that day."""
+
+    if plan.group_dims != ("day",) or len(plan.periods) != 1:
+        return []
+    span = plan.periods[0]
+    shown = {g.label for g in groups}
+    days = (span.start + timedelta(days=i) for i in range(_steps(span, "day")))
+    return [d for d in days if _key_label(plan, "day", d.isoformat()) not in shown]
+
+
+def empty_days_fact(plan: Plan, days: Sequence[date], total_days: int) -> Fact:
+    """Says which days of a day-by-day answer had no matching order (so no row)."""
+
+    labels = [_key_label(plan, "day", d.isoformat()) for d in days]
+    english = (
+        f"No matching orders on {_join(labels)} ({len(days)} of the {total_days} days), "
+        "so those days had no sales and have no row."
+    )
+    arabic = (
+        f"لا توجد طلبات مطابقة في {'، '.join(_bdi(x) for x in labels)} "
+        f"({_bdi(str(len(days)))} من {_bdi(str(total_days))} يوم)، "
+        "لذلك لا مبيعات ولا صف لتلك الأيام."
+    )
+    return Fact(english, arabic, (), (), tuple(labels), (), "empty_days")
 
 
 def trend_measure(plan: Plan) -> str:
@@ -3582,6 +3627,8 @@ def trend_measure(plan: Plan) -> str:
 
 
 def _bucket_start(day: date, unit: str) -> date:
+    if unit == "day":
+        return day
     if unit == "year":
         return date(day.year, 1, 1)
     if unit == "quarter":
@@ -3590,6 +3637,8 @@ def _bucket_start(day: date, unit: str) -> date:
 
 
 def _bucket_end(day: date, unit: str) -> date:
+    if unit == "day":
+        return day
     if unit == "year":
         return date(day.year, 12, 31)
     month = 3 * ((day.month - 1) // 3) + 3 if unit == "quarter" else day.month
@@ -3730,8 +3779,8 @@ def trend_facts(plan: Plan, groups: Sequence[Group], currency: str) -> list[Fact
         name = figure_name(plan, key)
         out.append(
             Fact(
-                f"The highest {name} was in {a.label} ({show(a.values[key])}) and the lowest"
-                f" in {b.label} ({show(b.values[key])}).",
+                f"The highest {name} was {_at(plan)} {a.label} ({show(a.values[key])}) and the"
+                f" lowest {_at(plan)} {b.label} ({show(b.values[key])}).",
                 f"أعلى {_ar(plan, key)} كان في {_bdi(a.label)} ({_bdi(show(a.values[key]))}) "
                 f"والأقل في {_bdi(b.label)} ({_bdi(show(b.values[key]))}).",
                 (*_plain_numbers(m.kind, a.values[key]), *_plain_numbers(m.kind, b.values[key])),

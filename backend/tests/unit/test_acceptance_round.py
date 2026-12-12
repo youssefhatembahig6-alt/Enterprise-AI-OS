@@ -202,7 +202,7 @@ def test_a_summary_written_as_one_string_is_read() -> None:
 def test_the_fallback_refusal_says_no_checked_plan_and_what_can_be_asked() -> None:
     message = an.unplanned_message("a reviewer said it does not answer the question")
     assert message.startswith("I couldn't build a checked analysis for this question (")
-    assert "by month, quarter or year, region, country, customer, product" in message
+    assert "month, quarter or year, region, country, customer, product" in message
     assert "cannot split" not in message
 
 

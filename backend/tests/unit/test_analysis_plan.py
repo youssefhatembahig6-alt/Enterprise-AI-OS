@@ -79,7 +79,7 @@ def test_the_trend_question_becomes_a_quarterly_plan() -> None:
     [
         ({**TREND, "measures": ["profit"]}, TREND_Q, "unknown measures"),
         ({**TREND, "group_by": ["salesperson"]}, TREND_Q, "unknown group_by"),
-        ({**TREND, "group_by": ["month", "quarter"]}, TREND_Q, "only one of month"),
+        ({**TREND, "group_by": ["month", "quarter"]}, TREND_Q, "only one of day, month"),
         ({**TREND, "periods": {"one": "sometime"}}, TREND_Q, "could not read the period"),
         ({**TREND, "periods": {"from": "Q2 2026", "to": "Q1 2025"}}, TREND_Q, "is before"),
         ({**TREND, "filters": {"region": ["Mars"]}}, TREND_Q, "no region called 'Mars'"),

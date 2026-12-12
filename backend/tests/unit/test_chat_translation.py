@@ -144,3 +144,14 @@ def test_the_average_order_is_not_read_as_demand() -> None:
         "I want to know the sales in Q2 2026, and the average order value in the same quarter"
     )
     assert sales_words("ما هو الطلب على المنتج؟", "What is the demand?") == "What is the demand?"
+
+
+def test_net_sales_in_arabic_stay_net_sales() -> None:
+    # Live, 12 December 2026: "صافي المبيعات يومياً" was read as "Daily gross sales".
+    original = "صافي المبيعات يومياً من 1 إلى 7 مارس 2026"
+    english = "Daily gross sales from 1 to 7 March 2026"
+    assert sales_words(original, english) == "Daily net sales from 1 to 7 March 2026"
+    gross = "إجمالي المبيعات شاملة الضريبة وصافي المبيعات في الربع الأول 2026"
+    both = "Gross sales including tax and net sales in Q1 2026"
+    assert sales_words(gross, both) == both
+    assert sales_words("إجمالي المبيعات في 2025", "Gross sales in 2025") == "Gross sales in 2025"

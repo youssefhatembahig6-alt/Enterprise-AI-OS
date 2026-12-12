@@ -221,7 +221,8 @@ def plan_messages(
         "- largest_order: the single largest order's net value; largest_order_pct: that "
         "order's share of the group's net sales\n"
         "- tax_pct: tax as a percentage of net sales\n"
-        f"group_by (0 to 2): {', '.join(ALL_DIMS)}. At most one of month, quarter, year.\n"
+        f"group_by (0 to 2): {', '.join(ALL_DIMS)}. At most one of day, month, quarter, "
+        "year; day only for spans up to 36 days.\n"
         'periods: {"from": "Q1 2025", "to": "Q1 2026"} for one span (split it with month, '
         'quarter or year for a trend); {"each": ["Q1 2025", "Q1 2026"]} to compare separate '
         'periods (no time split then); {"one": "2025"} for one period. Write periods as '
@@ -230,7 +231,7 @@ def plan_messages(
         + relative
         + 'A change or comparison between named periods ("from Q1 2025 to Q1 2026", "Q2 vs '
         'Q3") uses "each" with only those periods; a trend over every step between them uses '
-        '"from"/"to" with a time split. There is no week or day split: use month for those.\n'
+        '"from"/"to" with a time split. There is no week split: use month for it.\n'
         "filters: {dimension: [values]} with values from the data:\n"
         + "\n".join(f"- {dim}: {values}" for dim, values in known.items())
         + "\n- product, customer: their names as the question writes them\n"
@@ -253,7 +254,7 @@ def plan_messages(
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
 
-_NO_SPLIT_WORDS = re.compile(r"\b(?:week|day)(?=s?\b|ly\b)", re.I)
+_NO_SPLIT_WORDS = re.compile(r"\bweek(?=s?\b|ly\b)", re.I)
 
 
 def check_messages(question: str, plan: Plan, reference: date) -> list[dict[str, str]]:
@@ -267,7 +268,7 @@ def check_messages(question: str, plan: Plan, reference: date) -> list[dict[str,
         "status; for invoices the invoice status (such as overdue) is the filter that counts. "
         "A question without a time may use the latest data. A split sorted by the figure "
         "answers which one is highest or lowest and how far apart they are. The data has no "
-        "weekly or daily split, so a month split is right for those. The system always "
+        "weekly split, so a month split is right for it. The system always "
         "works out totals, each item's share of the total, changes, the highest and lowest "
         "and the gap between them, so a plan need not name these, nor what it lists after "
         '"also" (it works those out too). '
@@ -277,7 +278,7 @@ def check_messages(question: str, plan: Plan, reference: date) -> list[dict[str,
         '{"answers": true} or {"answers": false, "problem": "<what is missing or different>"}.'
     )
     if any(n.startswith("The data has no") for n in plan.notes):
-        # The rules chose month for a weekly or daily split; the review is of the rest.
+        # The rules chose month for a weekly split; the review is of the rest.
         question = _NO_SPLIT_WORDS.sub("month", question)
     user = f"Question: {question}\nPlanned analysis: {plan.describe()}."
     said = [n for n in plan.notes if not n.startswith("Shown as")]
