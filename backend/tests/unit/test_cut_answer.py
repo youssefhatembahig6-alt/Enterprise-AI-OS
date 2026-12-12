@@ -5,22 +5,23 @@ approval table row by row, ran past 400 tokens three times and was refused)."""
 from __future__ import annotations
 
 import json
+from typing import Any
 
 from app.documents.answers import CUT_SHORT_FEEDBACK, MAX_SENTENCES, parse_cut_answer
 
-ROW_1 = {
+ROW_1: dict[str, Any] = {
     "text": "Discounts up to 10% are approved by the Account Manager.",
     "cites": ["s1"],
     "quote": "Up to 10% | The Account Manager",
 }
-ROW_2 = {
+ROW_2: dict[str, Any] = {
     "text": "Discounts above 10% up to 20% are approved by the Regional Sales Director.",
     "cites": ["s1"],
     "quote": "Above 10% up to 20% | The Regional Sales Director",
 }
 
 
-def _cut(sentences: list[dict[str, object]], tail: str) -> str:
+def _cut(sentences: list[dict[str, Any]], tail: str) -> str:
     whole = json.dumps({"answerable": True, "sentences": sentences})
     return whole[: whole.rfind("]")] + ", " + tail
 
