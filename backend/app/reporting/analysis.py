@@ -483,7 +483,7 @@ class Plan:
             text += ", " + _join([p.label for p in self.periods]) + " compared"
         else:
             text += f", {self.periods[0].label}"
-            if self.periods[0].kind == "days" and self.time_dim:
+            if self.periods[0].kind == "days" and self.time_dim not in (None, "day"):
                 text += f" (only those days, in each {self.time_dim})"
         for key, values in self.filters:
             shown = _join([show_value(key, v) for v in values], "or")
