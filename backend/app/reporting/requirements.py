@@ -113,7 +113,13 @@ _OVERALL = re.compile(
     r"\bsingle\s+(?:\w+\s+){0,2}(?:average|total|figure|number)\b|\boverall\b"
     r"|\b(?:two|both|the)\s+(?:months|quarters|periods)\s+combined\b|\bcombined\s+total\b"
     r"|\bunion\b|\bin\s+either\b|\bacross\s+the\s+two\b|\bwhole\s+(?:period|half)\b"
-    r"|\baltogether\b",
+    r"|\baltogether\b"
+    # "by day, including the total": a total that ends the clause, not "total sales". In
+    # Arabic "مع الإجمالي", "والإجمالي", "بما في ذلك الإجمالي", or "الإجمالي الكلي".
+    r"|\b(?:including|with|plus|and)\s+(?:the\s+|a\s+)?(?:grand\s+|overall\s+)?totals?"
+    r"(?:\s+for\s+the\s+(?:whole\s+)?(?:period|week|span|range))?(?=\s*(?:[.,?!;)]|$))"
+    r"|(?:مع|بما\s+في\s+ذلك|\bو)\s*(?:ال)?[إا]جمالي(?:\s+(?:الكلي|للفترة))?(?=\s*(?:[.,؟?!;،)]|$))"
+    r"|(?:ال)?[إا]جمالي\s+(?:الكلي|للفترة\s+كلها)",
     re.I,
 )
 _DEPENDENT = re.compile(

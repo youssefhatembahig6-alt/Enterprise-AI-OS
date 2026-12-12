@@ -2341,6 +2341,25 @@ def _change_rank(changes: Sequence[Fact], key: str, currency: str) -> Fact:
     )
 
 
+def _neighbours(plan: Plan, groups: Sequence[Group]) -> list[tuple[int, int]]:
+    """Row index pairs that are next to each other in time, for a "one period to the next"
+    comparison. When the rows are one time split of one span, a pair is two neighbouring
+    calendar steps (3 and 4 Mar; Jan and Feb), found by label whatever the row order: a
+    step with no matching rows has no row, and the rows on either side of it are not
+    neighbours. Otherwise (compared periods) neighbouring rows, as listed."""
+
+    if len(plan.group_dims) == 1 and plan.group_dims[0] in TIME_DIMS and len(plan.periods) == 1:
+        grain, span = plan.group_dims[0], plan.periods[0]
+        labels = []
+        day = _bucket_start(span.start, grain)
+        while day <= span.end:
+            labels.append(_key_label(plan, grain, day.isoformat()))
+            day = _bucket_end(day, grain) + timedelta(days=1)
+        row = {g.label: i for i, g in enumerate(groups)}
+        return [(row[a], row[b]) for a, b in pairwise(labels) if a in row and b in row]
+    return list(pairwise(range(len(groups))))
+
+
 def _steps_of(plan: Plan, key: str, groups: Sequence[Group], currency: str) -> list[Fact]:
     """The largest rise and fall between neighbouring periods ("month to month")."""
 
@@ -2349,7 +2368,9 @@ def _steps_of(plan: Plan, key: str, groups: Sequence[Group], currency: str) -> l
     m = measure(key)
     if m.kind == "percent":
         return []
-    pairs = list(pairwise(range(len(groups))))
+    pairs = _neighbours(plan, groups)
+    if not pairs:
+        return []
     out = []
     for word, ar, pick in (("rise", "ارتفاع", max), ("fall", "انخفاض", min)):
         ia, ib = pick(pairs, key=lambda p: groups[p[1]].values[key] - groups[p[0]].values[key])
@@ -3746,29 +3767,32 @@ def trend_facts(plan: Plan, groups: Sequence[Group], currency: str) -> list[Fact
     span_groups = [groups[i] for i in whole]
     out.append(replace(_change(plan, key, groups, lo_i, hi_i, currency), kind="trend_change"))
 
-    steps = [groups[i + 1].values[key] - groups[i].values[key] for i in whole[:-1]]
-    up, down = sum(1 for x in steps if x > 0), sum(1 for x in steps if x < 0)
-    flat = len(steps) - up - down
-    step_words = _TREND_STEP_WORDS[unit]
-    english = (
-        f"{plan.label(key)} rose in {up} of the {len(steps)} {step_words} steps"
-        f" and fell in {down}" + (f"; it did not change in {flat}." if flat else ".")
-    )
-    arabic = (
-        f"ارتفع {_ar(plan, key)} في {up} من {len(steps)} خطوة بين فترات متتالية "
-        f"وانخفض في {down}" + (f"، ولم يتغير في {flat}." if flat else ".")
-    )
-    out.append(
-        Fact(
-            english,
-            arabic,
-            (Decimal(up), Decimal(down), Decimal(len(steps))),
-            (),
-            (),
-            (),
-            "trend_steps",
+    # Day to day (month to month): only calendar neighbours, never across a missing day.
+    pairs = _neighbours(plan, span_groups)
+    steps = [span_groups[j].values[key] - span_groups[i].values[key] for i, j in pairs]
+    if steps:
+        up, down = sum(1 for x in steps if x > 0), sum(1 for x in steps if x < 0)
+        flat = len(steps) - up - down
+        step_words = _TREND_STEP_WORDS[unit]
+        english = (
+            f"{plan.label(key)} rose in {up} of the {len(steps)} {step_words} steps"
+            f" and fell in {down}" + (f"; it did not change in {flat}." if flat else ".")
         )
-    )
+        arabic = (
+            f"ارتفع {_ar(plan, key)} في {up} من {len(steps)} خطوة بين فترات متتالية "
+            f"وانخفض في {down}" + (f"، ولم يتغير في {flat}." if flat else ".")
+        )
+        out.append(
+            Fact(
+                english,
+                arabic,
+                (Decimal(up), Decimal(down), Decimal(len(steps))),
+                (),
+                (),
+                (),
+                "trend_steps",
+            )
+        )
     for fact in _steps_of(plan, key, span_groups, currency):
         out.append(replace(fact, cites=tuple((i + lo_i, k) for i, k in fact.cites)))
 

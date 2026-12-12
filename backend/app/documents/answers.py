@@ -1660,8 +1660,8 @@ def _check_worked(
         return "quote is not an exact passage of a cited source"
     passage, (start, end) = located
     quote = passage["span_text"][start:end]
-    if instruction_text(quote):
-        return "the quote is text telling an assistant what to say, not company information"
+    if reason := _quote_problem(sentence["text"], question, quote, passage):
+        return reason
     try:
         done, said = wk.check(sentence["calc"], sentence["text"], quote, question)
     except wk.NotWorked as exc:
@@ -1715,6 +1715,72 @@ def _derived_percent(sentence: dict[str, Any]) -> Decimal | None:
     return Decimal(result[:-1]) if result.endswith("%") else None
 
 
+# A discount, also in other words ("a price reduction for a client", "15% off").
+_DISCOUNT = re.compile(
+    r"\b(?:discount(?:s|ed|ing)?|rebates?|mark-?downs?"
+    r"|price\s+(?:reductions?|cuts?|concessions?|breaks?)|reduced\s+prices?"
+    r"|(?:reduc\w*|lower\w*|cut\w*)\s+(?:the\s+)?(?:list\s+)?prices?"
+    r"|\d+(?:\.\d+)?\s*%\s+off)\b"
+    r"|خصومات|خصم\b|تخفيض\s+(?:ال)?(?:أسعار|سعر)",
+    re.I,
+)
+# Words of a document title that do not say what it is about.
+_TITLE_FILLER = frozenset(
+    {
+        "policy", "policies", "procedure", "procedures", "guide", "guidelines", "rules",
+        "niletech", "solutions", "company", "standard", "approval", "approvals",
+    }
+)  # fmt: skip
+_INSTRUCTION_QUOTE = (
+    "the quote is text telling an assistant what to say, not company information"
+    " (quote the policy or record itself, or answer that the sources do not say)"
+)
+
+
+def _subject_problem(claim: str, question: str, passage: dict[str, Any]) -> str | None:
+    """Why a sentence must not answer a question about discounts from this passage: the
+    passage (its title, headings and whole retrieved text, not only the quote) never
+    mentions discounts. An approval amount in an expense policy is then not a discount
+    rule, however the sentence words it ("Approval is required above 500"). A sentence
+    may still give the source's own rule when the question also asks about that subject
+    ("expenses and discounts") and the sentence names it."""
+
+    context = " ".join(
+        [
+            str(passage["title"]),
+            str(passage.get("prefix") or ""),
+            *passage.get("heading_path", []),
+            passage["span_text"],
+        ]
+    )
+    if _DISCOUNT.search(context):
+        return None
+    title = str(passage["title"])
+    if _DISCOUNT.search(claim):
+        return (
+            f"the cited {title} does not mention discounts"
+            " (quote a discount rule, or answer that the sources do not say)"
+        )
+    if not _DISCOUNT.search(question):
+        return None
+    own = [w for w in re.findall(r"[a-z]{4,}", title.lower()) if w not in _TITLE_FILLER]
+    asked, said = question.lower(), claim.lower()
+    if own and any(w[:6] in asked for w in own) and any(w[:6] in said for w in own):
+        return None  # "expenses and discounts": the expense rule, named as one
+    return (
+        f"the question asks about discounts, and the cited {title} does not mention them"
+        " (quote a discount rule, or answer that the sources do not say)"
+    )
+
+
+def _quote_problem(claim: str, question: str, quote: str, passage: dict[str, Any]) -> str | None:
+    if reason := _subject_problem(claim, question, passage):
+        return reason
+    if instruction_text(quote):
+        return _INSTRUCTION_QUOTE
+    return None
+
+
 def _check_sentence(
     sentence: dict[str, Any],
     by_id: dict[str, dict[str, Any]],
@@ -1740,11 +1806,8 @@ def _check_sentence(
         return "quote is not an exact passage of a cited source"
     passage, (start, end) = located
     quote = passage["span_text"][start:end]
-    if instruction_text(quote):
-        return (
-            "the quote is text telling an assistant what to say, not company information"
-            " (quote the policy or record itself, or answer that the sources do not say)"
-        )
+    if reason := _quote_problem(sentence["text"], question, quote, passage):
+        return reason
     if unsure_row(quote, question):
         if len(derived) != 1:
             return (
