@@ -1378,6 +1378,42 @@ def _other_words(sentence: str, attempt: int) -> str:
     )
 
 
+_THINK_TAGS = re.compile(r"<think>.*?(?:</think>|$)", re.S)
+_SENTENCES_START = re.compile(r'"answerable"\s*:\s*true\s*,\s*"sentences"\s*:\s*\[')
+CUT_SHORT_FEEDBACK = (
+    "the answer was cut off at the length limit; answer in at most 3 sentences, each "
+    "quoting only the one line or table row it needs"
+)
+
+
+def parse_cut_answer(text_: str) -> list[dict[str, Any]]:
+    """The whole sentences of an answer cut off at the length limit (a policy table quoted
+    row by row runs past it). Each still goes through every check; a cut-off sentence is
+    dropped. Empty when no whole sentence came before the cut."""
+
+    cleaned = _THINK_TAGS.sub("", text_)
+    found = _SENTENCES_START.search(cleaned)
+    if found is None:
+        return []
+    decoder = json.JSONDecoder()
+    at = found.end()
+    whole: list[Any] = []
+    while len(whole) < MAX_SENTENCES:
+        while at < len(cleaned) and cleaned[at] in " \t\r\n,":
+            at += 1
+        try:
+            item, at = decoder.raw_decode(cleaned, at)
+        except ValueError:
+            break
+        whole.append(item)
+    if not whole:
+        return []
+    try:
+        return parse_answer(json.dumps({"answerable": True, "sentences": whole}))[1]
+    except MalformedOutput:
+        return []
+
+
 def parse_answer(text_: str) -> tuple[bool, list[dict[str, Any]]]:
     value = _json_object(text_)
     if value.get("answerable") is False:
@@ -2069,14 +2105,22 @@ class DocumentAnswerWorkflow(ReportWorkflow):
         )
         try:
             if answer.finish_reason == "length":
-                raise MalformedOutput("truncated_output")
+                sentences = parse_cut_answer(answer.text)
+                if not sentences:
+                    raise MalformedOutput("truncated_output")
+                # Its whole sentences are checked like any draft; the cut one is dropped.
+                self._stat(state, "rejections", "answer:cut_short_whole_sentences_kept")
+                self._status(state, Step.ANSWER_DRAFTING, "completed", attempt=attempt)
+                return {"answer_attempt": attempt, "sentences": sentences, "answer_feedback": []}
             answerable, sentences = parse_answer(answer.text)
         except MalformedOutput as exc:
             self._stat(state, "rejections", f"answer:malformed_output_{exc.code}")
-            return {
-                "answer_attempt": attempt,
-                "answer_feedback": [f"malformed output ({exc.code})"],
-            }
+            note = (
+                CUT_SHORT_FEEDBACK
+                if exc.code == "truncated_output"
+                else f"malformed output ({exc.code})"
+            )
+            return {"answer_attempt": attempt, "answer_feedback": [note]}
         if not answerable:
             return {
                 "answer_attempt": attempt,
