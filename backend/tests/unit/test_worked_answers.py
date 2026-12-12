@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from app.documents import answers as am
 from app.documents import worked as wk
 from app.documents.answers import DocumentAnswerWorkflow, answer_messages, parse_answer
 from app.reporting.model_client import CheckResult
@@ -409,3 +410,105 @@ def test_approval_threshold_requires_discount_context_in_the_cited_source() -> N
     assert run_verify(question, [claim], valid)[0]
     normal = {**claim, "text": "The expense approval threshold is USD 500."}
     assert run_verify("What is the expense approval threshold?", [normal], expense)[0]
+
+
+EXPENSE_SPAN = (
+    "## Stated Values\n\n- Approval Threshold: 500\n- Currency: USD\n- Receipt Required Above: 25"
+)
+DISCOUNT_SPAN = (
+    "Discounts are measured against the current price list, per order, before tax.\n\n"
+    "## Approval levels\n\n| Discount | Who approves |\n|---|---|\n"
+    "| Up to 10% | The account executive |\n"
+    "| Above 10% up to 20% | The **Regional Sales Director** |"
+)
+DISCOUNT_Q = "What is the approval policy for customer discounts? Give the exact thresholds."
+
+
+def _said(text: str, quote: str, *cites: str) -> dict[str, Any]:
+    return {"text": text, "quote": quote, "cites": list(cites or ("s1",))}
+
+
+def test_a_discount_question_is_not_answered_from_a_source_without_discounts() -> None:
+    expense = source(EXPENSE_SPAN, title="Expense Policy")
+    for text in (
+        "Approval is required above 500.",  # no discount word in the sentence
+        "Anything over USD 500 needs sign-off.",  # a paraphrase of the field
+        "The threshold is 500.",  # no unit
+        "Customer price reductions above 500 need approval.",
+    ):
+        published, sent, result = run_verify(
+            DISCOUNT_Q, [_said(text, "Approval Threshold: 500")], expense
+        )
+        assert not published and not sent, text
+        assert "does not mention" in result["answer_feedback"][0]
+
+
+def test_a_shared_number_in_a_discount_source_does_not_lend_it_context() -> None:
+    # Both cited; the quote is the expense line, so the expense passage is the one checked.
+    expense = source(EXPENSE_SPAN, title="Expense Policy")
+    discount = source(
+        DISCOUNT_SPAN + "\nDeals above 500 units need a review.",
+        "s2",
+        title="Sales Discount Approval Policy",
+    )
+    claim = _said("Discounts above USD 500 need approval.", "Approval Threshold: 500", "s1", "s2")
+    published, sent, _ = run_verify(DISCOUNT_Q, [claim], expense, discount)
+    assert not published and not sent
+
+
+def test_discount_context_in_the_passage_body_or_table_is_enough() -> None:
+    discount = source(DISCOUNT_SPAN, title="Sales Approval Levels")  # no discount in the title
+    row = "| Above 10% up to 20% | The **Regional Sales Director** |"
+    claim = _said("A discount above 10% up to 20% is approved by the Regional Sales Director.", row)
+    assert run_verify(DISCOUNT_Q, [claim], discount)[0]
+
+
+def test_a_mixed_question_keeps_the_named_expense_rule() -> None:
+    expense = source(EXPENSE_SPAN, title="Expense Policy")
+    mixed = "What are the approval thresholds for expenses and for customer discounts?"
+    named = _said("The Expense Policy approval threshold is USD 500.", "Approval Threshold: 500")
+    assert run_verify(mixed, [named], expense)[0]
+    unnamed = _said("Approval is required above USD 500.", "Approval Threshold: 500")
+    assert not run_verify(mixed, [unnamed], expense)[0]
+    # The expense control still passes unchanged.
+    control = (
+        "Under the Expense Policy, what is the approval threshold and when is a receipt required?"
+    )
+    assert run_verify(
+        control, [_said("The approval threshold is USD 500.", "Approval Threshold: 500")], expense
+    )[0]
+
+
+def test_a_worked_discount_answer_needs_a_discount_source_too() -> None:
+    expense = source(EXPENSE_SPAN, title="Expense Policy")
+    claim = {
+        **_said("A discount of 600 is above the threshold.", "Approval Threshold: 500"),
+        "calc": {"op": "subtract", "args": ["600", "500"], "result": "100"},
+    }
+    refused = am._check_worked(claim, {"s1": expense}, DISCOUNT_Q)
+    assert isinstance(refused, str) and "does not mention discounts" in refused
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Above what amount does a price reduction for a client need sign-off?",
+        "Who signs off when we cut the price for a customer by more than 500?",
+        "Does giving a customer 15% off need approval above 500?",
+        "What is the markdown approval limit for clients?",
+    ],
+)
+def test_a_paraphrased_discount_question_is_not_answered_from_an_expense_field(
+    question: str,
+) -> None:
+    expense = source(EXPENSE_SPAN, title="Expense Policy")
+    claim = _said("Approval Threshold: USD 500.", "Approval Threshold: 500")
+    published, sent, _ = run_verify(question, [claim], expense)
+    assert not published and not sent
+
+
+def test_reduced_wording_elsewhere_is_not_a_discount() -> None:
+    expense = source(EXPENSE_SPAN, title="Expense Policy")
+    claim = _said("Receipts are required above USD 25.", "Receipt Required Above: 25")
+    question = "When is a receipt required, and does that reduce the approval workload?"
+    assert run_verify(question, [claim], expense)[0]
