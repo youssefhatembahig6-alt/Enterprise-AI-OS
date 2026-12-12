@@ -2350,6 +2350,21 @@ def _steps_of(plan: Plan, key: str, groups: Sequence[Group], currency: str) -> l
     if m.kind == "percent":
         return []
     pairs = list(pairwise(range(len(groups))))
+    if plan.group_dims == ("day",) and len(plan.periods) == 1:
+        # A day with no matching orders has no row. Keep the original citation indexes.
+        span = plan.periods[0]
+        positions = {
+            _key_label(plan, "day", (span.start + timedelta(days=i)).isoformat()): i
+            for i in range(_steps(span, "day"))
+        }
+        pairs = [
+            (i, j)
+            for i, j in pairs
+            if groups[i].label in positions
+            and positions.get(groups[j].label) == positions[groups[i].label] + 1
+        ]
+        if not pairs:
+            return []
     out = []
     for word, ar, pick in (("rise", "ارتفاع", max), ("fall", "انخفاض", min)):
         ia, ib = pick(pairs, key=lambda p: groups[p[1]].values[key] - groups[p[0]].values[key])

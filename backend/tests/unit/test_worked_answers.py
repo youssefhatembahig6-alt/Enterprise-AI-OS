@@ -391,3 +391,21 @@ def test_a_worked_percentage_picks_the_table_row() -> None:
     # Without the worked-out amount no row is picked at all.
     _, _, result = run_verify(Q_FREE, [right], passage)
     assert "other amounts" in result["answer_feedback"][0]
+
+
+def test_approval_threshold_requires_discount_context_in_the_cited_source() -> None:
+    question = "What is the approval policy for customer discounts?"
+    quote = "Approval Threshold: 500"
+    claim = {
+        "text": "The approval threshold for customer discounts is USD 500.",
+        "quote": quote,
+        "cites": ["s1"],
+    }
+    expense = source(quote + "\nCurrency: USD", title="Expense Policy")
+    other = source("Discounts require review.", "s2", title="Sales Discount Policy")
+    published, sent, _ = run_verify(question, [claim], expense, other)
+    assert not published and not sent
+    valid = source(quote + "\nCurrency: USD", title="Sales Discount Policy")
+    assert run_verify(question, [claim], valid)[0]
+    normal = {**claim, "text": "The expense approval threshold is USD 500."}
+    assert run_verify("What is the expense approval threshold?", [normal], expense)[0]

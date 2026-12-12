@@ -113,7 +113,7 @@ _OVERALL = re.compile(
     r"\bsingle\s+(?:\w+\s+){0,2}(?:average|total|figure|number)\b|\boverall\b"
     r"|\b(?:two|both|the)\s+(?:months|quarters|periods)\s+combined\b|\bcombined\s+total\b"
     r"|\bunion\b|\bin\s+either\b|\bacross\s+the\s+two\b|\bwhole\s+(?:period|half)\b"
-    r"|\baltogether\b",
+    r"|\baltogether\b|\bincluding\s+(?:the\s+)?(?:grand\s+)?total\b(?=\s*(?:[.,?!;]|$))",
     re.I,
 )
 _DEPENDENT = re.compile(

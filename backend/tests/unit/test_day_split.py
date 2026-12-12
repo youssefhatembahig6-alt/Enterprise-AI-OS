@@ -130,3 +130,30 @@ def test_day_figures_read_on_a_day() -> None:
     text = " ".join(f.english for f in an.trend_facts(plan, groups, "USD"))
     assert "USD 100.00 on 3 Mar 2026 to USD 130.00 on 6 Mar 2026" in text
     assert "was on 4 Mar 2026" in text and " in 3 Mar" not in text
+
+
+def test_daily_breakdown_including_the_total_keeps_the_whole_period() -> None:
+    question = (
+        "Fulfilled net sales in Egypt from March 3 to March 9, 2026, by day, including the total?"
+    )
+    plan = _rule_plan(question)
+    completed = req.complete(plan, req.read_needs(question, VOCAB))
+    assert "total_row" in completed.extras
+    groups = _days(
+        [f"{d} Mar 2026" for d in (3, 4, 5, 7, 8, 9)],
+        ["480167", "834269", "191667", "264960", "615079", "348572"],
+    )
+    totals = {"net_sales": sum(g.values["net_sales"] for g in groups)}
+    table = an.build_table(completed, groups, "daily", "USD", totals, "whole")
+    assert table.rows[-1][0]["value"] == "2734714"
+    assert table.rows[-1][0]["ref"]["evidence_id"] == "whole"
+    assert not req.read_needs("Daily total sales by day", VOCAB).overall
+
+
+def test_missing_days_are_not_consecutive_steps() -> None:
+    plan = _rule_plan(QUESTION)
+    groups = _days(["3 Mar 2026", "4 Mar 2026", "9 Mar 2026"], ["10", "12", "500"])
+    steps = an._steps_of(plan, "net_sales", groups, "USD")
+    assert [step.cites for step in steps] == [((0, "net_sales"), (1, "net_sales"))]
+    sparse = _days(["3 Mar 2026", "5 Mar 2026", "9 Mar 2026"], ["10", "12", "500"])
+    assert not an._steps_of(plan, "net_sales", sparse, "USD")

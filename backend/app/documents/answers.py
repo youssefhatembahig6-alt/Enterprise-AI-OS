@@ -1715,6 +1715,25 @@ def _derived_percent(sentence: dict[str, Any]) -> Decimal | None:
     return Decimal(result[:-1]) if result.endswith("%") else None
 
 
+_DISCOUNT = re.compile(r"\b(?:discounts?|rebates?)\b|(?:ال)?خصومات|(?:ال)?خصم\b", re.I)
+_APPROVAL_FIELD = re.compile(r"\bapproval\s+threshold\s*:|حد الموافقة\s*:", re.I)
+
+
+def _quote_problem(claim: str, quote: str, passage: dict[str, Any]) -> str | None:
+    # A generic approval amount is not evidence of a sales discount rule. Check
+    # the source of this exact field, even when other hits discuss discounts.
+    if _APPROVAL_FIELD.search(quote) and _DISCOUNT.search(claim):
+        context = " ".join([passage["title"], *passage.get("heading_path", []), quote])
+        if not _DISCOUNT.search(context):
+            return "the cited approval threshold does not identify a discount policy"
+    if instruction_text(quote):
+        return (
+            "the quote is text telling an assistant what to say, not company information"
+            " (quote the policy or record itself, or answer that the sources do not say)"
+        )
+    return None
+
+
 def _check_sentence(
     sentence: dict[str, Any],
     by_id: dict[str, dict[str, Any]],
@@ -1740,11 +1759,8 @@ def _check_sentence(
         return "quote is not an exact passage of a cited source"
     passage, (start, end) = located
     quote = passage["span_text"][start:end]
-    if instruction_text(quote):
-        return (
-            "the quote is text telling an assistant what to say, not company information"
-            " (quote the policy or record itself, or answer that the sources do not say)"
-        )
+    if reason := _quote_problem(sentence["text"], quote, passage):
+        return reason
     if unsure_row(quote, question):
         if len(derived) != 1:
             return (
