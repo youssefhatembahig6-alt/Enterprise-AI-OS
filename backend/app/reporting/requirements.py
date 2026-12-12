@@ -157,6 +157,11 @@ _BARE_MONTH = re.compile(
 )
 _YEARS = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
 _SPLIT_WORDS = {
+    "day": re.compile(
+        r"\b(?:by|per|each|every|which)\s+day\b(?!['\u2019])|\bdaily\b|\bday[- ]by[- ]day\b"
+        r"|\bday\s+had\b|\bfor\s+each\s+day\b|يوميا|يومياً|لكل يوم|حسب اليوم|كل يوم",
+        re.I,
+    ),
     "month": re.compile(
         r"\b(?:by|per|each|every|which)\s+month\b|\bmonthly\b|\bmonth[- ]by[- ]month\b"
         r"|\bmonth\s+had\b|\b(?:in\s+)?each\s+month\b",
@@ -598,6 +603,8 @@ def _covers_period(plan: an.Plan, period: Period) -> bool:
         return True
     # A quarter or a month inside a span split by that step is one of its groups.
     grain = plan.time_dim
+    if grain == "day" and period.start == period.end:
+        return True
     if grain == "quarter" and period.kind in ("quarter", "month"):
         return True
     if grain == "month" and period.kind == "month":

@@ -1501,6 +1501,10 @@ class ReportWorkflow:
         extra = self._coverage_facts(state, planned, total, currency, zero)
         if isinstance(extra, dict):
             return extra
+        if not zero and (empty := an.empty_days(planned, groups)):
+            # "By day" with days that sold nothing: say which, not only the days with rows.
+            span_days = (planned.periods[0].end - planned.periods[0].start).days + 1
+            extra.append(an.empty_days_fact(planned, empty, span_days))
         found[:0] = extra
         if "customer_names" in planned.extras:
             names_sql = validate_sql(an.customer_names_sql(planned))
