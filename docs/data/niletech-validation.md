@@ -53,6 +53,10 @@ python scripts/m5_desktop_smoke.py --disposable --out var/desktop-check.json
 
 For the live smoke test, use fresh Compose volumes, a separate project name and separate image tags for the backend and frontend. Configure the pinned gateway, leave outbound providers disabled, migrate, seed development users and run `import-business-data` twice. Run `python scripts/smoke_stack.py --credentials PATH` with that project's private credentials file. Check the figures above in automatic chat mode and reopen each downloaded report under the denied identities. Readiness alone does not verify the model.
 
+## Later the same day: pilot and 400-record runs
+
+After the checks above, the 29 pilot editions were indexed in the disposable `nt13pilot` project and the 80 frozen questions ran live four times while answer failures were fixed (commits 433040b and de264b7). The 400-record candidate was then imported into a second disposable project, `nt400`. The [evaluation report](niletech-evaluation.md) has the measured results, the [corpus record](niletech-corpus.md) the build and import. On the final code, 2,047 backend unit tests passed, and Ruff, formatting and strict mypy passed. The integration results are in the evaluation report. Answers were reviewed by an AI model, not a human.
+
 ## Remaining release checks
 
-Keep all 16 finance editions offline. Department review of the 13 other editions, a human-reviewed paired run of the 80 frozen prompts, RTL display review, and an existing-tenant recovery rehearsal including late uploads remain open. The frozen question file has SHA-256 `364cb07effc69e3ba3e35bccd5c807696915c4e265592a043a18940d48fcb1c6`. No document retrieval score or approval for expansion is claimed.
+Keep all 16 finance editions offline. Department review of the 13 other editions, a human-reviewed paired run of the 80 frozen prompts, RTL display review, and an existing-tenant recovery rehearsal including late uploads remain open. The frozen question file has SHA-256 `364cb07effc69e3ba3e35bccd5c807696915c4e265592a043a18940d48fcb1c6`. The AI-reviewed document scores in the evaluation report do not satisfy the human-review requirement, and no approval for expansion is claimed.
