@@ -13,7 +13,7 @@ import threading
 from uuid import UUID
 
 from app.config import get_settings
-from app.db.engine import create_app_engine
+from app.db.engine import GoogleScope, create_app_engine
 from app.logging_setup import configure_logging
 from app.reporting.factory import build_runner
 from app.reporting.service import CeleryDispatcher, ReportRunner, dispatch_due_jobs
@@ -31,7 +31,11 @@ def _get_runner() -> ReportRunner:
         if _runner is None:
             configure_logging()
             settings = get_settings()
-            engine = create_app_engine(settings.database_url.get_secret_value(), pool_size=2)
+            engine = create_app_engine(
+                settings.database_url.get_secret_value(),
+                pool_size=2,
+                google_scope=GoogleScope.from_settings(settings),
+            )
             built = build_runner(settings, engine)
             if built is None:
                 raise RuntimeError("REPORT_DATABASE_URL is not configured for the worker")

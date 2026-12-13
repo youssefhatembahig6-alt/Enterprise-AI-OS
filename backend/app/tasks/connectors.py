@@ -16,7 +16,7 @@ from sqlalchemy import text
 from app.config import get_settings
 from app.connectors.dispatch import ManualSyncDispatcher
 from app.connectors.router import ConnectorSyncRouter
-from app.db.engine import contextless_transaction, create_app_engine
+from app.db.engine import GoogleScope, contextless_transaction, create_app_engine
 from app.documents import store as doc_store
 from app.logging_setup import configure_logging
 from app.reporting.factory import build_components
@@ -35,7 +35,11 @@ def _get_service() -> ConnectorSyncRouter:
         if _service is None:
             configure_logging()
             settings = get_settings()
-            engine = create_app_engine(settings.database_url.get_secret_value(), pool_size=2)
+            engine = create_app_engine(
+                settings.database_url.get_secret_value(),
+                pool_size=2,
+                google_scope=GoogleScope.from_settings(settings),
+            )
 
             def send(name: str, args: list[str]) -> None:
                 celery_app.send_task(name, args=args, queue=queue_for(name))

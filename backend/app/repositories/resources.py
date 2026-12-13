@@ -25,12 +25,24 @@ SOURCE_JOIN_SQL = """FROM resources r
 # connection is active with Drive enabled and has the generation that verified the
 # source. A disconnect, a Drive switch-off or an account change therefore denies its
 # content at the next authorization point, before any new sync.
+#
+# The source's root must also still be the process's allowed root for this tenant
+# (``app.db.engine.GoogleScope``): changing or clearing GOOGLE_DRIVE_ALLOWED_ROOT denies
+# documents indexed from the old root at once. Unset settings match nothing.
 GOOGLE_CONNECTION_SQL = """
-                       AND (cs.auth_mode = 'operator' OR EXISTS (
+                       AND (cs.auth_mode = 'operator' OR (
+                            cs.external_root
+                              = NULLIF(current_setting('eaios.google_drive_root', true), '')
+                            AND EXISTS (
+                            SELECT 1 FROM tenants gt
+                             WHERE gt.id = r.tenant_id
+                               AND gt.slug
+                                 = NULLIF(current_setting('eaios.google_tenant', true), ''))
+                            AND EXISTS (
                             SELECT 1 FROM google_connections gc
                              WHERE gc.tenant_id = r.tenant_id AND gc.status = 'active'
                                AND gc.drive_enabled
-                               AND gc.generation = cs.connection_generation))"""
+                               AND gc.generation = cs.connection_generation)))"""
 PERMISSIONS_CURRENT_SQL = (
     """(r.permission_state = 'verified' AND (r.source_id IS NULL OR (
                        cs.status = 'active'

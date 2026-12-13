@@ -16,7 +16,7 @@ from uuid import UUID
 from sqlalchemy import text
 
 from app.config import get_settings
-from app.db.engine import contextless_transaction, create_app_engine
+from app.db.engine import GoogleScope, contextless_transaction, create_app_engine
 from app.documents import store as doc_store
 from app.documents.ingest import IngestionRunner
 from app.logging_setup import configure_logging
@@ -36,7 +36,11 @@ def _get_runner() -> IngestionRunner:
         if _runner is None:
             configure_logging()
             settings = get_settings()
-            engine = create_app_engine(settings.database_url.get_secret_value(), pool_size=2)
+            engine = create_app_engine(
+                settings.database_url.get_secret_value(),
+                pool_size=2,
+                google_scope=GoogleScope.from_settings(settings),
+            )
             _runner = build_components(settings, engine).ingestion
         return _runner
 

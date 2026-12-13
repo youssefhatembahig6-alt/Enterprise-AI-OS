@@ -1158,3 +1158,66 @@ def test_demo_users_are_added_once_and_existing_users_are_never_changed(g: G) ->
     assert r.status_code == 202, r.text
     r = client.post(f"{PREFIX}/disconnect", json={"service": "all"}, headers=auth(token))
     assert r.status_code == 200, r.text
+
+
+# -- The allowed Drive root is enforced at every authorization point --------------------
+
+
+@pytest.mark.parametrize("new_root", ["otherRootFolder01", None])
+def test_changing_the_allowed_root_denies_indexed_documents_before_any_sync(
+    g: G, new_root: str | None
+) -> None:
+    """Changing or clearing GOOGLE_DRIVE_ALLOWED_ROOT takes effect at the next authorization
+    point (search, reopening a citation, approval, delivery), with no new sync in between."""
+
+    g.reset("drive", "gmail")
+    g.synced()
+    state = _app(g).state
+    token = g.token(OPERATOR)
+    stream = ask(g.client, token, CLAIM_Q, sources="drive")
+    assert stream.done["outcome"] == "published", stream.raw[-400:]
+    run, cid = str(stream.run_id), _citations(g, stream)[0]["citation_id"]
+    reopen = f"/api/v1/runs/{run}/citations/{cid}"
+    assert g.client.get(reopen, headers=auth(token)).status_code == 200
+    pending = _draft(g.client, token, run, g.uid(FINANCE))
+    assert pending.status_code == 201, pending.text
+    queued = _draft(g.client, token, run, g.uid(FINANCE))
+    assert queued.status_code == 201, queued.text
+    dispatch, state.actions.dispatch = state.actions.dispatch, None
+    try:  # approved and handed to the outbox, but not delivered yet
+        q = dict(queued.json())
+        sent = _send(g.client, token, q, _approve(g.client, token, q))
+        assert sent.status_code == 202, sent.text
+    finally:
+        state.actions.dispatch = dispatch
+    row = _outbox(g, q["action_id"])
+    assert row.status == "pending"
+    syncs = owner_exec(g.db, "SELECT count(*) FROM connector_sync_runs").scalar_one()
+    before = len(g.fake.sent)
+
+    moved = g.build(GOOGLE_DRIVE_ALLOWED_ROOT=new_root)
+    moved_app = moved.app
+    assert isinstance(moved_app, FastAPI)
+    op, reader = login(moved, g.db, OPERATOR), login(moved, g.db, FINANCE)
+    for who in (op, reader):  # retrieval
+        denied = ask(moved, who, CLAIM_Q, sources="drive")
+        assert denied.done["outcome"] == "abstained" and "14 days" not in denied.raw
+    assert moved.get(reopen, headers=auth(op)).status_code != 200  # reopening
+    p = dict(pending.json())
+    approve = moved.post(  # approval
+        f"/api/v1/actions/email-drafts/{p['action_id']}/approve",
+        json={"version": p["version"], "draft_sha256": p["draft_sha256"]},
+        headers=auth(op),
+    )
+    assert approve.status_code >= 400, approve.text
+    delivery = moved_app.state.email_delivery  # delivery of the already approved one
+    assert delivery.deliver(row.execution_key, row.tenant_id) != "delivered"
+    assert _outbox(g, q["action_id"]).status != "delivered"
+    assert len(g.fake.sent) == before
+    # Nothing was synced or deleted: the old root's content is only denied, not lost.
+    after = owner_exec(g.db, "SELECT count(*) FROM connector_sync_runs").scalar_one()
+    assert after == syncs
+    back = g.build()
+    assert ask(back, login(back, g.db, FINANCE), CLAIM_Q, sources="drive").done["outcome"] == (
+        "published"
+    )

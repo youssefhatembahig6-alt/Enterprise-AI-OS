@@ -15,11 +15,13 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 import socket
 import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
+from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
@@ -51,6 +53,51 @@ def _discard_on_checkin(dbapi_connection: Any, record: ConnectionPoolEntry) -> N
         # and a connection that could not be cleaned is never handed out.
         logger.warning("connection_discard_failed", extra={"error_type": type(exc).__name__})
         record.invalidate(e=exc)
+
+
+@dataclass(frozen=True)
+class GoogleScope:
+    """ADR 0604: the Drive folder this process may serve, and the one tenant it serves it for.
+
+    Every pooled connection carries both as session settings (``eaios.google_drive_root``,
+    ``eaios.google_tenant``), set at each checkout and cleared by ``DISCARD ALL`` at checkin.
+    The shared authorization SQL (``app.repositories.resources``) serves a Google Drive
+    source's content only while its root equals the setting, so changing or clearing
+    ``GOOGLE_DRIVE_ALLOWED_ROOT`` denies already indexed documents at the next
+    authorization point (search, reopening, approval, delivery), before any new sync.
+    Both empty, or either one missing, means no Google Drive content at all."""
+
+    tenant: str = ""
+    root: str = ""
+
+    @classmethod
+    def of(cls, tenant: str | None, root: str | None) -> GoogleScope:
+        if not tenant or not root:
+            return cls()
+        return cls(tenant, root)
+
+    @classmethod
+    def from_env(cls) -> GoogleScope:
+        env = os.environ
+        return cls.of(env.get("GOOGLE_DEMO_TENANT"), env.get("GOOGLE_DRIVE_ALLOWED_ROOT"))
+
+    @classmethod
+    def from_settings(cls, settings: Any) -> GoogleScope:
+        return cls.of(settings.google_demo_tenant, settings.google_drive_allowed_root)
+
+
+def _google_scope_on_checkout(scope: GoogleScope) -> Any:
+    def apply(dbapi_connection: Any, _record: Any, _proxy: Any) -> None:
+        with dbapi_connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT set_config('eaios.google_tenant', %s, false),"
+                " set_config('eaios.google_drive_root', %s, false)",
+                (scope.tenant, scope.root),
+            )
+        # Committed, so a transaction that must start with SET TRANSACTION still can.
+        dbapi_connection.commit()
+
+    return apply
 
 
 class _Deadline:
@@ -158,7 +205,14 @@ def _detach_on_checkin(_dbapi_connection: Any, _record: Any) -> None:
         _active.deadline.detach()
 
 
-def create_app_engine(url: str, pool_size: int = 5, application_name: str = "eaios-app") -> Engine:
+def create_app_engine(
+    url: str,
+    pool_size: int = 5,
+    application_name: str = "eaios-app",
+    google_scope: GoogleScope | None = None,
+) -> Engine:
+    """``google_scope``: see ``GoogleScope``; read from the environment when not given."""
+
     engine = create_engine(
         url,
         poolclass=_DeadlinePool,
@@ -179,6 +233,8 @@ def create_app_engine(url: str, pool_size: int = 5, application_name: str = "eai
     event.listen(engine, "connect", _attach_on_connect, insert=True)
     event.listen(engine, "checkin", _discard_on_checkin)
     event.listen(engine, "checkin", _detach_on_checkin)  # after DISCARD ALL
+    scope = google_scope if google_scope is not None else GoogleScope.from_env()
+    event.listen(engine, "checkout", _google_scope_on_checkout(scope))
     return engine
 
 

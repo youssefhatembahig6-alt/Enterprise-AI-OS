@@ -32,7 +32,7 @@ from app.connectors.github_sync import GitHubSyncService
 from app.connectors.local_folder import LocalFolderService
 from app.connectors.router import ConnectorSyncRouter
 from app.connectors.sync import DriveSyncService, SyncOutcome
-from app.db.engine import create_app_engine
+from app.db.engine import GoogleScope, create_app_engine
 from app.documents import store as doc_store
 from app.documents.ingest import DocumentService
 from app.documents.qdrant import QdrantClient
@@ -68,7 +68,9 @@ def create_app(  # noqa: PLR0915
     configure_logging()
 
     engine = create_app_engine(
-        settings.database_url.get_secret_value(), pool_size=settings.database_pool_size
+        settings.database_url.get_secret_value(),
+        pool_size=settings.database_pool_size,
+        google_scope=GoogleScope.from_settings(settings),
     )
     redis = Redis.from_url(
         settings.redis_url.get_secret_value(),
