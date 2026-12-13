@@ -37,14 +37,28 @@ def invoice_plan(question: str, first: date, snapshot: date) -> an.Plan | None:
     text = " ".join(question.lower().split())
     if not AGING.search(text) or first > snapshot:
         return None
+    months = [
+        "يناير",
+        "فبراير",
+        "مارس",
+        "أبريل",
+        "مايو",
+        "يونيو",
+        "يوليو",
+        "أغسطس",
+        "سبتمبر",
+        "أكتوبر",
+        "نوفمبر",
+        "ديسمبر",
+    ]
+    text = text.translate(str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789"))
     for spelling in (
         snapshot.isoformat(),
         f"{snapshot.day} {snapshot:%B %Y}",
         f"{snapshot:%B} {snapshot.day}, {snapshot.year}",
-        f"{snapshot.day} يونيو {snapshot.year}" if snapshot.month == 6 else "",
+        f"{snapshot.day} {months[snapshot.month - 1]} {snapshot.year}",
     ):
-        if spelling:
-            text = text.replace(spelling.lower(), "snapshot")
+        text = text.replace(spelling.lower(), "snapshot")
     period = day_period(first, snapshot)
     issued = re.search(r"\bissued (?:in |during )?((?:q[1-4] )?20\d\d)\b", text)
     if issued:
@@ -56,9 +70,9 @@ def invoice_plan(question: str, first: date, snapshot: date) -> an.Plan | None:
     # Refuse extra scopes rather than silently dropping a customer, date or status.
     remaining = re.sub(
         r"\b(?:how|many|much|what|was|were|are|is|the|a|of|at|on|as|for|and|in|all|"
-        r"order|statuses|status|underlying|include|"
-        r"do not substitute the order date for the invoice issue date|"
-        r"invoice[s]?|overdue|open|past|due|unpaid|count|amount|value|total|number|"
+        r"order|statuses|status|underlying|include|showing|please|label|flag|with|"
+        r"(?:do not substitute|rather than) (?:the )?order date(?: for the invoice issue date)?|"
+        r"invoices?|overdue|open|past|due|unpaid|count|amount|value|total|number|"
         r"show|give|me|snapshot|reference|date|marked|stored|labelled|labeled|flagged|"
         r"كم|عدد|الفواتير|المتأخرة|المفتوحة|قيمة|في|بتاريخ|حتى|المصنفة|عند|تاريخ|المرجع)\b",
         "",
@@ -66,9 +80,11 @@ def invoice_plan(question: str, first: date, snapshot: date) -> an.Plan | None:
     )
     if re.search(r"\w", remaining):
         return None
-    stored = bool(re.search(r"\b(marked|stored|labelled|labeled|flagged)\b|المصنفة", text))
+    stored = bool(
+        re.search(r"\b(marked|stored|labelled|labeled|flagged|label|flag)\b|المصنفة", text)
+    )
     opened = bool(re.search(r"\bopen\b|المفتوحة", text))
-    if stored and opened:
+    if stored and (opened or ("overdue" not in text and "المصنفة" not in text)):
         return None
     labels = ("OVERDUE",) if stored else ("OPEN",) if opened else ("OPEN", "OVERDUE")
     return an.Plan(
@@ -122,4 +138,34 @@ def catalogue_plan(question: str, first: date, last: date, vocab: an.Vocab) -> a
         top=None,
         order=None,
         chart="table",
+    )
+
+
+TERRITORY = re.compile(
+    r"(?:which|list|show) customers (?:are )?in (?P<country>[a-z ]+?) "
+    r"(?:(?:but |and )?assigned to|with (?:recorded )?(?:sales )?region) "
+    r"(?P<region>[a-z_ ]+)[?.]?",
+    re.I,
+)
+
+
+def territory_plan(question: str, first: date, last: date, vocab: an.Vocab) -> an.Plan | None:
+    match = TERRITORY.fullmatch(question.strip())
+    if not match:
+        return None
+    country = vocab.match("country", match["country"])
+    region = vocab.match("region", match["region"])
+    if not country or not region:
+        return None
+    return an.Plan(
+        measures=("orders",),
+        dims=("customer",),
+        periods=(day_period(first, last),),
+        filters=(("country", (country,)), ("region", (region,))),
+        statuses=(),
+        source="orders",
+        top=None,
+        order=None,
+        chart="table",
+        customer_region=True,
     )

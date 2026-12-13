@@ -333,6 +333,7 @@ class Plan:
     currency: str | None = None
     invoice_snapshot: date | None = None
     past_due: bool = False
+    customer_region: bool = False
 
     def invoice_scope(self) -> tuple[str, str]:
         if not self.invoice_snapshot:
@@ -451,6 +452,12 @@ class Plan:
     def describe(self) -> str:  # noqa: PLR0915 - one pass over the plan's parts
         """The plan in words, written by rules (shown to the employee and to the checker)."""
 
+        if self.customer_region:
+            filters = dict(self.filters)
+            return (
+                f"Customers with orders in {self.whole.label}, country {filters['country'][0]}, "
+                f"recorded sales region {filters['region'][0]}, all order statuses"
+            )
         if self.invoice_snapshot:
             return f"{self.invoice_scope()[0]} — invoice count and amount issued {self.whole.label}"
         statuses = dict(self.filters).get("invoice_status", ())
@@ -1149,7 +1156,8 @@ def _filters(plan: Plan) -> list[str]:
     if plan.currency:
         clauses.append(f"o.currency = {_literal(plan.currency)}")
     for dim, values in plan.filters:
-        clauses.append(f"{CATEGORY_DIMS[dim].sql} IN ({', '.join(_literal(v) for v in values)})")
+        field = "c.region" if plan.customer_region and dim == "region" else CATEGORY_DIMS[dim].sql
+        clauses.append(f"{field} IN ({', '.join(_literal(v) for v in values)})")
     return clauses
 
 

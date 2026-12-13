@@ -468,14 +468,20 @@ class ReportWorkflow:
             terminal = self._abstain(AbstentionCode.CLARIFICATION_NEEDED, "missing_evidence")
             terminal["messages"] = reason
             return {"terminal": terminal}
-        if snapshot.CATALOGUE.search(question) and "sales" in question.lower():
+        territory = snapshot.TERRITORY.fullmatch(question.strip())
+        if territory or (snapshot.CATALOGUE.search(question) and "sales" in question.lower()):
             first_day = state["dataset"].get("first_date")
             if first_day and self.deps.executor is not None and not state.get("fallback"):
-                catalogue = snapshot.catalogue_plan(
-                    question, first_day, reference, self._vocab(state, [])
-                )
+                planner = snapshot.territory_plan if territory else snapshot.catalogue_plan
+                catalogue = planner(question, first_day, reference, self._vocab(state, []))
                 if catalogue:
                     return self._direct_plan(state, catalogue)
+            if territory:
+                return {
+                    "terminal": self._abstain(
+                        AbstentionCode.CLARIFICATION_NEEDED, "unknown_territory"
+                    )
+                }
             terminal = self._abstain(AbstentionCode.CLARIFICATION_NEEDED, "catalogue_scope")
             terminal["messages"] = (
                 "Specify net sales for one exact SKU or one product family and a covered period.",

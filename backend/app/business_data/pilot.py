@@ -6,12 +6,13 @@ import json
 import re
 from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from app.business_data.baseline import summary
+from app.business_data.baseline import aging, summary
 from app.business_data.model import REGION_COUNTRIES, Order, SalesDataset, normalize
 from app.business_data.source import SALES_TABLES, VerifiedSource, sha256_hex, verify_zip
 from app.documents.chunker import chunk_document
@@ -441,7 +442,32 @@ def build(source: VerifiedSource, root: Path) -> list[Document]:
     files.mkdir()
     for doc in docs:
         (files / f"{doc.identity}.md").write_bytes(doc.render())
-    for name, rows in (("catalogue", catalogue(ds)), ("territories", registry)):
+    invoices = {i.order_id: i for i in ds.invoices}
+    reconciliation = [
+        {
+            "order": o.order_number,
+            "order_date": o.order_date,
+            "order_status": o.status,
+            "customer_id": o.customer_id,
+            "net": o.subtotal,
+            "tax": o.tax,
+            "gross": o.total,
+            "invoice": i.invoice_number,
+            "issue": i.issue_date,
+            "due": i.due_date,
+            "stored": i.status,
+            "aging": aging(i.status, i.due_date, date.fromisoformat(REFERENCE)),
+            "currency": i.currency,
+            "invoice_amount": i.amount,
+        }
+        for o in ds.orders
+        for i in [invoices[o.id]]
+    ]
+    for name, rows in (
+        ("catalogue", catalogue(ds)),
+        ("territories", registry),
+        ("invoice-reconciliation", reconciliation),
+    ):
         with (root / f"{name}.csv").open("w", newline="", encoding="utf-8") as stream:
             writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
             writer.writeheader()

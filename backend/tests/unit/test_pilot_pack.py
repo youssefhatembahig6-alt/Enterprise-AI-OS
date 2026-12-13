@@ -42,10 +42,15 @@ def test_catalogue_control_and_translation() -> None:
         o.subtotal for o in DATA.orders if o.status == "FULFILLED"
     )
     validate(financial(SOURCE, DATA))
-    ar = DOCS[-12]
+    ar = next(d for d in DOCS if d.key == "aging" and d.language == "ar")
     assert ar.language == "ar"
     with pytest.raises(ValueError, match="numeric"):
-        validate([DOCS[-13], replace(ar, body=ar.body.replace("548", "549"))])
+        validate(
+            [
+                next(d for d in DOCS if d.key == "aging" and d.language == "en"),
+                replace(ar, body=ar.body.replace("548", "549")),
+            ]
+        )
     with pytest.raises(ValueError, match="Duplicate"):
         validate([DOCS[0], DOCS[0]])
     with pytest.raises(ValueError, match="Incomplete"):

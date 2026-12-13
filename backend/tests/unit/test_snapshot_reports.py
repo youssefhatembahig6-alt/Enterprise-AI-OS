@@ -78,3 +78,66 @@ def test_catalogue_grain() -> None:
         sql = an.compile_sql(plan)[0]
         validate_sql(sql)
         assert "sum(l.line_total)" in sql and "o.status IN ('FULFILLED')" in sql
+
+
+def test_customer_country_is_not_region_and_product_lines_count_once() -> None:
+    from app.chat.routing import route_chat
+    from app.reporting.snapshot import catalogue_plan, territory_plan
+
+    src = verify_vendored()
+    products = src.records("products")
+    vocab = an.vocab_from(
+        [
+            ("country", "EG"),
+            ("region", "EUROPE"),
+            *(("sku", p["sku"]) for p in products),
+            *(("product", p["name"]) for p in products),
+        ]
+    )
+    q = "Which customers are in Egypt but assigned to Europe?"
+    assert route_chat(q, None).route == "report"
+    territory = territory_plan(q, START, END, vocab)
+    assert territory
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute("ATTACH ':memory:' AS reporting")
+        for table, cols in (
+            ("orders", "id customer_id order_date status"),
+            ("customers", "id name country region"),
+            ("products", "id name sku"),
+            ("order_lines", "product_id order_id line_total"),
+        ):
+            names = cols.split()
+            db.execute(f"CREATE TABLE reporting.sales_{table} ({','.join(names)})")
+            db.executemany(
+                f"INSERT INTO reporting.sales_{table} VALUES ({','.join(':' + k for k in names)})",  # noqa: S608 - fixed fixture schema
+                src.records(table),
+            )
+
+        def query(plan: an.Plan) -> list[tuple[object, ...]]:
+            sql = an.compile_sql(plan)[0]
+            validate_sql(sql)
+            return db.execute(sql.replace("DATE '", "'")).fetchall()
+
+        expected = {
+            c["name"]
+            for c in src.records("customers")
+            if c["country"] == "EG" and c["region"] == "EUROPE"
+        }
+        assert {r[0] for r in query(territory)} == expected
+        assert len(expected) == 23
+        fulfilled = {o["id"] for o in src.records("orders") if o["status"] == "FULFILLED"}
+        for phrase, ids in (
+            ("SKU NIL-0001", {p["id"] for p in products if p["sku"] == "NIL-0001"}),
+            (
+                "Integration Gateway family",
+                {p["id"] for p in products if p["name"].startswith("Integration Gateway")},
+            ),
+        ):
+            plan = catalogue_plan("Sales for " + phrase, START, END, vocab)
+            assert plan
+            actual = Decimal(str(query(plan)[0][0]))
+            assert actual == sum(
+                Decimal(line["unit_price"]) * line["quantity"]
+                for line in src.records("order_lines")
+                if line["product_id"] in ids and line["order_id"] in fulfilled
+            )

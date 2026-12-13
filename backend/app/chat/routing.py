@@ -278,6 +278,8 @@ def _company_handler(text: str) -> tuple[Handler, str] | None:
         # "Our gross margin on X in 2025": a figure the sales data cannot give (no costs);
         # the report says so instead of a document search that finds nothing.
         return "report", "margin_figures"
+    if snapshot.TERRITORY.fullmatch(text.strip()):
+        return "report", "sales_data_terms"
     if (snapshot.AGING.search(text) or snapshot.limitation(text)) and not (
         _WHY.search(text)
         or _SALES_POLICY.search(text)
