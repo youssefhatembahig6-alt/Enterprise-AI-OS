@@ -73,7 +73,7 @@ export function SearchDialog({
   return (
     <dialog
       ref={dialog}
-      className="searchbox"
+      className="mbox searchbox"
       aria-label="Search chats"
       onCancel={(e) => {
         e.preventDefault();
@@ -85,10 +85,11 @@ export function SearchDialog({
     >
       <div className="inner">
         <input
+          className="f"
           autoFocus
           value={query}
           maxLength={200}
-          placeholder="Search for conversations…"
+          placeholder="Search chats and answers…"
           autoComplete="off"
           role="combobox"
           aria-label="Search chats"
@@ -102,7 +103,7 @@ export function SearchDialog({
           onKeyDown={onKey}
         />
         {note ? (
-          <p className="side-empty" role="status">
+          <p className="muted snote" role="status">
             {note}
           </p>
         ) : null}
@@ -116,18 +117,10 @@ export function SearchDialog({
               onMouseMove={() => setAt(i)}
               onClick={() => onOpen(r)}
             >
-              <svg className="i" viewBox="0 0 24 24" aria-hidden>
-                <path d="M4 5h16v11H9l-5 4z" />
-              </svg>
-              <span className="t" dir="auto">
-                {r.title}
+              <span className="sres-text">
+                <b dir="auto">{r.title}</b>
+                {r.question ? <small dir="auto">{r.question}</small> : null}
               </span>
-              {r.question ? (
-                <span className="q" dir="auto">
-                  {r.question}
-                </span>
-              ) : null}
-              <span className="sp" />
               <time>{ago(r.updatedAt, Date.now())}</time>
             </li>
           ))}

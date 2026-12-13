@@ -33,7 +33,7 @@ export function composerKey(
 ): "ask" | "queue" | null {
   if (key.key !== "Enter" || key.shiftKey || key.isComposing) return null;
   if (key.ctrlKey || key.metaKey) return busy ? "queue" : "ask";
-  return busy ? null : "ask";
+  return busy ? "queue" : "ask"; // as in the prototype: Enter during an answer queues the question
 }
 
 /** The next question to ask in ``conversationId`` and the queue without it, when it is free. */

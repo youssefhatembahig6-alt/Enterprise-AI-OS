@@ -1,5 +1,5 @@
-import { Alert, Button, Card, StatusPill, type StatusTone } from "@eaios/ui";
-import { useCallback, useEffect, useState } from "react";
+import { Alert, Card, StatusPill, type StatusTone } from "@eaios/ui";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { admin, type TenantSettings } from "./admin";
 import { ActionsPanel } from "./ActionsPanel";
 import type { TaskFields } from "./actions";
@@ -14,6 +14,7 @@ import { DocumentsPanel } from "./DocumentsPanel";
 import { LocalFoldersPanel } from "./LocalFoldersPanel";
 import { forgetToken, keepSession, setRenewed } from "./sessionToken";
 import { SignInForm, type Session } from "./SignInForm";
+import { Icon, ToastHost } from "./shell/ui";
 import { useApiStatus, type ApiStatus } from "./useApiStatus";
 
 function statusView(status: ApiStatus): { tone: StatusTone; label: string; detail?: string } {
@@ -42,11 +43,11 @@ function ApiStatusBar({ status }: { status: ApiStatus }) {
   const model =
     status.kind === "ready" || status.kind === "degraded" ? status.readiness.model_inference : null;
   return (
-    <div className="flex flex-wrap items-center gap-2 text-sm">
+    <div className="apistatus">
       <StatusPill tone={view.tone}>{view.label}</StatusPill>
-      {view.detail ? <span className="text-muted-fg">{view.detail}</span> : null}
+      {view.detail ? <span className="muted">{view.detail}</span> : null}
       {model ? (
-        <span className="text-muted-fg">
+        <span className="muted">
           Model inference:{" "}
           {model === "not_configured"
             ? "not configured"
@@ -61,45 +62,73 @@ function ApiStatusBar({ status }: { status: ApiStatus }) {
   );
 }
 
-function Row({ label, value }: { label: string; value: string }) {
+/** Page heading as in the prototype (.page-h + .lead). */
+function Page({ title, lead, actions, children }: { title: string; lead?: ReactNode; actions?: ReactNode; children: ReactNode }) {
   return (
-    <div className="grid grid-cols-1 gap-1 py-2 sm:grid-cols-3">
-      <dt className="text-sm text-muted-fg">{label}</dt>
-      <dd className="text-sm break-words sm:col-span-2">{value}</dd>
+    <div className="page">
+      <div className="page-h">
+        <h1>{title}</h1>
+        <span className="grow" />
+        {actions}
+      </div>
+      {lead ? <p className="lead">{lead}</p> : null}
+      {children}
     </div>
   );
 }
 
-function IdentityView({ session, onSignOut }: { session: Session; onSignOut: () => void }) {
+/** Settings › Account (prototype kv card), with the full identity the server reported. */
+function AccountCard({ session, status, onSignOut }: { session: Session; status: ApiStatus; onSignOut: () => void }) {
   const { identity } = session;
   const caps = identity.capabilities
     .map((c) => (c.scope_department ? `${c.capability} (${c.scope_department})` : c.capability))
     .join(", ");
+  const rows: [string, string][] = [
+    ["Organization", `${identity.tenant.name} (${identity.tenant.slug})`],
+    ["Roles", identity.roles.join(", ") || "none"],
+    ["Capabilities", caps || "none"],
+    ["Groups", identity.groups.join(", ") || "none"],
+    ["Department", identity.attributes.department ?? "not set"],
+    ["Country", identity.attributes.country ?? "not set"],
+    ["Clearance", identity.attributes.clearance ?? "not set"],
+    ["Policy version", String(identity.policy_epoch)],
+    ["Session", "Renewed while this app is open"],
+  ];
   return (
-    <Card title="Your identity">
-      <p className="mb-4 text-sm text-muted-fg">
-        These details come from the server for your current session. They cannot be changed from
-        the browser.
-      </p>
-      <dl className="divide-y divide-border">
-        <Row label="Name" value={identity.display_name} />
-        <Row label="Email" value={identity.email} />
-        <Row label="Organization" value={`${identity.tenant.name} (${identity.tenant.slug})`} />
-        <Row label="Roles" value={identity.roles.join(", ") || "none"} />
-        <Row label="Capabilities" value={caps || "none"} />
-        <Row label="Groups" value={identity.groups.join(", ") || "none"} />
-        <Row label="Department" value={identity.attributes.department ?? "not set"} />
-        <Row label="Country" value={identity.attributes.country ?? "not set"} />
-        <Row label="Clearance" value={identity.attributes.clearance ?? "not set"} />
-        <Row label="Policy version" value={String(identity.policy_epoch)} />
-        <Row label="Session" value="Renewed while this app is open" />
-      </dl>
-      <div className="mt-6 flex justify-end">
-        <Button variant="secondary" onClick={onSignOut}>
-          Sign out
-        </Button>
+    <div className="card">
+      <h3>Account</h3>
+      <div className="kv">
+        <div>Signed in as</div>
+        <div>
+          <b>{identity.display_name}</b> · {identity.email}
+          <br />
+          <span className="muted">
+            {identity.roles.join(", ") || "member"} · {identity.tenant.name}
+          </span>
+        </div>
+        <div>Server</div>
+        <ApiStatusBar status={status} />
+        <div>Account</div>
+        <div className="row-btns">
+          <button type="button" className="btn" onClick={onSignOut}>
+            Sign out
+          </button>
+          <span className="muted small">Sign in as someone else after signing out; saved desktop accounts are listed there.</span>
+        </div>
       </div>
-    </Card>
+      <details className="identity">
+        <summary>Your identity as the server sees it</summary>
+        <p className="muted small">These details come from the server for your current session. They cannot be changed from the browser.</p>
+        <dl className="kv">
+          {rows.map(([k, v]) => (
+            <div key={k} style={{ display: "contents" }}>
+              <dt>{k}</dt>
+              <dd>{v}</dd>
+            </div>
+          ))}
+        </dl>
+      </details>
+    </div>
   );
 }
 
@@ -117,6 +146,8 @@ export function App() {
   // A recurring request from the chat, filling the Scheduled tasks form (never saved by itself).
   const [taskPrefill, setTaskPrefill] = useState<TaskFields | null>(null);
   const prefillUsed = useCallback(() => setTaskPrefill(null), []);
+  // The composer's paperclip asks the Files page to open its file picker.
+  const [pickRequest, setPickRequest] = useState(0);
 
   useEffect(() => {
     let current = true;
@@ -180,20 +211,16 @@ export function App() {
   if (!session) {
     return (
       <div className="eaios-signin">
-        <div className="flex w-full max-w-[400px] flex-col gap-3">
-          <SignInForm
-            disabled={status.kind === "unreachable"}
-            onSignedIn={(s) => {
-              setNotice(null);
-              setView("chat");
-              setSession(s);
-            }}
-          />
-          <div className="status">
-            <ApiStatusBar status={status} />
-          </div>
-          {notice ? <p className="note">{notice}</p> : null}
-        </div>
+        <SignInForm
+          disabled={status.kind === "unreachable"}
+          status={<ApiStatusBar status={status} />}
+          notice={notice}
+          onSignedIn={(s) => {
+            setNotice(null);
+            setView("chat");
+            setSession(s);
+          }}
+        />
       </div>
     );
   }
@@ -202,104 +229,111 @@ export function App() {
   const showActivity = ["resource.admin", "identity.admin", "audit.read", "tenant.config"].some((c) =>
     caps.includes(c),
   );
+  const actionsOn = Boolean(settings?.enabled_packs.includes("actions"));
+  const canUpload = caps.includes("resource.admin") && Boolean(settings?.enabled_connectors.includes("upload"));
 
   return (
-    // Keyed by session: a new sign-in starts with an empty, memory-only chat history.
-    <ChatPage
-      key={session.token}
-      token={session.token}
-      identity={session.identity}
-      modelLabel={status.kind === "unreachable" ? "API unreachable" : null}
-      canEmail={Boolean(settings?.enabled_packs.includes("actions"))}
-      showActivity={showActivity}
-      view={view}
-      onNavigate={setView}
-      onDraftPrepared={(draftId) => {
-        setFocusDraft(draftId);
-        setView("approvals");
-      }}
-      onScheduleTask={(fields) => {
-        setTaskPrefill(fields);
-        setView("tasks");
-      }}
-      onSignOut={() => void signOut()}
-      onSessionEnded={onSessionEnded}
-      pages={{
-        files: (
-          <>
-            <h1>Files and sources</h1>
-            <DocumentsPanel
-              token={session.token}
-              identity={session.identity}
-              canUpload={
-                caps.includes("resource.admin") && Boolean(settings?.enabled_connectors.includes("upload"))
+    <ToastHost>
+      {/* Keyed by session: a new sign-in starts with an empty, memory-only chat history. */}
+      <ChatPage
+        key={session.token}
+        token={session.token}
+        identity={session.identity}
+        modelLabel={status.kind === "unreachable" ? "API unreachable" : null}
+        canEmail={actionsOn}
+        showActivity={showActivity}
+        view={view}
+        onNavigate={setView}
+        onDraftPrepared={(draftId) => {
+          setFocusDraft(draftId);
+          setView("approvals");
+        }}
+        onScheduleTask={(fields) => {
+          setTaskPrefill(fields);
+          setView("approvals");
+        }}
+        onSignOut={() => void signOut()}
+        onSessionEnded={onSessionEnded}
+        attachTitle={canUpload ? "Upload a document" : "Upload a document (Files)"}
+        onAttach={() => {
+          setView("files");
+          if (canUpload) setPickRequest((n) => n + 1);
+        }}
+        pages={{
+          files: (
+            <Page
+              title="Files and sources"
+              lead={
+                <>
+                  Documents and data the assistant can read for you. Only what your access allows is listed, and nothing
+                  outside it is ever used in your answers.
+                  {canUpload ? null : " Uploading needs document administrator rights."}
+                </>
               }
-            />
-            {bridge && settings?.enabled_connectors.includes("local_folder") ? (
-              desktopSession?.session === session && desktopSession.ready ? (
-                <LocalFoldersPanel token={session.token} groups={session.identity.groups} />
+            >
+              <DocumentsPanel token={session.token} identity={session.identity} canUpload={canUpload} pickRequest={pickRequest} />
+              {bridge && settings?.enabled_connectors.includes("local_folder") ? (
+                desktopSession?.session === session && desktopSession.ready ? (
+                  <LocalFoldersPanel token={session.token} groups={session.identity.groups} />
+                ) : (
+                  <Card title="Local folders">
+                    {desktopSession?.session === session ? (
+                      <Alert>Could not connect local folders to this account. Sign in again to retry.</Alert>
+                    ) : (
+                      <p className="muted" role="status">
+                        Loading local folders…
+                      </p>
+                    )}
+                  </Card>
+                )
+              ) : null}
+            </Page>
+          ),
+          approvals: (
+            <Page
+              title="Approvals"
+              lead={
+                <>
+                  To email a checked answer, press <b>Send email</b> under it in the chat. The draft waits here. Nothing is
+                  sent until you approve the exact version and press <b>Send now</b>.
+                </>
+              }
+            >
+              {actionsOn ? (
+                <>
+                  <ActionsPanel token={session.token} focusDraftId={focusDraft} />
+                  <div className="card" id="scheduled-tasks">
+                    <h3>
+                      <Icon k="clock" /> Scheduled tasks
+                    </h3>
+                    <p className="muted small">
+                      The assistant answers a sales question on a schedule, with your access at that moment, and emails the
+                      verified report as a PDF. You choose whether each email waits for your review or is sent automatically.
+                    </p>
+                    <ScheduledTasksPanel token={session.token} prefill={taskPrefill} onPrefillUsed={prefillUsed} />
+                  </div>
+                </>
               ) : (
-                <Card title="Local folders">
-                  {desktopSession?.session === session ? (
-                    <Alert>Could not connect local folders to this account. Sign in again to retry.</Alert>
-                  ) : (
-                    <p className="text-sm text-muted-fg" role="status">Loading local folders…</p>
-                  )}
-                </Card>
-              )
-            ) : null}
-          </>
-        ),
-        approvals: (
-          <>
-            <h1>Approvals</h1>
-            <p className="note">
-              Questions start in the chat. To email a verified report, press <b>Send email</b> under it there; the draft
-              waits here as <b>Pending approval</b> and is sent only after you approve the exact version and press{" "}
-              <b>Send now</b>.
-            </p>
-            {settings?.enabled_packs.includes("actions") ? (
-              <ActionsPanel token={session.token} focusDraftId={focusDraft} />
-            ) : (
-              <p className="note">The actions pack is not enabled for your organization.</p>
-            )}
-          </>
-        ),
-        tasks: (
-          <>
-            <h1>Scheduled tasks</h1>
-            <p className="note">
-              The assistant answers a sales question on a schedule, with your access at that moment, and emails the
-              verified report as a PDF. You choose whether each email waits for your review or is sent automatically.
-            </p>
-            {settings?.enabled_packs.includes("actions") ? (
-              <ScheduledTasksPanel token={session.token} prefill={taskPrefill} onPrefillUsed={prefillUsed} />
-            ) : (
-              <p className="note">The actions pack is not enabled for your organization.</p>
-            )}
-          </>
-        ),
-        activity: (
-          <>
-            <h1>Activity log and administration</h1>
-            <AdminPanel
-              token={session.token}
-              identity={session.identity}
-              settings={settings}
-              onSettings={setSettings}
-            />
-          </>
-        ),
-        settings: (
-          <>
-            <h1>Settings</h1>
-            <AppearanceSettings appearance={appearance} onChange={setAppearance} />
-            <h2>Account</h2>
-            <ApiStatusBar status={status} />
-            <IdentityView session={session} onSignOut={() => void signOut()} />
-          </>
-        ),
-      }}
-    />
+                <p className="muted">The actions pack is not enabled for your organization.</p>
+              )}
+            </Page>
+          ),
+          activity: (
+            <Page
+              title="Activity log"
+              lead="Everything people did in the assistant, from the server's audit log, and the administration tools your role allows."
+            >
+              <AdminPanel token={session.token} identity={session.identity} settings={settings} onSettings={setSettings} />
+            </Page>
+          ),
+          settings: (
+            <Page title="Settings" lead="Choose a look — every feature stays the same, only the identity changes.">
+              <AppearanceSettings appearance={appearance} onChange={setAppearance} />
+              <AccountCard session={session} status={status} onSignOut={() => void signOut()} />
+            </Page>
+          ),
+        }}
+      />
+    </ToastHost>
   );
 }

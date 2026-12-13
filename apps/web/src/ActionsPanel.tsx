@@ -10,11 +10,12 @@ import {
 } from "./actions";
 import { ApiError } from "./api";
 import { draftStatusLabel } from "./emailDraft";
+import { Icon } from "./shell/ui";
 
 function tone(status: string): StatusTone {
   if (status === "delivered") return "ok";
   if (["blocked", "failed", "cancelled"].includes(status)) return "error";
-  if (["uncertain", "approved", "queued", "sending"].includes(status)) return "warn";
+  if (["draft", "uncertain", "approved", "queued", "sending"].includes(status)) return "warn";
   return "unknown";
 }
 
@@ -35,13 +36,13 @@ export function RecipientSelect({
   onChange: (v: string) => void;
 }) {
   return (
-    <div className="flex flex-col gap-1.5">
-      <label htmlFor={id} className="text-sm font-medium">
+    <div>
+      <label htmlFor={id} className="l">
         Recipient (people in your organization only)
       </label>
       <select
         id={id}
-        className="h-10 rounded-md border border-border bg-transparent px-3 text-sm"
+        className="f"
         value={value}
         onChange={(e) => onChange(e.target.value)}
       >
@@ -119,9 +120,9 @@ export function AttachmentReview({ token, draft }: { token: string; draft: Draft
   };
 
   return (
-    <div className="flex flex-col gap-2 rounded-md border border-border p-3" data-attachment={file.sha256}>
+    <div className="attach" data-attachment={file.sha256}>
       <div className="flex flex-wrap items-center gap-2 text-sm">
-        <span aria-hidden="true">📎</span>
+        <Icon k="pdf" />
         <span className="font-medium break-all">{file.filename}</span>
         <span className="text-muted-fg">
           PDF · {fileSize(file.size_bytes)}
@@ -220,7 +221,7 @@ function DraftEditor({
   };
 
   return (
-    <div className="flex flex-col gap-3 rounded-md border border-border p-3">
+    <div className="draft-edit">
       <div className="flex flex-wrap items-center gap-2">
         <StatusPill tone={tone(draft.status)}>{draftStatusLabel(draft.status)}</StatusPill>
         <span className="text-xs text-muted-fg">
@@ -243,13 +244,13 @@ function DraftEditor({
             disabled={!editable}
             onChange={(e) => setSubject(e.target.value.replace(/[\r\n]/g, " "))}
           />
-          <div className="flex flex-col gap-1.5">
-            <label htmlFor={`body-${draft.action_id}`} className="text-sm font-medium">
+          <div>
+            <label htmlFor={`body-${draft.action_id}`} className="l">
               Message
             </label>
             <textarea
               id={`body-${draft.action_id}`}
-              className="min-h-40 rounded-md border border-border bg-transparent p-3 font-mono text-xs"
+              className="f body"
               value={body}
               disabled={!editable}
               onChange={(e) => setBody(e.target.value)}
@@ -367,37 +368,47 @@ export function ActionsPanel({ token, focusDraftId }: { token: string; focusDraf
   const replace = (d: Draft) => setDrafts((all) => all.map((x) => (x.action_id === d.action_id ? d : x)));
 
   return (
-    <Card title="Email drafts">
-      <p className="mb-4 text-sm text-muted-fg">
-        To email a verified report, press <b>Send email</b> under it in the chat: the draft appears here as{" "}
-        <b>Pending approval</b>. Nothing is sent until you approve the exact version and press <b>Send now</b>.
-        Development delivery goes to the local Mailpit inbox.
-      </p>
+    <Card
+      title={
+        <>
+          <Icon k="mail" /> Your drafts
+          <span className="grow" />
+          <Button variant="secondary" onClick={() => void refresh()}>
+            Refresh
+          </Button>
+        </>
+      }
+    >
       {error ? <Alert>{error}</Alert> : null}
-
-      <div className="mb-2 flex items-center justify-between">
-        <h3 className="text-sm font-semibold">Your drafts</h3>
-        <Button variant="secondary" onClick={() => void refresh()}>
-          Refresh
-        </Button>
-      </div>
-      {drafts.length === 0 ? <p className="text-sm text-muted-fg">No drafts yet.</p> : null}
-      <ul className="flex flex-col gap-3">
+      {drafts.length === 0 ? (
+        <p className="muted">
+          No drafts yet. Ask something in the chat, then press <b>Send email</b> under the answer.
+        </p>
+      ) : null}
+      <ul className="drafts">
         {drafts.map((d) => (
           <li
             key={d.action_id}
             ref={d.action_id === focusDraftId ? focused : undefined}
-            className="flex flex-col gap-2"
+            className="draft"
             data-draft={d.action_id}
           >
+            <div>
+              <b>{d.subject ?? "(content hidden)"}</b> <StatusPill tone={tone(d.status)}>{draftStatusLabel(d.status)}</StatusPill>
+              <div className="meta">
+                to {d.recipient.display_name} · version {d.version}
+                {d.edited ? " (edited)" : ""} · {d.origin === "briefing" ? "scheduled task" : "from a report"} ·{" "}
+                {new Date(d.updated_at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}
+              </div>
+            </div>
             <button
-              className="flex flex-wrap items-center gap-2 text-left text-sm"
+              type="button"
+              className="btn sm"
               onClick={() => setOpen(open === d.action_id ? null : d.action_id)}
               aria-expanded={open === d.action_id}
+              aria-label={`${open === d.action_id ? "Close" : "Review"} ${d.subject ?? "draft"}`}
             >
-              <StatusPill tone={tone(d.status)}>{draftStatusLabel(d.status)}</StatusPill>
-              <span className="font-medium">{d.subject ?? "(content hidden)"}</span>
-              <span className="text-muted-fg">→ {d.recipient.display_name}</span>
+              {open === d.action_id ? "Close" : "Review"}
             </button>
             {open === d.action_id ? (
               <DraftEditor token={token} draft={d} recipients={recipients} onChanged={replace} />
@@ -406,9 +417,9 @@ export function ActionsPanel({ token, focusDraftId }: { token: string; focusDraf
         ))}
       </ul>
 
-      <p className="mt-8 text-xs text-muted-fg">
-        Emails from your scheduled tasks that wait for your review appear in this list too. Set up and manage the
-        tasks themselves on the <b>Scheduled tasks</b> page.
+      <p className="muted note">
+        Emails from your scheduled tasks that wait for your review appear in this list too. Development delivery goes
+        to the local Mailpit inbox.
       </p>
     </Card>
   );

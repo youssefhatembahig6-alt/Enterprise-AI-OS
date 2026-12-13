@@ -20,7 +20,7 @@ function message(err: unknown): string {
   return "Could not reach the API.";
 }
 
-const SELECT = "h-10 rounded-md border border-border bg-transparent px-3 text-sm";
+const SELECT = "f";
 
 function TaskForm({
   initial,
@@ -78,12 +78,12 @@ function TaskForm({
         onChange={(e) => set({ title: e.target.value })}
       />
       <div className="flex flex-col gap-1.5">
-        <label htmlFor="task-question" className="text-sm font-medium">
+        <label htmlFor="task-question" className="l">
           What should the assistant send?
         </label>
         <textarea
           id="task-question"
-          className="min-h-20 rounded-md border border-border bg-bg px-3 py-2 text-sm"
+          className="f"
           placeholder="Yesterday's net fulfilled sales"
           maxLength={2000}
           value={t.question}
@@ -96,7 +96,7 @@ function TaskForm({
         </p>
       </div>
       <div className="flex flex-col gap-1.5">
-        <label htmlFor="task-to" className="text-sm font-medium">
+        <label htmlFor="task-to" className="l">
           Send to
         </label>
         <select
@@ -234,7 +234,7 @@ function TaskRow({
   const running = task.occurrences.some((o) => o.status === "running");
   const result = last ? runResult(last) : null;
   return (
-    <li className="flex flex-col gap-2 rounded-md border border-border p-4 text-sm" data-task={task.schedule_id}>
+    <li className="task-row" data-task={task.schedule_id}>
       <div className="flex flex-wrap items-center gap-2">
         <StatusPill tone={task.active ? "ok" : "unknown"}>{task.active ? "Active" : "Paused"}</StatusPill>
         <StatusPill tone={task.auto_send ? "warn" : "unknown"}>
@@ -260,7 +260,7 @@ function TaskRow({
       <div className="flex flex-wrap gap-2">
         <Button
           variant="secondary"
-          className="h-8 px-3 text-xs"
+          className="sm"
           disabled={busy || running}
           title={running ? "This task is running now" : "Run once now; the next time stays the same"}
           onClick={() => onAct(() => actions.runNow(token, task.schedule_id))}
@@ -269,7 +269,7 @@ function TaskRow({
         </Button>
         <Button
           variant="secondary"
-          className="h-8 px-3 text-xs"
+          className="sm"
           disabled={busy}
           onClick={() =>
             onAct(() => (task.active ? actions.deactivate(token, task.schedule_id) : actions.activate(token, task.schedule_id)))
@@ -277,13 +277,13 @@ function TaskRow({
         >
           {task.active ? "Pause" : "Resume"}
         </Button>
-        <Button variant="secondary" className="h-8 px-3 text-xs" disabled={busy} onClick={onEdit}>
+        <Button variant="secondary" className="sm" disabled={busy} onClick={onEdit}>
           Edit
         </Button>
         {task.occurrences.length > 1 ? (
           <Button
             variant="secondary"
-            className="h-8 px-3 text-xs"
+            className="sm"
             aria-expanded={history}
             onClick={() => setHistory((h) => !h)}
           >
@@ -294,18 +294,18 @@ function TaskRow({
           <span className="flex items-center gap-2 text-xs">
             Delete this task?
             <Button
-              className="h-8 px-3 text-xs"
+              className="sm"
               disabled={busy}
               onClick={() => onAct(() => actions.deleteTask(token, task.schedule_id))}
             >
               Delete
             </Button>
-            <Button variant="secondary" className="h-8 px-3 text-xs" onClick={() => setConfirmDelete(false)}>
+            <Button variant="secondary" className="sm" onClick={() => setConfirmDelete(false)}>
               Keep
             </Button>
           </span>
         ) : (
-          <Button variant="secondary" className="h-8 px-3 text-xs" disabled={busy} onClick={() => setConfirmDelete(true)}>
+          <Button variant="secondary" className="sm" disabled={busy} onClick={() => setConfirmDelete(true)}>
             Delete
           </Button>
         )}
