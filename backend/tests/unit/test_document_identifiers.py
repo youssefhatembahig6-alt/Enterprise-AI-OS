@@ -118,3 +118,30 @@ def test_a_passage_with_an_identifier_of_the_asked_kind_ranks_higher() -> None:
     handoff = Candidate("handoff", "Handoff", "Sales opened SUP-512 for the pilot.", False, 0.62)
     question = "What is the support ticket number that the sales team opened?"
     assert rank(question, [profile, handoff], significant_terms)[0] == 1
+
+
+_RACE = {
+    "source_id": "s1",
+    "title": "INC-617 acknowledgement race",
+    "span_text": "The race reproduced with concurrent submissions of B17. Fix PRJ-26-17 by "
+    "reserving the batch key before dispatch.",
+}
+
+
+def test_an_identifier_sentence_holds_by_fixed_rules_when_the_source_is_unambiguous() -> None:
+    from app.documents.answers import identifier_claim
+
+    question = "What was the project identifier for the acknowledgement race?"
+    sentence = {
+        "text": "The project identifier for the acknowledgement race was PRJ-26-17.",
+        "quote": "Fix PRJ-26-17 by reserving the batch key before dispatch.",
+    }
+    assert identifier_claim(question, sentence, _RACE)
+    # Another subject than the source's, an identifier of another kind, or two identifiers
+    # of the asked kind in the source: the checker decides as before.
+    assert not identifier_claim(question.replace("race", "outage"), sentence, _RACE)
+    wrong = {**sentence, "text": "The project identifier was B17.", "quote": "submissions of B17"}
+    assert not identifier_claim(question, wrong, _RACE)
+    two = {**_RACE, "span_text": _RACE["span_text"] + " PRJ-26-18 follows."}
+    assert not identifier_claim(question, sentence, two)
+    assert not identifier_claim("What caused the acknowledgement race?", sentence, _RACE)

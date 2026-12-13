@@ -441,6 +441,9 @@ _TESTS: dict[str, Callable[[int, int], bool]] = {
 _DAYS_IN = {"days": 1, "weeks": 7, "months": 30, "years": 365}
 _CASE = re.compile(rf"\b{_COUNT}\s+(?:[a-z-]+\s+)?{_UNIT}\b", re.I)
 _VERDICT = re.compile(r"^\W*(yes|no)\b", re.I)
+# A Yes or No said as a verdict ("No.", "Yes, ..."), not "No" opening a source sentence
+# ("No verified renewal date.").
+_BARE_VERDICT = re.compile(r"^\W*(yes|no)\b(?!\s+[^\W\d_])", re.I)
 
 
 def _unit(word: str) -> str:
@@ -1120,6 +1123,36 @@ def missing_identifier(
     )
 
 
+_NOT_SUBJECT = frozenset(
+    _stem(w)
+    for w in ("identifier", "id", "key", "code", "number", "reference", "was", "is", "what")
+)
+
+
+def identifier_claim(question: str, sentence: dict[str, Any], passage: dict[str, Any]) -> bool:
+    """Whether a sentence naming the asked record ("The project identifier for the
+    acknowledgement race was PRJ-26-17.") holds by fixed rules, which stand in for the
+    checker: a checker reads "Fix PRJ-26-17 by reserving the batch key" as not saying which
+    project it is. The sentence names one identifier of the asked kind; its quote contains
+    it; it is the only identifier of that kind in the cited source; and that source (its
+    title, headings and text) mentions every other term of the question."""
+
+    if not asks_identifier(question):
+        return False
+    kinds = asked_kinds(question)
+    named = [f for f in IDENTIFIER.findall(sentence["text"]) if f not in question]
+    if len(named) != 1 or not any(of_kind(named[0], k) for k in kinds):
+        return False
+    source = " ".join(
+        [passage["span_text"], passage.get("title", ""), *passage.get("heading_path", [])]
+    )
+    of_kind_there = {f for f in IDENTIFIER.findall(source) if any(of_kind(f, k) for k in kinds)}
+    if of_kind_there != {named[0]} or named[0] not in sentence["quote"]:
+        return False
+    subject = significant_terms(question) - _NOT_SUBJECT - {_stem(k) for k in kinds}
+    return bool(subject) and subject <= significant_terms(source)
+
+
 _SALES_REPORT_TITLE = re.compile(r"\b(?:sales|revenue)\b.*\breport\b", re.I)
 _SALES_FIGURE = re.compile(
     r"\b(?:USD|EGP|AED|SAR|EUR)\s?[\d,.]+|\$\s?[\d,.]+|\b\d[\d,]*\s+orders\b", re.I
@@ -1289,7 +1322,7 @@ def wrong_verdict(sentence: str, quote: str, question: str) -> str | None:
     """The right answer with its reason, when the sentence's "Yes" or "No" is wrong, or the
     question does not ask yes or no."""
 
-    if _VERDICT.match(sentence) and not yes_or_no(question):
+    if _BARE_VERDICT.match(sentence) and not yes_or_no(question):
         return "not Yes or No: the question does not ask that, so do not start with either"
     found = _verdict(sentence, quote, question)
     return found[1] if found and not found[0] else None
@@ -1590,11 +1623,43 @@ def _located(
     first, then one copied with a slip."""
 
     quote = sentence["quote"].strip()
+    pieces = [p.strip() for p in _ELLIPSIS.split(quote) if p.strip()]
+    if len(pieces) > 1 or (pieces and pieces[0] != quote):
+        return _located_pieces(pieces, sentence["cites"], by_id)
     for find in (locate_quote, near_quote):
         for cite in sentence["cites"]:
             span = find(by_id[cite]["span_text"], quote)
             if span is not None:
                 return by_id[cite], span
+    return None
+
+
+_ELLIPSIS = re.compile(r"\.{3}|\u2026")
+
+
+def _located_pieces(
+    pieces: list[str], cites: list[str], by_id: dict[str, dict[str, Any]]
+) -> tuple[dict[str, Any], tuple[int, int]] | None:
+    """A quote the model shortened with "..." ("Operations deployed R17... Observe for 48
+    hours."): every piece is the exact text of one cited source, in the source's order, and
+    the citation spans the source's own text from the first piece to the last."""
+
+    for cite in cites:
+        text = by_id[cite]["span_text"]
+        start = end = None
+        offset = 0
+        for piece in pieces:
+            if len(piece) < MIN_QUOTE_CHARS and len(pieces) > 1:
+                break
+            span = locate_quote(text[offset:], piece)
+            if span is None:
+                break
+            start = offset + span[0] if start is None else start
+            end = offset + span[1]
+            offset = end
+        else:
+            if start is not None and end is not None and end - start <= 2 * MAX_QUOTE_CHARS:
+                return by_id[cite], (start, end)
     return None
 
 
@@ -2460,6 +2525,14 @@ class DocumentAnswerWorkflow(ReportWorkflow):
             if isinstance(checked, str):
                 feedback.append(f"sentence {index}: {checked}")
             elif checked is not None:
+                if (
+                    self.kind == "documents"
+                    and not checked.get("compared")
+                    and len(checked["cites"]) == 1
+                    and identifier_claim(state["question"], checked, by_id[checked["cites"][0]])
+                ):
+                    # Held by fixed rules: the checker reads the source's own sentence.
+                    checked = {**checked, "compared": checked["quote"]}
                 verified.append({**checked, "order": index})
         if worked:
             self._stat(state, "worked_out", len(worked))
