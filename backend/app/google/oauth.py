@@ -29,16 +29,24 @@ from app.config import Settings
 DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.readonly"
 GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.send"
 IDENTITY_SCOPES = ("openid", "email")
+USERINFO_EMAIL_SCOPE = "https://www.googleapis.com/auth/userinfo.email"
 SERVICE_SCOPES = {"drive": DRIVE_SCOPE, "gmail": GMAIL_SCOPE}
-# Never requested; refused if Google ever reports one of them as granted to this client.
-FORBIDDEN_SCOPES = frozenset(
-    {
-        "https://mail.google.com/",
-        "https://www.googleapis.com/auth/gmail.readonly",
-        "https://www.googleapis.com/auth/gmail.modify",
-        "https://www.googleapis.com/auth/drive",
-    }
-)
+# Google reports granted identity scopes by their canonical names ("email" is requested,
+# "https://www.googleapis.com/auth/userinfo.email" comes back); compare canonical names.
+SCOPE_ALIASES = {"email": USERINFO_EMAIL_SCOPE}
+# The only scopes this client may hold. Any other scope in a token response (a broader
+# Drive or Gmail scope, profile, anything) means the grant is not the one asked for.
+ALLOWED_SCOPES = frozenset({"openid", USERINFO_EMAIL_SCOPE, DRIVE_SCOPE, GMAIL_SCOPE})
+
+
+def canonical_scopes(raw: str) -> frozenset[str]:
+    return frozenset(SCOPE_ALIASES.get(s, s) for s in raw.split())
+
+
+def unexpected_scopes(scopes: frozenset[str]) -> frozenset[str]:
+    return scopes - ALLOWED_SCOPES
+
+
 GOOGLE_ISSUERS = ("https://accounts.google.com", "accounts.google.com")
 
 
@@ -196,7 +204,7 @@ def _token_response(response: httpx.Response) -> TokenResponse:
         return TokenResponse(
             access_token=str(body["access_token"]),
             expires_in=int(body.get("expires_in", 3600)),
-            scopes=frozenset(str(body.get("scope") or "").split()),
+            scopes=canonical_scopes(str(body.get("scope") or "")),
             refresh_token=body.get("refresh_token") or None,
             id_token=body.get("id_token") or None,
         )

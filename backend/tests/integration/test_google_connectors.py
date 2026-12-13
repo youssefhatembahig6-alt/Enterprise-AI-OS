@@ -32,6 +32,8 @@ from fastapi.testclient import TestClient
 
 from app.google.demo import EXPENSE_TITLE, TRAVEL_TITLE, expense_pages, text_pdf, travel_pages
 from app.google.fake import FakeGoogle
+from app.google.oauth import DRIVE_SCOPE, GMAIL_SCOPE
+from app.google.service import GoogleUnavailable
 from app.main import create_app
 from app.reporting.model_client import FakeModelClient
 from tests.integration.conftest import (
@@ -120,6 +122,8 @@ class G:
             self.disconnect("all")
         self.fake.omit_refresh_token = False
         self.fake.issue_scopes = None
+        self.fake.extra_scopes = set()
+        self.fake.refresh_without_scope = False
         self.fake.send_faults.clear()
         for service in services:
             assert self.connect(service) == "connected"
@@ -490,8 +494,6 @@ def test_refresh_then_revocation_at_google_requires_reconnect(g: G) -> None:
     owner_exec(
         g.db, "UPDATE google_connections SET access_token_expires_at = now() - interval '1 s'"
     )
-    from app.google.service import GoogleUnavailable
-
     with pytest.raises(GoogleUnavailable):
         google.access_token(tenant, "drive")
     assert g.connection().status == "reconnect_required"
@@ -1292,3 +1294,89 @@ def test_a_callback_racing_a_disconnect_never_leaves_google_connected(g: G) -> N
             assert off.result().status_code == 200
         row = g.connection()
         assert row.status == "disconnected" and row.refresh_token_sealed is None
+
+
+# -- Scopes: an explicit allowlist, and the current grant only --------------------------
+
+FULL_DRIVE = "https://www.googleapis.com/auth/drive"
+
+
+def _tenant_id(g: G) -> Any:
+    return g.db.foundation.tenants["niletech"].id
+
+
+def _expire_access_token(g: G) -> None:
+    owner_exec(
+        g.db,
+        "UPDATE google_connections SET access_token_expires_at = now() - interval '1 hour'",
+    )
+
+
+@pytest.mark.parametrize(
+    "extra", [FULL_DRIVE, "profile", "https://www.googleapis.com/auth/gmail.readonly"]
+)
+def test_a_grant_with_any_scope_outside_the_allowlist_is_refused_and_revoked(
+    g: G, extra: str
+) -> None:
+    g.reset()
+    g.fake.extra_scopes = {extra}
+    revoked = sum(1 for t in g.fake.refresh_tokens.values() if t["revoked"])
+    assert g.connect("drive") == "unexpected_scope"
+    assert g.live() is None
+    assert sum(1 for t in g.fake.refresh_tokens.values() if t["revoked"]) == revoked + 1
+
+
+def test_canonical_identity_scopes_are_stored_not_the_request_aliases(g: G) -> None:
+    g.reset("drive")
+    stored = set(g.connection().granted_scopes)
+    assert stored == {"openid", "https://www.googleapis.com/auth/userinfo.email", DRIVE_SCOPE}
+
+
+def test_a_scope_removed_at_google_is_dropped_at_the_next_refresh(g: G) -> None:
+    g.reset("drive", "gmail")
+    google = _app(g).state.google
+    g.fake.accounts[g.email(OPERATOR)].granted.discard(GMAIL_SCOPE)  # removed at Google
+    _expire_access_token(g)
+    assert google.access_token(_tenant_id(g), "drive").token  # drive still works
+    row = g.connection()
+    assert GMAIL_SCOPE not in row.granted_scopes and not row.gmail_enabled and row.drive_enabled
+    with pytest.raises(GoogleUnavailable):
+        google.access_token(_tenant_id(g), "gmail")
+
+
+def test_reconnecting_keeps_only_what_google_now_grants(g: G) -> None:
+    g.reset("drive", "gmail")
+    g.fake.accounts[g.email(OPERATOR)].granted.discard(GMAIL_SCOPE)
+    assert g.connect("drive") == "connected"
+    row = g.connection()
+    assert GMAIL_SCOPE not in row.granted_scopes and not row.gmail_enabled
+
+
+def test_a_refresh_reporting_a_broader_scope_disables_the_connection(g: G) -> None:
+    g.reset("drive")
+    google = _app(g).state.google
+    g.fake.extra_scopes = {FULL_DRIVE}
+    _expire_access_token(g)
+    with pytest.raises(GoogleUnavailable):
+        google.access_token(_tenant_id(g), "drive")
+    row = g.connection()
+    assert row.status == "reconnect_required" and row.last_error_code == "unexpected_scope"
+    assert row.refresh_token_sealed is None and row.access_token_sealed is None
+    assert list(row.granted_scopes) == [] and not row.drive_enabled
+
+
+def test_a_refresh_without_scopes_is_not_used_and_changes_nothing(g: G) -> None:
+    g.reset("drive")
+    google = _app(g).state.google
+    g.fake.refresh_without_scope = True
+    _expire_access_token(g)
+    before = g.connection()
+    with pytest.raises(GoogleUnavailable) as exc:
+        google.access_token(_tenant_id(g), "drive")
+    assert exc.value.code == "scope_not_reported"
+    after = g.connection()
+    assert (after.status, after.granted_scopes, after.access_token_sealed) == (
+        before.status,
+        before.granted_scopes,
+        before.access_token_sealed,
+    )

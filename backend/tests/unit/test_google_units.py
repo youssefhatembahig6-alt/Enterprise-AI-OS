@@ -332,3 +332,21 @@ def test_fake_google_demo_seed_has_root_pdfs_a_skipped_note_and_an_outside_pdf()
     assert in_root["NileTech Travel Policy.pdf"].content.startswith(b"%PDF")
     outside = [f for f in fake.files.values() if f.name == "Outside.pdf"]
     assert len(outside) == 1 and outside[0].parents != ["demoRoot01"]
+
+
+def test_scopes_are_compared_by_canonical_name_against_an_allowlist() -> None:
+    from app.google.oauth import (
+        DRIVE_SCOPE,
+        USERINFO_EMAIL_SCOPE,
+        canonical_scopes,
+        unexpected_scopes,
+    )
+
+    assert canonical_scopes(f"openid email {DRIVE_SCOPE}") == {
+        "openid",
+        USERINFO_EMAIL_SCOPE,
+        DRIVE_SCOPE,
+    }
+    assert unexpected_scopes(canonical_scopes(f"openid email {DRIVE_SCOPE}")) == frozenset()
+    for extra in ("profile", "https://www.googleapis.com/auth/drive", "https://mail.google.com/"):
+        assert unexpected_scopes(canonical_scopes(f"openid {extra}")) == {extra}

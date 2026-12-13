@@ -101,6 +101,8 @@ class FakeGoogle:
         self.send_faults: list[str] = []  # "timeout", "connect", "500", "429", "401", "400"
         self.omit_refresh_token = False
         self.issue_scopes: set[str] | None = None  # grant fewer scopes than asked
+        self.extra_scopes: set[str] = set()  # report scopes nobody asked for (tests)
+        self.refresh_without_scope = False  # a refresh response with no "scope" (tests)
         self.lock = threading.Lock()
         self.calls: list[str] = []
 
@@ -195,7 +197,8 @@ class FakeGoogle:
 
     def _scopes(self, acct: FakeAccount, asked: set[str], include: bool) -> list[str]:
         service = acct.granted if include else (acct.granted & asked)
-        return sorted({"openid", "https://www.googleapis.com/auth/userinfo.email"} | service)
+        identity = {"openid", "https://www.googleapis.com/auth/userinfo.email"}
+        return sorted(identity | service | self.extra_scopes)
 
     def _token(self, form: dict[str, str]) -> tuple[int, dict[str, Any]]:
         if form.get("client_id") != self.client_id or form.get("client_secret") != (
@@ -226,7 +229,10 @@ class FakeGoogle:
             if data is None or data["revoked"]:
                 return 400, {"error": "invalid_grant"}
             acct = self.accounts[data["email"]]
-            return 200, self._issue(acct, self._scopes(acct, set(), True))
+            body = self._issue(acct, self._scopes(acct, set(), True))
+            if self.refresh_without_scope:
+                del body["scope"]
+            return 200, body
         return 400, {"error": "unsupported_grant_type"}
 
     def _issue(self, acct: FakeAccount, scopes: list[str]) -> dict[str, Any]:

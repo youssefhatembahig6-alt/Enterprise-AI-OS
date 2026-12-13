@@ -35,13 +35,13 @@ from app.config import Settings
 from app.db.engine import contextless_transaction, tenant_transaction
 from app.google import crypto
 from app.google.oauth import (
-    FORBIDDEN_SCOPES,
     SERVICE_SCOPES,
     GoogleOAuth,
     OAuthError,
     authorization_url,
     pkce_pair,
     state_sha256,
+    unexpected_scopes,
 )
 from app.repositories.audit import record_audit_event
 from app.security.context import AccessContext
@@ -485,9 +485,9 @@ class GoogleService:
             logger.warning("google_callback_failed", extra={"code": exc.code})
             return exc.code
         account = (self.settings.google_demo_account or "").strip().lower()
-        if email != account or tokens.scopes & FORBIDDEN_SCOPES:
+        if email != account or unexpected_scopes(tokens.scopes):
             # Never keep, and do not leave behind, a grant from the wrong account or with
-            # broader scopes than this app asked for (best effort; nothing is stored).
+            # any scope outside the allowlist (best effort; nothing is stored).
             self.oauth.revoke(tokens.refresh_token or tokens.access_token)
             return "account_mismatch" if email != account else "unexpected_scope"
         if SERVICE_SCOPES[req.service] not in tokens.scopes:
@@ -506,7 +506,9 @@ class GoogleService:
                     self._aad(tenant_id, connection.id, connection.generation, "refresh"),
                 )
             row_id, generation = connection.id, connection.generation
-            scopes = sorted(set(connection.granted_scopes) | tokens.scopes)
+            # Google lists every scope of the grant (include_granted_scopes): what it no
+            # longer reports is no longer held, so it is not kept.
+            scopes = sorted(tokens.scopes)
             drive = connection.drive_enabled if connection.status == "active" else False
             gmail = connection.gmail_enabled if connection.status == "active" else False
         else:
@@ -627,14 +629,43 @@ class GoogleService:
                     decision="deny",
                     reason=failure,
                 )
+            elif not tokens.scopes:
+                # Google always reports the grant's scopes; without them the token cannot be
+                # checked, so it is not used (transient: the stored state is kept).
+                raise GoogleUnavailable("scope_not_reported")
+            elif unexpected_scopes(tokens.scopes):
+                failure = "unexpected_scope"  # a broader grant than asked: never use it
+                self.oauth.revoke(refresh)
+                conn.execute(
+                    text(
+                        "UPDATE google_connections SET status = 'reconnect_required',"
+                        " access_token_sealed = NULL, access_token_expires_at = NULL,"
+                        " refresh_token_sealed = NULL, granted_scopes = '{}',"
+                        " drive_enabled = false, gmail_enabled = false,"
+                        " last_error_code = :e, updated_at = clock_timestamp()"
+                    ),
+                    {"e": failure},
+                )
+                self._audit(
+                    conn,
+                    tenant_id=tenant_id,
+                    user_id=None,
+                    action="google.refresh",
+                    decision="deny",
+                    reason=failure,
+                )
             else:
-                if tokens.scopes and SERVICE_SCOPES[service] not in tokens.scopes:
-                    raise GoogleUnavailable("scope_not_granted")
+                # The refresh response is the current grant: a scope removed at Google is
+                # dropped here and its service switched off, not kept from the old grant.
+                held = SERVICE_SCOPES[service] in tokens.scopes
                 conn.execute(
                     text(
                         "UPDATE google_connections SET access_token_sealed = :a,"
-                        " access_token_expires_at = :exp, last_refreshed_at = clock_timestamp(),"
-                        " last_error_code = NULL, updated_at = clock_timestamp()"
+                        " access_token_expires_at = :exp, granted_scopes = :scopes,"
+                        " drive_enabled = drive_enabled AND :drive,"
+                        " gmail_enabled = gmail_enabled AND :gmail,"
+                        " last_refreshed_at = clock_timestamp(),"
+                        " last_error_code = :e, updated_at = clock_timestamp()"
                     ),
                     {
                         "a": crypto.seal(
@@ -643,9 +674,17 @@ class GoogleService:
                             self._aad(tenant_id, c.id, c.generation, "access"),
                         ),
                         "exp": datetime.now(UTC) + timedelta(seconds=max(60, tokens.expires_in)),
+                        "scopes": sorted(tokens.scopes),
+                        "drive": DRIVE in tokens.scopes,
+                        "gmail": GMAIL in tokens.scopes,
+                        "e": None if held else "scope_not_granted",
                     },
                 )
-                return AccessToken(tokens.access_token, c.generation, c.google_email)
+                if held:
+                    return AccessToken(tokens.access_token, c.generation, c.google_email)
+                failure = "scope_not_granted"
+        if failure == "scope_not_granted":
+            raise GoogleUnavailable("scope_not_granted")
         raise GoogleUnavailable("google_reconnect_required")
 
     def mark_reconnect(self, tenant_id: UUID, code: str) -> None:
