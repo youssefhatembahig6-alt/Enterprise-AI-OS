@@ -260,6 +260,7 @@ def test_gmail_outcomes_are_classified_safely(response: Any, error: type[Excepti
     def handler(request: httpx.Request) -> httpx.Response:
         if isinstance(response, Exception):
             raise response
+        assert isinstance(response, httpx.Response)
         return response
 
     with pytest.raises(error):

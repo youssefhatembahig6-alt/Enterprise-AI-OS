@@ -27,6 +27,7 @@ from typing import Any
 
 import httpx2
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.google.demo import EXPENSE_TITLE, TRAVEL_TITLE, expense_pages, text_pdf, travel_pages
@@ -188,6 +189,12 @@ class G:
 
     def ask(self, ref: str, question: str, sources: str = "drive", **kw: Any) -> Stream:
         return ask(self.client, self.token(ref), question, sources=sources, **kw)
+
+
+def _app(g: G) -> FastAPI:
+    app = g.client.app
+    assert isinstance(app, FastAPI)
+    return app
 
 
 def _grant_demo_roles(db: DbHarness, ref: str) -> None:
@@ -633,7 +640,7 @@ def test_an_arabic_drive_question_is_searched_in_english(
     g.reset("drive")
     g.synced()
     fake = FakeModelClient({"translate": [json.dumps({"english": CLAIM_Q})]})
-    monkeypatch.setattr(g.client.app.state, "model", fake)
+    monkeypatch.setattr(_app(g).state, "model", fake)
     stream = g.ask(FINANCE, CLAIM_AR)
     assert [purpose for purpose, _ in fake.calls] == ["translate"]  # no routing call
     run = owner_exec(
@@ -661,7 +668,7 @@ def test_an_untranslatable_drive_question_asks_to_rephrase(
     g.reset("drive")
     g.synced()
     fake = FakeModelClient({"translate": ["not json"]})
-    monkeypatch.setattr(g.client.app.state, "model", fake)
+    monkeypatch.setattr(_app(g).state, "model", fake)
     stream = g.ask(FINANCE, CLAIM_AR)
     assert stream.run_id is None, stream.raw[-400:]
     assert stream.done["handler"] == "clarify" and "rephrase" in stream.raw
@@ -1025,7 +1032,9 @@ def test_a_cited_drive_answer_is_emailed_with_its_sources(g: G) -> None:
     _send(g.client, token, draft, _approve(g.client, token, draft))
     _wait(g, draft["action_id"], {"delivered"})
     (message,) = _sent_for(g, before)
-    body = message.get_body(("plain",)).get_content()
+    part = message.get_body(("plain",))
+    assert part is not None
+    body = part.get_content()
     assert "14 days" in body and "Sources:" in body
 
 
