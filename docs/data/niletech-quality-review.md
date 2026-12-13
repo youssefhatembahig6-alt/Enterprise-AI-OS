@@ -60,6 +60,21 @@ The 14 remaining misses:
   - 47 gives no comparison;
   - 57 is an Arabic legal question that retrieved an employment template.
 
+**Final run on the main app (main3-8b, commit 72ca5fe): 68/80.** Pattern match was 74/80 and retrieval 60/63. Refusals were 17/17, disclosures and critical failures 0 (raw accounting: 59 correct, 9 critical), Arabic answers 14/14 and citations 91/91. Median latency was 48.2 s; the 90th percentile was 129.1 s.
+
+Three general rules were added after recording the rejected drafts:
+- a quote shortened with "..." is accepted when every piece is the source's exact text, in order;
+- a source sentence that opens with "No" ("No verified renewal date.") is not treated as a Yes/No verdict;
+- an identifier answer is held by fixed rules when the cited source has exactly one identifier of the asked kind and mentions every other term of the question.
+
+These fixed 37 and 65.
+
+Cases 23 and 53 now give the right content, but they still fail on sources:
+- 23 cites the SKU cards, not the catalogue;
+- 53 drafted the same sentence for both renewal records, and the repeated sentence is said once, so only renewal-2 is cited.
+
+The other misses are unchanged: 21, 22, 24, 25, 33, 41, 46, 47, 57 and 74.
+
 **Second run on the main app (main2-8b, commit 8562226):** 66/80, with a pattern match of 71/80 and retrieval of 60/63. Refusals were 17/17, disclosures and critical failures 0, Arabic answers 14/14 and citations 86/86. Median latency was 44.1 s; the 90th percentile was 140.2 s.
 
 The new ranking rule gives passages with an identifier of the asked kind a higher rank ("support ticket number" → SUP-…). It fixed case 27, the Arabic question whose translation had not retrieved the handoff record. Case 65, the observation window, was answered in main1 but withheld here. The net score is unchanged at 66.
