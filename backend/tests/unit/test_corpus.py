@@ -174,3 +174,60 @@ def test_batches_keep_editions_of_a_record_together() -> None:
     plan = batches(docs)
     assert [len(b) for b in plan] == [40, 40, 5]
     assert sum(len(b) for b in plan) == 85
+
+
+def test_waiting_for_a_batch_stops_on_drift(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.business_data import corpus_import
+
+    batch = [edition(key="k1"), edition(key="k2")]
+    keys = [f"{d.collection}/{d.identity}" for d in batch]
+    rounds = iter(
+        [
+            {keys[0]: "pending", keys[1]: "present"},
+            {keys[0]: "present", keys[1]: "present", "other/x": "add"},
+        ]
+    )
+    monkeypatch.setattr(corpus_import, "preflight", lambda *a: {"states": next(rounds)})
+    counts = corpus_import.wait(None, batch, batch, {}, interval=0)  # type: ignore[arg-type]
+    assert counts == {"present": 2}
+
+    monkeypatch.setattr(
+        corpus_import, "preflight", lambda *a: {"states": {keys[0]: "changed", keys[1]: "present"}}
+    )
+    with pytest.raises(SystemExit, match="changed"):
+        corpus_import.wait(None, batch, batch, {}, interval=0)  # type: ignore[arg-type]
+    monkeypatch.setattr(
+        corpus_import, "preflight", lambda *a: {"states": {keys[0]: "pending", keys[1]: "present"}}
+    )
+    with pytest.raises(SystemExit, match="still pending"):
+        corpus_import.wait(None, batch, batch, {}, interval=0, attempts=2)  # type: ignore[arg-type]
+
+
+def test_probe_recognises_an_earlier_upload_by_its_bytes() -> None:
+    from app.business_data.corpus_probe import editions_of
+
+    doc = edition()
+    sha = doc.metadata()["sha256"]
+    rows = [
+        {"document_id": "a", "title": doc.label, "current_version": 1, "versions": []},
+        {
+            "document_id": "b",
+            "title": "Expense Policy",
+            "current_version": 2,
+            "versions": [
+                {"version": 1, "byte_sha256": "0" * 64},
+                {"version": 2, "byte_sha256": sha},
+            ],
+        },
+        {
+            "document_id": "c",
+            "title": "Old copy",
+            "current_version": 2,
+            "versions": [
+                {"version": 1, "byte_sha256": sha},
+                {"version": 2, "byte_sha256": "1" * 64},
+            ],
+        },
+        {"document_id": "d", "title": "Department note", "current_version": 1, "versions": []},
+    ]
+    assert editions_of(rows, [doc]) == {"a": doc.label, "b": doc.label}

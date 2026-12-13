@@ -8,12 +8,13 @@ and permission drift outside the selected batch stop the import.
 
     python -m app.business_data.corpus_import ARCHIVE --credentials FILE [--batch N]
     python -m app.business_data.corpus_import ARCHIVE --credentials FILE --batch N \\
-        --apply-reviewed-hash HASH
+        --apply-reviewed-hash HASH [--wait]
 """
 
 import argparse
 import base64
 import json
+import time
 from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -170,6 +171,32 @@ def run(
     return Counter(states[k] for k in chosen)
 
 
+def wait(
+    client: httpx.Client,
+    docs: list[Edition],
+    batch: list[Edition],
+    credentials: dict[str, str],
+    *,
+    interval: float = 15,
+    attempts: int = 240,
+) -> Counter[str]:
+    """Check again until every edition of the batch is searchable. A failed or drifted
+    edition stops at once; pending ones are waited for."""
+
+    chosen = {f"{d.collection}/{d.identity}" for d in batch}
+    for attempt in range(attempts):
+        states = preflight(client, docs, credentials)["states"]
+        counts = Counter(states[k] for k in chosen)
+        stuck = {k: s for k, s in states.items() if k in chosen and s not in ("present", "pending")}
+        if stuck:
+            raise SystemExit(f"Batch stopped: {stuck}")
+        if counts == Counter({"present": len(chosen)}):
+            return counts
+        if attempt + 1 < attempts:
+            time.sleep(interval)
+    raise SystemExit(f"Batch still pending: {dict(counts)}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
@@ -177,6 +204,9 @@ def main() -> None:
     parser.add_argument("--batch", type=int)
     parser.add_argument("--base-url", default="http://127.0.0.1:8000/api/v1/")
     parser.add_argument("--apply-reviewed-hash")
+    parser.add_argument(
+        "--wait", action="store_true", help="after applying, wait until the batch is searchable"
+    )
     args = parser.parse_args()
     with TemporaryDirectory() as tmp:
         docs = build(verify_zip(args.archive, TABLES), Path(tmp) / "corpus")
@@ -194,6 +224,8 @@ def main() -> None:
             base_url=args.base_url, timeout=120, trust_env=False, follow_redirects=False
         ) as client:
             counts = run(client, docs, batch, credentials, args.apply_reviewed_hash is not None)
+            if args.wait and args.apply_reviewed_hash is not None:
+                counts = wait(client, docs, batch, credentials)
         print(dict(counts))
 
 
