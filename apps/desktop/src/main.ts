@@ -20,6 +20,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { AccountStore, type Vault } from "./accounts";
+import { applicationMenu } from "./appMenu";
 import { editMenu } from "./editMenu";
 import { FolderManager } from "./folders";
 import { allowPermission } from "./permissions";
@@ -190,6 +191,9 @@ app.on("second-instance", () => {
 
 void app.whenReady().then(async () => {
   if (!FIRST) return;
+  // No File / Edit / View / Window bar on Linux and Windows (appMenu.ts).
+  const menu = applicationMenu(process.platform);
+  Menu.setApplicationMenu(menu ? Menu.buildFromTemplate(menu) : null);
   serveWebApp();
   // Refuse every web permission except the microphone for voice questions (permissions.ts).
   session.defaultSession.setPermissionRequestHandler((_wc, permission, callback, details) =>
