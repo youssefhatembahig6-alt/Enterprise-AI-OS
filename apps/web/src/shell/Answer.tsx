@@ -171,7 +171,12 @@ function EmailModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
-    actions.recipients(token, runId).then(setRecipients, (err: unknown) =>
+    actions.recipients(token, runId).then((list) => {
+      setRecipients(list);
+      // Start with the sender's manager when they may receive this content.
+      const manager = list.find((r) => r.is_my_manager && r.can_receive !== false);
+      if (manager) setTo((current) => current || manager.user_id);
+    }, (err: unknown) =>
       setError(err instanceof ApiError ? err.message : "Could not load recipients."),
     );
   }, [token, runId]);
@@ -221,7 +226,8 @@ function EmailModal({
               disabled={!gmailUsable}
               onChange={() => {
                 setProvider("gmail");
-                setTo("");
+                const chosen = (recipients ?? []).find((r) => r.user_id === to);
+                if (chosen && gmailRecipientBlocked(chosen.email, gmail?.allowed_recipients ?? [])) setTo("");
               }}
             />{" "}
             Gmail{gmail.sender ? ` · from ${gmail.sender}` : ""}
@@ -250,9 +256,10 @@ function EmailModal({
         {(recipients ?? []).map((r) => {
           const choice = recipientChoice(r, driveAnswer ? "sources" : "report");
           const offList = provider === "gmail" && gmailRecipientBlocked(r.email, gmail?.allowed_recipients ?? []);
+          const label = r.is_my_manager ? choice.label.replace(` (${r.email})`, ` (${r.email}) · your manager`) : choice.label;
           return (
             <option key={r.user_id} value={r.user_id} disabled={choice.disabled || offList}>
-              {choice.label}
+              {label}
               {offList && !choice.disabled ? " — not on the Gmail recipient list" : ""}
             </option>
           );

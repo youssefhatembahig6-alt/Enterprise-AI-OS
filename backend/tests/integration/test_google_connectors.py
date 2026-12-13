@@ -1035,21 +1035,39 @@ def test_demo_users_are_added_once_and_existing_users_are_never_changed(g: G) ->
 
     operator, recipient = "Demo.Owner@Example.test", "demo.recipient@example.test"
     done, passwords = provision_demo_users(
-        g.db.owner_engine, "niletech", operator, [recipient, g.email(FINANCE)], g.email(FINANCE)
+        g.db.owner_engine,
+        "niletech",
+        operator,
+        [recipient, g.email(FINANCE)],
+        g.email(FINANCE),
+        department="finance",
+        manager=recipient,
     )
     assert [(d.email, d.role, d.created) for d in done] == [
         ("demo.owner@example.test", "operator", True),
         ("demo.recipient@example.test", "recipient", True),
         (g.email(FINANCE), "recipient", False),
+        ("demo.recipient@example.test", "manager", False),
     ]
     assert set(passwords) == {"demo.owner@example.test", "demo.recipient@example.test"}
-    caps = owner_exec(
+    grants = owner_exec(
         g.db,
-        "SELECT DISTINCT rc.capability FROM users u JOIN user_roles ur ON ur.user_id = u.id"
+        "SELECT rc.capability, ur.scope_department FROM users u"
+        " JOIN user_roles ur ON ur.user_id = u.id"
         " JOIN role_capabilities rc ON rc.role_id = ur.role_id WHERE u.email = :e",
         {"e": "demo.owner@example.test"},
-    ).scalars()
-    assert {"tenant.config", "resource.read", "dataset.query"} <= set(caps)
+    ).all()
+    caps = {(c, d) for c, d in grants}
+    # Only what connecting and setting up the folder need: no user administration or audit.
+    assert ("tenant.config", None) in caps and ("resource.admin", "finance") in caps
+    assert not {c for c, _ in caps} & {"identity.admin", "audit.read"}
+    assert ("resource.admin", None) not in caps
+    manager = owner_exec(
+        g.db,
+        "SELECT m.email FROM users u JOIN users m ON m.id = u.manager_user_id WHERE u.email = :e",
+        {"e": "demo.owner@example.test"},
+    ).scalar_one()
+    assert manager == recipient
     again, new = provision_demo_users(
         g.db.owner_engine, "niletech", operator, [recipient], g.email(FINANCE)
     )
@@ -1061,3 +1079,27 @@ def test_demo_users_are_added_once_and_existing_users_are_never_changed(g: G) ->
         " WHERE t.slug = 'niletech'",
     ).scalar_one()
     assert {"google_drive", "gmail", "upload"} <= set(connectors)
+
+    # The provisioned operator, with only those roles, connects Drive and sets up the folder.
+    if g.live() is not None:
+        g.disconnect("all")
+    g.fake.add_account("demo.owner@example.test")
+    client = g.build(GOOGLE_DEMO_ACCOUNT="demo.owner@example.test")
+    r = client.post(
+        "/api/v1/auth/login",
+        json={
+            "tenant": "niletech",
+            "email": "demo.owner@example.test",
+            "password": passwords["demo.owner@example.test"],
+        },
+    )
+    assert r.status_code == 200, r.text
+    token = r.json()["access_token"]
+    r = client.post(f"{PREFIX}/start", json={"service": "drive"}, headers=auth(token))
+    assert r.status_code == 200, r.text
+    redirect = g.fake.authorize(r.json()["authorization_url"], account="demo.owner@example.test")
+    assert "Reference: connected" in client.get(redirect.removeprefix("http://localhost:8000")).text
+    r = client.post(f"{PREFIX}/drive/sync", headers=auth(token))
+    assert r.status_code == 202, r.text
+    r = client.post(f"{PREFIX}/disconnect", json={"service": "all"}, headers=auth(token))
+    assert r.status_code == 200, r.text

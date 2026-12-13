@@ -57,7 +57,7 @@ x-backend-env: &backend-env
   MAIL_FROM: ${MAIL_FROM:-Enterprise AI OS <no-reply@eaios.local>}
   ACTION_APPROVAL_TTL_SECONDS: ${ACTION_APPROVAL_TTL_SECONDS:-900}
   # ADR 0604: the tenant's Google connection (OAuth Drive PDFs, Gmail send). Secret files
-  # live in ./var/secrets/google (git-ignored), mounted read-only at
+  # live in GOOGLE_SECRETS_DIR (default ./var/secrets/google, git-ignored), mounted read-only at
   # /run/secrets/eaios-google on api, worker and worker-background only. Unset = Google
   # shows as unavailable and everything else works as before (Mailpit stays the default).
   GOOGLE_OAUTH_CLIENT_FILE: ${GOOGLE_OAUTH_CLIENT_FILE:-}
@@ -191,7 +191,7 @@ services:
     environment: *backend-env
     volumes:
       - ./var/connectors:/run/eaios/connectors:ro
-      - ./var/secrets/google:/run/secrets/eaios-google:ro
+      - ${GOOGLE_SECRETS_DIR:-./var/secrets/google}:/run/secrets/eaios-google:ro
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
@@ -219,7 +219,7 @@ services:
     environment: *backend-env
     volumes:
       - ./var/connectors:/run/eaios/connectors:ro
-      - ./var/secrets/google:/run/secrets/eaios-google:ro
+      - ${GOOGLE_SECRETS_DIR:-./var/secrets/google}:/run/secrets/eaios-google:ro
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -244,7 +244,7 @@ services:
     environment: *backend-env
     volumes:
       - ./var/connectors:/run/eaios/connectors:ro
-      - ./var/secrets/google:/run/secrets/eaios-google:ro
+      - ${GOOGLE_SECRETS_DIR:-./var/secrets/google}:/run/secrets/eaios-google:ro
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -317,7 +317,7 @@ services:
     environment:
       EAIOS_ENV: ${EAIOS_ENV:-development}
     volumes:
-      - ./var/secrets/google:/run/secrets/eaios-google:ro
+      - ${GOOGLE_SECRETS_DIR:-./var/secrets/google}:/run/secrets/eaios-google:ro
     ports:
       - "127.0.0.1:8090:8090"
     mem_limit: 128m

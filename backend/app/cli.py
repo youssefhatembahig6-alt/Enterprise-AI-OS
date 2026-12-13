@@ -344,7 +344,13 @@ def cmd_google_demo_users(args: argparse.Namespace) -> None:
     engine = create_engine(_owner_url(), poolclass=pool.NullPool)
     try:
         done, passwords = provision_demo_users(
-            engine, args.tenant, args.operator, args.recipient, args.like
+            engine,
+            args.tenant,
+            args.operator,
+            args.recipient,
+            args.like,
+            department=args.department,
+            manager=args.manager,
         )
     except ValueError as exc:
         sys.exit(f"refused: {exc}")
@@ -391,6 +397,31 @@ def cmd_export_openapi(args: argparse.Namespace) -> None:
     schema = create_app(settings).openapi()
     Path(args.output).write_text(json.dumps(schema, indent=2, sort_keys=True) + "\n")
     print(f"openapi: wrote {args.output}")
+
+
+def _add_google_commands(sub: Any) -> None:
+    """ADR 0604 development commands: demo users and demo PDFs."""
+
+    demo = sub.add_parser("google-demo-users", help="dev: demo users for the Google connectors")
+    demo.add_argument("--tenant", default="niletech")
+    demo.add_argument("--operator", help="the Google account that connects Drive and Gmail")
+    demo.add_argument(
+        "--recipient", action="append", default=[], help="an allowlisted Gmail recipient"
+    )
+    demo.add_argument("--like", default="finance.reader@niletech.example")
+    demo.add_argument("--manager", help="a user to record as the new operator's manager")
+    demo.add_argument(
+        "--department",
+        default=os.environ.get("GOOGLE_DRIVE_DEPARTMENT") or "finance",
+        help="the Drive department the operator may administer sources for",
+    )
+    demo.add_argument("--credentials-file", default=str(BACKEND_ROOT / "var/dev-credentials.json"))
+    demo.set_defaults(func=cmd_google_demo_users)
+    pdfs = sub.add_parser("google-demo-pdfs", help="write the synthetic demo PDFs")
+    pdfs.add_argument("--out", default=str(BACKEND_ROOT.parent / "var" / "google-demo"))
+    pdfs.add_argument("--deadline-days", type=int, default=14)
+    pdfs.add_argument("--threshold-egp", type=int, default=750)
+    pdfs.set_defaults(func=cmd_google_demo_pdfs)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -446,20 +477,7 @@ def main(argv: list[str] | None = None) -> None:
         "--credentials-file", default=str(BACKEND_ROOT / "var/dev-credentials.json")
     )
     reader.set_defaults(func=cmd_add_drive_reader)
-    demo = sub.add_parser("google-demo-users", help="dev: demo users for the Google connectors")
-    demo.add_argument("--tenant", default="niletech")
-    demo.add_argument("--operator", help="the Google account that connects Drive and Gmail")
-    demo.add_argument(
-        "--recipient", action="append", default=[], help="an allowlisted Gmail recipient"
-    )
-    demo.add_argument("--like", default="finance.reader@niletech.example")
-    demo.add_argument("--credentials-file", default=str(BACKEND_ROOT / "var/dev-credentials.json"))
-    demo.set_defaults(func=cmd_google_demo_users)
-    pdfs = sub.add_parser("google-demo-pdfs", help="write the synthetic demo PDFs")
-    pdfs.add_argument("--out", default=str(BACKEND_ROOT.parent / "var" / "google-demo"))
-    pdfs.add_argument("--deadline-days", type=int, default=14)
-    pdfs.add_argument("--threshold-egp", type=int, default=750)
-    pdfs.set_defaults(func=cmd_google_demo_pdfs)
+    _add_google_commands(sub)
     export = sub.add_parser("export-openapi", help="write the OpenAPI schema")
     export.add_argument("--output", default=str(BACKEND_ROOT.parent / "docs/openapi.json"))
     export.set_defaults(func=cmd_export_openapi)

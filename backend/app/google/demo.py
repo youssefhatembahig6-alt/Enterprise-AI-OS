@@ -81,12 +81,19 @@ def demo_pdfs(deadline_days: int = 14, threshold_egp: int = 750) -> list[DemoPdf
 @dataclass(frozen=True)
 class Provisioned:
     email: str
-    role: str  # "operator" or "recipient"
+    role: str  # "operator", "recipient" or "manager"
     created: bool
     note: str
 
 
-OPERATOR_ROLE = "access_admin"  # holds tenant.config tenant-wide: the Google operator
+# The operator gets exactly what connecting and setting up the folder need, nothing more:
+# tenant.config tenant-wide (connect, switch, disconnect Google) and resource.admin for the
+# Drive department only (create and sync the folder's source). No identity.admin or
+# audit.read (unlike access_admin).
+OPERATOR_ROLES = (
+    ("google_operator", "Google connector operator", "tenant.config", False),
+    ("google_sources_admin", "Google Drive source administrator", "resource.admin", True),
+)
 
 
 def provision_demo_users(
@@ -95,11 +102,14 @@ def provision_demo_users(
     operator: str | None,
     recipients: list[str],
     like: str,
+    department: str = "finance",
+    manager: str | None = None,
 ) -> tuple[list[Provisioned], dict[str, str]]:
     """Add the demo users (never changing an existing one) and enable the Google Drive and
     Gmail connectors for the tenant. New users copy the ``like`` user's attributes, roles
-    and groups; the operator also gets the tenant access-admin role. Returns what was
-    done and the new users' generated passwords (for the owner-only credentials file)."""
+    and groups; a new operator also gets the two narrow ``OPERATOR_ROLES`` (resource.admin
+    limited to ``department``) and, with ``manager``, that user as their manager. Returns
+    what was done and the new users' generated passwords (for the owner-only file)."""
 
     out: list[Provisioned] = []
     passwords: dict[str, str] = {}
@@ -113,6 +123,7 @@ def provision_demo_users(
         ).one_or_none()
         if template is None:
             raise ValueError("the --like user was not found in that tenant")
+        operator_id = None
         wanted = [(operator, "operator")] if operator else []
         wanted += [(r, "recipient") for r in recipients]
         for raw, role in wanted:
@@ -156,20 +167,35 @@ def provision_demo_users(
                 {"new": new_id, "like": template.id},
             )
             if role == "operator":
-                role_id = conn.execute(
-                    text("SELECT id FROM roles WHERE tenant_id = :t AND key = :key"),
-                    {"t": template.tenant_id, "key": OPERATOR_ROLE},
-                ).scalar()
-                if role_id is None:
-                    raise ValueError(f"the tenant has no {OPERATOR_ROLE} role")
-                conn.execute(
-                    text(
-                        "INSERT INTO user_roles (tenant_id, user_id, role_id)"
-                        " VALUES (:t, :new, :r) ON CONFLICT DO NOTHING"
-                    ),
-                    {"t": template.tenant_id, "new": new_id, "r": role_id},
-                )
+                for key, name, capability, scoped in OPERATOR_ROLES:
+                    role_id = _ensure_role(conn, template.tenant_id, key, name, capability)
+                    conn.execute(
+                        text(
+                            "INSERT INTO user_roles (tenant_id, user_id, role_id,"
+                            " scope_department) VALUES (:t, :new, :r, :d) ON CONFLICT DO NOTHING"
+                        ),
+                        {
+                            "t": template.tenant_id,
+                            "new": new_id,
+                            "r": role_id,
+                            "d": department if scoped else None,
+                        },
+                    )
+                operator_id = new_id
             out.append(Provisioned(email, role, True, f"added like {like}"))
+        if manager and operator_id is not None:
+            manager_id = conn.execute(
+                text("SELECT id FROM users WHERE tenant_id = :t AND email = :e"),
+                {"t": template.tenant_id, "e": manager.strip().lower()},
+            ).scalar()
+            if manager_id is None:
+                raise ValueError("the --manager user was not found in that tenant")
+            conn.execute(
+                text("UPDATE users SET manager_user_id = :m WHERE id = :o"),
+                {"m": manager_id, "o": operator_id},
+            )
+            note = "set as the operator's manager"
+            out.append(Provisioned(manager.strip().lower(), "manager", False, note))
         conn.execute(
             text(
                 "UPDATE tenant_settings SET enabled_connectors = ARRAY(SELECT DISTINCT c FROM"
@@ -179,6 +205,29 @@ def provision_demo_users(
             {"t": template.tenant_id},
         )
     return out, passwords
+
+
+def _ensure_role(
+    conn: Connection, tenant_id: object, key: str, name: str, capability: str
+) -> object:
+    """The tenant's role ``key`` with exactly ``capability`` (created when missing)."""
+
+    role_id = conn.execute(
+        text("SELECT id FROM roles WHERE tenant_id = :t AND key = :k"), {"t": tenant_id, "k": key}
+    ).scalar()
+    if role_id is None:
+        role_id = conn.execute(
+            text("INSERT INTO roles (tenant_id, key, name) VALUES (:t, :k, :n) RETURNING id"),
+            {"t": tenant_id, "k": key, "n": name},
+        ).scalar_one()
+    conn.execute(
+        text(
+            "INSERT INTO role_capabilities (tenant_id, role_id, capability)"
+            " VALUES (:t, :r, :c) ON CONFLICT DO NOTHING"
+        ),
+        {"t": tenant_id, "r": role_id, "c": capability},
+    )
+    return role_id
 
 
 def _existing_note(conn: Connection, tenant_id: object, email: str, role: str) -> str:

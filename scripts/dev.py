@@ -24,11 +24,13 @@
     python scripts/dev.py check               local Ruff, Mypy, unit tests, frontend lint/typecheck/build
     python scripts/dev.py lock                regenerate Python lockfiles (hashes)
     python scripts/dev.py openapi             regenerate docs/openapi.json
-    python scripts/dev.py google-key          create var/secrets/google/token.key (the Google
-                                              token-encryption key; never overwrites one)
+    python scripts/dev.py google-key          create token.key in the Google secrets folder
+                                              (GOOGLE_SECRETS_DIR, default var/secrets/google;
+                                              the token-encryption key; never overwrites one)
     python scripts/dev.py google-fake-client  write the fake Google's client file (development
                                               only; no real credentials)
     python scripts/dev.py google-status       is the Google setup complete? (no secret values)
+    python scripts/dev.py google-allow        let the containers read the client file and key
     python scripts/dev.py DESTROY-LOCAL-DATA --yes-delete-my-local-eaios-data
                                               DESTRUCTIVE: removes this project's containers
                                               AND volumes (all local users, tenants, sessions)
@@ -151,7 +153,30 @@ def add_report_role() -> None:
 
 
 CONTAINER_UID = 10001  # the backend image's user (backend/Dockerfile)
-GOOGLE_SECRETS = ROOT / "var" / "secrets" / "google"
+DEFAULT_GOOGLE_SECRETS = ROOT / "var" / "secrets" / "google"
+
+
+def _env_values() -> dict[str, str]:
+    values: dict[str, str] = {}
+    env = ROOT / ".env"
+    if env.exists():
+        for line in env.read_text().splitlines():
+            if "=" in line and not line.lstrip().startswith("#"):
+                key, _, value = line.partition("=")
+                values[key.strip()] = value.strip()
+    return values
+
+
+def google_secrets() -> Path:
+    """The host folder Compose mounts read-only at /run/secrets/eaios-google:
+    GOOGLE_SECRETS_DIR from .env (for example a folder outside the checkout that already
+    holds the downloaded client file), else ./var/secrets/google."""
+
+    configured = _env_values().get("GOOGLE_SECRETS_DIR", "")
+    if not configured:
+        return DEFAULT_GOOGLE_SECRETS
+    path = Path(os.path.expanduser(configured))
+    return path if path.is_absolute() else (ROOT / path)
 
 
 def _container_can_read(path: Path, directory: bool = False) -> None:
@@ -164,10 +189,12 @@ def _container_can_read(path: Path, directory: bool = False) -> None:
     run(["setfacl", "-m", f"u:{CONTAINER_UID}:{mode}", str(path)])
 
 
-def google_dir() -> None:
-    if not GOOGLE_SECRETS.exists():
-        GOOGLE_SECRETS.mkdir(parents=True, mode=0o750)
-        _container_can_read(GOOGLE_SECRETS, directory=True)
+def google_dir() -> Path:
+    folder = google_secrets()
+    if not folder.exists():
+        folder.mkdir(parents=True, mode=0o750)
+    _container_can_read(folder, directory=True)
+    return folder
 
 
 def google_key() -> None:
@@ -176,8 +203,7 @@ def google_key() -> None:
 
     import base64
 
-    google_dir()
-    target = GOOGLE_SECRETS / "token.key"
+    target = google_dir() / "token.key"
     try:
         fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o640)
     except FileExistsError:
@@ -195,8 +221,7 @@ def google_fake_client() -> None:
 
     import json
 
-    google_dir()
-    target = GOOGLE_SECRETS / "fake-client.json"
+    target = google_dir() / "fake-client.json"
     if target.exists():
         print(f"{target} already exists; leaving it unchanged")
         return
@@ -211,40 +236,73 @@ def google_fake_client() -> None:
     print(f"wrote {target} (fake values only)")
 
 
+def _client_name(values: dict[str, str]) -> str:
+    """The client file's name inside the secrets folder (from GOOGLE_OAUTH_CLIENT_FILE)."""
+
+    configured = values.get("GOOGLE_OAUTH_CLIENT_FILE", "")
+    return Path(configured).name if configured else "client.json"
+
+
+def _acl_allows_container(path: Path) -> bool | None:
+    if os.name == "nt" or not shutil.which("getfacl"):
+        return None
+    out = subprocess.run(["getfacl", "-p", str(path)], capture_output=True, text=True, check=False)
+    return f"user:{CONTAINER_UID}:r" in out.stdout
+
+
 def google_status() -> None:
     """Which Google pieces are in place, without printing any secret value."""
 
     import json
 
-    env = ROOT / ".env"
-    values: dict[str, str] = {}
-    if env.exists():
-        for line in env.read_text().splitlines():
-            if "=" in line and not line.lstrip().startswith("#"):
-                key, _, value = line.partition("=")
-                values[key.strip()] = value.strip()
-    client = GOOGLE_SECRETS / "client.json"
-    checks = {"var/secrets/google/token.key": (GOOGLE_SECRETS / "token.key").is_file()}
-    checks["var/secrets/google/client.json"] = client.is_file()
+    values = _env_values()
+    folder = google_secrets()
+    client = folder / _client_name(values)
+    key = folder / "token.key"
+    redirect = values.get("GOOGLE_REDIRECT_URI") or "http://localhost:8000/connectors/google/callback"
+    print(f"Google secrets folder: {folder} (mounted read-only at /run/secrets/eaios-google)")
+    checks: dict[str, bool | None] = {
+        f"token key {key.name}": key.is_file(),
+        f"client file {client.name}": client.is_file(),
+    }
     if client.is_file():
         try:
             web = json.loads(client.read_text()).get("web") or {}
-            uris = web.get("redirect_uris") or []
-            ok = "http://localhost:8000/connectors/google/callback" in uris
-            checks["client is a Web application with the exact redirect URI"] = ok
+            checks["client is a Web application client"] = bool(web.get("client_id")) and bool(
+                web.get("client_secret")
+            )
+            checks[f"client lists the redirect URI {redirect}"] = redirect in (
+                web.get("redirect_uris") or []
+            )
         except (OSError, ValueError):
-            checks["client.json is readable JSON"] = False
-    for key in (
+            checks["client file is readable JSON"] = False
+    for path in (folder, client, key):
+        if path.exists():
+            allowed = _acl_allows_container(path)
+            if allowed is not None:
+                checks[f"container user {CONTAINER_UID} can read {path.name}"] = allowed
+    for name in (
         "GOOGLE_OAUTH_CLIENT_FILE", "GOOGLE_TOKEN_KEY_FILE", "GOOGLE_DEMO_TENANT",
         "GOOGLE_DEMO_ACCOUNT", "GOOGLE_DRIVE_ALLOWED_ROOT", "GMAIL_DEMO_RECIPIENTS",
     ):
-        checks[f".env {key} set"] = bool(values.get(key))
+        checks[f".env {name} set"] = bool(values.get(name))
     for name, ok in checks.items():
         print(f"{'ok     ' if ok else 'MISSING'} {name}")
     live = values.get("GMAIL_LIVE_SEND_ENABLED", "false").lower() == "true"
     print(f"GMAIL_LIVE_SEND_ENABLED={'true (real Gmail sends allowed)' if live else 'false'}")
     if values.get("GOOGLE_FAKE_BASE_URL"):
         print("GOOGLE_FAKE_BASE_URL is set: the app talks to the FAKE Google")
+
+
+def google_allow() -> None:
+    """Give the container user read access to the secrets folder, client file and key
+    (an ACL entry for uid 10001 only; the files stay private to everyone else)."""
+
+    folder = google_dir()
+    for name in (_client_name(_env_values()), "token.key"):
+        if (folder / name).is_file():
+            _container_can_read(folder / name)
+            print(f"uid {CONTAINER_UID} may read {folder / name}")
 
 
 def up() -> None:
@@ -341,6 +399,7 @@ def main() -> None:
         "google-key": google_key,
         "google-fake-client": google_fake_client,
         "google-status": google_status,
+        "google-allow": google_allow,
     }
     if command == "DESTROY-LOCAL-DATA":
         destroy(rest)
