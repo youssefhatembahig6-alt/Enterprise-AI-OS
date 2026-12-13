@@ -274,7 +274,9 @@ services:
       timeout: 5s
       retries: 3
       start_period: 20s
-    mem_limit: 160m
+    # Celery beat peaks near 180 MiB while starting (it settles near 50 MiB): 160m got
+    # it OOM-killed whenever the container was recreated.
+    mem_limit: 256m
     restart: unless-stopped
 
   frontend:
