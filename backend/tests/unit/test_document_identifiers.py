@@ -58,3 +58,26 @@ def test_sales_report_figures_are_marked_as_the_reports_own() -> None:
     assert (
         report_figure_note([{"text": "The report was issued in April.", "passage": report}]) is None
     )
+
+
+def test_a_negated_answer_to_a_yes_or_no_question_starts_with_no() -> None:
+    from app.documents.answers import with_negative_verdict
+
+    def first(question: str, text: str) -> str:
+        return with_negative_verdict(question, [{"text": text}])[0]["text"]
+
+    assert first(
+        "Do the trial accounts count as customers?", "Trial accounts do not count as customers."
+    ) == ("No. Trial accounts do not count as customers.")
+    assert first("Can badges be shared?", "Badges cannot be shared.").startswith("No. ")
+    # Unchanged: a stated verdict, a condition first, a non-negated answer, not a yes/no question.
+    assert first("Can badges be shared?", "No. Badges are personal.") == "No. Badges are personal."
+    assert first("Can badges be shared?", "Unless approved, badges cannot be shared.") == (
+        "Unless approved, badges cannot be shared."
+    )
+    assert first("Can badges be shared?", "Badges may be shared with approval.") == (
+        "Badges may be shared with approval."
+    )
+    assert first("Why can badges not be shared?", "Badges do not leave the site.") == (
+        "Badges do not leave the site."
+    )

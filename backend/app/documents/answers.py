@@ -1334,6 +1334,32 @@ def decided(sentence: str, quote: str, question: str) -> str | None:
     return f"{'Yes' if found.meets else 'No'}. {quote}"
 
 
+_MAIN_NEGATION = re.compile(
+    r"^[^,;:]*?\b(?:(?:do|does|did|is|are|was|were|can|could|may|might|must|shall|should|"
+    r"will|would|has|have|had)\s+not|cannot|can't|doesn't|don't|didn't|isn't|aren't|wasn't|"
+    r"weren't|won't|shouldn't|mustn't|is\s+never|are\s+never|never)\b",
+    re.I,
+)
+_CONDITION_WORD = re.compile(r"\b(?:unless|if|except|only|until|when|whether)\b", re.I)
+
+
+def with_negative_verdict(question: str, verified: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """ "Do the demo logins represent the employee count?" answered "The demo logins do not
+    represent the employee count." starts with "No.", as the answer instructions ask. Only
+    when the first sentence's own main clause is negated, with no condition before it."""
+
+    if not verified or not yes_or_no(question):
+        return verified
+    first = verified[0]
+    text_ = first.get("text", "")
+    if _VERDICT.match(text_) or first.get("worked"):
+        return verified
+    head = _MAIN_NEGATION.match(text_)
+    if head is None or _CONDITION_WORD.search(head.group(0)):
+        return verified
+    return [{**first, "text": f"No. {text_}"}, *verified[1:]]
+
+
 def checked_claim(sentence: str, quote: str, question: str) -> str:
     """What the checker judges: without a "Yes" or "No" that the fixed rules confirmed, which
     it cannot judge, so the rest of the sentence must still follow from the source."""
@@ -2527,6 +2553,8 @@ class DocumentAnswerWorkflow(ReportWorkflow):
             for s in sorted([*verified, *worked], key=lambda s: s["order"])
         ]
         verified = with_window_verdict(state["question"], verified)
+        if self.kind == "documents":
+            verified = with_negative_verdict(state["question"], verified)
         # A service no verified sentence addresses is said to be unverified, never denied:
         # not finding it in the documents checked does not show the company lacks it.
         unverified = unverified_services(state["question"], verified) if services else []
