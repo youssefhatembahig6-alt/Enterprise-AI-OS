@@ -41,3 +41,20 @@ def test_an_identifier_the_question_already_gives_is_not_offered() -> None:
     vague = [{"text": "It was linked to a change."}]
     feedback = missing_identifier("Which change followed OPS-204?", vague, PASSAGES)
     assert feedback is not None and "OPS-204" not in feedback and "CHG-88-2" in feedback
+
+
+def test_sales_report_figures_are_marked_as_the_reports_own() -> None:
+    from app.documents.answers import report_figure_note
+
+    report = {"title": "Acme Quarterly Sales Report, Q1 2030", "dataset_bound": False}
+    said = [{"text": "Total revenue was USD 1,200,000 from 40 orders.", "passage": report}]
+    note = report_figure_note(said)
+    assert note is not None and "Acme Quarterly Sales Report, Q1 2030" in note
+    # Records and summaries bound to the sales data, or sentences without a figure, get none.
+    bound = {"title": "Acme Quarterly Sales Report, Q1 2030", "dataset_bound": True}
+    assert report_figure_note([{"text": "Revenue was USD 1,200,000.", "passage": bound}]) is None
+    register = {"title": "Acme-sales-orders-Q1-2030", "dataset_bound": False}
+    assert report_figure_note([{"text": "It lists USD 5.", "passage": register}]) is None
+    assert (
+        report_figure_note([{"text": "The report was issued in April.", "passage": report}]) is None
+    )

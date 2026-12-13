@@ -1142,6 +1142,33 @@ def missing_identifier(
     )
 
 
+_SALES_REPORT_TITLE = re.compile(r"\b(?:sales|revenue)\b.*\breport\b", re.I)
+_SALES_FIGURE = re.compile(
+    r"\b(?:USD|EGP|AED|SAR|EUR)\s?[\d,.]+|\$\s?[\d,.]+|\b\d[\d,]*\s+orders\b", re.I
+)
+
+
+def report_figure_note(sentences: list[dict[str, Any]]) -> str | None:
+    """A note when an answer quotes a sales figure from a separately authored sales report
+    (not a sales register or a summary bound to the sales data): its figures are the
+    report's own and may use other definitions than the company's sales records."""
+
+    for sentence in sentences:
+        passage = sentence.get("passage") or {}
+        title = str(passage.get("title", "")).split("] ", 1)[-1]
+        if (
+            not passage.get("dataset_bound")
+            and _SALES_REPORT_TITLE.search(title)
+            and _SALES_FIGURE.search(sentence.get("text", ""))
+        ):
+            return (
+                f'These figures are quoted from "{title}" as that report states them. They are '
+                "not the company's sales records; ask for fulfilled sales for the period to see "
+                "the authoritative figures."
+            )
+    return None
+
+
 def partial_sentence(parts: list[str]) -> str:
     """Said when verification left part of the answer out (no citation: nothing verified)."""
 
@@ -2602,6 +2629,8 @@ class DocumentAnswerWorkflow(ReportWorkflow):
             passage = sentence["passage"]
             cited[cid] = self.citation(cid, passage, sentence["char_start"], sentence["char_end"])
             answer.append({"text": sentence["text"], "citations": [cid]})
+        if self.kind == "documents" and (note := report_figure_note(state["sentences"])):
+            answer.append({"text": note, "citations": []})
         for item in state.get("unverified") or []:
             answer.append({"text": not_verified_sentence(item), "citations": []})
         for said in state.get("unstated") or []:
