@@ -98,6 +98,7 @@ def ask_in_arabic(
     monkeypatch: pytest.MonkeyPatch,
     answers: list[Any],
     english: str = LEAVE_EN,
+    mode: str = "auto",
 ) -> Stream:
     client = corpus[0]
     quote = "Employees in Egypt receive 21 working days of annual leave per year"
@@ -109,16 +110,17 @@ def ask_in_arabic(
     )
     model(fake)
     monkeypatch.setattr(client.app.state, "model", fake)
-    return ask(client, login(client, db, "niletech/sales-reader"), LEAVE_AR, mode="auto")
+    return ask(client, login(client, db, "niletech/sales-reader"), LEAVE_AR, mode=mode)
 
 
+@pytest.mark.parametrize("mode", ["auto", "documents"])
 def test_an_arabic_question_gets_arabic_beside_the_exact_english_quote(
-    corpus: Any, documents_db: DbHarness, model: Any, monkeypatch: pytest.MonkeyPatch
+    corpus: Any, documents_db: DbHarness, model: Any, monkeypatch: pytest.MonkeyPatch, mode: str
 ) -> None:
     changed = json.dumps({"arabic": ["يحصل الموظفون في مصر على 30 يوم عمل."]})
     arabic = "يحصل الموظفون في مصر على 21 يوم عمل."
     good = json.dumps({"arabic": [arabic]})
-    stream = ask_in_arabic(corpus, documents_db, model, monkeypatch, [changed, good])
+    stream = ask_in_arabic(corpus, documents_db, model, monkeypatch, [changed, good], mode=mode)
     assert stream.done["outcome"] == "published", stream.raw[-800:]
     [answer] = [f.data for f in stream.of("token")]
     assert answer["arabic"] == arabic  # the first one changed the number and was refused

@@ -41,7 +41,7 @@ from sqlalchemy import text
 
 from app.chat.arabic import to_arabic
 from app.config import ModelMode, RelevanceFilter, RetrievalMode
-from app.documents import access, store
+from app.documents import access, reconciliations, store
 from app.documents import worked as wk
 from app.documents.qdrant import Hit, QdrantClient, SparseVector
 from app.reporting import store as runs
@@ -186,7 +186,9 @@ def significant_terms(text_: str) -> set[str]:
     candidate passage must share at least one significant term with the question."""
 
     return {
-        _stem(t.lower()) for t in _TERM.findall(text_) if len(t) > 2 and t.lower() not in STOPWORDS
+        _stem(t.lower())
+        for t in _TERM.findall(text_)
+        if (len(t) > 2 or t.upper() == "HR") and t.lower() not in STOPWORDS
     }
 
 
@@ -204,7 +206,21 @@ def relevance_filter(
         return list(passages)
     if mode is RelevanceFilter.DENSE_SCORE:
         return [p for p in passages if float(p["score"]) >= min_score]
-    return [p for p in passages if lexical_keep(question, p["prefix"] + p["span_text"])]
+    kept = [p for p in passages if lexical_keep(question, p["prefix"] + p["span_text"])]
+    if kept and len(kept) < len(passages) and _RELATES.search(question):
+        # "How long between the rollout and the closure?" The second record rarely
+        # repeats the question's words. Once one passage matches, the others retrieved
+        # for the question stay, and the checker still judges every sentence.
+        return list(passages)
+    return kept
+
+
+# A question that relates two records or events to each other.
+_RELATES = re.compile(
+    r"\b(?:compare[sd]?|comparison|between|separated?|differences?|differ|versus|vs\.?)\b"
+    r"|\bhow (?:long|many days|many weeks) (?:after|before|from)\b",
+    re.I,
+)
 
 
 def locate_quote(span_text: str, quote: str) -> tuple[int, int] | None:
@@ -330,7 +346,11 @@ _OWN_CASE = re.compile(
 
 
 def unsupported_number(
-    sentence: str, passage: dict[str, Any], quote: str, question: str
+    sentence: str,
+    passage: dict[str, Any],
+    quote: str,
+    question: str,
+    retrieved: list[dict[str, Any]] | None = None,
 ) -> str | None:
     """The first number of the sentence that neither its quote nor its document's headings
     have. The question's own numbers may only repeat the employee's case, so an answer never
@@ -340,12 +360,35 @@ def unsupported_number(
     asked = {m.group(0).replace(",", "") for m in NUMBER_PATTERN.finditer(question)}
     cases = [m.span() for m in _OWN_CASE.finditer(sentence)]
     worked = _worked_out(known)
+    names = set().union(*(_numbered_names(question, p) for p in retrieved or [passage]))
     for m in NUMBER_PATTERN.finditer(sentence):
         number = m.group(0).replace(",", "")
         own = number in asked and any(a <= m.start() < b for a, b in cases)
-        if number not in known and not own and _decimal(number) not in worked:
+        named = any(sentence[: m.end()].endswith(name) for name in names)
+        if number not in known and not own and not named and _decimal(number) not in worked:
             return m.group(0)
     return None
+
+
+_NUMBERED_NAME = re.compile(r"\b[A-Z][\w-]*(?: [A-Z][\w-]*)* \d{1,3}\b")
+
+
+def _numbered_names(question: str, passage: dict[str, Any]) -> set[str]:
+    """Names ending in a number that the question and its source both give ("Workflow
+    Automation Platform 3"). The number is part of the name, not a figure the answer
+    states. A number the source does not attach to the same name is still checked."""
+
+    text = " ".join([str(passage.get("title", "")), str(passage.get("span_text", ""))])
+    names = set()
+    for m in _NUMBERED_NAME.finditer(question):
+        words = m.group(0).split()
+        # "Does Workflow Automation Platform 3": the longest ending the source has.
+        for start in range(len(words) - 1):
+            name = " ".join(words[start:])
+            if re.search(rf"(?<![\w-]){re.escape(name)}(?![\d.,]?\d)", text):
+                names.add(name)
+                break
+    return names
 
 
 def _decimal(number: str) -> Decimal | None:
@@ -1628,10 +1671,12 @@ def unnamed_subject(question: str, passages: list[dict[str, Any]]) -> str | None
     budget"), and an answer from them would not be about what was asked. A word that starts
     a sentence is not taken as a name."""
 
-    haystack = " ".join(
+    text = " ".join(
         " ".join([p["span_text"], p["title"], p.get("prefix") or "", *p.get("heading_path", [])])
         for p in passages
-    ).lower()
+    )
+    haystack = text.lower()
+    codes = set(re.findall(r"(?<![\w-])[A-Z]{2}(?![\w-])", text))
     for m in _NAME.finditer(question):
         before = question[: m.start()].rstrip()
         if not before or before[-1] in ".?!:;\"'\u201c(":
@@ -1639,9 +1684,13 @@ def unnamed_subject(question: str, passages: list[dict[str, Any]]) -> str | None
         word = re.sub(r"['\u2019]s$", "", m.group(1)).lower()
         if word in _NOT_NAMES:
             continue
-        if word not in haystack:
+        if word not in haystack and _COUNTRY_CODES.get(word) not in codes:
             return m.group(1)
     return None
+
+
+# Sources record countries by ISO code ("Country EG", "the AE account team").
+_COUNTRY_CODES = {"egypt": "EG", "egyptian": "EG", "emirates": "AE", "emirati": "AE"}
 
 
 def _check_worked(
@@ -1776,6 +1825,12 @@ def _subject_problem(claim: str, question: str, passage: dict[str, Any]) -> str 
 def _quote_problem(claim: str, question: str, quote: str, passage: dict[str, Any]) -> str | None:
     if reason := _subject_problem(claim, question, passage):
         return reason
+    if reconciliations.wrong_measure(question, claim, quote):
+        return (
+            "that number counts invoices by their stored status, and the question asks how"
+            " many were past due by date (quote the total past-due count, which covers every"
+            " stored status)"
+        )
     if instruction_text(quote):
         return _INSTRUCTION_QUOTE
     return None
@@ -1865,6 +1920,7 @@ def _check_sentence(
             passage,
             " ".join([quote, *(f"{d.normalize():f}%" for d in derived)]),
             question,
+            list(by_id.values()),
         )
     )
     if number is not None:
@@ -2058,6 +2114,7 @@ class DocumentAnswerWorkflow(ReportWorkflow):
                             "point_id": str(chunk.point_id),
                             "document_id": str(chunk.document_id),
                             "title": doc.title,
+                            "dataset_bound": doc.required_dataset_id is not None,
                             "version": chunk.version,
                             "generation": chunk.generation,
                             "char_start": chunk.char_start,
@@ -2088,6 +2145,21 @@ class DocumentAnswerWorkflow(ReportWorkflow):
         )
         if len(relevant) < len(passages):
             dropped[f"relevance_{settings.relevance_filter.value}"] = len(passages) - len(relevant)
+        if self.kind == "documents" and any(p["dataset_bound"] for p in relevant):
+            question = state["question"]
+            if reconciliations.cash_question(question):
+                # Order and invoice summaries contain no bank ledger.
+                relevant = [p for p in relevant if not p["dataset_bound"]]
+            elif reconciliations.compares_bounds(question):
+                with self._tx(state) as conn:
+                    info = runs.dataset_info(conn, user_id)
+                relevant = (
+                    reconciliations.bookends(relevant, info["first_date"], info["invoice_snapshot"])
+                    if info and info.get("first_date")
+                    else []
+                )
+            else:
+                relevant = reconciliations.aging_excerpt(question, relevant)
         for i, p in enumerate(relevant, start=1):
             p["source_id"] = f"s{i}"
         stats = self._stats_for(state)

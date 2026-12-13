@@ -37,6 +37,22 @@ def test_lexical_gate_keeps_only_passages_sharing_a_term() -> None:
     assert relevance_filter(RelevanceFilter.LEXICAL, 0.0, "Vacation in Cairo?", PASSAGES) == []
 
 
+def test_a_question_relating_two_records_keeps_the_other_retrieved_passage() -> None:
+    events = [
+        passage("June 9. The race reproduced with concurrent submissions.", 0.52),
+        passage("June 12. Two concurrent replays returned one receipt.", 0.50),
+    ]
+    question = "How many days separated reproducing the fault and the June 12 replay?"
+    assert relevance_filter(RelevanceFilter.LEXICAL, 0.0, question, events) == events
+    # Without one matching passage nothing is let through, and a plain question still
+    # keeps only what shares its terms.
+    assert (
+        relevance_filter(RelevanceFilter.LEXICAL, 0.0, "Compare Cairo and Riyadh?", PASSAGES) == []
+    )
+    plain = "When did the race reproduce?"
+    assert relevance_filter(RelevanceFilter.LEXICAL, 0.0, plain, events) == events[:1]
+
+
 def test_dense_score_gate_uses_the_hit_score_and_none_keeps_everything() -> None:
     assert relevance_filter(RelevanceFilter.DENSE_SCORE, 0.5, "anything", PASSAGES) == PASSAGES[:1]
     assert relevance_filter(RelevanceFilter.DENSE_SCORE, 0.1, "anything", PASSAGES) == PASSAGES

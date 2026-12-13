@@ -8,7 +8,8 @@ from app.reporting.router import day_period
 
 AGING = re.compile(r"\b(?:overdue|past[ -]due)\b|متأخر|تجاوزت تاريخ الاستحقاق", re.I)
 HISTORY = re.compile(
-    r"\b(?:cash (?:arrived|received|collected|flow|inflow)|cash did|collections received|"
+    r"\b(?:cash (?:arrived|received|collected|reached|deposited|flow|inflow)|cash did|"
+    r"collections received|"
     r"payments? received|recognized revenue|recognised revenue|revenue recognition)\b"
     r"|النقدية المحصلة|الإيراد المعترف",
     re.I,

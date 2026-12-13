@@ -192,6 +192,13 @@ def test_answer_parsing_and_terms() -> None:
 
 EGYPT = "Employees in Egypt receive 21 working days; after ten years of service this rises to 30."
 LEAVE = {"title": "Leave policy 2026", "prefix": "[Leave policy 2026]\n", "heading_path": []}
+PRODUCTS = {
+    "title": "Billable product register",
+    "prefix": "",
+    "heading_path": [],
+    "span_text": "A numbered variant does not establish its billing period.\n"
+    "- NIL-0017 \u2014 Workflow Automation Platform 3 \u00b7 Enterprise",
+}
 VARIANCE = {"title": "Q1 finance notes 2026", "prefix": "", "heading_path": ["Budget"]}
 
 
@@ -209,12 +216,44 @@ VARIANCE = {"title": "Q1 finance notes 2026", "prefix": "", "heading_path": ["Bu
         ("If you joined in Egypt, you get 25 days.", LEAVE, EGYPT, "do we get 25 days?", "25"),
         ("You get 30 days after 12 years.", LEAVE, EGYPT, "i have 12 years", "12"),
         ("If you joined 13 years ago, you get 30 days.", LEAVE, EGYPT, "12 years ago", "13"),
+        # A number that is part of a name the question and its source both give.
+        (
+            "Workflow Automation Platform 3 has no defined subscription length.",
+            PRODUCTS,
+            "A numbered variant does not establish its billing period.",
+            "Does the suffix on Workflow Automation Platform 3 define the length?",
+            None,
+        ),
+        # The source does not have that name, or the number is a figure beside it.
+        (
+            "Workflow Automation Platform 7 has no defined length.",
+            PRODUCTS,
+            "A numbered variant does not establish its billing period.",
+            "Does the suffix on Workflow Automation Platform 7 define the length?",
+            "7",
+        ),
+        (
+            "Workflow Automation Platform 3 lasts 12 months.",
+            PRODUCTS,
+            "A numbered variant does not establish its billing period.",
+            "Does Workflow Automation Platform 3 last 12 months?",
+            "12",
+        ),
     ],
 )
 def test_an_answer_uses_only_numbers_its_source_has(
     sentence: str, passage: dict[str, Any], quote: str, question: str, number: str | None
 ) -> None:
     assert unsupported_number(sentence, passage, quote, question) == number
+
+
+def test_a_numbered_name_may_come_from_another_retrieved_passage() -> None:
+    rule = {**PRODUCTS, "span_text": "A numbered variant does not establish its billing period."}
+    sentence = "Workflow Automation Platform 3 has no defined subscription length."
+    question = "Does the suffix on Workflow Automation Platform 3 define the length?"
+    quote = str(rule["span_text"])
+    assert unsupported_number(sentence, rule, quote, question) == "3"
+    assert unsupported_number(sentence, rule, quote, question, [rule, PRODUCTS]) is None
 
 
 def test_the_checker_reads_a_passage_under_its_title() -> None:

@@ -165,6 +165,13 @@ def source(text: str, title: str) -> dict[str, Any]:
         ("What were sales from 3 Feb to 17 Mar 2026?", [source("x", "y")], None),
         ("How many leave days in Egypt?", [source("Egypt: 21 days", "Leave Policy")], None),
         ("Who is Riyadh's country manager?", [source("Riyadh office", "Brief")], None),
+        # Sources record a country by its code.
+        ("Which document verifies a party in Egypt?", [source("Ask the EG team.", "Review")], None),
+        (
+            "Which document verifies a party in Egypt?",
+            [source("Ask the AE team.", "Review")],
+            "Egypt",
+        ),
         # A4: a tier, a status and a department are not names of something else.
         (
             "A Business-tier customer has 70 invoices in Pending sync. When does it go to "
