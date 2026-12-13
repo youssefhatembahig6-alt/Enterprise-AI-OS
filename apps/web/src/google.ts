@@ -115,7 +115,7 @@ export interface CardView {
   line: string;
   tone: "ok" | "warn" | "crit" | "muted";
   /** The card's button: what it does for this user now (null: nothing to do). */
-  action: { label: string; kind: "connect" | "reconnect" | "manage" | "info"; disabled?: boolean } | null;
+  action: { label: string; kind: "connect" | "reconnect" | "manage" | "setup" | "info"; disabled?: boolean } | null;
 }
 
 const REASONS: Record<string, string> = {
@@ -209,6 +209,10 @@ export function cardView(status: GoogleStatus | null, service: Service): CardVie
           : status.gmail.live_send_enabled
             ? { line: status.gmail.sender ? `Sends as ${status.gmail.sender}` : "Connected", tone: "ok" as const }
             : { line: "Connected · live sending is off", tone: "warn" as const };
+      if (service === "drive" && manage && !status.drive.source) {
+        // Connected, but the folder is not set up yet: that is the operator's next step.
+        return { service, name, purpose, ...detail, action: { label: "Set up folder", kind: "setup" } };
+      }
       return { service, name, purpose, ...detail, action: { label: "✓ Connected", kind: "manage" } };
     }
     case "disabled":

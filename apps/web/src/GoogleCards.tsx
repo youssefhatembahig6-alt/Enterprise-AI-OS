@@ -88,7 +88,7 @@ function Card({ view, logo, onAction }: { view: CardView; logo: ReactElement; on
       ) : a ? (
         <button
           type="button"
-          className={`btn sm${a.kind === "manage" ? " on" : a.kind === "connect" || a.kind === "reconnect" ? " p" : ""}`}
+          className={`btn sm${a.kind === "manage" ? " on" : a.kind === "info" ? "" : " p"}`}
           disabled={a.disabled}
           aria-label={a.kind === "manage" ? `Manage ${view.name}` : `${a.label} ${view.name}`}
           onClick={onAction}
@@ -152,6 +152,7 @@ export function GoogleCards({
     const kind = views[service].action?.kind;
     if (kind === "connect" || kind === "reconnect") void connect(service);
     else if (kind === "manage") setManaging(service);
+    else if (kind === "setup") void run(() => google.syncDrive(token), "Folder set up · sync started");
   };
 
   const run = async (what: () => Promise<unknown>, done: string) => {

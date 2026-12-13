@@ -56,6 +56,8 @@ test("each state has its own card: connect, connecting, ready, sync pending, lim
   assert.equal(cardView(status({ can_manage: false }), "drive").action?.kind, "info");
   assert.deepEqual(cardView(status({}, { state: "connecting" }), "drive").action, { label: "Try again", kind: "connect" });
   assert.equal(cardView(status({ can_manage: false }, { state: "connecting" }), "drive").action?.kind, "info");
+  assert.deepEqual(cardView(status({}, { state: "connected" }), "drive").action, { label: "Set up folder", kind: "setup" });
+  assert.equal(cardView(status({ can_manage: false }, { state: "connected" }), "drive").action?.kind, "manage");
   assert.equal(cardView(status({}, { state: "connected", source: ready }), "drive").line, "Ready · 2 PDFs · 1 skipped");
   assert.equal(cardView(status({}, { state: "connected", source: { ...ready, state: "sync_pending" } }), "drive").line, "Sync pending…");
   assert.equal(cardView(status({}, { state: "connected", source: { ...ready, state: "resync_required" } }), "drive").line, "Limited access · sync needed");
