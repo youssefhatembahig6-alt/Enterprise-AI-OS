@@ -82,3 +82,13 @@ def test_fixed_text_covers_every_refusal_and_names_the_period() -> None:
     assert "فبراير 2026" in sales_summary(february, shown)
     second = Period(kind="quarter", start=date(2026, 4, 1), end=date(2026, 6, 30), label="Q2 2026")
     assert "الربع الثاني من 2026" in sales_summary(second, shown)
+
+
+def test_net_sales_and_network_sales_are_distinct() -> None:
+    sentence = "بلغت مبيعات الشبكة المحققة 50 دولارًا."
+    response = json.dumps({"arabic": [sentence]})
+    model = FakeModelClient({"translate": [response, response]})
+    assert to_arabic(model, ["Net fulfilled sales were 50 dollars."]) == [
+        "بلغ صافي المبيعات المنفذة 50 دولارًا."
+    ]
+    assert to_arabic(model, ["Network sales were 50 dollars."]) == [sentence]

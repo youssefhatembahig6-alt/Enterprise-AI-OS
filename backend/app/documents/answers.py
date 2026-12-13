@@ -2199,7 +2199,8 @@ class DocumentAnswerWorkflow(ReportWorkflow):
             relevant = [
                 p
                 for p in relevant
-                if evidence.matches_field(
+                if evidence.requested_source(state["question"], p["title"])
+                and evidence.matches_field(
                     state["question"], p["title"] + " " + p["prefix"] + p["span_text"]
                 )
             ]

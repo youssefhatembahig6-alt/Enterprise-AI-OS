@@ -2,6 +2,8 @@
 
 **Status: prepared and rehearsed, not activated. The live application is unchanged. Activation needs the owner's approval, the department owners' approval of the corpus, and a human review of the evaluation.**
 
+**Later review on the same replica** — see the [quality review](niletech-quality-review.md) for the latest results, revised scoring, independent checks and release checklist. Retrieval reached 60/63 with the optional reranker. The provisional evaluation remains below the release target. The tables below retain the initial rehearsal results for comparison.
+
 This report covers the rehearsal of the [migration runbook](../runbooks/niletech-unified-migration.md) on `ntlive`, a full copy of the live application. The result is one application: one frontend, one API with its workers, one database, one search index and one file store. It holds the live data and all 400 corpus records.
 
 ## Document count
@@ -33,7 +35,7 @@ The import ran in its 10 reviewed batches, each applied with the fingerprint its
 | Frontend | `npm run check` passes. Web 169/169, desktop 112/112. No file under `apps/` or `packages/` changed. |
 | 80-question evaluation | run on the unified replica, see below |
 
-## Evaluation on the unified application
+## Initial evaluation on the unified application
 
 The 80 frozen questions (SHA-256 `364cb07e…48fcb1c6`) were not changed, and no answer is special-cased. They ran against the unified replica with the department readers, in explicit document mode, exactly as in the earlier runs. Claude wrote the answer key and reviewed the two cases the key cannot decide. **This is AI-assisted review, not human review, and does not satisfy the release gate.**
 
@@ -115,20 +117,20 @@ The [runbook](../runbooks/niletech-unified-migration.md) has the exact commands.
   - a copy of the tool and a checksum file.
 
   The previous images are kept under `before-<time>` tags. The command refuses to overwrite.
-- **Rollback**: `compose down`, `git checkout --detach 0cccb6c`, the backup's own `use-original`, then `dev.py up`. It refuses to start the original data on code that would migrate it. An inventory comparison proves the original is unchanged; the rehearsal showed it identical.
+- **Rollback requires a verified checkpoint.** Follow the [current rollback sequence](../runbooks/niletech-unified-migration.md#roll-back) while the unified configuration is still in place. Preserve all five stopped volumes before changing code. Older backup scripts lack this check.
 - **If the originals were ever damaged**, `restore-volumes` rebuilds them from the backup into new volumes without replacing anything.
 
 ## Remaining risks
 
-1. **The evaluation does not pass and has no human review.** Strict 45/80 on the 8B, 59/80 for the corpus alone on the 14B. A 14B run on the unified data is needed before activation.
-2. **Retrieval dilution from the live documents** (hit@5 49/63) will not go away with a bigger model. The options are scoped retrieval per question type, or keeping the archive and department documents out of document mode. Both are design decisions, not tuning on the frozen questions.
+1. **The evaluation remains below target and has no human approval.** See the updated provisional scorer and limitations in the [quality review](niletech-quality-review.md).
+2. **Retrieval and answer quality.** The new top-five replay improved to 60/63. Candidate hits do not guarantee a supported response. Keep the new setting opt-in pending human review.
 3. **The corpus has AI review only.** The department owners have not approved it.
-4. **The sales coverage differs.** The uploaded Q3 order register extends the SQL sales data to 30 September 2026, while the corpus records end on 30 June 2026. Answers about Q3 come from SQL and the uploaded register.
-5. **The two Google Drive PDFs were not rehearsed**, because the files are not on the laptop. They are carried in the volume copies unchanged.
-6. **Writes after activation stay in the copies.** A rollback returns to the backup's state, so anything written after step 4 would need to be re-entered.
+4. **Sales coverage and measures differ.** Invoice history ends in June. A verified sales upload extends order coverage to September. The separate Q3 report differs from the register and requires Finance reconciliation.
+5. **Two Google Drive PDFs remain unverified.** The replica has extracted text but lacks the original files. Do not assume that volume copies repair missing objects.
+6. **Writes after activation stay in the copies.** A rollback now requires a fresh checkpoint. Reconcile any subsequent writes before releasing the original application to users.
 7. **Disk space is tight**: 6.2 GB free of 92 GB on 13 December. On a full disk the earlier upload and the rehearsal both failed. The runbook needs twice the volume size plus 3 GB; free space before starting.
 8. **The live Docker engine needs sudo** (`sudo systemctl start docker`), so it must be started by the owner.
-9. **The T4 needs runtime patches** that are not in git: GPU memory 0.65 and `--enforce-eager`. Without eager mode, vLLM crashed once with `FailOnRecompileLimitHit` after about 20 minutes of load.
+9. **The T4 profile needs fresh hosted validation.** The notebook and connector changes are on this branch. The session used the previously running gateway.
 
 ## Exact activation steps
 
@@ -151,4 +153,4 @@ Run only after approval, in the live checkout `~/Documents/Grad-wt-local-app` wi
 
 - Approval to activate. Nothing has been merged, pushed or switched.
 - The department owners' approval of the corpus records, or a decision to activate without the corpus part.
-- A human review of the evaluation, preferably after a 14B re-run on the unified data, and a decision on the retrieval dilution in risk 2.
+- Independent human review of a paired evaluation on the intended model, including the treatment of authorized distractors in denied searches.

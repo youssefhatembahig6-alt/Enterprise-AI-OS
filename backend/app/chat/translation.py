@@ -213,6 +213,13 @@ def sales_words(question: str, english: str) -> str:
             english = re.sub(r"\b(?:after|including) tax\b", "before tax", english, flags=re.I)
     # A fulfilled order is a narrower scope than all orders, particularly
     # after uploads introduce pending and cancelled rows.
+    if re.search(r"المبيعات المنفذه\b", folded):
+        english = re.sub(
+            r"\b(?:executed sales|sales(?: revenue)? executed|sales fulfilled)\b",
+            "fulfilled sales",
+            english,
+            flags=re.I,
+        )
     if re.search(r"(?:المبيعات|الطلبات) المنفذه\b", folded) and not re.search(
         r"\b(?:fulfilled|completed|executed|unfulfilled)\b", english, re.I
     ):

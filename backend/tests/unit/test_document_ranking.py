@@ -79,3 +79,13 @@ def test_current_registered_summary_vs_export_and_regional_breakdowns() -> None:
     assert summaries(period, set(), sources) == [close]
     assert not summaries(period, {uuid4()}, sources)
     assert not summaries(period, {point, uuid4()}, sources)
+
+
+def test_named_source_is_not_interchangeable_with_a_related_document() -> None:
+    from app.documents.evidence import requested_source
+
+    q = "What is the profit figure shown in the annual audit report for 2031?"
+    assert requested_source(q, "Annual audit report, 2031")
+    assert not requested_source(q, "Annual audit report 2030")
+    assert not requested_source(q, "Accounting register 2031")
+    assert requested_source("What was our net profit?", "Accounting register 2031")

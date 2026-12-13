@@ -164,3 +164,10 @@ def test_fulfilment_and_tax_basis_survive_translation() -> None:
     )
     assert sales_words("الطلبات المنفذة", "Completed orders") == "Completed orders"
     assert sales_words("المبيعات شاملة الضريبة", "Gross sales") == "Gross sales"
+
+
+def test_completed_sales_are_not_relabelled_as_recognized_revenue() -> None:
+    assert (
+        sales_words("المبيعات المنفذة قبل الضريبة", "Net sales revenue executed in April")
+        == "Net fulfilled sales in April"
+    )
