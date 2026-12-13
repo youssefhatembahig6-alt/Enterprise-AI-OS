@@ -38,3 +38,28 @@ export async function copyText(text: string, env: CopyEnv = browserEnv()): Promi
     return false;
   }
 }
+
+/** Copy a whole answer (no selection to reuse): a hidden text box is selected and copied,
+ * which also works in the desktop app; the async clipboard API is the fallback. */
+export async function copyWhole(text: string): Promise<boolean> {
+  const area = document.createElement("textarea");
+  area.value = text;
+  area.setAttribute("readonly", "");
+  area.style.position = "fixed";
+  area.style.opacity = "0";
+  document.body.append(area);
+  area.select();
+  try {
+    if (document.execCommand("copy")) return true;
+  } catch {
+    /* refused: try the clipboard API */
+  } finally {
+    area.remove();
+  }
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}

@@ -1,6 +1,7 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { api, ApiError, type Identity } from "./api";
 import { desktop, type SavedAccount, type SavedAccounts, type SavedSignIn } from "./desktop";
+import { initials } from "./shell/initials";
 
 export interface Session {
   token: string; // memory only
@@ -14,9 +15,20 @@ const SAVED_ERRORS: Record<Extract<SavedSignIn, { ok: false }>["code"], string> 
   unreachable: "Could not reach the API.",
 };
 
-/** Sign-in. In the desktop app, accounts can also be remembered on this computer: the main
- * process keeps their passwords encrypted and signs in with them (ADR 0503). */
-export function SignInForm({ disabled, onSignedIn }: { disabled: boolean; onSignedIn: (s: Session) => void }) {
+/** Sign-in (prototype #signin .sbox). In the desktop app, accounts can also be remembered on
+ * this computer: the main process keeps their passwords encrypted and signs in with them
+ * (ADR 0503); they are listed as the prototype's account buttons. */
+export function SignInForm({
+  disabled,
+  onSignedIn,
+  status,
+  notice,
+}: {
+  disabled: boolean;
+  onSignedIn: (s: Session) => void;
+  status?: ReactNode;
+  notice?: string | null;
+}) {
   const bridge = desktop();
   const [tenant, setTenant] = useState("");
   const [email, setEmail] = useState("");
@@ -100,62 +112,79 @@ export function SignInForm({ disabled, onSignedIn }: { disabled: boolean; onSign
   };
 
   return (
-    <div className="card">
-      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-        <span className="avatar">N</span>
-        <h3>Sign in to NileTech Assistant</h3>
-      </div>
-      <p className="note">
-        Use your organization account. Your access is loaded from the server, never from the browser.
-      </p>
+    <div className="sbox">
+      <span className="logo big" aria-hidden>
+        N
+      </span>
+      <h1>Sign in to NileTech Assistant</h1>
+      <p className="muted">Use your organization account. Your access is loaded from the server, never from the browser.</p>
+      {notice ? (
+        <p className="snotice" role="status">
+          {notice}
+        </p>
+      ) : null}
       {saved?.accounts.length ? (
         <div className="saved" role="group" aria-label="Saved accounts">
-          <p className="note">Saved on this computer. Choose an account to sign in:</p>
-          <ul>
-            {saved.accounts.map((account) => (
-              <li key={account.id}>
-                <button type="button" className="pick" disabled={disabled || busy} onClick={() => void signInSaved(account)}>
+          <p className="muted small">Saved on this computer. Choose an account to sign in:</p>
+          {saved.accounts.map((account) => (
+            <div key={account.id} className="acct-row">
+              <button type="button" className="acct" disabled={disabled || busy} onClick={() => void signInSaved(account)}>
+                <span className="avatar">{initials(account.name)}</span>
+                <span className="who">
                   <b>{account.name}</b>
-                  <span>{account.email} · {account.tenant}</span>
-                </button>
-                <button type="button" className="forget" disabled={busy} title="Remove from this computer"
-                  aria-label={`Forget ${account.email}`} onClick={() => void forget(account)}>
-                  ×
-                </button>
-              </li>
-            ))}
-          </ul>
+                  <small>
+                    {account.email} · {account.tenant}
+                  </small>
+                </span>
+              </button>
+              <button
+                type="button"
+                className="ib forget"
+                disabled={busy}
+                title="Remove from this computer"
+                aria-label={`Forget ${account.email}`}
+                onClick={() => void forget(account)}
+              >
+                ×
+              </button>
+            </div>
+          ))}
         </div>
       ) : null}
-      <form className="flex flex-col gap-3" onSubmit={(e) => void submit(e)} noValidate>
-        <div className="fld">
-          <label htmlFor="tenant">Organization</label>
-          <input id="tenant" autoComplete="organization" placeholder="organization-slug" value={tenant}
-            onChange={(e) => setTenant(e.target.value)} required />
-        </div>
-        <div className="fld">
-          <label htmlFor="email">Email</label>
-          <input id="email" type="email" autoComplete="username" value={email}
-            onChange={(e) => setEmail(e.target.value)} required />
-        </div>
-        <div className="fld">
-          <label htmlFor="password">Password</label>
-          <input id="password" type="password" autoComplete="current-password" value={password}
-            onChange={(e) => setPassword(e.target.value)} required />
-        </div>
+      <form className="sform" onSubmit={(e) => void submit(e)} noValidate>
+        <label className="l" htmlFor="tenant">
+          Organization
+        </label>
+        <input id="tenant" className="f" autoComplete="organization" placeholder="organization-slug" value={tenant}
+          onChange={(e) => setTenant(e.target.value)} required />
+        <label className="l" htmlFor="email">
+          Email
+        </label>
+        <input id="email" className="f" type="email" autoComplete="username" value={email}
+          onChange={(e) => setEmail(e.target.value)} required />
+        <label className="l" htmlFor="password">
+          Password
+        </label>
+        <input id="password" className="f" type="password" autoComplete="current-password" value={password}
+          onChange={(e) => setPassword(e.target.value)} required />
         {saved?.available ? (
           <label className="remember">
             <input type="checkbox" checked={remember} onChange={(e) => setChoice(e.target.checked)} />
             Remember this account on this computer
           </label>
         ) : saved ? (
-          <p className="note">Passwords cannot be saved here: this computer has no unlocked password storage.</p>
+          <p className="muted small">Passwords cannot be saved here: this computer has no unlocked password storage.</p>
         ) : null}
-        {error ? <p className="err" role="alert">{error}</p> : null}
-        <button type="submit" className="btn" disabled={disabled || busy || !tenant || !email || !password}>
+        {error ? (
+          <p className="alert" role="alert">
+            {error}
+          </p>
+        ) : null}
+        <button type="submit" className="btn p wide" disabled={disabled || busy || !tenant || !email || !password}>
           {busy ? "Signing in…" : "Sign in"}
         </button>
       </form>
+      {status ? <div className="sstatus">{status}</div> : null}
     </div>
   );
 }

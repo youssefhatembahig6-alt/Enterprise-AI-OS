@@ -20,9 +20,9 @@ test("a quote is the selected text on one line, cut to what the server accepts",
   assert.ok(long.length <= MAX_QUOTE && long.endsWith("…"));
 });
 
-test("Enter asks; Ctrl+Enter or Cmd+Enter queues while an answer is coming", () => {
+test("Enter asks; Enter, Ctrl+Enter or Cmd+Enter queues while an answer is coming", () => {
   assert.equal(composerKey(key("Enter"), false), "ask");
-  assert.equal(composerKey(key("Enter"), true), null);
+  assert.equal(composerKey(key("Enter"), true), "queue");
   assert.equal(composerKey(key("Enter", { ctrlKey: true }), true), "queue");
   assert.equal(composerKey(key("Enter", { metaKey: true }), true), "queue");
   assert.equal(composerKey(key("Enter", { ctrlKey: true }), false), "ask");

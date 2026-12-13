@@ -1,4 +1,4 @@
-import { Alert, Button, Card, StatusPill, type StatusTone } from "@eaios/ui";
+import { Alert, Button, StatusPill, type StatusTone } from "@eaios/ui";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { admin } from "./admin";
 import { ApiError, type Identity } from "./api";
@@ -59,6 +59,7 @@ export function DocumentsPanel({
   token: string;
   canUpload: boolean;
   identity: Identity;
+  /** Bumped by the composer's paperclip: open the file picker. */
 }) {
   const [docs, setDocs] = useState<DocumentSummary[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -73,6 +74,8 @@ export function DocumentsPanel({
   const [groups, setGroups] = useState<string[]>(["all-staff"]);
   const [listedGroups, setListedGroups] = useState<GroupOption[] | null>(null);
   const [knownDepartments, setKnownDepartments] = useState<string[]>([]);
+  const [filter, setFilter] = useState("");
+
 
   const refresh = useCallback(async () => {
     try {
@@ -177,178 +180,196 @@ export function DocumentsPanel({
     await refresh();
   };
 
+  const shown = docs.filter((d) => {
+    const f = filter.trim().toLowerCase();
+    return !f || [d.title, d.department, d.classification].some((v) => v.toLowerCase().includes(f));
+  });
+  const clsTone = (c: string) => (c === "restricted" ? "crit" : c === "confidential" ? "warn" : c === "public" ? "ok" : "");
+
   return (
-    <Card title="Documents">
-      <div className="flex flex-col gap-4">
-        {canUpload ? (
-          <form className="flex flex-col gap-3" onSubmit={(e) => void submit(e)}>
-            <div className="flex flex-col gap-2">
-              <span className="text-sm font-medium">
-                Upload (PDF with a text layer, Markdown, text, CSV or XLSX; up to 10 MB each)
-              </span>
-              <input
-                ref={fileInput}
-                id="doc-file"
-                type="file"
-                multiple
-                accept={UPLOAD_EXTENSIONS.join(",")}
-                className="sr-only"
-                tabIndex={-1}
-                onChange={(e) => pick(e.target.files)}
-              />
-              <div className="flex flex-wrap items-center gap-3">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  disabled={progress !== null}
-                  onClick={() => fileInput.current?.click()}
-                >
-                  {files.length ? "Add more files" : "Choose files"}
-                </Button>
-                <span className="text-sm text-muted-fg">{chosenLabel(files.length)}</span>
-                {files.length > 1 && !progress ? (
-                  <button type="button" className="text-sm text-muted-fg underline" onClick={() => setFiles([])}>
-                    Clear
-                  </button>
-                ) : null}
-              </div>
-              {files.length ? (
-                <ul className="flex flex-col divide-y divide-border rounded-md border border-border text-sm">
-                  {files.map((f, i) => (
-                    <li key={`${f.name}-${f.size}`} className="flex items-center justify-between gap-3 px-3 py-1.5">
-                      <span className="truncate">{f.name}</span>
-                      <span className="flex shrink-0 items-center gap-3 text-xs text-muted-fg">
-                        {formatSize(f.size)}
-                        {!progress ? (
-                          <button
-                            type="button"
-                            aria-label={`Remove ${f.name}`}
-                            className="rounded px-1 text-base leading-none hover:text-fg"
-                            onClick={() => remove(i)}
-                          >
-                            ×
-                          </button>
-                        ) : null}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              ) : null}
-              {skipped.length ? (
-                <ul className="flex flex-col gap-0.5 text-xs text-warn-fg">
-                  {skipped.map((r) => (
-                    <li key={`${r.file.name}-${r.file.size}`}>
-                      Skipped {r.file.name}: {r.reason}.
-                    </li>
-                  ))}
-                </ul>
-              ) : null}
-            </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <div className="flex flex-col gap-1.5">
-                <label htmlFor="doc-dept" className="text-sm font-medium">Department</label>
-                <select id="doc-dept" className="h-10 rounded-md border border-border bg-bg px-2 text-sm"
-                        value={chosenDepartment} disabled={departments.length <= 1}
-                        onChange={(e) => setDepartment(e.target.value)}>
-                  {departments.length === 0 ? <option value="">No department</option> : null}
-                  {departments.map((d) => (
-                    <option key={d} value={d}>{departmentLabel(d)}</option>
-                  ))}
-                </select>
-              </div>
-              <div className="flex flex-col gap-1.5">
-                <label htmlFor="doc-class" className="text-sm font-medium">Classification</label>
-                <select id="doc-class" className="h-10 rounded-md border border-border bg-bg px-2 text-sm"
-                        value={classification} onChange={(e) => setClassification(e.target.value)}>
-                  <option value="public">Public</option>
-                  <option value="internal">Internal</option>
-                  <option value="confidential">Confidential</option>
-                  <option value="restricted">Restricted</option>
-                  <option value="unknown">Decide later (not searchable)</option>
-                </select>
-              </div>
-              <div className="flex flex-col gap-1.5">
-                <span id="doc-groups-label" className="text-sm font-medium">Share with groups</span>
-                <details className="group relative">
-                  <summary
-                    aria-labelledby="doc-groups-label"
-                    className="flex h-10 cursor-pointer list-none items-center justify-between gap-2 rounded-md border border-border bg-bg px-3 text-sm"
-                  >
-                    <span className="truncate">{groupsSummary(groups, groupChoices)}</span>
-                    <span aria-hidden className="text-xs text-muted-fg group-open:rotate-180">▾</span>
-                  </summary>
-                  <ul className="absolute z-10 mt-1 max-h-60 w-full overflow-auto rounded-md border border-border bg-card py-1 text-sm shadow-lg">
-                    {groupChoices.length === 0 ? (
-                      <li className="px-3 py-1.5 text-muted-fg">No groups</li>
-                    ) : null}
-                    {groupChoices.map((g) => (
-                      <li key={g.key}>
-                        <label
-                          title={g.key}
-                          className="flex cursor-pointer items-center gap-2 px-3 py-1.5 hover:bg-muted"
-                        >
-                          <input type="checkbox" checked={groups.includes(g.key)} onChange={() => toggleGroup(g.key)} />
-                          <span>{g.name}</span>
-                        </label>
-                      </li>
-                    ))}
-                  </ul>
-                </details>
-              </div>
-            </div>
-            <div>
-              <Button type="submit" disabled={progress !== null || files.length === 0}>
-                {uploadButtonLabel(files.length, progress)}
-              </Button>
-            </div>
-            {results.length ? (
-              <ul className="flex flex-col gap-0.5 text-xs">
-                {results.map((r, i) => (
-                  <li key={`${r.name}-${i}`} className={r.ok ? "text-ok-fg" : "text-error-fg"}>
-                    {r.ok ? `Uploaded ${r.name}` : `${r.name} failed: ${r.message}`}
-                  </li>
-                ))}
-              </ul>
+    <>
+      {canUpload ? (
+        <form className="card upload" onSubmit={(e) => void submit(e)}>
+          <h3>
+            Upload documents
+          </h3>
+          <p className="muted small">PDF with a text layer, Markdown, text, CSV or XLSX; up to 10 MB each.</p>
+          <input
+            ref={fileInput}
+            id="doc-file"
+            type="file"
+            multiple
+            accept={UPLOAD_EXTENSIONS.join(",")}
+            className="sr-only"
+            tabIndex={-1}
+            onChange={(e) => pick(e.target.files)}
+          />
+          <div className="row-btns">
+            <Button type="button" disabled={progress !== null} onClick={() => fileInput.current?.click()}>
+              {files.length ? "Add more files" : "Choose files"}
+            </Button>
+            <span className="muted small">{chosenLabel(files.length)}</span>
+            {files.length > 1 && !progress ? (
+              <button type="button" className="btn sm" onClick={() => setFiles([])}>
+                Clear
+              </button>
             ) : null}
-          </form>
-        ) : null}
-        {error ? <Alert>{error}</Alert> : null}
-        {docs.length === 0 ? (
-          <p className="text-sm text-muted-fg">No documents you can see yet.</p>
-        ) : (
-          <ul className="divide-y divide-border text-sm">
-            {docs.map((doc) => (
-              <li key={doc.document_id} className="flex flex-col gap-1 py-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-medium">{doc.title}</span>
-                  <StatusPill tone={statusTone(doc)}>{statusLabel(doc)}</StatusPill>
-                  <span className="text-xs text-muted-fg">
-                    {doc.classification} · {doc.department} · v{doc.current_version}
-                  </span>
-                  {doc.can_administer ? (
-                    <button
-                      type="button"
-                      className="ml-auto rounded px-2 py-0.5 text-xs text-error-fg hover:bg-muted disabled:opacity-50"
-                      disabled={deleting !== null}
-                      aria-label={`Delete ${doc.title}`}
-                      onClick={() => void removeDocument(doc)}
-                    >
-                      {deleting === doc.document_id ? "Deleting…" : "Delete"}
+          </div>
+          {files.length ? (
+            <ul className="chosen">
+              {files.map((f, i) => (
+                <li key={`${f.name}-${f.size}`} className="qitem">
+                  <span>{f.name}</span>
+                  <span className="muted small">{formatSize(f.size)}</span>
+                  {!progress ? (
+                    <button type="button" aria-label={`Remove ${f.name}`} className="ib xs" onClick={() => remove(i)}>
+                      ×
                     </button>
                   ) : null}
-                </div>
-                {doc.error ? <span className="text-xs text-error-fg">{doc.error.message}</span> : null}
-                {(() => {
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {skipped.length ? (
+            <ul className="small warn-text">
+              {skipped.map((r) => (
+                <li key={`${r.file.name}-${r.file.size}`}>
+                  Skipped {r.file.name}: {r.reason}.
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          <div className="grid3">
+            <div>
+              <label htmlFor="doc-dept" className="l">Department</label>
+              <select id="doc-dept" className="f" value={chosenDepartment} disabled={departments.length <= 1}
+                      onChange={(e) => setDepartment(e.target.value)}>
+                {departments.length === 0 ? <option value="">No department</option> : null}
+                {departments.map((d) => (
+                  <option key={d} value={d}>{departmentLabel(d)}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="doc-class" className="l">Classification</label>
+              <select id="doc-class" className="f" value={classification} onChange={(e) => setClassification(e.target.value)}>
+                <option value="public">Public</option>
+                <option value="internal">Internal</option>
+                <option value="confidential">Confidential</option>
+                <option value="restricted">Restricted</option>
+                <option value="unknown">Decide later (not searchable)</option>
+              </select>
+            </div>
+            <div>
+              <span id="doc-groups-label" className="l">Share with groups</span>
+              <details className="dropdown">
+                <summary aria-labelledby="doc-groups-label" className="f">
+                  <span className="truncate">{groupsSummary(groups, groupChoices)}</span>
+                  <span aria-hidden className="muted">▾</span>
+                </summary>
+                <ul>
+                  {groupChoices.length === 0 ? <li className="muted">No groups</li> : null}
+                  {groupChoices.map((g) => (
+                    <li key={g.key}>
+                      <label title={g.key}>
+                        <input type="checkbox" checked={groups.includes(g.key)} onChange={() => toggleGroup(g.key)} />
+                        <span>{g.name}</span>
+                      </label>
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            </div>
+          </div>
+          <div className="mfoot start">
+            <Button type="submit" disabled={progress !== null || files.length === 0}>
+              {uploadButtonLabel(files.length, progress)}
+            </Button>
+          </div>
+          {results.length ? (
+            <ul className="small">
+              {results.map((r, i) => (
+                <li key={`${r.name}-${i}`} className={r.ok ? "ok-text" : "crit-text"}>
+                  {r.ok ? `Uploaded ${r.name}` : `${r.name} failed: ${r.message}`}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </form>
+      ) : null}
+      <div className="card">
+        <input
+          className="f filter"
+          placeholder="Filter files…"
+          aria-label="Filter files"
+          value={filter}
+          onChange={(e) => setFilter(e.target.value)}
+        />
+        {error ? <Alert>{error}</Alert> : null}
+        {docs.length === 0 ? (
+          <p className="muted">No documents you can see yet.</p>
+        ) : shown.length === 0 ? (
+          <p className="muted">No files match “{filter.trim()}”.</p>
+        ) : (
+          <div className="tw">
+            <table className="docs">
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Classification</th>
+                  <th>Department</th>
+                  <th>Status</th>
+                  <th className="n">Version</th>
+                  <th>
+                    <span className="sr-only">Actions</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {shown.map((doc) => {
                   const note = salesImportNote(doc.sales_orders);
-                  return note ? (
-                    <span className={`text-xs ${note.tone === "ok" ? "text-ok-fg" : "text-warn-fg"}`}>{note.text}</span>
-                  ) : null;
-                })()}
-              </li>
-            ))}
-          </ul>
+                  return (
+                    <tr key={doc.document_id}>
+                      <td className="name">
+                        <span className="nm">
+                          <svg className="i" viewBox="0 0 24 24" aria-hidden>
+                            <path d="M4 4h7a3 3 0 0 1 3 3v13a2 2 0 0 0-2-2H4zM20 4h-6" />
+                          </svg>
+                          <span title={doc.title}>{doc.title}</span>
+                        </span>
+                        {doc.error ? <span className="small crit-text">{doc.error.message}</span> : null}
+                        {note ? <span className={`small ${note.tone === "ok" ? "ok-text" : "warn-text"}`}>{note.text}</span> : null}
+                      </td>
+                      <td>
+                        <span className={`chip ${clsTone(doc.classification)}`}>{doc.classification}</span>
+                      </td>
+                      <td>{doc.department}</td>
+                      <td>
+                        <StatusPill tone={statusTone(doc)}>{statusLabel(doc)}</StatusPill>
+                      </td>
+                      <td className="n">v{doc.current_version}</td>
+                      <td className="n">
+                        {doc.can_administer ? (
+                          <button
+                            type="button"
+                            className="btn sm danger"
+                            disabled={deleting !== null}
+                            aria-label={`Delete ${doc.title}`}
+                            title="Delete"
+                            onClick={() => void removeDocument(doc)}
+                          >
+                            {deleting === doc.document_id ? "Deleting…" : "Delete"}
+                          </button>
+                        ) : null}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         )}
       </div>
-    </Card>
+    </>
   );
 }
