@@ -7,47 +7,53 @@ Never paste a client secret, token or key value into chat, a ticket, a screensho
 ## 1. Owner setup (done by the owner, once)
 
 1. In Google Cloud, create an OAuth client of type **Web application**. Give it exactly one authorized redirect URI: `http://localhost:8000/connectors/google/callback`. Set up the consent screen in Testing mode and add the demo Google account as a test user. Enable the Drive API and the Gmail API.
-2. From the main checkout, create the secret folder and the token key. The key is never overwritten, because replacing it makes stored tokens unreadable.
-   ```bash
-   python3 scripts/dev.py google-key
+2. Keep the downloaded client file outside git. Either leave it where it is (for example `~/.config/niletech/google-client.json`) and set `GOOGLE_SECRETS_DIR` to that folder (an absolute path), or put it in `var/secrets/google/`. Compose mounts that one folder read-only at `/run/secrets/eaios-google`.
+3. Add the settings to `.env` (keep every existing line):
    ```
-3. Move the downloaded client file to `var/secrets/google/client.json` yourself. Then give the container user (uid 10001) read access:
-   ```bash
-   setfacl -m u:10001:r var/secrets/google/client.json
-   ```
-4. Create the operator and the demo recipients. The passwords go to the owner-only credentials file and are never printed:
-   ```bash
-   docker compose exec api python -m app.cli google-demo-users --tenant niletech --operator <google account> --recipient <recipient 1> --recipient <recipient 2>
-   ```
-   - A new operator gets the `access_admin` role, which includes `tenant.config`. New recipients are copied from `finance.reader@niletech.example` (change this with `--like`).
-   - An existing user is never changed. The output says whether that user already holds `tenant.config`.
-   - The command also turns on the `google_drive` and `gmail` connectors for the tenant.
-5. Make the demo PDFs and put them in one Drive folder owned by the demo account. Share them with the recipients' exact email addresses.
-   ```bash
-   docker compose exec api python -m app.cli google-demo-pdfs --out /tmp/google-demo
-   ```
-   - Travel Policy: 14-day claim deadline, on page 2.
-   - Expense Guide: 750 EGP receipt threshold, on page 2.
-6. Add these lines to `.env`, then run `docker compose up -d api worker worker-background`:
-   ```
-   GOOGLE_OAUTH_CLIENT_FILE=/run/secrets/eaios-google/client.json
+   GOOGLE_SECRETS_DIR=/home/<you>/.config/niletech
+   GOOGLE_OAUTH_CLIENT_FILE=/run/secrets/eaios-google/google-client.json
    GOOGLE_TOKEN_KEY_FILE=/run/secrets/eaios-google/token.key
+   GOOGLE_REDIRECT_URI=http://localhost:8000/connectors/google/callback
    GOOGLE_DEMO_TENANT=niletech
    GOOGLE_DEMO_ACCOUNT=<google account>
    GOOGLE_DRIVE_ALLOWED_ROOT=<folder id from the folder's URL>
+   GOOGLE_DRIVE_DEPARTMENT=finance
    GMAIL_DEMO_RECIPIENTS=<recipient 1>,<recipient 2>
    GMAIL_LIVE_SEND_ENABLED=false
    ```
-7. Check the setup. This prints true or false for each item and never shows a value:
+   `GOOGLE_DEMO_TENANT` is the tenant slug people type at sign-in (`niletech`).
+4. Create the token key in that folder, let the containers read the folder, the client file and the key, and check. The key is never overwritten, because replacing it makes stored tokens unreadable. Only an ACL entry for the container user (uid 10001) is added; the files stay private otherwise. The status prints `ok`/`MISSING` per item and never a value. It also checks that the client is a Web client listing the exact redirect URI.
+   ```bash
+   python3 scripts/dev.py google-key
+   ```
+   ```bash
+   python3 scripts/dev.py google-allow
+   ```
    ```bash
    python3 scripts/dev.py google-status
    ```
+5. Apply the migration and restart. `migrate` runs 0027 on start; it only adds tables and columns. Take a backup first.
+   ```bash
+   docker compose exec postgres pg_dump -U postgres -d eaios -Fc > var/backups/eaios-before-google.dump
+   ```
+   ```bash
+   docker compose up -d --build --wait
+   ```
+6. Create the app users whose emails exactly match the Google accounts. Passwords go to the owner-only credentials file and are never printed:
+   ```bash
+   docker compose run --rm --user "$(id -u):$(id -g)" -v "$PWD/var:/app/var" migrate python -m app.cli google-demo-users --tenant niletech --operator <google account> --recipient <manager> --manager <manager> --like finance.reader@niletech.example --credentials-file /app/var/google-demo-credentials.json
+   ```
+   - New users copy `--like`'s department, clearance, roles and groups (here finance, reader access).
+   - The new operator also gets two narrow roles and nothing else administrative: `google_operator` (`tenant.config`, tenant-wide: connect, switch, disconnect) and `google_sources_admin` (`resource.admin` for `GOOGLE_DRIVE_DEPARTMENT` only: set up and sync the folder). No user administration and no audit reading.
+   - `--manager` records that user as the operator's manager, so "my manager" and the email dialog's preselected recipient point at them.
+   - An existing user is never changed. The command also turns on the `google_drive` and `gmail` connectors for the tenant.
+7. In Drive, keep the folder owned by the demo account, with General access *Restricted*, and share it (Viewer) with each person who should read it, by the same email as their app account. Sharing decides who may read each PDF; link or domain sharing grants nobody. For a test fixture, `python -m app.cli google-demo-pdfs` writes two synthetic PDFs.
 
 ## 2. Connecting (in the app)
 
 1. Sign in to NileTech as the operator. Open **New Chat**, then choose **Google Drive → Connect**.
 2. Google's consent page opens in a separate window. On desktop it opens in the system browser. Approve **drive.readonly** for the demo account.
-3. The card moves from *Waiting for Google…* to *Connected · set up the folder*. Click **Set up folder and sync**. The card then shows *Sync pending…*, then *Ready · 2 PDFs*.
+3. The card moves from *Waiting for Google…* to *Connected · set up the folder*. Click **Manage → Set up folder and sync**. The card then shows *Sync pending…*, then *Ready · 2 PDFs*. Later syncs run automatically: every 15 minutes when the tenant's sync mode is *demo* (Admin → Configuration), nightly otherwise, plus **Sync now**.
 4. **Gmail → Connect** asks for **gmail.send** only. Until `GMAIL_LIVE_SEND_ENABLED=true`, the card reads *Connected · live sending is off*, and Gmail approval and sending are refused.
 5. In the composer, **Sources → Google Drive only** is available only while the folder is ready. A Drive-only answer cites only that folder's PDFs that the user can open. If the user can open none, the answer is an abstention, never a wider search.
 
@@ -101,6 +107,26 @@ docker compose run --rm migrate alembic downgrade 0026
 ```
 
 Rotating the key works like this: disconnect entirely, delete `token.key`, run `python3 scripts/dev.py google-key`, restart, and reconnect.
+
+### Taking this branch off a running stack
+
+Do the steps in this order: the downgrade needs the branch's code, which knows migration 0027.
+
+1. Disconnect Google entirely in New Chat (this revokes the grant at Google).
+2. While still on the branch, downgrade. It refuses while a Gmail send is pending, dispatching or uncertain.
+   ```bash
+   docker compose run --rm migrate alembic downgrade 0026
+   ```
+3. Check out main again and rebuild:
+   ```bash
+   git checkout main
+   ```
+   ```bash
+   docker compose up -d --build --wait
+   ```
+4. Remove the `GOOGLE_*`/`GMAIL_*` block from `.env`. The secret folder and the two app users can stay; they are inert without the settings.
+
+If anything goes wrong, restore the backup taken before the upgrade (`pg_restore --clean` into the stopped stack's database). It replaces all data with the state at backup time.
 
 ## 6. Development: the fake Google
 
