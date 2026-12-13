@@ -23,7 +23,7 @@ import "@fontsource/ibm-plex-sans-arabic/600.css";
 import { applyAppearance, loadAppearance } from "./appearance";
 import "./index.css";
 
-// The saved skin applies before the first paint, so the sign-in screen has it too.
+// The saved appearance applies before the first paint, so the sign-in screen has it too.
 applyAppearance(loadAppearance());
 
 const root = document.getElementById("root");

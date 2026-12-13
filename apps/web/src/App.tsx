@@ -14,7 +14,7 @@ import { DocumentsPanel } from "./DocumentsPanel";
 import { LocalFoldersPanel } from "./LocalFoldersPanel";
 import { forgetToken, keepSession, setRenewed } from "./sessionToken";
 import { SignInForm, type Session } from "./SignInForm";
-import { Icon, ToastHost } from "./shell/ui";
+import { ToastHost } from "./shell/ui";
 import { useApiStatus, type ApiStatus } from "./useApiStatus";
 
 function statusView(status: ApiStatus): { tone: StatusTone; label: string; detail?: string } {
@@ -147,7 +147,6 @@ export function App() {
   const [taskPrefill, setTaskPrefill] = useState<TaskFields | null>(null);
   const prefillUsed = useCallback(() => setTaskPrefill(null), []);
   // The composer's paperclip asks the Files page to open its file picker.
-  const [pickRequest, setPickRequest] = useState(0);
 
   useEffect(() => {
     let current = true;
@@ -250,15 +249,10 @@ export function App() {
         }}
         onScheduleTask={(fields) => {
           setTaskPrefill(fields);
-          setView("approvals");
+          setView("tasks");
         }}
         onSignOut={() => void signOut()}
         onSessionEnded={onSessionEnded}
-        attachTitle={canUpload ? "Upload a document" : "Upload a document (Files)"}
-        onAttach={() => {
-          setView("files");
-          if (canUpload) setPickRequest((n) => n + 1);
-        }}
         pages={{
           files: (
             <Page
@@ -271,7 +265,7 @@ export function App() {
                 </>
               }
             >
-              <DocumentsPanel token={session.token} identity={session.identity} canUpload={canUpload} pickRequest={pickRequest} />
+              <DocumentsPanel token={session.token} identity={session.identity} canUpload={canUpload} />
               {bridge && settings?.enabled_connectors.includes("local_folder") ? (
                 desktopSession?.session === session && desktopSession.ready ? (
                   <LocalFoldersPanel token={session.token} groups={session.identity.groups} />
@@ -300,19 +294,21 @@ export function App() {
               }
             >
               {actionsOn ? (
-                <>
-                  <ActionsPanel token={session.token} focusDraftId={focusDraft} />
-                  <div className="card" id="scheduled-tasks">
-                    <h3>
-                      <Icon k="clock" /> Scheduled tasks
-                    </h3>
-                    <p className="muted small">
-                      The assistant answers a sales question on a schedule, with your access at that moment, and emails the
-                      verified report as a PDF. You choose whether each email waits for your review or is sent automatically.
-                    </p>
-                    <ScheduledTasksPanel token={session.token} prefill={taskPrefill} onPrefillUsed={prefillUsed} />
-                  </div>
-                </>
+                <ActionsPanel token={session.token} focusDraftId={focusDraft} />
+              ) : (
+                <p className="muted">The actions pack is not enabled for your organization.</p>
+              )}
+            </Page>
+          ),
+          tasks: (
+            <Page
+              title="Scheduled tasks"
+              lead="The assistant answers a sales question on a schedule, with your access at that moment, and emails the checked report as a PDF. You choose whether each email waits for your review in Approvals or is sent automatically."
+            >
+              {actionsOn ? (
+                <div id="scheduled-tasks">
+                  <ScheduledTasksPanel token={session.token} prefill={taskPrefill} onPrefillUsed={prefillUsed} />
+                </div>
               ) : (
                 <p className="muted">The actions pack is not enabled for your organization.</p>
               )}
@@ -327,7 +323,7 @@ export function App() {
             </Page>
           ),
           settings: (
-            <Page title="Settings" lead="Choose a look — every feature stays the same, only the identity changes.">
+            <Page title="Settings">
               <AppearanceSettings appearance={appearance} onChange={setAppearance} />
               <AccountCard session={session} status={status} onSignOut={() => void signOut()} />
             </Page>

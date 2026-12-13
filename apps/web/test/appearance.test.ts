@@ -1,144 +1,202 @@
-// Appearance engine: three prototype skins (Studio, Atlas, Oasis) with light/dark, accent
-// swatches and density, plus the older presets, custom colours, fonts and corners. Only known
-// values survive; the skin's own stylesheet supplies its palette unless the person overrides it.
+// Appearance engine (Oasis only). One layout; the employee picks the mode, density, font,
+// corners and four colours per mode (accent, background, cards, sidebar and dock). Every other
+// colour is derived so text meets WCAG AA. Only validated display preferences are kept, and
+// preferences saved by the three-skin version (Studio, Atlas, Oasis) migrate to Oasis.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  ACCENTS,
+  ACCENT_PRESETS,
   cleanAppearance,
+  COLOUR_PRESETS,
   contrastRatio,
-  currentColors,
   DEFAULT_APPEARANCE,
+  hasCustomColours,
   migrateLegacy,
-  SKIN_KEYS,
-  SKINS,
-  skinColors,
-  THEMES,
+  OASIS,
+  palette,
+  parseHex,
   themeVariables,
   type Appearance,
+  type Colours,
 } from "../src/appearance.js";
 
-test("new people start on Studio, light, comfortable, with the skin's own colours", () => {
-  assert.equal(DEFAULT_APPEARANCE.skin, "studio");
-  assert.equal(DEFAULT_APPEARANCE.mode, "light");
-  assert.equal(DEFAULT_APPEARANCE.density, "comfortable");
-  assert.deepEqual(SKIN_KEYS, ["studio", "atlas", "oasis"]);
+const withColours = (light: Colours, dark: Colours = light, mode: Appearance["mode"] = "light"): Appearance => ({
+  ...DEFAULT_APPEARANCE,
+  mode,
+  colours: { light, dark },
 });
 
-test("unknown or malformed values fall back to the defaults", () => {
-  const v = cleanAppearance({
-    skin: "vaporwave",
-    mode: "neon",
-    theme: "__proto__",
-    accent: "chartreuse",
-    font: "comic",
-    radius: "blob",
-    density: "tiny",
-    custom: { light: { bg: "red", fg: "#12345" }, dark: { bg: "#abcdef" } },
+/** Every pair a person reads must reach 4.5:1 (focus ring and status colours 3:1). */
+function assertReadable(a: Appearance, dark: boolean, label: string) {
+  const p = palette({ ...a, mode: dark ? "dark" : "light" }, dark);
+  const text: [string, string, string][] = [
+    ["text on background", p.fg, p.bg],
+    ["text on cards", p.fg, p.surface],
+    ["text on secondary surface", p.fg, p.surface2],
+    ["muted on cards", p.muted, p.surface],
+    ["muted on secondary surface", p.muted, p.surface2],
+    ["muted on background", p.muted, p.bg],
+    ["text on accent", p.onAccent, p.accent],
+    ["links on cards", p.accentText, p.surface],
+    ["links on background", p.accentText, p.bg],
+    ["sidebar text", p.navFg, p.nav],
+    ["sidebar muted", p.navMuted, p.nav],
+    ["sidebar text on hover", p.navFg, p.nav2],
+  ];
+  for (const [what, fg, bg] of text) {
+    const r = contrastRatio(fg, bg);
+    assert.ok(r >= 4.5, `${label} (${dark ? "dark" : "light"}): ${what} ${fg} on ${bg} is ${r.toFixed(2)}:1`);
+  }
+  for (const [what, c] of [
+    ["focus ring", p.focus],
+    ["success", p.ok],
+    ["warning", p.warn],
+    ["error", p.crit],
+  ] as const) {
+    const r = Math.min(contrastRatio(c, p.surface), contrastRatio(c, p.bg));
+    assert.ok(r >= 3, `${label} (${dark ? "dark" : "light"}): ${what} ${c} is ${r.toFixed(2)}:1`);
+  }
+}
+
+test("new people start on Oasis, light, comfortable, with no colours of their own", () => {
+  assert.deepEqual(DEFAULT_APPEARANCE, {
+    mode: "light",
+    density: "comfortable",
+    font: "default",
+    radius: "default",
+    colours: { light: {}, dark: {} },
   });
-  assert.ok(v);
-  assert.equal(v.skin, "studio");
-  assert.equal(v.mode, DEFAULT_APPEARANCE.mode);
-  assert.equal(v.theme, "skin");
-  assert.equal(v.accent, "theme");
-  assert.equal(v.font, "skin");
-  assert.equal(v.radius, "skin");
-  assert.equal(v.density, "comfortable");
-  assert.deepEqual(v.custom, { light: {}, dark: { bg: "#ABCDEF" } });
-  assert.equal(cleanAppearance("nope"), null);
+  const p = palette(DEFAULT_APPEARANCE, false);
+  assert.equal(p.bg, OASIS.light.bg);
+  assert.equal(p.accent, OASIS.light.accent);
+  assert.equal(p.surface, OASIS.light.surface);
+  assert.equal(p.nav, p.surface, "sidebar and dock default to the card colour");
 });
 
-test("each skin keeps its prototype palette and accent swatches", () => {
-  assert.equal(skinColors("studio", "light").accent.toUpperCase(), "#FF5A1F");
-  assert.equal(skinColors("atlas", "light").accent.toUpperCase(), "#2563EB");
-  assert.equal(skinColors("oasis", "light").accent.toUpperCase(), "#2F7D5B");
-  assert.equal(skinColors("atlas", "dark").accent.toUpperCase(), "#60A5FA");
-  for (const k of SKIN_KEYS) assert.equal(SKINS[k].swatches.length, 4);
-  // A swatch colour is accepted as the accent.
-  const a = cleanAppearance({ skin: "atlas", accent: "#0891B2" });
-  assert.equal(a?.accent.toUpperCase(), "#0891B2");
+test("the saved record holds display choices only; no layout, skin or anything else survives", () => {
+  const v = cleanAppearance({
+    skin: "atlas",
+    mode: "dark",
+    density: "compact",
+    font: "plex",
+    radius: "square",
+    colours: { light: { accent: "#1d6fb8", bg: "red", token: "#123456" }, dark: { nav: "#123", surface: "#0A0A0A" } },
+    token: "secret",
+    chats: ["q2 sales"],
+  });
+  assert.deepEqual(v, {
+    mode: "dark",
+    density: "compact",
+    font: "plex",
+    radius: "square",
+    colours: { light: { accent: "#1D6FB8" }, dark: { surface: "#0A0A0A" } },
+  });
+  assert.equal(cleanAppearance(null), null);
+  assert.equal(cleanAppearance("dark"), null);
+  const odd = cleanAppearance({ mode: "neon", density: "tiny", font: "__proto__", radius: "blob" });
+  assert.deepEqual(odd, DEFAULT_APPEARANCE);
 });
 
-test("a skin with no overrides leaves its colours to the stylesheet", () => {
-  for (const skin of SKIN_KEYS) {
-    for (const mode of ["light", "dark"] as const) {
-      const vars = themeVariables({ ...DEFAULT_APPEARANCE, skin, mode }, false);
-      for (const k of ["--bg", "--fg", "--surface", "--accent", "--on-accent", "--font", "--r"]) {
-        assert.equal(vars[k], null, `${skin}/${mode} ${k}`);
-      }
-      assert.match(vars["--accent-text"] ?? "", /^#[0-9A-F]{6}$/i);
-    }
+test("HEX input: #abc, abc, #aabbcc and aabbcc are accepted; anything else is rejected", () => {
+  assert.equal(parseHex("#abc"), "#AABBCC");
+  assert.equal(parseHex("abc"), "#AABBCC");
+  assert.equal(parseHex(" #1d6fb8 "), "#1D6FB8");
+  assert.equal(parseHex("1D6FB8"), "#1D6FB8");
+  for (const bad of ["", "#", "#ab", "#abcd", "#12345", "#1234567", "#GGGGGG", "red", "rgb(0,0,0)", "#12 345", "url(x)", "#abc;color:red"]) {
+    assert.equal(parseHex(bad), null, bad);
   }
 });
 
-test("the old single-theme preference moves to Studio without losing mode or custom colours", () => {
-  const m = migrateLegacy({ mode: "dark", theme: "niletech", accent: "theme", font: "plex", radius: "rounded", density: "compact", custom: { dark: { bg: "#101010" } } });
+test("Studio and Atlas preferences move to Oasis, keeping mode, density and the chosen accent", () => {
+  for (const skin of ["studio", "atlas", "oasis"]) {
+    const m = migrateLegacy({ skin, mode: "dark", theme: "skin", accent: "#0891B2", font: "skin", radius: "skin", density: "compact", custom: { light: {}, dark: {} } });
+    assert.ok(m, skin);
+    assert.equal(m.mode, "dark");
+    assert.equal(m.density, "compact");
+    assert.equal(m.font, "default");
+    assert.equal(m.radius, "default");
+    assert.deepEqual(m.colours, { light: { accent: "#0891B2" }, dark: { accent: "#0891B2" } });
+    assert.ok(!("skin" in m));
+  }
+  // A skin with no accent of its own keeps the Oasis colours.
+  assert.deepEqual(migrateLegacy({ skin: "atlas", mode: "system", accent: "skin" })?.colours, { light: {}, dark: {} });
+});
+
+test("first-version preferences migrate: colour presets, named accents, custom backgrounds", () => {
+  const m = migrateLegacy({ theme: "sand", mode: "light", accent: "purple", font: "plex", radius: "rounded", custom: { light: { bg: "#fffaf0", fg: "#000000" } } });
   assert.ok(m);
-  assert.equal(m.skin, "studio");
-  assert.equal(m.mode, "dark");
-  assert.equal(m.theme, "skin");
-  assert.equal(m.font, "skin");
-  assert.equal(m.radius, "skin");
-  assert.equal(m.density, "compact");
-  assert.deepEqual(m.custom.dark, { bg: "#101010" });
-  // A non-default preset and font survive the move.
-  const k = migrateLegacy({ theme: "sand", font: "mono", radius: "square" });
-  assert.equal(k?.theme, "sand");
-  assert.equal(k?.font, "mono");
-  assert.equal(k?.radius, "square");
+  assert.equal(m.font, "default", "the first version's default font was Plex; it maps to the new default");
+  assert.equal(m.radius, "default");
+  assert.equal(m.colours.light.accent, "#8B5CF6");
+  assert.equal(m.colours.light.bg, "#FFFAF0");
+  assert.equal(m.colours.dark.bg, "#1B1612");
+  assert.ok(!("fg" in m.colours.light), "text colour is derived now, not stored");
+  assert.equal(migrateLegacy(42), null);
 });
 
-test("system mode follows the device; custom colours apply only to their mode", () => {
-  const a = cleanAppearance({ mode: "system", theme: "sand", custom: { dark: { bg: "#101010" } } });
-  assert.ok(a);
-  const light = currentColors(a, false);
-  assert.equal(light.mode, "light");
-  assert.equal(light.bg, "#FAF6EF");
-  assert.equal(currentColors(a, true).bg, "#101010");
-  assert.equal(currentColors({ ...a, mode: "light" }, true).mode, "light");
-});
-
-test("a preset, accent, font and corners reach the CSS variables", () => {
-  const a = cleanAppearance({ mode: "dark", theme: "contrast", accent: "theme", font: "mono", radius: "square" });
-  assert.ok(a);
-  const vars = themeVariables(a, false);
-  assert.equal(vars["--bg"], "#000000");
-  assert.equal(vars["--accent"], "#FFD400");
-  assert.equal(vars["--on-accent"], "#0B0F12"); // bright accent gets dark text
-  assert.equal(vars["--r"], "4px");
-  assert.match(vars["--font"] ?? "", /IBM Plex Mono/);
-  assert.equal(vars["--ok"], "#5CC98D"); // dark background uses the light status colours
-});
-
-test("contrast ratio matches the WCAG formula", () => {
-  assert.equal(contrastRatio("#FFFFFF", "#000000").toFixed(1), "21.0");
-  assert.equal(contrastRatio("#777777", "#777777"), 1);
-});
-
-test("accent-coloured text reaches 4.5:1 on every skin, mode, swatch and preset", () => {
-  const failures: string[] = [];
-  const check = (label: string, a: Appearance) => {
-    const c = currentColors(a, false);
-    const vars = themeVariables(a, false);
-    const text = vars["--accent-text"] ?? "";
-    const ratio = contrastRatio(text, c.surface);
-    if (ratio < 4.5) failures.push(`${label} accent text ${ratio.toFixed(2)}`);
-    if (vars["--on-accent"]) {
-      const on = contrastRatio(vars["--on-accent"], c.accent);
-      if (on < 4.5) failures.push(`${label} on-accent ${on.toFixed(2)}`);
-    }
-  };
-  for (const skin of SKIN_KEYS) {
+test("the Oasis defaults and every curated preset meet WCAG AA in light and dark", () => {
+  assertReadable(DEFAULT_APPEARANCE, false, "Oasis");
+  assertReadable(DEFAULT_APPEARANCE, true, "Oasis");
+  assert.deepEqual(
+    ACCENT_PRESETS.map((a) => a.name),
+    ["Oasis Green", "Ocean Blue", "Purple", "Orange", "Rose", "Teal", "Indigo", "Graphite"],
+  );
+  for (const a of ACCENT_PRESETS) {
+    assertReadable(withColours({ accent: a.light }, { accent: a.dark }), false, a.name);
+    assertReadable(withColours({ accent: a.light }, { accent: a.dark }), true, a.name);
+  }
+  for (const key of ["bg", "surface", "nav"] as const) {
     for (const mode of ["light", "dark"] as const) {
-      for (const accent of ["theme", ...SKINS[skin].swatches.slice(1)]) {
-        check(`${skin}/${mode}/${accent}`, { ...DEFAULT_APPEARANCE, skin, mode, accent });
-      }
-      for (const theme of Object.keys(THEMES)) {
-        for (const accent of Object.keys(ACCENTS)) {
-          check(`${skin}/${mode}/${theme}/${accent}`, { ...DEFAULT_APPEARANCE, skin, mode, theme, accent });
-        }
+      for (const p of COLOUR_PRESETS[key][mode]) {
+        assertReadable(withColours({ [key]: p.hex }), mode === "dark", `${key} ${p.name}`);
       }
     }
   }
-  assert.deepEqual(failures, []);
+});
+
+test("very light, very dark and clashing custom colours still give readable text", () => {
+  const extremes: Colours[] = [
+    { bg: "#FFFFFF", surface: "#FFFFFF", nav: "#FFFFFF", accent: "#FFFF00" },
+    { bg: "#000000", surface: "#000000", nav: "#000000", accent: "#000080" },
+    { bg: "#FFFFFF", surface: "#000000" },
+    { bg: "#777777", surface: "#808080", nav: "#7F7F7F", accent: "#777777" },
+    { accent: "#F2EFE6" }, // accent the same as the background
+    { nav: "#0B0F12", accent: "#FF00FF" },
+  ];
+  for (const c of extremes) {
+    assertReadable(withColours(c), false, JSON.stringify(c));
+    assertReadable(withColours(c), true, JSON.stringify(c));
+  }
+});
+
+test("success, warning and error stay distinguishable from each other and from the accent", () => {
+  for (const dark of [false, true]) {
+    for (const a of ACCENT_PRESETS) {
+      const p = palette(withColours({ accent: a.light }, { accent: a.dark }, dark ? "dark" : "light"), dark);
+      const set = new Set([p.ok, p.warn, p.crit]);
+      assert.equal(set.size, 3);
+      assert.notEqual(p.warn, p.accent);
+      assert.notEqual(p.crit, p.accent);
+    }
+  }
+});
+
+test("light and dark colours are customised separately", () => {
+  const a = withColours({ accent: "#BE123C" }, {}, "light");
+  assert.equal(palette(a, false).accent, "#BE123C");
+  assert.equal(palette({ ...a, mode: "dark" }, true).accent, OASIS.dark.accent);
+  assert.equal(hasCustomColours(a, "light"), true);
+  assert.equal(hasCustomColours(a, "dark"), false);
+  const sys = { ...a, mode: "system" as const };
+  assert.equal(palette(sys, false).accent, "#BE123C");
+  assert.equal(palette(sys, true).accent, OASIS.dark.accent);
+});
+
+test("CSS variables are plain #RRGGBB values or known stacks; nothing else can be injected", () => {
+  const vars = themeVariables(withColours({ accent: "#1D6FB8", nav: "#0B0F12" }), false);
+  for (const k of ["--bg", "--fg", "--surface", "--surface2", "--line", "--muted", "--accent", "--on-accent", "--accent-text", "--focus", "--nav", "--nav-fg", "--nav-muted", "--nav-2", "--nav-line", "--ok", "--warn", "--crit"]) {
+    assert.match(String(vars[k]), /^#[0-9A-F]{6}$/i, k);
+  }
+  assert.equal(vars["--font"], null, "the default font comes from the stylesheet");
+  assert.equal(themeVariables({ ...DEFAULT_APPEARANCE, radius: "square" }, false)["--r"], "6px");
 });

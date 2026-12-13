@@ -1,25 +1,30 @@
 /* NileTech Assistant design tokens and base components, shared by the web app and the
    Electron app (which loads the same build). Values are taken from the interactive
-   prototype (ui-demo/eaios-interactive-prototype.html): three skins with light values,
-   dark mode mixing from --tint. The skin class and data-mode/data-density live on <html>
+   prototype's Oasis skin (ui-demo/eaios-interactive-prototype.html), the only layout.
+   data-mode/data-density live on <html>
    (apps/web/src/appearance.ts); per-user overrides are set inline on <html> too.
 
    Everything here sits in cascade layers so that Tailwind utilities (layer utilities)
    still win over these base rules inside the existing panels. */
 
 @layer base {
-  /* ---------- skins: light values; dark mode mixes from --tint ---------- */
-  :root, :root.skin-studio { --bg:#fbfaf7; --fg:#16161a; --surface:#ffffff; --surface2:#f1efe9; --line:#e4e1d8; --muted:#6f6d66; --accent:#ff5a1f; --on-accent:#fff; --tint:#ff5a1f; --r:10px; --font:Inter,"IBM Plex Sans Arabic",sans-serif; --display:"Space Grotesk",Inter,sans-serif; --serif:Fraunces,Georgia,"IBM Plex Sans Arabic",serif; --mono:"JetBrains Mono","IBM Plex Mono",ui-monospace,monospace; }
-  :root.skin-atlas  { --bg:#f3f6fb; --fg:#0e1726; --surface:#ffffff; --surface2:#e8eef7; --line:#d6dfeb; --muted:#5d6b80; --accent:#2563eb; --on-accent:#fff; --tint:#3b82f6; --r:6px; --font:"IBM Plex Sans","IBM Plex Sans Arabic",sans-serif; --display:"IBM Plex Sans",sans-serif; }
-  :root.skin-oasis  { --bg:#f2efe6; --fg:#1f2a24; --surface:#fbf9f3; --surface2:#e9e4d6; --line:#dcd5c3; --muted:#6c7368; --accent:#2f7d5b; --on-accent:#fff; --tint:#2f7d5b; --r:18px; --font:Inter,"IBM Plex Sans Arabic",sans-serif; --display:Fraunces,Georgia,serif; }
-  :root[data-mode=dark] { --bg:color-mix(in srgb,var(--tint) 6%,#0e1014); --fg:#e9ebf0; --surface:color-mix(in srgb,var(--tint) 7%,#161920); --surface2:color-mix(in srgb,var(--tint) 10%,#1f232c); --line:color-mix(in srgb,var(--tint) 12%,#2b303b); --muted:#99a0b0; }
-  :root.skin-atlas[data-mode=dark] { --accent:#60a5fa; --on-accent:#0b1220; }
-  :root.skin-oasis[data-mode=dark] { --accent:#5fbf8f; --on-accent:#0d1a13; }
+  /* ---------- Oasis, the one layout: light values; dark mode mixes from --tint ----------
+     apps/web/src/appearance.ts sets the full, contrast-checked palette on <html> at start-up
+     (and the employee's own colours); these are the same Oasis values for first paint. */
+  :root { --bg:#f2efe6; --fg:#1f2a24; --surface:#fbf9f3; --surface2:#e9e4d6; --line:#dcd5c3; --muted:#5d645e; --accent:#2f7d5b; --on-accent:#fff; --tint:#2f7d5b; --r:18px; --font:Inter,"IBM Plex Sans Arabic",sans-serif; --display:Fraunces,Georgia,serif; --serif:Fraunces,Georgia,"IBM Plex Sans Arabic",serif; --mono:"JetBrains Mono","IBM Plex Mono",ui-monospace,monospace; }
+  :root[data-mode=dark] { --bg:color-mix(in srgb,var(--tint) 6%,#0e1014); --fg:#e9ebf0; --surface:color-mix(in srgb,var(--tint) 7%,#161920); --surface2:color-mix(in srgb,var(--tint) 10%,#1f232c); --line:color-mix(in srgb,var(--tint) 12%,#2b303b); --muted:#99a0b0; --accent:#5fbf8f; --on-accent:#0d1a13; }
   :root { --ok:#1f8a5b; --warn:#b26a00; --crit:#c2362b; color-scheme:light; }
   :root[data-mode=dark] { --ok:#5cc98d; --warn:#e7a54d; --crit:#f08a82; color-scheme:dark; }
 
   /* Derived names used by the existing panels (Tailwind theme in apps/web/src/index.css). */
   :root {
+    /* Sidebar and dock follow the cards unless the employee picks their own colour. */
+    --nav: var(--surface);
+    --nav-fg: var(--fg);
+    --nav-muted: var(--muted);
+    --nav-2: var(--surface2);
+    --nav-line: var(--line);
+    --focus: var(--accent);
     --surface-2: var(--surface2);
     --accent-fg: var(--on-accent);
     --soft-accent: color-mix(in srgb, var(--accent) 13%, transparent);
@@ -48,7 +53,7 @@
   :root[data-density=compact] body { font-size: 13px; }
   button, input, textarea, select { font: inherit; color: inherit; }
   button { cursor: pointer; background: none; border: 0; }
-  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
   /* Native dropdown lists follow the theme (white-on-white otherwise in dark mode). */
   select option, select optgroup { background-color: var(--bg); color: var(--fg); }
   select option:checked { background-color: var(--surface2); color: var(--fg); }

@@ -1,4 +1,6 @@
+import { TEST_ALLOW_FAKE_MODEL } from "./api.js";
 import type { DonePayload } from "./reports";
+import type { RunView } from "./runView";
 
 /** The line shown under a published answer's verification pill. Each answer type gets
  * a description of the checks its own workflow ran (backend `verification.label`):
@@ -68,4 +70,55 @@ export function verificationText(done: DonePayload): VerificationLine | null {
     tone: "warn",
     text: `Figures verified exactly against the query result. No written summary is shown because ${why[v.narrative] ?? "it could not be verified"}.`,
   };
+}
+
+/** One check of an answer. `warn` checks are shown on the answer itself; the others are listed
+ * under its collapsed Details. */
+export type AnswerCheck = { text: string; warn: boolean };
+
+/** The checks the server reports for this answer, in plain words. Warnings show on the answer;
+ * the rest is listed under its Details. Model names and internal identifiers are not shown. */
+export function answerChecks(view: RunView): AnswerCheck[] {
+  const pills: AnswerCheck[] = [];
+  const v = view.done?.verification;
+  if (v) {
+    if (v.label === GENERAL_LABEL) {
+      // Only the General badge, unless the reply is not from the real model (below).
+    } else if (v.label === LEGAL_LABEL) {
+      pills.push({ text: "Exact contract passages", warn: false });
+      pills.push({ text: "Dates re-derived by fixed rules · no model", warn: false });
+    } else if (v.label.startsWith("figures_verified_")) {
+      pills.push({ text: "Numbers match query rows", warn: false });
+      pills.push(
+        v.narrative === "verified"
+          ? { text: "Summary checked (development checker)", warn: false }
+          : v.narrative === "calculated"
+            ? { text: "Answer calculated from those numbers", warn: false }
+            : v.narrative === "numbers_checked"
+              ? { text: "Every number in the summary checked", warn: false }
+              : { text: "Summary withheld", warn: true },
+      );
+    } else if (v.label === DOCUMENT_LABEL) {
+      pills.push({
+        text: v.uncited_sentences ? "Cited sentences quote a source you can open" : "Every sentence quotes a source you can open",
+        warn: false,
+      });
+      pills.push({ text: "Claims checked (development checker)", warn: false });
+    } else {
+      pills.push({ text: "Verification details unavailable", warn: true });
+    }
+  }
+  if (view.done?.abstention && view.done.abstention.code !== "clarification_needed") {
+    pills.push({ text: "No sources used", warn: true });
+  }
+  if (view.fakeLabel) {
+    pills.push({ text: TEST_ALLOW_FAKE_MODEL ? "FAKE inference — not a model" : "Not from the real model", warn: true });
+  }
+  return pills;
+}
+
+/** The small Checked chip: only for a published answer whose own workflow's checks passed.
+ * A General reply, an unknown label, a withheld summary or a fake-model reply never gets it. */
+export function isChecked(view: RunView): boolean {
+  return view.done?.outcome === "published" && verificationText(view.done)?.tone === "ok" && !view.fakeLabel;
 }

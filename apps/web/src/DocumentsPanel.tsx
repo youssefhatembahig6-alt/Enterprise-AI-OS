@@ -55,13 +55,11 @@ export function DocumentsPanel({
   token,
   canUpload,
   identity,
-  pickRequest = 0,
 }: {
   token: string;
   canUpload: boolean;
   identity: Identity;
   /** Bumped by the composer's paperclip: open the file picker. */
-  pickRequest?: number;
 }) {
   const [docs, setDocs] = useState<DocumentSummary[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -78,9 +76,6 @@ export function DocumentsPanel({
   const [knownDepartments, setKnownDepartments] = useState<string[]>([]);
   const [filter, setFilter] = useState("");
 
-  useEffect(() => {
-    if (pickRequest > 0 && canUpload) fileInput.current?.click();
-  }, [pickRequest, canUpload]);
 
   const refresh = useCallback(async () => {
     try {

@@ -1,7 +1,7 @@
-/* NileTech Assistant shell — layout and components of the interactive prototype
-   (ui-demo/eaios-interactive-prototype.html), with its exact values. One DOM for all three
-   skins: Studio (top bar), Atlas (labelled rail, docked panel) and Oasis (floating dock);
-   the skin class on <html> picks the layout. Tokens are in packages/ui/src/styles.css.
+/* NileTech Assistant shell — the Oasis layout of the interactive prototype
+   (ui-demo/eaios-interactive-prototype.html): floating dock, rounded cards, serif answers.
+   It is the only layout. Colours come from packages/ui/src/styles.css and from
+   apps/web/src/appearance.ts (the employee's own colours, contrast-checked).
 
    Rules are scoped to .eaios-shell / .eaios-signin and sit in the components layer, so the
    Tailwind utilities inside the existing panels keep working. Additions the real app needs
@@ -30,7 +30,6 @@
 .eaios-shell .chip.status { cursor: pointer; }
 .eaios-shell .chip.status.pending .dot { animation: eaios-pulse 1s infinite; }
 .eaios-shell .chip.status.pending { color: var(--muted); }
-.eaios-shell .ib.menu-btn { display: none; }
 
 /* icon buttons (prototype .ib) */
 .eaios-shell .ib, .eaios-signin .ib { width: 36px; height: 36px; border-radius: var(--r); display: grid; place-items: center; color: var(--muted); flex: none; }
@@ -47,7 +46,6 @@
 .eaios-shell .brand2 { display: none; font-family: var(--display); font-weight: 600; font-size: 16px; padding: 2px 4px 6px; }
 .eaios-shell .chats-head .row2 { display: flex; gap: 6px; }
 .eaios-shell .chats-head .row2 .btn { flex: 1; justify-content: center; white-space: nowrap; min-width: 0; }
-.eaios-shell .chats-head .row2 .btn.hide-side { flex: none; padding: 6px 8px; color: var(--muted); }
 .eaios-shell .chat-list { flex: 1; overflow: auto; padding: 4px 8px; }
 .eaios-shell .sec { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); padding: 10px 8px 4px; }
 .eaios-shell .side-note { font-size: 12.5px; color: var(--muted); padding: 4px 8px; }
@@ -74,7 +72,6 @@
 .eaios-shell .side-resize:hover::after, .eaios-shell .side-resize:focus-visible::after, .eaios-shell.app.resizing .side-resize::after { background: var(--accent); }
 .eaios-shell .side-resize:focus-visible { outline: none; }
 .eaios-shell.app.resizing, .eaios-shell.app.resizing * { cursor: col-resize !important; user-select: none; }
-.eaios-shell .side-show { display: none; }
 .eaios-shell .scrim { display: none; }
 
 /* ---------- main (prototype main, #askView, #otherView) ---------- */
@@ -89,14 +86,11 @@
 .eaios-shell .scope .ib.sm { margin-inline-end: -4px; }
 .eaios-shell .feed { flex: 1; overflow: auto; padding: 24px; }
 .eaios-shell .feed-in { max-width: 820px; margin: 0 auto; display: flex; flex-direction: column; gap: 22px; }
-.eaios-shell .empty { text-align: center; padding: 60px 10px 20px; }
-.eaios-shell .empty h2 { font-family: var(--display); font-size: 30px; font-weight: 600; margin-bottom: 6px; }
-.eaios-shell .empty-note { max-width: 620px; margin: 22px auto 0; }
-.eaios-shell .sugs { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 26px; text-align: left; }
-.eaios-shell .sug { border: 1px solid var(--line); background: var(--surface); border-radius: var(--r); padding: 12px 14px; font-size: 13.5px; text-align: start; }
-.eaios-shell .sug:hover { border-color: var(--accent); }
-.eaios-shell .sug:disabled { opacity: .6; cursor: default; border-color: var(--line); }
-.eaios-shell .sug small { display: block; color: var(--muted); font-size: 11.5px; margin-bottom: 2px; }
+/* Welcome: greeting and one line, centred in the space above the composer. */
+.eaios-shell .feed.is-empty .feed-in { min-height: 100%; justify-content: center; }
+.eaios-shell .empty { text-align: center; padding: 0 10px 6vh; }
+.eaios-shell .empty h2 { font-family: var(--display); font-size: 34px; font-weight: 600; margin-bottom: 8px; line-height: 1.2; }
+.eaios-shell .empty p { max-width: 520px; margin: 0 auto; font-size: 15px; }
 
 /* messages */
 .eaios-shell .q { align-self: flex-end; max-width: 78%; background: var(--surface2); padding: 10px 14px; border-radius: var(--r); white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -120,6 +114,13 @@
 .eaios-shell .cite { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 6px; background: color-mix(in srgb, var(--accent) 15%, transparent); color: var(--accent-text, var(--accent)); font-size: 11px; font-weight: 600; vertical-align: 2px; margin: 0 1px; line-height: 1; font-family: var(--font); }
 .eaios-shell button.cite:hover, .eaios-shell .cite[aria-expanded=true] { background: var(--accent); color: var(--on-accent); }
 .eaios-shell .ans .block { margin-top: 14px; }
+.eaios-shell .ans details.details { margin-top: 12px; }
+.eaios-shell .ans details.details > summary { margin-bottom: 0; list-style: none; display: inline-flex; gap: 6px; align-items: center; }
+.eaios-shell .ans details.details > summary::-webkit-details-marker { display: none; }
+.eaios-shell .ans details.details > summary::before { content: ""; width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform .15s; }
+.eaios-shell .ans details.details[open] > summary::before { transform: rotate(45deg); }
+.eaios-shell .ans details.details[open] > summary { margin-bottom: 8px; }
+.eaios-shell .ans details.details > p { margin-bottom: 8px; line-height: 1.5; }
 .eaios-shell .check { margin-top: 12px; font-size: 12.5px; border-left: 3px solid var(--ok); background: color-mix(in srgb, var(--ok) 8%, transparent); padding: 8px 12px; border-radius: 0 var(--r) var(--r) 0; }
 .eaios-shell .check > div:first-child { color: var(--fg); }
 .eaios-shell .check .muted { margin-top: 2px; font-size: 12px; }
@@ -218,20 +219,9 @@
 .eaios-shell .card details.identity, .eaios-shell details.identity { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 12px; }
 .eaios-shell details > summary { cursor: pointer; color: var(--muted); font-size: 13px; }
 .eaios-shell details.identity .kv { margin-top: 10px; align-items: start; font-size: 13px; }
-.eaios-shell .skins { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
-.eaios-shell .skin { border: 2px solid var(--line); border-radius: 12px; padding: 10px; text-align: left; }
-.eaios-shell .skin[aria-pressed=true] { border-color: var(--accent); }
-.eaios-shell .skin .pv { height: 84px; border-radius: 8px; margin-bottom: 8px; display: grid; overflow: hidden; grid-template-columns: 1fr; }
-.eaios-shell .skin .pv.pv-atlas { grid-template-columns: 18% 1fr; }
-.eaios-shell .skin .pv .bar { height: 16px; border-bottom: 3px solid; background: #fff; }
-.eaios-shell .skin .pv .dock { align-self: end; justify-self: center; width: 60%; height: 14px; border-radius: 9px; margin-bottom: 8px; }
-.eaios-shell .skin small { display: block; color: var(--muted); font-size: 12px; }
 .eaios-shell .sw { display: flex; gap: 8px; }
 .eaios-shell .sw button { width: 28px; height: 28px; border-radius: 50%; border: 3px solid var(--surface); box-shadow: 0 0 0 1px var(--line); }
 .eaios-shell .sw button[aria-pressed=true] { box-shadow: 0 0 0 2px var(--fg); }
-.eaios-shell details.more > summary { font-size: 14.5px; font-weight: 600; color: var(--fg); }
-.eaios-shell details.more[open] > summary { margin-bottom: 14px; }
-.eaios-shell details.more .kv select.f, .eaios-shell details.more .kv .colour { max-width: 320px; }
 .eaios-shell .colour { display: flex; gap: 8px; align-items: center; }
 .eaios-shell .colour .f { max-width: 130px; }
 .eaios-shell .mono { font-family: var(--mono); font-size: 12.5px; }
@@ -293,47 +283,39 @@ dialog.searchbox .sres-text small { display: block; color: var(--muted); font-si
 dialog.searchbox time { color: var(--muted); font-size: 12px; flex: none; padding-top: 1px; }
 dialog.searchbox .snote { margin-top: 10px; }
 .toasts { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); z-index: 80; display: flex; flex-direction: column; gap: 6px; align-items: center; pointer-events: none; }
-:root.skin-oasis .toasts { bottom: 90px; }
+.toasts { bottom: 90px; } /* above the dock */
 
-/* ===== Atlas: vertical labelled rail, panel docked as a column ===== */
-:root.skin-atlas .eaios-shell.app { --side-col: clamp(200px, var(--side-w, 260px), max(200px, calc(100vw - 560px))); grid-template-columns: 84px var(--side-col) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); grid-template-areas: "top chats main"; }
-:root.skin-atlas .eaios-shell.app.panel-open { grid-template-columns: 84px var(--side-col) minmax(0, 1fr) 380px; grid-template-areas: "top chats main panel"; }
-:root.skin-atlas .eaios-shell .top { flex-direction: column; height: auto; padding: 14px 0; border-bottom: 0; border-right: 1px solid var(--line); background: var(--fg); color: var(--bg); gap: 10px; }
-:root.skin-atlas[data-mode=dark] .eaios-shell .top { background: #0a0d12; color: var(--fg); }
-:root.skin-atlas .eaios-shell .brand { margin: 0 0 14px; }
-:root.skin-atlas .eaios-shell .brand .bt { display: none; }
-:root.skin-atlas .eaios-shell .nav { flex-direction: column; gap: 4px; }
-:root.skin-atlas .eaios-shell .nav button { flex-direction: column; gap: 3px; font-size: 10.5px; padding: 8px 4px; width: 68px; color: inherit; opacity: .65; }
-:root.skin-atlas .eaios-shell .nav button[aria-current=page] { opacity: 1; background: color-mix(in srgb, var(--accent) 35%, transparent); color: inherit; }
-:root.skin-atlas .eaios-shell .nav button:hover { background: color-mix(in srgb, var(--bg) 12%, transparent); color: inherit; }
-:root.skin-atlas .eaios-shell .nav .badge { position: absolute; top: 3px; right: 10px; }
-:root.skin-atlas .eaios-shell .chip.status .lbl { display: none; }
-:root.skin-atlas .eaios-shell .top > .chip.crit { writing-mode: vertical-rl; }
-:root.skin-atlas .eaios-shell .avatar { background: var(--accent); color: var(--on-accent); }
-:root.skin-atlas .eaios-shell .brand2 { display: block; }
-:root.skin-atlas .eaios-shell .panel { position: static; transform: none; grid-area: panel; box-shadow: none; display: none; visibility: visible; width: auto; transition: none; }
-:root.skin-atlas .eaios-shell.app.panel-open .panel { display: flex; }
-:root.skin-atlas .eaios-shell .ans { border-left: 3px solid var(--accent); }
-:root.skin-atlas .eaios-shell .q { background: transparent; border: 1px solid var(--line); }
 
-/* ===== Oasis: floating dock at the bottom, rounded cards ===== */
-:root.skin-oasis .eaios-shell.app { --side-col: clamp(200px, var(--side-w, 280px), max(200px, calc(100vw - 476px))); grid-template-columns: var(--side-col) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); grid-template-areas: "chats main"; }
-:root.skin-oasis .eaios-shell .top { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); height: 56px; border: 1px solid var(--line); border-radius: 999px; padding: 0 8px 0 10px; box-shadow: 0 14px 40px -18px #0006; z-index: 30; max-width: calc(100vw - 24px); }
-:root.skin-oasis .eaios-shell .brand { display: none; }
-:root.skin-oasis .eaios-shell .nav button { border-radius: 999px; }
-:root.skin-oasis .eaios-shell .nav button[aria-current=page] { background: var(--accent); color: var(--on-accent); }
-:root.skin-oasis .eaios-shell .top .grow { display: none; }
-:root.skin-oasis .eaios-shell .chip.status .lbl { display: none; }
-:root.skin-oasis .eaios-shell .brand2 { display: block; font-size: 22px; }
-:root.skin-oasis .eaios-shell .chats { margin: 14px 0 14px 14px; border: 1px solid var(--line); border-radius: var(--r); }
-:root.skin-oasis .eaios-shell .main { padding-bottom: 84px; }
-:root.skin-oasis .eaios-shell .panel { top: 14px; right: 14px; bottom: 86px; border-radius: var(--r); border: 1px solid var(--line); }
-:root.skin-oasis .eaios-shell .scope { border: 0; justify-content: center; }
-:root.skin-oasis .eaios-shell .ans { box-shadow: 0 10px 30px -22px #0005; }
-:root.skin-oasis .eaios-shell .q { background: var(--accent); color: var(--on-accent); border-radius: var(--r) var(--r) 4px var(--r); }
-:root.skin-oasis .eaios-shell .q .qq { color: inherit; opacity: .8; border-color: currentColor; }
-:root.skin-oasis .eaios-shell .ans .txt { font-family: Fraunces, Georgia, "IBM Plex Sans Arabic", serif; font-size: 16px; }
-:root.skin-oasis .eaios-shell .other-view { padding-bottom: 100px; }
+/* ===== Oasis: floating dock at the bottom, rounded cards (the only layout) ===== */
+.eaios-shell.app { --side-col: clamp(200px, var(--side-w, 280px), max(200px, calc(100vw - 476px))); grid-template-columns: var(--side-col) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); grid-template-areas: "chats main"; }
+.eaios-shell .top { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); height: 56px; border: 1px solid var(--line); border-radius: 999px; padding: 0 8px 0 10px; box-shadow: 0 14px 40px -18px #0006; z-index: 30; max-width: calc(100vw - 24px); }
+.eaios-shell .brand { display: none; }
+.eaios-shell .nav button { border-radius: 999px; }
+.eaios-shell .nav button[aria-current=page] { background: var(--accent); color: var(--on-accent); }
+.eaios-shell .top .grow { display: none; }
+.eaios-shell .chip.status .lbl { display: none; }
+.eaios-shell .brand2 { display: block; font-size: 22px; }
+.eaios-shell .chats { margin: 60px 0 14px 14px; border: 1px solid var(--line); border-radius: var(--r); }
+/* Sidebar and dock use the "Sidebar and dock" colour; inside them every derived colour follows it. */
+.eaios-shell .chats, .eaios-shell .top { --surface: var(--nav); --fg: var(--nav-fg); --muted: var(--nav-muted); --surface2: var(--nav-2); --line: var(--nav-line); background: var(--nav); color: var(--nav-fg); }
+
+/* Sidebar, Back and Forward: one group in the top-left corner on every screen (above the
+   sidebar card when it is shown, over the page's top-left gutter when it is hidden). */
+.eaios-shell .navctl { position: fixed; top: 12px; left: 14px; z-index: 50; display: flex; align-items: center; gap: 2px; padding: 3px; border-radius: 999px; background: var(--nav); color: var(--nav-fg); border: 1px solid var(--nav-line); box-shadow: 0 6px 20px -14px #0006; }
+.eaios-shell .navctl .ib { width: 32px; height: 32px; border-radius: 999px; color: var(--nav-muted); }
+.eaios-shell .navctl .ib svg.i { width: 18px; height: 18px; }
+.eaios-shell .navctl .ib:hover:not(:disabled) { background: var(--nav-2); color: var(--nav-fg); }
+.eaios-shell .navctl .ib:active:not(:disabled) { transform: scale(.94); }
+.eaios-shell .navctl .ib[aria-expanded=true] { color: var(--nav-fg); }
+.eaios-shell .navctl .sep { width: 1px; height: 18px; background: var(--nav-line); margin: 0 2px; }
+.eaios-shell .main { padding-bottom: 84px; }
+.eaios-shell .panel { top: 14px; right: 14px; bottom: 86px; border-radius: var(--r); border: 1px solid var(--line); }
+.eaios-shell .scope { border: 0; justify-content: center; }
+.eaios-shell .ans { box-shadow: 0 10px 30px -22px #0005; }
+.eaios-shell .q { background: var(--accent); color: var(--on-accent); border-radius: var(--r) var(--r) 4px var(--r); }
+.eaios-shell .q .qq { color: inherit; opacity: .8; border-color: currentColor; }
+.eaios-shell .ans .txt { font-family: Fraunces, Georgia, "IBM Plex Sans Arabic", serif; font-size: 16px; }
+.eaios-shell .other-view { padding-bottom: 100px; }
 
 /* Density: compact (prototype: 13px base) */
 :root[data-density=compact] .eaios-shell .feed-in { gap: 14px; }
@@ -344,21 +326,12 @@ dialog.searchbox .snote { margin-top: 10px; }
 /* Hidden conversations (wide screens; narrow ones use the drawer) */
 @media (min-width: 901px) {
   .eaios-shell.app.side-hidden .chats { display: none; }
-  .eaios-shell.app.side-hidden .side-show { display: grid; }
-  .eaios-shell.app.side-hidden { grid-template-columns: minmax(0, 1fr); grid-template-areas: "top" "main"; }
-  :root.skin-atlas .eaios-shell.app.side-hidden { grid-template-columns: 84px minmax(0, 1fr); grid-template-areas: "top main"; }
-  :root.skin-atlas .eaios-shell.app.side-hidden.panel-open { grid-template-columns: 84px minmax(0, 1fr) 380px; grid-template-areas: "top main panel"; }
-  :root.skin-oasis .eaios-shell.app.side-hidden { grid-template-columns: minmax(0, 1fr); grid-template-areas: "main"; }
-}
-/* Atlas keeps room for the docked panel on medium screens by overlaying it instead. */
-@media (max-width: 1180px) and (min-width: 901px) {
-  :root.skin-atlas .eaios-shell.app.panel-open { grid-template-columns: 84px var(--side-col) minmax(0, 1fr); grid-template-areas: "top chats main"; }
-  :root.skin-atlas .eaios-shell.app.side-hidden.panel-open { grid-template-columns: 84px minmax(0, 1fr); grid-template-areas: "top main"; }
-  :root.skin-atlas .eaios-shell .panel { position: fixed; top: 0; right: 0; bottom: 0; width: 380px; z-index: 20; box-shadow: -20px 0 40px -30px #0006; }
+  .eaios-shell.app.side-hidden { grid-template-columns: minmax(0, 1fr); grid-template-areas: "main"; }
+  /* The controls sit over the top-left gutter: keep page content clear of them. */
+  .eaios-shell.app.side-hidden .main { padding-top: 52px; }
 }
 @media (max-width: 1100px) and (min-width: 901px) {
   .eaios-shell .nav .lbl { display: none; }
-  :root.skin-atlas .eaios-shell .nav .lbl { display: inline; }
 }
 
 /* Approvals: drafts and scheduled tasks use the prototype's .draft rows */
@@ -378,42 +351,62 @@ dialog.searchbox .snote { margin-top: 10px; }
 .eaios-shell #scheduled-tasks .card h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
 
 .eaios-shell .admin-tabs { flex-wrap: wrap; margin-bottom: 14px; }
+/* Settings › Appearance */
+.eaios-shell .sw { flex-wrap: wrap; }
+.eaios-shell .sw button { transition: transform .12s; }
+.eaios-shell .sw button:hover { transform: scale(1.08); }
+.eaios-shell .ap-colours h3 .seg { font-weight: 400; }
+.eaios-shell .ap-note { margin: -4px 0 12px; }
+.eaios-shell .ap-grid { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 22px; align-items: start; }
+.eaios-shell .ap-rows { display: flex; flex-direction: column; gap: 16px; }
+.eaios-shell .ap-colour { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 4px 16px; align-items: center; }
+.eaios-shell .ap-label b { display: block; font-weight: 600; font-size: 13.5px; }
+.eaios-shell .ap-label small { display: block; font-size: 12px; line-height: 1.35; }
+.eaios-shell .ap-pick { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.eaios-shell .ap-hex { width: 96px; }
+.eaios-shell .ap-hex[aria-invalid=true] { border-color: var(--crit); }
+.eaios-shell .ap-err { grid-column: 2; color: var(--crit); font-size: 12px; }
+.eaios-shell .ap-actions { margin: 16px 0 8px; }
+.eaios-shell .ap-select { max-width: 320px; }
+.eaios-shell .ap-preview { border: 1px solid; border-radius: 16px; padding: 10px; display: grid; grid-template-columns: 92px 1fr; gap: 10px; font-size: 11px; line-height: 1.35; min-height: 190px; position: sticky; top: 0; }
+.eaios-shell .ap-side { border: 1px solid; border-radius: 12px; padding: 8px 6px; display: flex; flex-direction: column; gap: 4px; }
+.eaios-shell .ap-new { border-radius: 999px; padding: 3px 6px; text-align: center; font-weight: 600; margin-bottom: 4px; }
+.eaios-shell .ap-row { border-radius: 8px; padding: 3px 6px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.eaios-shell .ap-main { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.eaios-shell .ap-q { align-self: flex-end; border-radius: 12px 12px 3px 12px; padding: 5px 8px; }
+.eaios-shell .ap-card { border: 1px solid; border-radius: 12px; padding: 8px; display: flex; flex-direction: column; gap: 4px; font-family: Fraunces, Georgia, serif; font-size: 12px; }
+.eaios-shell .ap-chip { align-self: flex-start; border-radius: 999px; padding: 1px 7px; font-family: var(--font); font-size: 10px; font-weight: 600; }
+.eaios-shell .ap-cite { display: inline-grid; place-items: center; min-width: 14px; height: 14px; border-radius: 4px; font-size: 9px; font-weight: 700; font-family: var(--font); }
+.eaios-shell .ap-card small { font-family: var(--font); font-size: 10px; }
+.eaios-shell .ap-dock { margin-top: auto; align-self: center; display: flex; gap: 2px; border: 1px solid; border-radius: 999px; padding: 3px; }
+.eaios-shell .ap-dock span { border-radius: 999px; padding: 2px 8px; }
+@media (max-width: 1180px) { .eaios-shell .ap-grid { grid-template-columns: 1fr; } .eaios-shell .ap-preview { position: static; max-width: 360px; } }
+@media (max-width: 600px) { .eaios-shell .ap-colour { grid-template-columns: 1fr; } .eaios-shell .ap-err { grid-column: 1; } .eaios-shell .ap-colours h3 { flex-wrap: wrap; } }
+
 @media (max-width: 900px) {
-  .eaios-shell.app, :root.skin-atlas .eaios-shell.app, :root.skin-oasis .eaios-shell.app,
-  .eaios-shell.app.panel-open, :root.skin-atlas .eaios-shell.app.panel-open { grid-template-columns: minmax(0, 1fr); grid-template-areas: "top" "main"; grid-template-rows: auto minmax(0, 1fr); }
-  :root.skin-oasis .eaios-shell.app { grid-template-areas: "main"; grid-template-rows: minmax(0, 1fr); }
+  .eaios-shell.app, .eaios-shell.app.panel-open { grid-template-columns: minmax(0, 1fr); grid-template-areas: "main"; grid-template-rows: minmax(0, 1fr); }
+  .eaios-shell .main { padding-top: 52px; }
   /* The prototype hides the conversations here; the real app keeps them as a drawer. */
-  .eaios-shell .chats, :root.skin-oasis .eaios-shell .chats { position: fixed; left: 0; top: 0; bottom: 0; width: min(300px, 86vw); margin: 0; border-radius: 0; z-index: 45; transform: translateX(-105%); transition: transform .2s; box-shadow: 0 10px 40px -10px #0006; }
+  .eaios-shell .chats { position: fixed; left: 0; top: 0; bottom: 0; width: min(300px, 86vw); margin: 0; padding-top: 52px; border-radius: 0; z-index: 45; transform: translateX(-105%); transition: transform .2s; box-shadow: 0 10px 40px -10px #0006; }
   .eaios-shell.app.open .chats { transform: none; }
   .eaios-shell.app.open .scrim { display: block; position: fixed; inset: 0; z-index: 44; background: #0005; }
-  .eaios-shell .side-resize, .eaios-shell .hide-side { display: none !important; }
-  .eaios-shell .ib.menu-btn { display: grid; }
-  :root.skin-atlas .eaios-shell .top { flex-direction: row; padding: 0 10px; height: 58px; }
-  :root.skin-atlas .eaios-shell .brand { margin: 0; }
-  :root.skin-atlas .eaios-shell .nav { flex-direction: row; }
-  :root.skin-atlas .eaios-shell .nav button { width: auto; padding: 8px 10px; }
-  .eaios-shell .nav .lbl, :root.skin-atlas .eaios-shell .nav .lbl { display: none; }
+  .eaios-shell .side-resize { display: none !important; }
+  .eaios-shell .nav .lbl { display: none; }
   .eaios-shell .brand .bt { display: none; }
   .eaios-shell .brand { margin-right: 4px; }
-  .eaios-shell .panel, :root.skin-atlas .eaios-shell .panel { position: fixed; width: 100%; top: 0; right: 0; bottom: 0; z-index: 46; }
-  :root.skin-atlas .eaios-shell.app.panel-open .panel { display: flex; }
-  :root.skin-oasis .eaios-shell .panel { top: 8px; right: 8px; bottom: 84px; width: calc(100% - 16px); }
-  .eaios-shell .sugs { grid-template-columns: 1fr; }
-  .eaios-shell .other-view { padding: 20px 16px; }
+  .eaios-shell .panel { position: fixed; top: 8px; right: 8px; bottom: 84px; width: calc(100% - 16px); z-index: 46; }
+  .eaios-shell .other-view { padding: 12px 16px 100px; }
   .eaios-shell .scope { padding: 8px 12px; }
   .eaios-shell .feed { padding: 16px 12px; }
   .eaios-shell .composer-wrap { padding: 0 12px 12px; }
-  .eaios-shell .skins { grid-template-columns: 1fr; }
   .eaios-shell .kv { grid-template-columns: 1fr; gap: 6px; }
   .eaios-shell .upload .grid3 { grid-template-columns: 1fr; }
   .eaios-shell .q { max-width: 92%; }
 }
 @media (max-width: 480px) {
-  .eaios-shell .top { gap: 4px; padding: 0 8px; }
+  .eaios-shell .top { padding: 0 4px; gap: 2px; }
   .eaios-shell .nav button { padding: 7px 8px; }
-  .eaios-shell .chip.status .lbl { display: none; }
   .eaios-shell .hint { display: none; }
-  :root.skin-oasis .eaios-shell .top { padding: 0 4px; gap: 2px; }
 }
 @media (prefers-reduced-motion: reduce) { .eaios-shell *, .toast { transition: none !important; animation: none !important; } }
 

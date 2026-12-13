@@ -25,8 +25,6 @@ export function Composer({
   onChange,
   disabled,
   onSubmit,
-  onAttach,
-  attachTitle,
   busy,
   onQueue,
   queued,
@@ -42,8 +40,6 @@ export function Composer({
   /** Sending is paused (model offline or still being checked). */
   disabled: boolean;
   onSubmit: () => void;
-  onAttach: () => void;
-  attachTitle: string;
   /** An answer of this chat is still coming: Enter queues the question instead. */
   busy: boolean;
   onQueue: () => void;
@@ -112,9 +108,6 @@ export function Composer({
         </div>
       ) : null}
       <form className="composer" onSubmit={submit}>
-        <button type="button" className="ib" aria-label={attachTitle} title={attachTitle} onClick={onAttach}>
-          <Icon k="clip" />
-        </button>
         <textarea
           ref={box}
           id={COMPOSER_ID}

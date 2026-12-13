@@ -31,7 +31,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
-import { api, ApiError, TEST_ALLOW_FAKE_MODEL, type Identity, type ModelStatus } from "./api";
+import { api, ApiError, TEST_ALLOW_FAKE_MODEL, type Identity } from "./api";
 import { canSend, composerNotice, mayBeBrief, statusButton, type CheckOutcome } from "./modelStatusView";
 import { overLimit } from "./questionLimit";
 import {
@@ -67,23 +67,12 @@ import { isArabic } from "./shell/text";
 import { useToast } from "./shell/toast";
 import { Icon, type IconName } from "./shell/ui";
 
-export type ShellView = "chat" | "files" | "approvals" | "activity" | "settings";
+export type ShellView = "chat" | "files" | "approvals" | "tasks" | "activity" | "settings";
 
 const EMPTY_TURNS: Turn[] = [];
+const NARROW = "(max-width: 900px)";
 const CONFIRM_OFFLINE_MS = 5_000;
 
-/** How follow-ups work, shown on the empty Ask screen. */
-const INDEPENDENT_NOTE =
-  "The assistant picks the right source for each question. Chats are saved to your account. A question may continue the last ones in the same chat (\"and the month before?\"); earlier answers are not sent to the assistant unless you quote them.";
-
-/** Starting points on the empty Ask screen: real questions, answered by the real assistant
- * with the employee's own access (the reference pack's data and policies). */
-const SUGGESTIONS: [string, string][] = [
-  ["Sales", "What were net sales in Q2 2026 compared with Q1 2026?"],
-  ["Finance", "Under the Expense Policy, what is the approval threshold?"],
-  ["Policy", "How many days in advance must business travel be booked?"],
-  ["عربي", "كم كان صافي المبيعات في الربع الثاني 2026؟"],
-];
 
 function shortName(name: string): string {
   // Display name without its parenthetical note, e.g. "Sales Reader (unauthorized …)".
@@ -159,8 +148,6 @@ export function ChatPage({
   onScheduleTask,
   onSignOut,
   onSessionEnded,
-  onAttach,
-  attachTitle,
 }: {
   token: string;
   identity: Identity;
@@ -180,8 +167,6 @@ export function ChatPage({
   /** The server refused the session. Must be stable (it is an effect dependency). */
   onSessionEnded: () => void;
   /** The composer's paperclip: upload documents (Files), or say why it is unavailable. */
-  onAttach: () => void;
-  attachTitle: string;
 }) {
   const toast = useToast();
   const [state, dispatch] = useReducer(chatReducer, INITIAL_CHAT);
@@ -210,6 +195,14 @@ export function ChatPage({
   const [searching, setSearching] = useState(false);
   const [panelOpen, setPanelOpen] = useState(false);
   const [sideHidden, setSideHidden] = useState(readSideHidden);
+  // Narrow screens show the conversations as a drawer; the same button opens and closes it.
+  const [narrow, setNarrow] = useState(() => typeof window !== "undefined" && window.matchMedia(NARROW).matches);
+  useEffect(() => {
+    const mq = window.matchMedia(NARROW);
+    const on = () => setNarrow(mq.matches);
+    mq.addEventListener("change", on);
+    return () => mq.removeEventListener("change", on);
+  }, []);
   useEffect(() => writeSideHidden(sideHidden), [sideHidden]);
   // Sidebar width, dragged by the handle on its right edge (wide screens only).
   const [sideWidth, setSideWidth] = useState(readWidth);
@@ -263,7 +256,7 @@ export function ChatPage({
   // M8: the model status button. Checked on sign-in, every 30 s and when clicked (a click
   // skips the server's short cache). "Connected" only after the backend confirmed the
   // pinned model and authenticated gateway access (modelStatusView.ts).
-  const [served, setServed] = useState<ModelStatus | null>(null);
+  // (The served model is no longer echoed under answers; the status button shows it.)
   const [check, setCheck] = useState<CheckOutcome>({ kind: "checking" });
   const checkSeq = useRef(0);
   // The last result shown, and whether one failure after it is being checked again.
@@ -284,7 +277,6 @@ export function ChatPage({
         }
         held.current = false;
         settled.current = outcome;
-        setServed(outcome.kind === "status" ? outcome.status : null);
         setCheck(outcome);
         if (outcome.kind === "session_ended") onSessionEnded();
       };
@@ -603,7 +595,8 @@ export function ChatPage({
       }
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key === ".") {
         e.preventDefault();
-        setSideHidden((h) => !h);
+        if (window.matchMedia(NARROW).matches) setOpen((o) => !o);
+        else setSideHidden((h) => !h);
         return;
       }
       // On a Mac, Option with an arrow moves the cursor by a word.
@@ -785,6 +778,7 @@ export function ChatPage({
   );
 
   const showPanel = panelOpen && view === "chat";
+  const sideShown = narrow ? open : !sideHidden;
   const quoteText = (text: string) => {
     const q = quoteFrom(text);
     if (!q) return;
@@ -805,10 +799,34 @@ export function ChatPage({
       className={`eaios-shell app${showPanel ? " panel-open" : ""}${open ? " open" : ""}${sideHidden ? " side-hidden" : ""}${resizing ? " resizing" : ""}`}
       style={sideWidth !== SIDE_DEFAULT ? ({ "--side-w": `${sideWidth}px` } as CSSProperties) : undefined}
     >
-      <header className="top">
-        <button type="button" className="ib menu-btn" aria-label="Open conversations" onClick={() => setOpen(true)}>
-          <Icon k="menu" />
+      <div className="navctl" role="toolbar" aria-label="Sidebar and history">
+        <button
+          type="button"
+          className="ib"
+          aria-label={sideShown ? "Hide the conversations" : "Show the conversations"}
+          title={`${sideShown ? "Hide" : "Show"} the conversations (Ctrl+.)`}
+          aria-expanded={sideShown}
+          aria-controls="eaios-side"
+          onClick={() => (narrow ? setOpen((o) => !o) : setSideHidden((h) => !h))}
+        >
+          <Icon k="sidebar" />
         </button>
+        <span className="sep" aria-hidden />
+        {(["back", "forward"] as const).map((way) => (
+          <button
+            key={way}
+            type="button"
+            className="ib"
+            aria-label={way === "back" ? "Back" : "Forward"}
+            title={way === "back" ? "Back (Alt+Left)" : "Forward (Alt+Right)"}
+            disabled={target[way] === null}
+            onClick={() => travel(way)}
+          >
+            <Icon k={way} />
+          </button>
+        ))}
+      </div>
+      <header className="top">
         <div className="brand">
           <span className="logo" aria-hidden>
             {(identity.tenant.name || "A").slice(0, 1).toUpperCase()}
@@ -819,6 +837,7 @@ export function ChatPage({
           {navButton("chat", "ask", "Ask")}
           {navButton("files", "files", "Files")}
           {navButton("approvals", "appr", "Approvals", canEmail ? pending : 0)}
+          {canEmail ? navButton("tasks", "cal", "Scheduled tasks") : null}
           {showActivity ? navButton("activity", "act", "Activity") : null}
           {navButton("settings", "gear", "Settings")}
         </nav>
@@ -898,20 +917,6 @@ export function ChatPage({
               <Icon k="search" />
               Search
             </button>
-            <button
-              type="button"
-              className="btn hide-side"
-              aria-label="Hide the sidebar"
-              title="Hide the sidebar (Ctrl+.)"
-              aria-expanded
-              aria-controls="eaios-side"
-              onClick={() => {
-                setSideHidden(true);
-                setOpen(false);
-              }}
-            >
-              <Icon k="sidebar" />
-            </button>
           </div>
         </div>
         <div className="chat-list">
@@ -973,7 +978,7 @@ export function ChatPage({
               <div className="b">No scheduled tasks yet.</div>
             ) : (
               schedules.slice(0, 4).map((s) => (
-                <button key={s.schedule_id} type="button" className="b" onClick={() => go("approvals")}>
+                <button key={s.schedule_id} type="button" className="b" onClick={() => go("tasks")}>
                   <Icon k="clock" />
                   <span>
                     {s.title || s.question} · {ruleText(s)}
@@ -993,30 +998,6 @@ export function ChatPage({
       <main className="main">
         <section className="ask-view" hidden={view !== "chat"} aria-label="Ask">
           <div className="scope">
-            <button
-              type="button"
-              className="ib sm side-show"
-              aria-label="Show the sidebar"
-              title="Show the sidebar (Ctrl+.)"
-              aria-expanded={false}
-              aria-controls="eaios-side"
-              onClick={() => setSideHidden(false)}
-            >
-              <Icon k="sidebar" />
-            </button>
-            {(["back", "forward"] as const).map((way) => (
-              <button
-                key={way}
-                type="button"
-                className="ib sm"
-                aria-label={way === "back" ? "Back" : "Forward"}
-                title={way === "back" ? "Back (Alt+Left)" : "Forward (Alt+Right)"}
-                disabled={target[way] === null}
-                onClick={() => travel(way)}
-              >
-                <Icon k={way} />
-              </button>
-            ))}
             <Icon k="lock" />
             <span>
               Limited to what <b>{firstName}</b> can open:
@@ -1037,7 +1018,7 @@ export function ChatPage({
               <Icon k="panel" /> Sources {sourceCount ? <b>{sourceCount}</b> : null}
             </button>
           </div>
-          <div className="feed" aria-label="Conversation">
+          <div className={`feed${conversation ? "" : " is-empty"}`} aria-label="Conversation">
             <div className="feed-in" ref={threadRef} onMouseUp={onThreadMouseUp} onContextMenu={onThreadContextMenu}>
               {!conversation ? (
                 <div className="empty">
@@ -1047,22 +1028,12 @@ export function ChatPage({
                   <p className="muted">
                     Ask about company data and documents. Every answer shows its sources and is limited to what you can open.
                   </p>
-                  <div className="sugs">
-                    {SUGGESTIONS.map(([k, q]) => (
-                      <button key={q} type="button" className="sug" dir={isArabic(q) ? "rtl" : undefined} disabled={!sendable} onClick={() => ask(q)}>
-                        <small>{k}</small>
-                        {q}
-                      </button>
-                    ))}
-                  </div>
-                  <p className="muted small empty-note">{INDEPENDENT_NOTE}</p>
                 </div>
               ) : (
                 turns.map((turn) => (
                   <Answer
                     key={turn.id}
                     turn={turn}
-                    served={served}
                     focused={focus?.turnId === turn.id ? focus.citationId : null}
                     onCite={(id) => openCitation(turn.id, id)}
                     onCancel={() => void cancel(turn)}
@@ -1087,8 +1058,6 @@ export function ChatPage({
             onChange={setDraft}
             disabled={!sendable}
             onSubmit={() => ask(draft, quote)}
-            onAttach={onAttach}
-            attachTitle={attachTitle}
             busy={busy && Boolean(activeId)}
             onQueue={queueDraft}
             queued={queue.filter((q) => q.conversationId === activeId)}

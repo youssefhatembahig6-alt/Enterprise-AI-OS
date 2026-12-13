@@ -6,7 +6,7 @@
  */
 import { useEffect, useState } from "react";
 import { actions, type Recipient } from "../actions";
-import { ApiError, modelFailureText, TEST_ALLOW_FAKE_MODEL, type ModelStatus } from "../api";
+import { ApiError, modelFailureText } from "../api";
 import type { Turn } from "../chatState";
 import { copyWhole } from "../clipboard";
 import { prepareEmailDraft, recipientChoice } from "../emailDraft";
@@ -14,63 +14,10 @@ import { fetchRunFigure, fetchRunPdf, type RunFigure, type RunPdf } from "../rep
 import { citationKind, citationNumber, HANDLER_LABELS, quotedPassages, runKind, type RunView } from "../runView";
 import { suggestTask } from "../scheduledTasks";
 import type { TaskFields } from "../actions";
-import { GENERAL_LABEL, LEGAL_LABEL, verificationText } from "../verification";
+import { answerChecks, isChecked, verificationText } from "../verification";
 import { citationMeta, citationName } from "./citations";
 import { isArabic } from "./text";
 import { Icon, Modal } from "./ui";
-
-function shortModel(name: string | null | undefined, revision: string | null | undefined): string {
-  const base = (name ?? "model").split("/").pop() ?? "model";
-  return revision ? `${base} @${revision.slice(0, 7)}` : base;
-}
-
-/** The checks the server reports for this answer, in plain words. */
-function verifyPills(view: RunView, served: ModelStatus | null): { text: string; warn: boolean }[] {
-  const pills: { text: string; warn: boolean }[] = [];
-  const v = view.done?.verification;
-  if (v) {
-    if (v.label === GENERAL_LABEL) {
-      // Only the General badge, unless the reply is not from the real model (below).
-    } else if (v.label === LEGAL_LABEL) {
-      pills.push({ text: "Exact contract passages", warn: false });
-      pills.push({ text: "Dates re-derived by fixed rules · no model", warn: false });
-    } else if (v.label.startsWith("figures_verified_")) {
-      pills.push({ text: "Numbers match query rows", warn: false });
-      pills.push(
-        v.narrative === "verified"
-          ? { text: "Summary checked (development checker)", warn: false }
-          : v.narrative === "calculated"
-            ? { text: "Answer calculated from those numbers", warn: false }
-            : v.narrative === "numbers_checked"
-              ? { text: "Every number in the summary checked", warn: false }
-              : { text: "Summary withheld", warn: true },
-      );
-    } else if (v.label === "answer_quotes_verified_dev_checked") {
-      pills.push({
-        text: v.uncited_sentences ? "Cited sentences quote a source you can open" : "Every sentence quotes a source you can open",
-        warn: false,
-      });
-      pills.push({ text: "Claims checked (development checker)", warn: false });
-    } else {
-      pills.push({ text: "Verification details unavailable", warn: true });
-    }
-  }
-  const sources = new Set(view.citations.map((c) => c.document_id ?? c.evidence_id)).size;
-  if (view.done?.outcome === "published" && sources) {
-    pills.push({ text: `${sources} source${sources === 1 ? "" : "s"} allowed`, warn: false });
-  }
-  if (view.done?.abstention && view.done.abstention.code !== "clarification_needed") {
-    pills.push({ text: "No sources used", warn: true });
-  }
-  if (view.fakeLabel) {
-    pills.push({ text: TEST_ALLOW_FAKE_MODEL ? "FAKE inference — not a model" : "Not from the real model", warn: true });
-  }
-  if (view.done?.inference === "gateway" && view.done.outcome === "published" && v?.label !== GENERAL_LABEL) {
-    const m = v?.model ?? (served?.verified ? { name: served.chat?.model, revision: served.chat?.revision } : null);
-    pills.push({ text: `Real model · ${m ? shortModel(m.name, m.revision) : "gateway"}`, warn: false });
-  }
-  return pills;
-}
 
 /** The answer as plain text (Copy): the sentences, or the report title and its table. */
 function answerText(view: RunView): string {
@@ -115,10 +62,8 @@ function ReportFigure({ token, runId }: { token: string; runId: string }) {
   if (!figure) return null;
   return (
     <figure className="block report-figure" dir="ltr">
+      {/* The server's caption (figure number, chart notes) stays available to screen readers. */}
       <img src={figure.image} alt={`Chart. ${figure.caption}`} />
-      <figcaption className="legend" dir="auto">
-        {figure.caption}
-      </figcaption>
     </figure>
   );
 }
@@ -307,7 +252,6 @@ function EmailModal({
 
 export function Answer({
   turn,
-  served,
   focused,
   onCite,
   onCancel,
@@ -320,7 +264,6 @@ export function Answer({
   onSchedule,
 }: {
   turn: Turn;
-  served: ModelStatus | null;
   focused: string | null;
   onCite: (citationId: string) => void;
   onCancel: () => void;
@@ -365,14 +308,19 @@ export function Answer({
   const live = turn.running && !view.done;
   const handler = view.handler ?? view.done?.handler ?? null;
   const handlerLabel = view.handlerLabel ?? (handler ? HANDLER_LABELS[handler] : null) ?? null;
-  const pills = finished ? verifyPills(view, served) : [];
+  const pills = finished ? answerChecks(view) : [];
   const stopped = view.done?.outcome === "cancelled";
-  const checked = finished && view.done?.outcome === "published" && verification?.tone === "ok";
+  const checked = finished && isChecked(view);
   const sourceCount = new Set(view.citations.map((c) => c.document_id ?? c.evidence_id ?? c.citation_id)).size;
   const published = view.done?.outcome === "published" && Boolean(view.runId);
   const title = view.title ?? "Verified report";
   const plain = answerText(view);
   const rtl = arabic || (askedInArabic && kind !== "report" && isArabic(plain));
+  // What the report's figures mean (date basis, statuses, tax, currency): under Details.
+  const definition =
+    kind === "report" && view.definition
+      ? `Definition: ${String(view.definition.date_basis ?? "order_date") === "invoice_issue_date" ? "invoice issue date" : "order date"} basis; included statuses ${(view.definition.included_statuses as string[]).join(", ")} (excluded ${(view.definition.excluded_statuses as string[]).join(", ") || "none"}); ${String(view.definition.tax_treatment)}; currency ${String(view.definition.currency)}.`
+      : null;
 
   const steps = (
     <div className="steps" aria-live="polite">
@@ -475,16 +423,7 @@ export function Answer({
             </button>
           ) : null}
         </div>
-        {live || !view.steps.length ? (
-          steps
-        ) : (
-          <details className="stp">
-            <summary>
-              {view.steps.length} step{view.steps.length === 1 ? "" : "s"} · how this answer was made
-            </summary>
-            {steps}
-          </details>
-        )}
+        {live ? steps : null}
 
         <div className={`txt${live && (view.sentences.length || view.table) ? " cursor" : ""}`}>
           {kind === "clarify" && view.done?.abstention ? <p dir="auto">{view.done.abstention.message}</p> : null}
@@ -561,13 +500,6 @@ export function Answer({
         ) : null}
         {kind === "report" && published && view.runId ? <ReportFigure token={token} runId={view.runId} /> : null}
         {kind === "report" && !calculated ? <div className="txt block">{sentences}</div> : null}
-        {kind === "report" && view.definition ? (
-          <p className="muted small block" dir="ltr">
-            Definition: {String(view.definition.date_basis ?? "order_date") === "invoice_issue_date" ? "invoice issue date" : "order date"} basis; included statuses{" "}
-            {(view.definition.included_statuses as string[]).join(", ")} (excluded {(view.definition.excluded_statuses as string[]).join(", ") || "none"});{" "}
-            {String(view.definition.tax_treatment)}; currency {String(view.definition.currency)}.
-          </p>
-        ) : null}
         {kind === "answer" && arabic
           ? quotedPassages(view).map((c) => (
               <figure key={c.citation_id} className="original-quote block" dir="ltr">
@@ -583,13 +515,25 @@ export function Answer({
             ))
           : null}
 
-        {finished && (verification || pills.some((p) => !p.warn)) && (kind === "report" || kind === "answer") ? (
-          <div className={`check${verification?.tone === "warn" ? " warn" : ""}`} dir="ltr">
-            <div>
-              {verification?.tone === "warn" ? "!" : "✓"} {pills.filter((p) => !p.warn).map((p) => p.text).join(" · ") || "Checked"}
-            </div>
-            {verification ? <div className="muted">{verification.text}</div> : null}
-          </div>
+        {finished && verification?.tone === "warn" && (kind === "report" || kind === "answer") ? (
+          <p className="check warn" role="note" dir="ltr">
+            ! {verification.text}
+          </p>
+        ) : null}
+
+        {finished && (view.steps.length || verification || definition) ? (
+          <details className="stp details" dir="ltr">
+            <summary>Details</summary>
+            {definition ? <p className="muted small">{definition}</p> : null}
+            {verification?.tone === "ok" || pills.some((p) => !p.warn) ? (
+              <p className="muted small">
+                {[...pills.filter((p) => !p.warn).map((p) => p.text), verification?.tone === "ok" ? verification.text : null]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </p>
+            ) : null}
+            {view.steps.length ? steps : null}
+          </details>
         ) : null}
 
         {finished ? (
