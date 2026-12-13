@@ -136,3 +136,43 @@ Keep the original volumes and the backup folder until the owner decides otherwis
 ## Rehearsal, 13 December 2026
 
 The steps above were rehearsed on `ntlive`, a copy of the live application on the Docker Desktop engine. It was built from the live commit 0cccb6c with the live override file. The 13 December 08:33 UTC live database backup was restored into it: revision 0027, 88 active documents and 29 users. Its stored files were put back at their original keys from byte-identical local sources: 106 versions, covering every active document except the two Drive PDFs. Results are in the [readiness report](../data/niletech-unified-readiness.md).
+
+## Rollback rehearsal and local activation, 13 December 2026 (evening)
+
+**Rollback rehearsal on the replica (`ntlive`, Docker Desktop): passed.** The replica's configuration was first set through `use-niletech`, so the marked block exists as it would on the laptop. Then the procedure above ran end to end:
+
+- stop writes, then take an inventory;
+- stop everything, then take a checkpoint (its `SHA256SUMS` verify);
+- `compose down`;
+- on a separate copy of commit 0cccb6c, run `use-original --checkpoint` (it re-verified the checkpoint first);
+- start Postgres on the original volumes and take an inventory.
+
+`compare` reported the restored inventory **identical** to the replica's original inventory: revision 0027, 88 active documents and 29 users. The rehearsal ran with `NILETECH_PROJECT=ntlive`. Its log and checkpoint are kept privately under `var/unified/rehearsal-*`.
+
+**Drive originals.** The backup's storage archive was restored into a new volume and served by SeaweedFS with no network. Both Drive PDFs are present with the recorded sizes and SHA-256:
+
+| File | Size | SHA-256 (first 12) |
+| --- | ---: | --- |
+| Expense-Guide.pdf | 29,400 bytes | c928980e021b |
+| Travel-Policy.pdf | 29,402 bytes | 1ceef4177a4a |
+
+Only the replica's storage, which was rebuilt from local sources, lacked them.
+
+**Local activation, for development and testing, approved by the owner.**
+
+1. **Backup:** `Grad-wt-local-app/var/backups/niletech-unify-20261213T204047Z`. All 12 checksums verify. It holds revision 0027, 88 active documents, 29 users and 2,792 sales orders. The images are kept as `before-niletech-unify-20261213T204047Z`.
+2. **Copies:** all five volumes were cloned to `eaios-nt_*` and compared file by file with the originals.
+3. **Other stacks:** the `m8val`, `m7acc`, `eaiostest` and `eaios-pdftest` projects and the `ntlive` replica were stopped. Nothing was removed.
+4. **Switch:** the live checkout was detached at the reviewed commit, then `use-niletech` was run. The T4 settings were added: `MODEL_EXPECTED_GPU_MEMORY_UTILIZATION=0.65`, `DOCUMENT_RERANK=true` and `RETRIEVAL_PREFETCH=60`. The earlier configuration is kept as `.env.before-niletech` and `.env.before-t4-settings`.
+5. **Start:** `dev.py up` migrated the copies to 0028. `dev.py model-connect` reports Connected to Qwen/Qwen3-8B-AWQ.
+6. **Corpus import:** all 10 batches were applied with their reviewed fingerprints. The app now has 437 active documents, the import check shows all 419 editions present, and all 553 indexing jobs are done.
+7. **Validation:**
+   - the access probe passed for every reader, and every hidden document returned 404;
+   - smoke 13/13;
+   - Q2 and Q3 SQL sales in English and Arabic, with PDF 200;
+   - SKU and incident citations reopen;
+   - finance's reconciliation is refused for the sales reader;
+   - the travel policy answers;
+   - the web app on localhost:3000 shows Drive "2 PDFs" and Gmail connected.
+
+The original `eaios_*` volumes have not been mounted since the clone. To return to them, follow **Roll back** above.
