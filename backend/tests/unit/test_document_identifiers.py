@@ -1,6 +1,7 @@
 """An answer to "which record" names the record's identifier (general rule, invented data)."""
 
-from app.documents.answers import asks_identifier, missing_identifier
+from app.documents.answers import missing_identifier
+from app.documents.identifiers import asks_identifier
 
 PASSAGES = [
     {
@@ -94,3 +95,26 @@ def test_the_identifier_must_be_of_the_asked_kind_when_the_sources_have_one() ->
     )
     # No identifier of the asked kind in the sources: any named identifier is accepted.
     assert missing_identifier("Which ticket followed?", other, passages) is None
+
+
+def test_identifier_kinds_include_the_word_naming_the_kind() -> None:
+    from app.documents.identifiers import asked_kinds, kind_identifiers
+
+    assert asked_kinds("What is the support ticket number that sales opened?") == [
+        "ticket",
+        "support",
+    ]
+    text = "Sales opened SUP-617 and froze PRJ-26-17."
+    assert kind_identifiers("What is the support ticket number?", text) == {"SUP-617"}
+    assert kind_identifiers("What was the project identifier?", text) == {"PRJ-26-17"}
+    assert kind_identifiers("What did sales freeze?", text) == set()
+
+
+def test_a_passage_with_an_identifier_of_the_asked_kind_ranks_higher() -> None:
+    from app.documents.answers import significant_terms
+    from app.documents.ranking import Candidate, rank
+
+    profile = Candidate("acct", "Account profile", "Sales team owns the account.", False, 0.70)
+    handoff = Candidate("handoff", "Handoff", "Sales opened SUP-512 for the pilot.", False, 0.62)
+    question = "What is the support ticket number that the sales team opened?"
+    assert rank(question, [profile, handoff], significant_terms)[0] == 1

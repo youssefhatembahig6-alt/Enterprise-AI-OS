@@ -43,6 +43,7 @@ from app.chat.arabic import to_arabic
 from app.config import ModelMode, RelevanceFilter, RetrievalMode
 from app.documents import access, evidence, quarterly, ranking, reconciliations, store
 from app.documents import worked as wk
+from app.documents.identifiers import IDENTIFIER, asked_kinds, asks_identifier, of_kind
 from app.documents.qdrant import Hit, QdrantClient, SparseVector
 from app.reporting import store as runs
 from app.reporting.claims import _NUMBER as NUMBER_PATTERN
@@ -1087,50 +1088,6 @@ def unaddressed_parts(question: str, verified: list[dict[str, Any]]) -> list[str
     return [p for p in parts if len(_content_words(p) & said) * 2 < len(_content_words(p))]
 
 
-_IDENTIFIER = re.compile(
-    r"(?<![\w-])(?:[A-Z]{2,6}(?:-[A-Z0-9]+)*-\d[A-Z0-9]*|[A-Z]{1,3}\d{2,})(?![\w-])"
-)
-_RECORD_KINDS = (
-    r"(?:incident|ticket|project|case|batch|release|handoff|order|invoice|contract|"
-    r"account|request|change|problem|issue|sku|po|purchase order)"
-)
-_ASKS_IDENTIFIER = re.compile(
-    rf"\b(?:which|what)\s+(?:\w+\s+)?{_RECORD_KINDS}s?\b(?!\s+(?:policy|process|rule|"
-    rf"procedure|steps?|team|owner|manager|status))"
-    rf"|\b{_RECORD_KINDS}\s+(?:identifier|id|key|code|reference|number)\b"
-    r"|\b(?:identifier|reference number|project key)\b",
-    re.I,
-)
-
-
-def asks_identifier(question: str) -> bool:
-    """Whether the question asks which record it is ("to which incident...", "what was the
-    project identifier...", "the ticket number"), so the answer must name it."""
-
-    return bool(_ASKS_IDENTIFIER.search(question)) and not re.match(
-        r"\s*how\s+(?:many|much)\b", question, re.I
-    )
-
-
-def _asked_kind(question: str) -> str | None:
-    """The record kind the question asks for ("project", "incident"), if it names one."""
-
-    m = re.search(rf"\b({_RECORD_KINDS})s?\b", question, re.I)
-    return m.group(1).lower() if m else None
-
-
-def _of_kind(identifier: str, kind: str) -> bool:
-    """Whether the identifier's letter prefix reads as an abbreviation of the kind: its
-    letters appear in order in the word, from its first letter (PRJ in project, INC in
-    incident, B in batch)."""
-
-    letters = re.match(r"[A-Z]+", identifier)
-    if letters is None or not kind or letters.group(0)[0].lower() != kind[0]:
-        return False
-    rest = iter(kind)
-    return all(ch in rest for ch in letters.group(0).lower())
-
-
 def missing_identifier(
     question: str, verified: list[dict[str, Any]], passages: list[dict[str, Any]]
 ) -> str | None:
@@ -1146,13 +1103,13 @@ def missing_identifier(
         dict.fromkeys(
             found
             for p in passages
-            for found in _IDENTIFIER.findall(f"{p.get('title', '')} {p.get('span_text', '')}")
+            for found in IDENTIFIER.findall(f"{p.get('title', '')} {p.get('span_text', '')}")
             if found not in question
         )
     )
-    kind = _asked_kind(question)
-    wanted = [g for g in given if kind and _of_kind(g, kind)] or given
-    said = {f for v in verified for f in _IDENTIFIER.findall(v.get("text", ""))}
+    kinds = asked_kinds(question)
+    wanted = [g for g in given if any(of_kind(g, k) for k in kinds)] or given
+    said = {f for v in verified for f in IDENTIFIER.findall(v.get("text", ""))}
     if not wanted or said & set(wanted) or (said and wanted is given):
         return None
     return (
