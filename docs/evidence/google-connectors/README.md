@@ -23,7 +23,8 @@ Live stack `eaios` (localhost:3000/8000), branch deployed at 0b8eab5, Qwen3-14B-
 | Access: finance.reader, who is not shared on the folder, asks Drive-only | **real, pass**. Abstained, nothing from the PDFs |
 | Test 8, destructive and failure cases (revoke at Google, deleted or edited file, token refresh failure, uncertain Gmail send) | **mocked only**, by design: these would modify the owner's real Drive or send real mail |
 
-| Live Gmail send (owner approved in chat) | **real, pass**. Live sending turned on, the Test 6 draft approved and sent to niletech.manager.demo@gmail.com at 07:36 UTC: outbox `delivered`, Gmail accepted it in 1 s and returned a message id. Live sending was turned off again right after |
+| Live Gmail send (owner approved in chat) | **real, pass**. Live sending turned on, the Test 6 draft approved and sent to niletech.manager.demo@gmail.com at 07:36 UTC: outbox `delivered`, Gmail accepted it in 1 s and returned a message id. Live sending was turned off again right after; the owner found it in the manager's **Spam** folder (new sender account), then asked for live sending to stay on |
+| Live Gmail send with a PDF (owner asked in chat) | **real, accepted**. Operator ran "total sales in Q1 2026" (published, figures verified), made a Gmail draft to the manager with the report PDF (`verified-report-net-sales-orders-and-tax-q1-2026-fulfilled-orders.pdf`, 17,339 bytes), approved and sent it: `delivered`, Gmail message id returned at 07:41 UTC. Arrival with the attachment is the owner's to confirm |
 
 Not run against real Google: Drive change/delete propagation (would modify real documents), disconnect/reconnect (left connected for the owner).
 
