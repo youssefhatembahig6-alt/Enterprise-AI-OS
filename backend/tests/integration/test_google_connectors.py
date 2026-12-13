@@ -306,8 +306,10 @@ def g(stub_http_url: str, qdrant_url: str, tmp_path_factory: pytest.TempPathFact
         try:
             yield harness
         finally:
-            main.app.state.documents._qdrant.delete_collection(  # type: ignore[attr-defined]
-                main.app.state.report_runner.documents_workflow.collection()  # type: ignore[attr-defined]
+            main_app = main.app
+            assert isinstance(main_app, FastAPI)
+            main_app.state.documents._qdrant.delete_collection(
+                main_app.state.report_runner.documents_workflow.collection()
             )
             for c in clients:
                 c.__exit__(None, None, None)
@@ -462,7 +464,7 @@ def test_drive_then_gmail_share_one_connection_in_either_order(g: G) -> None:
         owner_exec(
             g.db, "UPDATE google_connections SET access_token_expires_at = now() - interval '1 s'"
         )
-        google = g.client.app.state.google  # type: ignore[attr-defined]
+        google = _app(g).state.google
         tenant = g.db.foundation.tenants["niletech"].id
         assert google.access_token(tenant, order[1]).generation == first.generation
         status = g.status(g.token(OPERATOR))
@@ -481,7 +483,7 @@ def test_tokens_are_sealed_at_rest(g: G) -> None:
 
 def test_refresh_then_revocation_at_google_requires_reconnect(g: G) -> None:
     g.reset("drive")
-    google = g.client.app.state.google  # type: ignore[attr-defined]
+    google = _app(g).state.google
     tenant = g.db.foundation.tenants["niletech"].id
     first = google.access_token(tenant, "drive")
     g.fake.expire_access_tokens()
@@ -749,7 +751,7 @@ def test_stale_permissions_deny_drive_answers(g: G) -> None:
 def test_a_sync_that_outlives_a_reconnect_is_superseded(g: G) -> None:
     g.reset("drive")
     g.synced()
-    sync = g.client.app.state.drive_sync  # type: ignore[attr-defined]
+    sync = _app(g).state.drive_sync
     real = sync.oauth_clients
 
     def reconnect_mid_run(tenant_id: Any) -> Any:
@@ -864,7 +866,7 @@ def test_an_approved_report_goes_through_gmail_once_with_the_exact_pdf(g: G) -> 
     # A repeat click with the same approval is refused; nothing else is sent.
     again = _send(g.client, token, draft, "x" * 43)
     assert again.status_code >= 400
-    delivery = g.client.app.state.email_delivery  # type: ignore[attr-defined]
+    delivery = _app(g).state.email_delivery
     assert delivery.deliver(row.execution_key, row.tenant_id) != "delivered"
     assert len(g.fake.sent) == before + 1
 
@@ -872,7 +874,7 @@ def test_an_approved_report_goes_through_gmail_once_with_the_exact_pdf(g: G) -> 
 def test_concurrent_dispatch_sends_once(g: G) -> None:
     g.reset("gmail")
     token, draft = _report_draft(g)
-    state = g.client.app.state  # type: ignore[attr-defined]
+    state = _app(g).state
     delivery = state.email_delivery
     dispatch, state.actions.dispatch = state.actions.dispatch, None
     before = len(g.fake.sent)
@@ -951,7 +953,7 @@ def test_a_timeout_is_uncertain_and_never_resent(g: G) -> None:
     row = _wait(g, draft["action_id"], {"uncertain"})
     assert row.status_reason == "gmail_ambiguous"
     assert len(g.fake.sent) == before + 1  # Google did accept it
-    delivery = g.client.app.state.email_delivery  # type: ignore[attr-defined]
+    delivery = _app(g).state.email_delivery
     delivery.deliver(row.execution_key, row.tenant_id)
     delivery.reconcile(row.execution_key, row.tenant_id)
     row = _outbox(g, draft["action_id"])
@@ -990,7 +992,7 @@ def test_a_refused_connection_is_retried_and_sent_once(g: G) -> None:
     row = _wait(g, draft["action_id"], {"pending"})
     assert row.status_reason == "not_sent_retry" and row.attempts == 1
     assert len(g.fake.sent) == before
-    assert g.client.app.state.action_worker.tick()["deliver"] == ["delivered"]  # type: ignore[attr-defined]
+    assert _app(g).state.action_worker.tick()["deliver"] == ["delivered"]
     assert _outbox(g, draft["action_id"]).status == "delivered"
     assert len(g.fake.sent) == before + 1
 
@@ -1179,6 +1181,73 @@ def test_demo_users_are_added_once_and_existing_users_are_never_changed(g: G) ->
     assert r.status_code == 202, r.text
     r = client.post(f"{PREFIX}/disconnect", json={"service": "all"}, headers=auth(token))
     assert r.status_code == 200, r.text
+
+
+def _users_and_roles(g: G) -> list[int]:
+    return [
+        int(owner_exec(g.db, f"SELECT count(*) FROM {t}").scalar_one())  # noqa: S608 - fixed
+        for t in ("users", "user_roles", "role_capabilities")
+    ]
+
+
+def test_an_administrator_cannot_be_the_template_for_demo_users(g: G) -> None:
+    from app.google.demo import provision_demo_users
+
+    admin = owner_exec(
+        g.db,
+        "SELECT u.email FROM users u JOIN user_roles ur ON ur.user_id = u.id"
+        " JOIN role_capabilities rc ON rc.role_id = ur.role_id JOIN tenants t"
+        " ON t.id = u.tenant_id WHERE t.slug = 'niletech' AND rc.capability = 'identity.admin'"
+        " LIMIT 1",
+    ).scalar_one()
+    before = _users_and_roles(g)
+    with pytest.raises(ValueError, match="administrative capabilities"):
+        provision_demo_users(
+            g.db.owner_engine, "niletech", "x.op@example.test", ["x.rcpt@example.test"], admin
+        )
+    assert _users_and_roles(g) == before
+
+
+def test_a_widened_operator_role_is_refused_not_reused(g: G) -> None:
+    from app.google.demo import provision_demo_users
+
+    tenant = g.db.foundation.tenants["niletech"].id
+    role = owner_exec(
+        g.db,
+        "INSERT INTO roles (tenant_id, key, name) VALUES (:t, 'google_operator', 'Widened')"
+        " ON CONFLICT (tenant_id, key) DO UPDATE SET name = EXCLUDED.name RETURNING id",
+        {"t": tenant},
+    ).scalar_one()
+    owner_exec(
+        g.db,
+        "INSERT INTO role_capabilities (tenant_id, role_id, capability)"
+        " VALUES (:t, :r, 'identity.admin') ON CONFLICT DO NOTHING",
+        {"t": tenant, "r": role},
+    )
+    before = _users_and_roles(g)
+    try:
+        with pytest.raises(ValueError, match="other capabilities"):
+            provision_demo_users(
+                g.db.owner_engine, "niletech", "y.op@example.test", [], g.email(FINANCE)
+            )
+        assert _users_and_roles(g) == before  # nothing created, the role not widened further
+    finally:
+        owner_exec(
+            g.db,
+            "DELETE FROM role_capabilities WHERE role_id = :r AND capability = 'identity.admin'",
+            {"r": role},
+        )
+
+
+def test_demo_users_need_a_department(g: G) -> None:
+    from app.google.demo import provision_demo_users
+
+    before = _users_and_roles(g)
+    with pytest.raises(ValueError, match="department"):
+        provision_demo_users(
+            g.db.owner_engine, "niletech", "z.op@example.test", [], g.email(FINANCE), department=" "
+        )
+    assert _users_and_roles(g) == before
 
 
 # -- The allowed Drive root is enforced at every authorization point --------------------

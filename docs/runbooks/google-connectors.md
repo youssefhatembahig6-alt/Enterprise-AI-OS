@@ -47,6 +47,10 @@ Never paste a client secret, token or key value into chat, a ticket, a screensho
    - The new operator also gets two narrow roles and nothing else administrative: `google_operator` (`tenant.config`, tenant-wide: connect, switch, disconnect) and `google_sources_admin` (`resource.admin` for `GOOGLE_DRIVE_DEPARTMENT` only: set up and sync the folder). No user administration and no audit reading.
    - `--manager` records that user as the operator's manager, so "my manager" and the email dialog's preselected recipient point at them.
    - An existing user is never changed. The command also turns on the `google_drive` and `gmail` connectors for the tenant.
+   - The command refuses, and changes nothing, when:
+     - the `--like` user holds anything beyond reading content (`resource.read`, `dataset.query`), because its roles and groups would be copied;
+     - a role named `google_operator` or `google_sources_admin` already exists with any other capability;
+     - the department is empty.
 7. In Drive, keep the folder owned by the demo account, with General access *Restricted*, and share it (Viewer) with each person who should read it, by the same email as their app account. Sharing decides who may read each PDF; link or domain sharing grants nobody. For a test fixture, `python -m app.cli google-demo-pdfs` writes two synthetic PDFs.
 
 ## 2. Connecting (in the app)

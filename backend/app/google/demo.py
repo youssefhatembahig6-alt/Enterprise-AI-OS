@@ -90,6 +90,8 @@ class Provisioned:
 # tenant.config tenant-wide (connect, switch, disconnect Google) and resource.admin for the
 # Drive department only (create and sync the folder's source). No identity.admin or
 # audit.read (unlike access_admin).
+# What the --like template may hold: content reading only. Its roles and groups are copied.
+TEMPLATE_CAPABILITIES = frozenset({"resource.read", "dataset.query"})
 OPERATOR_ROLES = (
     ("google_operator", "Google connector operator", "tenant.config", False),
     ("google_sources_admin", "Google Drive source administrator", "resource.admin", True),
@@ -123,6 +125,27 @@ def provision_demo_users(
         ).one_or_none()
         if template is None:
             raise ValueError("the --like user was not found in that tenant")
+        if template.status != "active":
+            raise ValueError("the --like user is not active")
+        if not department or not department.strip():
+            raise ValueError("a department is required for the Drive sources role")
+        # New users copy the template's roles and groups, so it must be a plain reader: any
+        # administrative capability would be inherited by every new demo user.
+        held = set(
+            conn.execute(
+                text(
+                    "SELECT DISTINCT rc.capability FROM user_roles ur"
+                    " JOIN role_capabilities rc ON rc.role_id = ur.role_id"
+                    " WHERE ur.user_id = :u"
+                ),
+                {"u": template.id},
+            ).scalars()
+        )
+        if extra := held - TEMPLATE_CAPABILITIES:
+            raise ValueError(
+                "the --like user holds administrative capabilities"
+                f" ({', '.join(sorted(extra))}); choose a reader account"
+            )
         operator_id = None
         wanted = [(operator, "operator")] if operator else []
         wanted += [(r, "recipient") for r in recipients]
@@ -210,11 +233,25 @@ def provision_demo_users(
 def _ensure_role(
     conn: Connection, tenant_id: object, key: str, name: str, capability: str
 ) -> object:
-    """The tenant's role ``key`` with exactly ``capability`` (created when missing)."""
+    """The tenant's role ``key`` with exactly ``capability`` (created when missing). An
+    existing role with that key that grants anything else is refused, never widened or
+    reused: the operator would inherit whatever it grants."""
 
     role_id = conn.execute(
         text("SELECT id FROM roles WHERE tenant_id = :t AND key = :k"), {"t": tenant_id, "k": key}
     ).scalar()
+    if role_id is not None:
+        grants = set(
+            conn.execute(
+                text("SELECT capability FROM role_capabilities WHERE role_id = :r"),
+                {"r": role_id},
+            ).scalars()
+        )
+        if grants - {capability}:
+            raise ValueError(
+                f"role {key} already exists with other capabilities"
+                f" ({', '.join(sorted(grants - {capability}))}); it was not used or changed"
+            )
     if role_id is None:
         role_id = conn.execute(
             text("INSERT INTO roles (tenant_id, key, name) VALUES (:t, :k, :n) RETURNING id"),
