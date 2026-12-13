@@ -80,8 +80,8 @@ const INDEPENDENT_NOTE =
  * with the employee's own access (the reference pack's data and policies). */
 const SUGGESTIONS: [string, string][] = [
   ["Sales", "What were net sales in Q2 2026 compared with Q1 2026?"],
-  ["Finance", "What is the approval limit for expense claims?"],
-  ["Policy", "How many days of annual leave do employees in Egypt get?"],
+  ["Finance", "Under the Expense Policy, what is the approval threshold?"],
+  ["Policy", "How many days in advance must business travel be booked?"],
   ["عربي", "كم كان صافي المبيعات في الربع الثاني 2026؟"],
 ];
 

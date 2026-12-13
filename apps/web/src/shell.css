@@ -377,6 +377,7 @@ dialog.searchbox .snote { margin-top: 10px; }
 .eaios-shell #scheduled-tasks .card { border: 0; padding: 0; margin: 16px 0 0; background: none; box-shadow: none; }
 .eaios-shell #scheduled-tasks .card h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
 
+.eaios-shell .admin-tabs { flex-wrap: wrap; margin-bottom: 14px; }
 @media (max-width: 900px) {
   .eaios-shell.app, :root.skin-atlas .eaios-shell.app, :root.skin-oasis .eaios-shell.app,
   .eaios-shell.app.panel-open, :root.skin-atlas .eaios-shell.app.panel-open { grid-template-columns: minmax(0, 1fr); grid-template-areas: "top" "main"; grid-template-rows: auto minmax(0, 1fr); }

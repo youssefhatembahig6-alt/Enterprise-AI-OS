@@ -1,3 +1,4 @@
+import { Icon } from "./shell/ui";
 import { Alert, Button, Card, Field, StatusPill, type StatusTone } from "@eaios/ui";
 import {
   useCallback,
@@ -649,17 +650,19 @@ export function AdminPanel({ token, identity, settings, onSettings }: { token: s
     { key: "organization", label: "Organization", show: holds(identity, "tenant.config", true) },
   ];
   const visible = tabs.filter((t) => t.show);
-  const [tab, setTab] = useState<Tab | null>(visible[0]?.key ?? null);
+  // The Activity page opens on the audit log when the role may read it.
+  const [tab, setTab] = useState<Tab | null>(
+    (visible.find((t) => t.key === "audit") ?? visible[0])?.key ?? null,
+  );
   if (visible.length === 0 || tab === null) return null;
   return (
-    <Card title="Administration">
-      <div className="mb-4 flex flex-wrap gap-2" role="tablist">
+    <Card title={<><Icon k="lock" /> Administration</>}>
+      <div className="seg admin-tabs" role="tablist" aria-label="Administration">
         {visible.map((t) => (
           <button
             key={t.key}
             role="tab"
             aria-selected={tab === t.key}
-            className={`h-9 rounded-md px-3 text-sm ${tab === t.key ? "bg-primary text-primary-fg" : "border border-border hover:bg-muted"}`}
             onClick={() => setTab(t.key)}
           >
             {t.label}
