@@ -24,6 +24,11 @@
     python scripts/dev.py check               local Ruff, Mypy, unit tests, frontend lint/typecheck/build
     python scripts/dev.py lock                regenerate Python lockfiles (hashes)
     python scripts/dev.py openapi             regenerate docs/openapi.json
+    python scripts/dev.py google-key          create var/secrets/google/token.key (the Google
+                                              token-encryption key; never overwrites one)
+    python scripts/dev.py google-fake-client  write the fake Google's client file (development
+                                              only; no real credentials)
+    python scripts/dev.py google-status       is the Google setup complete? (no secret values)
     python scripts/dev.py DESTROY-LOCAL-DATA --yes-delete-my-local-eaios-data
                                               DESTRUCTIVE: removes this project's containers
                                               AND volumes (all local users, tenants, sessions)
@@ -145,10 +150,108 @@ def add_report_role() -> None:
     print("report role ready; now run: python3 scripts/dev.py up")
 
 
+CONTAINER_UID = 10001  # the backend image's user (backend/Dockerfile)
+GOOGLE_SECRETS = ROOT / "var" / "secrets" / "google"
+
+
+def _container_can_read(path: Path, directory: bool = False) -> None:
+    """Let the container user read a secret file without making it world-readable."""
+
+    if os.name == "nt" or not shutil.which("setfacl"):
+        print(f"note: give uid {CONTAINER_UID} read access to {path} (no setfacl here)")
+        return
+    mode = "rx" if directory else "r"
+    run(["setfacl", "-m", f"u:{CONTAINER_UID}:{mode}", str(path)])
+
+
+def google_dir() -> None:
+    if not GOOGLE_SECRETS.exists():
+        GOOGLE_SECRETS.mkdir(parents=True, mode=0o750)
+        _container_can_read(GOOGLE_SECRETS, directory=True)
+
+
+def google_key() -> None:
+    """32 random bytes, base64, mode 0640. Refuses to replace an existing key: that would
+    make every stored Google token unreadable (the connection would need reconnecting)."""
+
+    import base64
+
+    google_dir()
+    target = GOOGLE_SECRETS / "token.key"
+    try:
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o640)
+    except FileExistsError:
+        print(f"{target} already exists; leaving it unchanged")
+        return
+    with os.fdopen(fd, "w") as handle:
+        handle.write(base64.b64encode(secrets.token_bytes(32)).decode() + "\n")
+    _container_can_read(target)
+    print(f"wrote {target} (value not shown)")
+    print("set in .env: GOOGLE_TOKEN_KEY_FILE=/run/secrets/eaios-google/token.key")
+
+
+def google_fake_client() -> None:
+    """The fake Google's own client file (fake id and secret, development only)."""
+
+    import json
+
+    google_dir()
+    target = GOOGLE_SECRETS / "fake-client.json"
+    if target.exists():
+        print(f"{target} already exists; leaving it unchanged")
+        return
+    web = {
+        "client_id": "fake-client.apps.googleusercontent.com",
+        "client_secret": "fake-client-secret",
+        "redirect_uris": ["http://localhost:8000/connectors/google/callback"],
+    }
+    target.write_text(json.dumps({"web": web}, indent=2) + "\n")
+    os.chmod(target, 0o640)
+    _container_can_read(target)
+    print(f"wrote {target} (fake values only)")
+
+
+def google_status() -> None:
+    """Which Google pieces are in place, without printing any secret value."""
+
+    import json
+
+    env = ROOT / ".env"
+    values: dict[str, str] = {}
+    if env.exists():
+        for line in env.read_text().splitlines():
+            if "=" in line and not line.lstrip().startswith("#"):
+                key, _, value = line.partition("=")
+                values[key.strip()] = value.strip()
+    client = GOOGLE_SECRETS / "client.json"
+    checks = {"var/secrets/google/token.key": (GOOGLE_SECRETS / "token.key").is_file()}
+    checks["var/secrets/google/client.json"] = client.is_file()
+    if client.is_file():
+        try:
+            web = json.loads(client.read_text()).get("web") or {}
+            uris = web.get("redirect_uris") or []
+            ok = "http://localhost:8000/connectors/google/callback" in uris
+            checks["client is a Web application with the exact redirect URI"] = ok
+        except (OSError, ValueError):
+            checks["client.json is readable JSON"] = False
+    for key in (
+        "GOOGLE_OAUTH_CLIENT_FILE", "GOOGLE_TOKEN_KEY_FILE", "GOOGLE_DEMO_TENANT",
+        "GOOGLE_DEMO_ACCOUNT", "GOOGLE_DRIVE_ALLOWED_ROOT", "GMAIL_DEMO_RECIPIENTS",
+    ):
+        checks[f".env {key} set"] = bool(values.get(key))
+    for name, ok in checks.items():
+        print(f"{'ok     ' if ok else 'MISSING'} {name}")
+    live = values.get("GMAIL_LIVE_SEND_ENABLED", "false").lower() == "true"
+    print(f"GMAIL_LIVE_SEND_ENABLED={'true (real Gmail sends allowed)' if live else 'false'}")
+    if values.get("GOOGLE_FAKE_BASE_URL"):
+        print("GOOGLE_FAKE_BASE_URL is set: the app talks to the FAKE Google")
+
+
 def up() -> None:
-    # compose.yaml mounts ./var/connectors. If it is missing, Docker creates it and var/ as
-    # root, and `seed` then cannot write the credentials file.
+    # compose.yaml mounts ./var/connectors and ./var/secrets/google. If one is missing,
+    # Docker creates it (and var/) as root, and `seed` then cannot write the credentials file.
     (ROOT / "var" / "connectors").mkdir(parents=True, exist_ok=True)
+    google_dir()
     compose("up", "--build", "-d", "--wait")
     print("web app: http://localhost:3000 (no model needed; see model-connect)")
 
@@ -235,6 +338,9 @@ def main() -> None:
         "check": check,
         "lock": lock,
         "openapi": lambda: run([tool("python"), "-m", "app.cli", "export-openapi"], cwd=BACKEND),
+        "google-key": google_key,
+        "google-fake-client": google_fake_client,
+        "google-status": google_status,
     }
     if command == "DESTROY-LOCAL-DATA":
         destroy(rest)
