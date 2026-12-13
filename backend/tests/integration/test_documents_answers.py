@@ -962,3 +962,21 @@ def test_a_sentence_saying_the_documents_are_silent_is_a_gap_not_a_citation(
     completeness = stream.done["verification"]["completeness"]
     assert completeness["complete"] is False
     assert completeness["unstated"] == [silent]
+
+
+def test_reranking_keeps_citations_and_scope(
+    corpus: Any, documents_db: DbHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, ids, _ = corpus
+    deps = workflow(client).deps
+    monkeypatch.setattr(
+        deps, "settings", deps.settings.model_copy(update={"document_rerank": True})
+    )
+    for reader in ("niletech/denied-reader", "isolation-test/finance-reader"):
+        denied = ask_docs(client, documents_db, reader, FINANCE_Q)
+        assert denied.done["outcome"] == "abstained"
+        assert not denied.of("citation")
+        assert_no_markers(denied.raw)
+    answer = ask_docs(client, documents_db, "niletech/finance-reader", FINANCE_Q)
+    assert answer.done["outcome"] == "published"
+    assert answer.of("citation")[0].data["document_id"] == ids["finance-q1-commentary"]

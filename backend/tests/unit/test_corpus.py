@@ -231,3 +231,19 @@ def test_probe_recognises_an_earlier_upload_by_its_bytes() -> None:
         {"document_id": "d", "title": "Department note", "current_version": 1, "versions": []},
     ]
     assert editions_of(rows, [doc]) == {"a": doc.label, "b": doc.label}
+
+
+def test_probe_requires_every_active_login_and_complete_coverage() -> None:
+    from app.business_data.corpus_probe import passed
+
+    ok = {"hidden_404": 2, "hidden_checked": 2, "missing": [], "unexpected": []}
+    report: dict[str, Any] = {
+        u.key: ok if u.status == "active" else "sign-in refused 401"
+        for u in corpus.TENANT.users.values()
+    }
+    report["corpus_documents"] = 3
+    assert passed(report, 3)
+    assert not passed(report, 4)
+    for result in ("no credentials", "sign-in refused 401", {**ok, "hidden_404": 1}):
+        assert not passed({**report, "sales-reader": result}, 3)
+    assert not passed({**report, "inactive-reader": ok}, 3)

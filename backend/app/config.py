@@ -172,6 +172,7 @@ class Settings(BaseSettings):
     )
     # Start dense (roadmap); switch to hybrid only after the recorded comparison.
     retrieval_mode: RetrievalMode = Field(default=RetrievalMode.DENSE, alias="RETRIEVAL_MODE")
+    document_rerank: bool = Field(default=False, alias="DOCUMENT_RERANK")
     retrieval_top_k: int = Field(default=5, alias="RETRIEVAL_TOP_K", ge=1, le=10)
     retrieval_prefetch: int = Field(default=20, alias="RETRIEVAL_PREFETCH", ge=5, le=100)
     relevance_filter: RelevanceFilter = Field(

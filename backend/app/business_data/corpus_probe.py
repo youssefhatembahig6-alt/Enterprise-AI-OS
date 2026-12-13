@@ -84,13 +84,27 @@ def probe(client: httpx.Client, docs: list[Edition], credentials: dict[str, str]
             "hidden_checked": len(hidden),
             "hidden_404": refused,
         }
-    report["pass"] = all(
-        isinstance(v, str)
-        or (not v["missing"] and not v["unexpected"] and v["hidden_404"] == v["hidden_checked"])
-        for k, v in report.items()
-        if isinstance(v, (dict, str)) and k not in ("documents", "corpus_documents")
-    )
+    report["pass"] = passed(report, len(docs))
     return report
+
+
+def passed(report: Row, expected_count: int) -> bool:
+    """Missing credentials, failed active sign-ins and incomplete imports are failures."""
+    if not expected_count or report.get("corpus_documents") != expected_count:
+        return False
+    for user in TENANT.users.values():
+        if not (user.key.endswith("-reader") or user.key == "board-member"):
+            continue
+        row = report.get(user.key)
+        if user.status != "active":
+            if row != "sign-in refused 401":
+                return False
+            continue
+        if not isinstance(row, dict) or row["missing"] or row["unexpected"]:
+            return False
+        if row["hidden_404"] != row["hidden_checked"]:
+            return False
+    return True
 
 
 def main() -> None:

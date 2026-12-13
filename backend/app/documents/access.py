@@ -50,6 +50,7 @@ class Eligibility:
     policy_epoch: int
     document_ids: tuple[UUID, ...]
     point_ids: tuple[UUID, ...]
+    candidates: dict[UUID, store.DocumentRow]
     denied: dict[UUID, str]  # private reasons, for the audit log only
 
 
@@ -103,17 +104,20 @@ def eligible(
     required = {d.required_dataset_id for d in docs if d.required_dataset_id is not None}
     metas = load_resource_metas(conn, [d.id for d in docs] + list(required))
     allowed: list[UUID] = []
+    candidates: dict[UUID, store.DocumentRow] = {}
     denied: dict[UUID, str] = {}
     for doc in docs:
         meta = metas.get(doc.id)
         decision = document_decision(subject, meta, doc.required_dataset_id, metas)
         if decision.allowed:
             allowed.append(doc.id)
+            candidates[doc.id] = doc
         else:
             denied[doc.id] = decision.reason.value
     return Eligibility(
         policy_epoch=epoch,
         document_ids=tuple(allowed),
+        candidates=candidates,
         point_ids=tuple(store.active_point_ids(conn, allowed)),
         denied=denied,
     )

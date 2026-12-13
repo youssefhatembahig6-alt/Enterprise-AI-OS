@@ -50,3 +50,28 @@ def test_a_count_by_stored_status_is_not_the_past_due_total() -> None:
     assert not wrong_measure("Invoices with status OVERDUE past due?", "178", quote)
     # Lowercase "overdue" in a source is plain English, not a stored label.
     assert not wrong_measure(late, "12 were overdue.", "12 invoices were overdue by date.")
+
+
+def test_amount_keeps_the_quoted_tax_basis() -> None:
+    from app.documents.reconciliations import tax_mismatch
+
+    assert tax_mismatch("Gross sales 500", "500 before tax")
+    assert tax_mismatch("USD 50 net", "USD 50 including tax")
+    assert not tax_mismatch("USD 50 gross", "USD 45 net, USD 50 gross")
+
+
+def test_aging_extraction_is_unique_scoped_and_verbatim() -> None:
+    from app.documents.reconciliations import aging_fact
+
+    quote = (
+        "Across all order statuses, 23 unpaid invoices were due before 2030-02-28, "
+        "totaling USD 45.50."
+    )
+    p = {"dataset_bound": True, "span_text": quote + " Of these 3 were OPEN.", "source_id": "s4"}
+    q = "How many unpaid invoices were late at the end of February 2030?"
+    assert aging_fact(q, [p]) == [{"quote": quote, "text": quote, "cites": ["s4"]}]
+    assert not aging_fact(q, [p, p])
+    assert not aging_fact(q.replace("2030", "2029"), [p])
+    assert not aging_fact(q.replace("unpaid", "retail"), [p])
+    assert not aging_fact(q, [{**p, "dataset_bound": False}])
+    assert not aging_fact("How many OPEN invoices were late?", [p])

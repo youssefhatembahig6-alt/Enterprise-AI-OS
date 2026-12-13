@@ -41,7 +41,7 @@ from sqlalchemy import text
 
 from app.chat.arabic import to_arabic
 from app.config import ModelMode, RelevanceFilter, RetrievalMode
-from app.documents import access, reconciliations, store
+from app.documents import access, evidence, quarterly, ranking, reconciliations, store
 from app.documents import worked as wk
 from app.documents.qdrant import Hit, QdrantClient, SparseVector
 from app.reporting import store as runs
@@ -1843,6 +1843,8 @@ def _subject_problem(claim: str, question: str, passage: dict[str, Any]) -> str 
 def _quote_problem(claim: str, question: str, quote: str, passage: dict[str, Any]) -> str | None:
     if reason := _subject_problem(claim, question, passage):
         return reason
+    if reconciliations.tax_mismatch(claim, quote):
+        return "the claim and its quoted amount have different tax bases"
     if reconciliations.wrong_measure(question, claim, quote):
         return (
             "that number counts invoices by their stored status, and the question asks how"
@@ -2063,29 +2065,61 @@ class DocumentAnswerWorkflow(ReportWorkflow):
             run = runs.load_run(conn, state["run_id"])
             scope = run.source_scope if run is not None else "company"
             elig = access.eligible(conn, user_id, self.kind, scope)
+        rerank = self.kind == "documents" and settings.document_rerank
+        limit = settings.retrieval_top_k
+        if rerank:
+            limit = max(limit, settings.retrieval_prefetch)
         hits = []
+        fused: list[Hit] = []
         if elig.point_ids:
             vector = self.deps.model.embed_text([state["question"]], cancel=self._token(state))[0]
             flt = access.search_filter(tenant_id, elig.point_ids)
-            if settings.retrieval_mode is RetrievalMode.HYBRID:
-                hits = self.qdrant.query_hybrid(
+            if settings.retrieval_mode is RetrievalMode.HYBRID or (rerank and vector.sparse):
+                fused = self.qdrant.query_hybrid(
                     self.collection(),
                     vector.dense,
                     SparseVector(list(vector.sparse), list(vector.sparse.values())),
                     flt,
-                    settings.retrieval_top_k,
-                    settings.retrieval_prefetch,
+                    limit,
+                    max(limit + 20, settings.retrieval_prefetch)
+                    if rerank
+                    else settings.retrieval_prefetch,
                 )
+            if settings.retrieval_mode is RetrievalMode.HYBRID and not rerank:
+                hits = fused
             else:
-                hits = self.qdrant.query_dense(
-                    self.collection(), vector.dense, flt, settings.retrieval_top_k
-                )
+                hits = self.qdrant.query_dense(self.collection(), vector.dense, flt, limit)
         passages: list[dict[str, Any]] = []
         dropped: dict[str, int] = {}
+        period = quarterly.total_period(state["question"]) if rerank else None
+        headers: set[UUID] = set()
         if hits:
             wanted = [UUID(h.point_id) for h in hits]
             with self._tx(state) as conn:
+                if period:
+                    headers = quarterly.register_headers(conn, period, elig.point_ids)
+                    wanted.extend(headers.difference(wanted))
                 chunks = store.load_chunks(conn, wanted)
+                if rerank:
+                    bounds = None
+                    if reconciliations.compares_bounds(state["question"]):
+                        info = runs.dataset_info(conn, user_id)
+                        if info and info.get("first_date"):
+                            bounds = (info["first_date"], info["invoice_snapshot"])
+                    hits = ranking.select(
+                        state["question"],
+                        hits,
+                        chunks,
+                        elig,
+                        significant_terms,
+                        bounds,
+                        settings.retrieval_top_k,
+                        fused,
+                    )
+                    # A metadata match has no embedding score. Keep score thresholds.
+                    if headers and settings.relevance_filter is not RelevanceFilter.DENSE_SCORE:
+                        hits = [Hit(str(pid), 0.0, {}) for pid in headers if pid in chunks]
+                    chunks = {UUID(h.point_id): chunks[UUID(h.point_id)] for h in hits}
                 # The rest of a table that was split over chunks, read with its found part
                 # (only chunks the user may search: the same eligibility as the search).
                 allowed = set(elig.point_ids)
@@ -2161,8 +2195,18 @@ class DocumentAnswerWorkflow(ReportWorkflow):
         relevant = relevance_filter(
             settings.relevance_filter, settings.relevance_min_score, state["question"], passages
         )
+        if rerank:
+            relevant = [
+                p
+                for p in relevant
+                if evidence.matches_field(
+                    state["question"], p["title"] + " " + p["prefix"] + p["span_text"]
+                )
+            ]
         if len(relevant) < len(passages):
             dropped[f"relevance_{settings.relevance_filter.value}"] = len(passages) - len(relevant)
+        if period and (headers or any(p["dataset_bound"] for p in relevant)):
+            relevant = quarterly.summaries(period, headers, relevant)
         if self.kind == "documents" and any(p["dataset_bound"] for p in relevant):
             question = state["question"]
             if reconciliations.cash_question(question):
@@ -2234,6 +2278,11 @@ class DocumentAnswerWorkflow(ReportWorkflow):
 
     def draft(self, state: DocState) -> dict[str, Any]:
         attempt = state.get("answer_attempt", 0) + 1
+        if attempt == 1 and self.kind == "documents" and self.deps.settings.document_rerank:
+            facts = reconciliations.aging_fact(state["question"], state["passages"])
+            if facts:
+                self._status(state, Step.ANSWER_DRAFTING, "completed", attempt=attempt)
+                return {"answer_attempt": attempt, "sentences": facts, "answer_feedback": []}
         if attempt > 1:
             self._status(
                 state,

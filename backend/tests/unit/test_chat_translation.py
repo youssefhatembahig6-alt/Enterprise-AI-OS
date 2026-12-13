@@ -155,3 +155,12 @@ def test_net_sales_in_arabic_stay_net_sales() -> None:
     both = "Gross sales including tax and net sales in Q1 2026"
     assert sales_words(gross, both) == both
     assert sales_words("إجمالي المبيعات في 2025", "Gross sales in 2025") == "Gross sales in 2025"
+
+
+def test_fulfilment_and_tax_basis_survive_translation() -> None:
+    assert (
+        sales_words("المبيعات المنفذة قبل الضريبة في يناير", "Gross sales in January")
+        == "net fulfilled sales in January"
+    )
+    assert sales_words("الطلبات المنفذة", "Completed orders") == "Completed orders"
+    assert sales_words("المبيعات شاملة الضريبة", "Gross sales") == "Gross sales"

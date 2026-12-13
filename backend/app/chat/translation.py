@@ -206,8 +206,17 @@ def sales_words(question: str, english: str) -> str:
     folded = _fold(question)
     if _AVERAGE_ORDER.search(folded):
         english = _AVERAGE_DEMAND.sub("average order value", english)
-    if _NET.search(folded) and not _GROSS_ASKED.search(folded):
+    pre_tax = re.search(r"(?:قبل|دون|بدون)\s+(?:ال)?ضريب", folded)
+    if (_NET.search(folded) or pre_tax) and not _GROSS_ASKED.search(folded):
         english = _GROSS.sub("net", english)
+        if pre_tax:
+            english = re.sub(r"\b(?:after|including) tax\b", "before tax", english, flags=re.I)
+    # A fulfilled order is a narrower scope than all orders, particularly
+    # after uploads introduce pending and cancelled rows.
+    if re.search(r"(?:المبيعات|الطلبات) المنفذه\b", folded) and not re.search(
+        r"\b(?:fulfilled|completed|executed|unfulfilled)\b", english, re.I
+    ):
+        english = re.sub(r"\b(sales|orders)\b", r"fulfilled \1", english, count=1, flags=re.I)
     return english
 
 
