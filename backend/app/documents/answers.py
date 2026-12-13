@@ -1665,6 +1665,24 @@ incident ticket policy manager director head chief
 _NOT_NAMES = frozenset(_NOT_NAME_WORDS.split())
 
 
+_WHEN_DID = re.compile(r"^\s*when\s+(?:did|was|were)\b", re.I)
+_DATE_WORDS = re.compile(
+    r"\b(?:january|february|march|april|may|june|july|august|september|october|november"
+    r"|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|monday|tuesday|wednesday"
+    r"|thursday|friday|saturday|sunday|yesterday|today)\b|\b\d{4}-\d{2}-\d{2}\b"
+    r"|\b(?:19|20)\d{2}\b|\bQ[1-4]\b",
+    re.I,
+)
+
+
+def undated_event(question: str, sentences: list[str]) -> bool:
+    """A question about when something happened ("When did the client confirm?") whose
+    answer gives no date or period. The sources then describe the step, not when it
+    occurred, and the answer is that they do not say."""
+
+    return bool(_WHEN_DID.match(question)) and not any(_DATE_WORDS.search(s) for s in sentences)
+
+
 def unnamed_subject(question: str, passages: list[dict[str, Any]]) -> str | None:
     """A name the question gives ("the Riyadh office") that no retrieved source mentions in
     its text, title or headings. The sources are then about something else ("the training
@@ -2355,6 +2373,11 @@ class DocumentAnswerWorkflow(ReportWorkflow):
                 ],
                 "checker_scores": values,
             }
+        if self.kind == "documents" and undated_event(
+            state["question"], [v["text"] for v in [*verified, *worked]]
+        ):
+            # "When did the client confirm?" A procedure for confirming is not a date.
+            return {"terminal": self._abstain(AbstentionCode.NO_SOURCES, "event_date_absent")}
         self._status(state, Step.ANSWER_VERIFICATION, "completed")
         # Checked sentences and worked-out ones, in the order the answer gave them.
         verified = [

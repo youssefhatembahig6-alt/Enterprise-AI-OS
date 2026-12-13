@@ -14,6 +14,7 @@ from app.documents.answers import (
     instruction_text,
     outside_range,
     parse_answer,
+    undated_event,
     unnamed_subject,
 )
 
@@ -196,3 +197,26 @@ def test_a_row_is_not_picked_when_other_amounts_may_change_it() -> None:
     said = {"text": rule, "cites": ["s1"], "quote": rule}
     checked = _check_sentence(said, {"s1": passage(TABLE + "\n- " + rule)}, question, [])
     assert isinstance(checked, dict)
+
+
+@pytest.mark.parametrize(
+    ("question", "sentences", "undated"),
+    [
+        (
+            "When did the client confirm resolution?",
+            ["Keep the case pending until they confirm."],
+            True,
+        ),
+        (
+            "When did the duty lead close observation?",
+            ["The duty lead closed it on June 15."],
+            False,
+        ),
+        ("When was the office opened?", ["It opened in 2025."], False),
+        ("When was it reported?", ["It was reported in Q2."], False),
+        # Conditions answer present-tense "when" questions.
+        ("When does engineering reopen the incident?", ["If acknowledgements diverge."], False),
+    ],
+)
+def test_a_past_event_needs_a_date(question: str, sentences: list[str], undated: bool) -> None:
+    assert undated_event(question, sentences) is undated
