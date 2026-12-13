@@ -291,6 +291,24 @@ class GoogleService:
             "gmail": service("gmail"),
         }
 
+    def drive_setup_root(self, ctx: AccessContext) -> str:
+        """The allowed folder the operator may set up, once Drive is connected."""
+
+        if reason := self.unavailable_reason(ctx.tenant_slug):
+            raise GoogleError(409, reason, "Google is not set up for this workspace.")
+        if not self.is_operator(ctx):
+            raise GoogleError(
+                403, "not_google_operator", "Only the designated Google operator can do this."
+            )
+        root = self.settings.google_drive_allowed_root
+        if not root:
+            raise GoogleError(409, "drive_root_not_configured", "No Drive folder is allowed.")
+        with tenant_transaction(self.engine, ctx.tenant_id, ctx.user_id) as conn:
+            c = load_connection(conn)
+        if c is None or c.status != "active" or not c.enabled("drive") or not c.granted("drive"):
+            raise GoogleError(409, "drive_not_connected", "Connect Google Drive first.")
+        return root
+
     # -- start / callback ----------------------------------------------------------------
 
     def start(self, ctx: AccessContext, service: str) -> dict[str, Any]:
@@ -447,10 +465,11 @@ class GoogleService:
             logger.warning("google_callback_failed", extra={"code": exc.code})
             return exc.code
         account = (self.settings.google_demo_account or "").strip().lower()
-        if email != account:
-            return "account_mismatch"
-        if tokens.scopes & FORBIDDEN_SCOPES:
-            return "unexpected_scope"
+        if email != account or tokens.scopes & FORBIDDEN_SCOPES:
+            # Never keep, and do not leave behind, a grant from the wrong account or with
+            # broader scopes than this app asked for (best effort; nothing is stored).
+            self.oauth.revoke(tokens.refresh_token or tokens.access_token)
+            return "account_mismatch" if email != account else "unexpected_scope"
         if SERVICE_SCOPES[req.service] not in tokens.scopes:
             return "scope_not_granted"
         connection = load_connection(conn, lock=True)

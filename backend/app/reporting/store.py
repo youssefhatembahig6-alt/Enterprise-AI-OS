@@ -217,16 +217,18 @@ def create_run(
     ``(tenant, owner, client_request_id)``: a retried POST returns the same run."""
 
     run_id = uuid.uuid4()
+    # The column default is "company"; it is written only for a narrower scope.
+    scope_col, scope_val = (", source_scope", ", :scope") if source_scope != "company" else ("", "")
     inserted = conn.execute(
         text(
-            """
+            f"""
             INSERT INTO report_runs (id, tenant_id, owner_user_id, question, client_request_id,
-                                     status, inference_mode, policy_epoch_at_start, kind,
-                                     source_scope)
-            VALUES (:id, :t, :u, :q, :crid, 'queued', :mode, :epoch, :kind, :scope)
+                                     status, inference_mode, policy_epoch_at_start,
+                                     kind{scope_col})
+            VALUES (:id, :t, :u, :q, :crid, 'queued', :mode, :epoch, :kind{scope_val})
             ON CONFLICT (tenant_id, owner_user_id, client_request_id) DO NOTHING
             RETURNING id
-            """
+            """  # noqa: S608 - fixed fragments
         ),
         {
             "id": run_id,

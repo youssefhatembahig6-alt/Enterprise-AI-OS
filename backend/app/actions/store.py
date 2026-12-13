@@ -490,13 +490,15 @@ def insert_outbox(
     message_id: str,
     provider: str = "mailpit",
 ) -> None:
+    # The column default is "mailpit"; Gmail rows name their provider (ADR 0604).
+    col, val = (", provider", ", :p") if provider != "mailpit" else ("", "")
     conn.execute(
         text(
-            """
+            f"""
             INSERT INTO email_outbox (execution_key, tenant_id, action_id, version, approval_id,
-                                      message_id, provider)
-            VALUES (:k, :t, :a, :v, :ap, :m, :p)
-            """
+                                      message_id{col})
+            VALUES (:k, :t, :a, :v, :ap, :m{val})
+            """  # noqa: S608 - fixed fragments
         ),
         {
             "k": execution_key,

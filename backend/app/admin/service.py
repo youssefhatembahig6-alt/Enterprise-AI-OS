@@ -754,9 +754,9 @@ class AdminService:
         elif r.status != "active":
             access = "paused"
         elif r.kind == "local_folder":
-            access = "current"
+            access = "current"  # backend-assigned sharing; nothing external to go stale
         elif not r.connection_current and r.last_verified_sync_at is not None:
-            access = "google_disconnected"  # backend-assigned sharing; nothing external to go stale
+            access = "google_disconnected"  # ADR 0604: the Google connection changed
         elif r.last_verified_sync_at is None:
             access = "never_verified"
         elif not r.permissions_current and r.last_error_code in (

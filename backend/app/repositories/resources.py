@@ -25,18 +25,23 @@ SOURCE_JOIN_SQL = """FROM resources r
 # connection is active with Drive enabled and has the generation that verified the
 # source. A disconnect, a Drive switch-off or an account change therefore denies its
 # content at the next authorization point, before any new sync.
-PERMISSIONS_CURRENT_SQL = """(r.permission_state = 'verified' AND (r.source_id IS NULL OR (
-                       cs.status = 'active'
-                       AND cs.kind = ANY (ts.enabled_connectors)
+GOOGLE_CONNECTION_SQL = """
                        AND (cs.auth_mode = 'operator' OR EXISTS (
                             SELECT 1 FROM google_connections gc
                              WHERE gc.tenant_id = r.tenant_id AND gc.status = 'active'
                                AND gc.drive_enabled
-                               AND gc.generation = cs.connection_generation))
+                               AND gc.generation = cs.connection_generation))"""
+PERMISSIONS_CURRENT_SQL = (
+    """(r.permission_state = 'verified' AND (r.source_id IS NULL OR (
+                       cs.status = 'active'
+                       AND cs.kind = ANY (ts.enabled_connectors)"""
+    + GOOGLE_CONNECTION_SQL
+    + """
                        AND (cs.kind = 'local_folder' OR (cs.permissions_current
                             AND cs.last_verified_sync_at
                                 > now() - make_interval(secs => ts.max_staleness_seconds))))))
                    AS permissions_current"""
+)
 
 
 # M4 (ADR 0401): a Drive group share becomes an allow only while the Google group is

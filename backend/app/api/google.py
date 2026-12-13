@@ -3,6 +3,7 @@
 * ``GET  /api/v1/connectors/google/status``     the caller's view of the connection
 * ``POST /api/v1/connectors/google/start``      begin authorization for one service
 * ``POST /api/v1/connectors/google/disconnect`` disable one service, or ``all``
+* ``POST /api/v1/connectors/google/drive/sync`` set up the allowed folder (once) and sync it
 * ``GET  /connectors/google/callback``          Google's redirect (the registered URI)
 
 The callback carries no app credentials and answers with a minimal static page; its
@@ -14,11 +15,14 @@ from __future__ import annotations
 
 from html import escape
 from typing import Annotated, Any, Literal
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict
 
+from app.admin.service import AdminService
+from app.api.admin import _call as admin_call
 from app.api.deps import CurrentContext
 from app.api.errors import ApiError
 from app.google.service import GoogleError, GoogleService
@@ -77,6 +81,39 @@ def disconnect(body: DisconnectIn, ctx: CurrentContext, google: Google) -> dict[
 
     result: dict[str, Any] = _call(lambda: google.disconnect(ctx, body.service))
     return result
+
+
+def get_admin(request: Request) -> AdminService:
+    service: AdminService = request.app.state.admin
+    return service
+
+
+@router.post("/drive/sync", status_code=202)
+def drive_sync(
+    ctx: CurrentContext, google: Google, admin: Annotated[AdminService, Depends(get_admin)]
+) -> dict[str, Any]:
+    """The operator's one-step folder setup: create the OAuth source for the deployment's
+    allowed folder if it does not exist yet (PDFs only), then queue a sync. The answer
+    is the run; poll ``status`` for the source state."""
+
+    root = _call(lambda: google.drive_setup_root(ctx))
+    source = admin_call(
+        lambda: admin.create_source(
+            ctx,
+            {
+                "kind": "google_drive",
+                "auth_mode": "google_oauth",
+                "name": "Google Drive · company PDFs",
+                "external_root": root,
+                "department": google.settings.google_drive_department,
+                "classification": "internal",
+                "department_restricted": False,
+                "allowed_countries": ["*"],
+            },
+        )
+    )
+    run: dict[str, Any] = admin_call(lambda: admin.sync_source(ctx, UUID(source["source_id"])))
+    return {"source_id": source["source_id"], **run}
 
 
 _MESSAGES = {

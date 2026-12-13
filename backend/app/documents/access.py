@@ -69,6 +69,19 @@ def eligible(
         for d in store.searchable_documents(conn)
         if d.source not in excluded and (only is None or d.source in only)
     ]
+    if scope == "drive":
+        # Only the connected Google folder (OAuth, PDF-only sources): operator Drive
+        # sources and every other source stay out of a Drive-only answer.
+        connected = set(
+            conn.execute(
+                text(
+                    "SELECT r.id FROM resources r JOIN connector_sources cs"
+                    " ON cs.tenant_id = r.tenant_id AND cs.id = r.source_id"
+                    " WHERE cs.auth_mode = 'google_oauth' AND cs.content_filter = 'pdf_only'"
+                )
+            ).scalars()
+        )
+        docs = [d for d in docs if d.id in connected]
     metas = load_resource_metas(conn, [d.id for d in docs])
     allowed: list[UUID] = []
     denied: dict[UUID, str] = {}

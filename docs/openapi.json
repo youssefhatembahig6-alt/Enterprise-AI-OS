@@ -198,6 +198,16 @@
             ],
             "description": "Text the employee selected in the chat and quoted (Quote): the question is read with it, like an earlier question, and it is saved with the turn. It is text the employee chose to send, so it cannot widen what they may see.",
             "title": "Quote"
+          },
+          "sources": {
+            "default": "company",
+            "description": "company (default): the chat's normal routing over every source the caller may read. drive (ADR 0604): answer from Google Drive PDFs only, with page citations; the documents handler runs directly, other sources are never searched, and with no eligible Drive document the run abstains (no_sources). Stored on the run, so retries, queued turns and replays keep it.",
+            "enum": [
+              "company",
+              "drive"
+            ],
+            "title": "Sources",
+            "type": "string"
           }
         },
         "required": [
@@ -535,6 +545,34 @@
             "title": "Message Id",
             "type": "string"
           },
+          "provider": {
+            "default": "mailpit",
+            "title": "Provider",
+            "type": "string"
+          },
+          "provider_accepted_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Accepted At"
+          },
+          "provider_message_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Message Id"
+          },
           "smtp_accepted_at": {
             "anyOf": [
               {
@@ -584,9 +622,37 @@
         "title": "DeliveryOut",
         "type": "object"
       },
+      "DisconnectIn": {
+        "additionalProperties": false,
+        "properties": {
+          "service": {
+            "enum": [
+              "drive",
+              "gmail",
+              "all"
+            ],
+            "title": "Service",
+            "type": "string"
+          }
+        },
+        "required": [
+          "service"
+        ],
+        "title": "DisconnectIn",
+        "type": "object"
+      },
       "DraftCreate": {
         "additionalProperties": false,
         "properties": {
+          "provider": {
+            "default": "mailpit",
+            "enum": [
+              "mailpit",
+              "gmail"
+            ],
+            "title": "Provider",
+            "type": "string"
+          },
           "recipient_user_id": {
             "format": "uuid",
             "title": "Recipient User Id",
@@ -723,8 +789,29 @@
             "title": "Origin",
             "type": "string"
           },
+          "provider": {
+            "default": "mailpit",
+            "title": "Provider",
+            "type": "string"
+          },
           "recipient": {
             "$ref": "#/components/schemas/RecipientOut"
+          },
+          "sender": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sender"
+          },
+          "source_kind": {
+            "default": "report",
+            "title": "Source Kind",
+            "type": "string"
           },
           "source_run_id": {
             "format": "uuid",
@@ -2284,6 +2371,16 @@
             "title": "Allowed Countries",
             "type": "array"
           },
+          "auth_mode": {
+            "default": "operator",
+            "description": "google_oauth (ADR 0604): the tenant's Google connection reads the folder; its root must be the deployment's GOOGLE_DRIVE_ALLOWED_ROOT and only PDFs are imported. Repeating the setup returns the existing source.",
+            "enum": [
+              "operator",
+              "google_oauth"
+            ],
+            "title": "Auth Mode",
+            "type": "string"
+          },
           "classification": {
             "enum": [
               "public",
@@ -2438,6 +2535,24 @@
           }
         },
         "title": "SourcePatchIn",
+        "type": "object"
+      },
+      "StartIn": {
+        "additionalProperties": false,
+        "properties": {
+          "service": {
+            "enum": [
+              "drive",
+              "gmail"
+            ],
+            "title": "Service",
+            "type": "string"
+          }
+        },
+        "required": [
+          "service"
+        ],
+        "title": "StartIn",
         "type": "object"
       },
       "TenantOut": {
@@ -6011,6 +6126,162 @@
         ]
       }
     },
+    "/api/v1/connectors/google/disconnect": {
+      "post": {
+        "description": "``drive`` / ``gmail`` switch one service off here (Google keeps the shared grant);\n``all`` revokes at Google and erases the stored credentials.",
+        "operationId": "disconnect_api_v1_connectors_google_disconnect_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DisconnectIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Disconnect Api V1 Connectors Google Disconnect Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Disconnect",
+        "tags": [
+          "google"
+        ]
+      }
+    },
+    "/api/v1/connectors/google/drive/sync": {
+      "post": {
+        "description": "The operator's one-step folder setup: create the OAuth source for the deployment's\nallowed folder if it does not exist yet (PDFs only), then queue a sync. The answer\nis the run; poll ``status`` for the source state.",
+        "operationId": "drive_sync_api_v1_connectors_google_drive_sync_post",
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Drive Sync Api V1 Connectors Google Drive Sync Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Drive Sync",
+        "tags": [
+          "google"
+        ]
+      }
+    },
+    "/api/v1/connectors/google/start": {
+      "post": {
+        "description": "Create a one-use request and return the Google URL to open in the system\nbrowser. Poll ``status`` until the service is connected (or the request expires).",
+        "operationId": "start_api_v1_connectors_google_start_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Start Api V1 Connectors Google Start Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Start",
+        "tags": [
+          "google"
+        ]
+      }
+    },
+    "/api/v1/connectors/google/status": {
+      "get": {
+        "description": "Real connection, source and send state for New Chat. Account details are shown\nonly to the designated operator and the bound sender.",
+        "operationId": "status_api_v1_connectors_google_status_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Status Api V1 Connectors Google Status Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Status",
+        "tags": [
+          "google"
+        ]
+      }
+    },
     "/api/v1/conversations": {
       "get": {
         "description": "The caller's own conversations, most recently used first.",
@@ -8337,6 +8608,90 @@
         "summary": "Transcribe",
         "tags": [
           "voice"
+        ]
+      }
+    },
+    "/connectors/google/callback": {
+      "get": {
+        "operationId": "callback_connectors_google_callback_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "State"
+            }
+          },
+          {
+            "in": "query",
+            "name": "code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 2048,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Code"
+            }
+          },
+          {
+            "in": "query",
+            "name": "error",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 100,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Error"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Callback",
+        "tags": [
+          "google"
         ]
       }
     },

@@ -228,6 +228,11 @@ class Settings(BaseSettings):
     google_drive_allowed_root: str | None = Field(
         default=None, alias="GOOGLE_DRIVE_ALLOWED_ROOT", pattern=r"^[A-Za-z0-9_-]{5,200}$"
     )
+    # The department the connected folder's PDFs belong to (their Drive sharing still
+    # decides who reads each one).
+    google_drive_department: str = Field(
+        default="finance", alias="GOOGLE_DRIVE_DEPARTMENT", pattern=r"^[a-z][a-z0-9_-]{0,62}$"
+    )
     gmail_demo_recipients: Annotated[tuple[str, ...], NoDecode] = Field(
         default=(), alias="GMAIL_DEMO_RECIPIENTS"
     )
@@ -236,7 +241,7 @@ class Settings(BaseSettings):
         default=15.0, alias="GOOGLE_HTTP_TIMEOUT_SECONDS", gt=0, le=60
     )
     # Development and tests only: send every Google call to a local fake Google
-    # (scripts/fake_google.py). Refused in production; the status says "Fake Google".
+    # (python -m app.google.fake). Refused in production; the status says "Fake Google".
     google_fake_base_url: str | None = Field(default=None, alias="GOOGLE_FAKE_BASE_URL")
     # The fake's address as the browser reaches it (consent page), if it differs.
     google_fake_auth_base_url: str | None = Field(default=None, alias="GOOGLE_FAKE_AUTH_BASE_URL")

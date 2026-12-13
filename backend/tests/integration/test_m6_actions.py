@@ -989,7 +989,31 @@ def pre_0023_drafts() -> Iterator[None]:
             },
         ).scalar_one()
 
+    from app.reporting import store as run_store
+    from app.repositories import resources
+
     with pytest.MonkeyPatch.context() as patch:
+        # Before migration 0027 (ADR 0604): no source scope, outbox provider columns or
+        # Google connection (every source is operator-credentialed).
+        patch.setattr(
+            run_store,
+            "_RUN_COLUMNS",
+            run_store._RUN_COLUMNS.replace(", source_scope", ", 'company' AS source_scope"),
+        )
+        patch.setattr(
+            action_store,
+            "_OUTBOX",
+            action_store._OUTBOX.replace(
+                "provider, provider_message_id,\n    provider_accepted_at",
+                "'mailpit' AS provider, NULL AS provider_message_id,"
+                " NULL::timestamptz AS provider_accepted_at",
+            ),
+        )
+        patch.setattr(
+            resources,
+            "PERMISSIONS_CURRENT_SQL",
+            resources.PERMISSIONS_CURRENT_SQL.replace(resources.GOOGLE_CONNECTION_SQL, ""),
+        )
         patch.setattr(action_store, "insert_version", insert_version)
         patch.setattr(action_store, "load_version", load_version)
         patch.setattr(action_store, "insert_attachment", lambda *a, **k: None)
