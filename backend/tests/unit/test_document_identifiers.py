@@ -24,7 +24,7 @@ def test_feedback_names_only_identifiers_from_the_passages() -> None:
     vague = [{"text": "Facilities opened a change to replace the relay."}]
     feedback = missing_identifier("Which change request replaced the relay?", vague, PASSAGES)
     assert feedback is not None
-    assert "OPS-204" in feedback and "CHG-88-2" in feedback
+    assert "CHG-88-2" in feedback and "OPS-204" not in feedback  # only the asked kind
 
 
 def test_no_feedback_when_named_unasked_or_unavailable() -> None:
@@ -81,3 +81,16 @@ def test_a_negated_answer_to_a_yes_or_no_question_starts_with_no() -> None:
     assert first("Why can badges not be shared?", "Badges do not leave the site.") == (
         "Badges do not leave the site."
     )
+
+
+def test_the_identifier_must_be_of_the_asked_kind_when_the_sources_have_one() -> None:
+    passages = [{"title": "Outage", "span_text": "Batch B44 failed. Fix PRJ-9-2 reserves keys."}]
+    other = [{"text": "Batch B44 failed."}]
+    feedback = missing_identifier("What was the project identifier for the fix?", other, passages)
+    assert feedback is not None and "PRJ-9-2" in feedback and "B44" not in feedback
+    named = [{"text": "Fix PRJ-9-2 reserves keys."}]
+    assert (
+        missing_identifier("What was the project identifier for the fix?", named, passages) is None
+    )
+    # No identifier of the asked kind in the sources: any named identifier is accepted.
+    assert missing_identifier("Which ticket followed?", other, passages) is None

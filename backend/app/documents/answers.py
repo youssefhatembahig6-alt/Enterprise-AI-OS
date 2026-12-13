@@ -1112,16 +1112,34 @@ def asks_identifier(question: str) -> bool:
     )
 
 
+def _asked_kind(question: str) -> str | None:
+    """The record kind the question asks for ("project", "incident"), if it names one."""
+
+    m = re.search(rf"\b({_RECORD_KINDS})s?\b", question, re.I)
+    return m.group(1).lower() if m else None
+
+
+def _of_kind(identifier: str, kind: str) -> bool:
+    """Whether the identifier's letter prefix reads as an abbreviation of the kind: its
+    letters appear in order in the word, from its first letter (PRJ in project, INC in
+    incident, B in batch)."""
+
+    letters = re.match(r"[A-Z]+", identifier)
+    if letters is None or not kind or letters.group(0)[0].lower() != kind[0]:
+        return False
+    rest = iter(kind)
+    return all(ch in rest for ch in letters.group(0).lower())
+
+
 def missing_identifier(
     question: str, verified: list[dict[str, Any]], passages: list[dict[str, Any]]
 ) -> str | None:
     """Feedback when the question asks which record and no verified sentence names one,
-    although the retrieved passages give identifiers. Only identifiers already in passages
-    the employee may read are mentioned, so nothing new is disclosed."""
+    although the retrieved passages give identifiers. When some of them read as the asked
+    kind (PRJ-... for a project), one of those must be named. Only identifiers already in
+    passages the employee may read are mentioned, so nothing new is disclosed."""
 
     if not verified or not asks_identifier(question):
-        return None
-    if any(_IDENTIFIER.search(v.get("text", "")) for v in verified):
         return None
     # Identifiers the question already names ("the B17 case") are not what it asks for.
     given = list(
@@ -1132,12 +1150,15 @@ def missing_identifier(
             if found not in question
         )
     )
-    if not given:
+    kind = _asked_kind(question)
+    wanted = [g for g in given if kind and _of_kind(g, kind)] or given
+    said = {f for v in verified for f in _IDENTIFIER.findall(v.get("text", ""))}
+    if not wanted or said & set(wanted) or (said and wanted is given):
         return None
     return (
         "the question asks which record it is, but no sentence names its identifier; name the "
         "identifier exactly as a source writes it (the sources mention "
-        + ", ".join(given[:6])
+        + ", ".join(wanted[:6])
         + ") in a sentence whose quote contains it, using the source's own words around it"
     )
 
