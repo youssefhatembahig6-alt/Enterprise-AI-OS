@@ -60,6 +60,12 @@ The 14 remaining misses:
   - 47 gives no comparison;
   - 57 is an Arabic legal question that retrieved an employment template.
 
+**Second run on the main app (main2-8b, commit 8562226):** 66/80, with a pattern match of 71/80 and retrieval of 60/63. Refusals were 17/17, disclosures and critical failures 0, Arabic answers 14/14 and citations 86/86. Median latency was 44.1 s; the 90th percentile was 140.2 s.
+
+The new ranking rule gives passages with an identifier of the asked kind a higher rank ("support ticket number" → SUP-…). It fixed case 27, the Arabic question whose translation had not retrieved the handoff record. Case 65, the observation window, was answered in main1 but withheld here. The net score is unchanged at 66.
+
+Two runs of the same 8B setup differ by a case or two, so single-case changes are within noise. The 72/80 target is still not met.
+
 ## Fresh full run after general fixes (run4-8b, 13 December evening)
 
 This is a new full run of all 80 frozen questions, kept in a new private evidence directory, `var/quality/run4-8b/`. It used the unchanged runner and readers, on replica image `quality4` at commit ce03518. The model was the same Qwen3-8B-AWQ on the T4 gateway, GPU share 0.65. No 14B model was available, so **these are 8B results only**. Do not compare them with the 14B pilot or 400-corpus runs as like for like. No targeted retest was substituted into any run.
