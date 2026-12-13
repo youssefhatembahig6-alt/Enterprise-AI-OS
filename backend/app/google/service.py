@@ -326,11 +326,6 @@ class GoogleService:
         verifier, challenge = pkce_pair()
         request_id = uuid.uuid4()
         expires = datetime.now(UTC) + REQUEST_TTL
-        sealed = crypto.seal(
-            key,
-            json.dumps({"verifier": verifier, "nonce": nonce}),
-            self._aad(ctx.tenant_id, request_id, 1, "oauth_request"),
-        )
         url = authorization_url(
             self.oauth.endpoints,
             self.oauth.client(),
@@ -342,6 +337,21 @@ class GoogleService:
             login_hint=self.settings.google_demo_account,
         )
         with tenant_transaction(self.engine, ctx.tenant_id, ctx.user_id) as conn:
+            # The request completes only while the connection keeps this generation: a full
+            # disconnect after it started bumps the generation, so a late callback cannot
+            # restore the connection.
+            current = load_connection(conn)
+            sealed = crypto.seal(
+                key,
+                json.dumps(
+                    {
+                        "verifier": verifier,
+                        "nonce": nonce,
+                        "generation": current.generation if current else 0,
+                    }
+                ),
+                self._aad(ctx.tenant_id, request_id, 1, "oauth_request"),
+            )
             # One pending request per operator: an older one can no longer complete.
             conn.execute(
                 text(
@@ -457,6 +467,16 @@ class GoogleService:
                     key, bytes(req.sealed), self._aad(tenant_id, req.id, 1, "oauth_request")
                 )
             )
+        except crypto.SealBroken:
+            return "invalid_state"
+        # Locked before the exchange (request row, then connection: the order disconnect
+        # uses too). A disconnect since the request started means it is stale: the code is
+        # never exchanged and nothing is stored.
+        connection = load_connection(conn, lock=True)
+        started = secrets_.get("generation")
+        if not isinstance(started, int) or started != (connection.generation if connection else 0):
+            return "superseded"
+        try:
             tokens = self.oauth.exchange(code, str(secrets_["verifier"]))
             subject, email = self.oauth.verify_id_token(tokens.id_token, str(secrets_["nonce"]))
         except crypto.SealBroken:
@@ -472,7 +492,6 @@ class GoogleService:
             return "account_mismatch" if email != account else "unexpected_scope"
         if SERVICE_SCOPES[req.service] not in tokens.scopes:
             return "scope_not_granted"
-        connection = load_connection(conn, lock=True)
         if connection is not None and connection.status != "disconnected":
             if connection.google_subject != subject:
                 return "account_mismatch"  # replacing the account needs a full disconnect
@@ -654,6 +673,16 @@ class GoogleService:
             )
         revocation: str | None = None
         with tenant_transaction(self.engine, ctx.tenant_id, ctx.user_id) as conn:
+            # First, before the connection lock (the order callbacks use): a sign-in started
+            # before this disconnect can no longer complete. A callback already completing
+            # holds its request row, so this waits for it and the disconnect below wins.
+            conn.execute(
+                text(
+                    "UPDATE google_oauth_requests SET status = 'expired',"
+                    " error_code = 'disconnected', finished_at = clock_timestamp()"
+                    " WHERE status = 'pending'"
+                )
+            )
             c = load_connection(conn, lock=True)
             if c is None or c.status == "disconnected":
                 service = "none"

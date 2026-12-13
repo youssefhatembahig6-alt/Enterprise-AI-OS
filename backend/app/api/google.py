@@ -126,6 +126,10 @@ _MESSAGES = {
         " and connect again."
     ),
     "state_expired": "This sign-in link expired. Start again from NileTech Assistant.",
+    "superseded": (
+        "Google was disconnected after this sign-in started. Nothing was connected; start"
+        " again from NileTech Assistant."
+    ),
     "session_ended": "Your NileTech session ended. Sign in again and start over.",
 }
 

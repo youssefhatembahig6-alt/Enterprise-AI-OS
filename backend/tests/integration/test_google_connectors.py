@@ -1221,3 +1221,74 @@ def test_changing_the_allowed_root_denies_indexed_documents_before_any_sync(
     assert ask(back, login(back, g.db, FINANCE), CLAIM_Q, sources="drive").done["outcome"] == (
         "published"
     )
+
+
+# -- A disconnect makes every earlier sign-in stale -------------------------------------
+
+
+def _pending_redirect(g: G, service: str) -> str:
+    r = g.start(g.token(OPERATOR), service)
+    assert r.status_code == 200, r.text
+    return g.fake.authorize(r.json()["authorization_url"], account=g.email(OPERATOR))
+
+
+def _code_of(redirect: str) -> str:
+    found = re.search(r"[?&]code=([^&]+)", redirect)
+    assert found, redirect
+    return found.group(1)
+
+
+def test_a_full_disconnect_expires_a_pending_sign_in(g: G) -> None:
+    g.reset("drive")
+    redirect = _pending_redirect(g, "gmail")  # consented at Google, callback not back yet
+    g.disconnect("all")
+    expired = owner_exec(
+        g.db, "SELECT status, error_code FROM google_oauth_requests ORDER BY created_at DESC"
+    ).first()
+    assert expired is not None and (expired.status, expired.error_code) == (
+        "expired",
+        "disconnected",
+    )
+    assert g.finish(redirect) == "invalid_state"
+    assert g.live() is None
+    assert not g.fake.codes[_code_of(redirect)]["used"]  # never exchanged
+
+
+def test_a_stale_callback_cannot_restore_a_disconnected_connection(g: G) -> None:
+    """Even a request that is still pending (for example one written while the disconnect
+    ran) is bound to the generation it started under."""
+
+    g.reset("drive")
+    generation = g.connection().generation
+    redirect = _pending_redirect(g, "gmail")
+    g.disconnect("all")
+    owner_exec(  # simulate the request surviving the disconnect
+        g.db,
+        "UPDATE google_oauth_requests SET status = 'pending', error_code = NULL,"
+        " finished_at = NULL WHERE error_code = 'disconnected'",
+    )
+    assert g.finish(redirect) == "superseded"
+    row = g.connection()
+    assert row.status == "disconnected" and row.generation == generation + 1
+    assert row.refresh_token_sealed is None and not row.gmail_enabled
+    assert not g.fake.codes[_code_of(redirect)]["used"]
+
+
+def test_a_callback_racing_a_disconnect_never_leaves_google_connected(g: G) -> None:
+    for _ in range(3):
+        g.reset("drive")
+        redirect = _pending_redirect(g, "gmail")
+        path = redirect.removeprefix("http://localhost:8000")
+        token = g.token(OPERATOR)
+        with ThreadPoolExecutor(2) as pool:
+            done = pool.submit(g.client.get, path)
+            off = pool.submit(
+                g.client.post,
+                f"{PREFIX}/disconnect",
+                json={"service": "all"},
+                headers=auth(token),
+            )
+            assert done.result().status_code in (200, 400, 409)
+            assert off.result().status_code == 200
+        row = g.connection()
+        assert row.status == "disconnected" and row.refresh_token_sealed is None
