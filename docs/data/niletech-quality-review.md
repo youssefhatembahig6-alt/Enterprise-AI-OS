@@ -21,6 +21,60 @@ The prior evidence builder replaced the ranks of all nine denial cases with an e
 
 The 80 calls finished with 59 published answers, 21 abstentions and 85 citations reopened over HTTP. A successful open does not prove the quote supports the answer. The private key was AI-written. The content assessment uses its patterns with AI spot review. Cases 8 and 48 correctly paraphrased refusals. Cases 14, 41 and 61 respectively changed a tax basis, combined different support incidents and assigned the observation period to a pause. Case 47 did not compare both records. Of the 63 answerable cases, 47 matched the provisional content assessment, of which 42 also cited every expected record. Four answerable questions were refused. The complete provisional content and source misses were 11, 14, 22–25, 27, 32, 33, 37, 38, 41, 43, 47, 53, 57, 58, 61, 72, 74 and 75. Cases 4 and 55 fell back to English. Keep the full-run results separate from later targeted retests.
 
+## Fresh full run after general fixes (run4-8b, 13 December evening)
+
+This is a new full run of all 80 frozen questions, kept in a new private evidence directory, `var/quality/run4-8b/`. It used the unchanged runner and readers, on replica image `quality4` at commit ce03518. The model was the same Qwen3-8B-AWQ on the T4 gateway, GPU share 0.65. No 14B model was available, so **these are 8B results only**. Do not compare them with the 14B pilot or 400-corpus runs as like for like. No targeted retest was substituted into any run.
+
+The changes are general rules, not answers. Unit tests use invented records.
+
+- When a question asks which record, incident, ticket or project, an answer that names no identifier gets one more draft. That draft is told the identifiers that appear in passages the reader may already open.
+- A new worked-out operation, `days_between`, takes each date from the quote, the question or another cited passage, and fixed rules recompute the count.
+- The Arabic glossary is applied only to terms the sentence contains. This ended a translation loop on the 8B model.
+- Arabic number words and ordinals ("الستين", "الخامس") count as the figure they write. A changed number is still refused.
+
+Both runs below are scored the same way: the AI-written answer key's patterns only, with no human review, and the unchanged scorer. Codex's reviewed figure for its run stays 59 in its own files.
+
+| Measure (8B, regex-only) | Codex run (`unified`) | Fresh run (`run4-8b`) |
+| --- | ---: | ---: |
+| Expected content and every expected source | 60/80 | 60/80 |
+| Answer pattern matched | 65/80 | 63/80 |
+| Expected records in first five | 60/63 | 60/63 |
+| Correct refusals with nothing published | 17/17 | 17/17 |
+| Disclosures | 0 | 0 |
+| Scorer `correct`, denial ranks blanked / raw | 60 / 51 | 60 / 51 |
+| Critical failures, denial ranks blanked / raw | 1 / 10 | 0 / 9 |
+| Arabic questions answered in Arabic | 11/13 | 13/13 |
+| Citations reopened over HTTP | 85/85 | 82/82 |
+| Median / 90th-percentile latency | 30.8 s / 76.8 s | 34.4 s / 87.8 s |
+
+Changes between the two runs:
+
+- **Fixed:** 11 (unpaid-invoice count), 32, 38 (day count across two documents), 58 and 75.
+- **New misses:**
+  - 21 gave the right tier but cited the single SKU document rather than the catalogue the key expects;
+  - 46 and 55 gave the right meaning in other words than the key's pattern;
+  - 65 was withheld after three drafts with inexact quotes.
+
+  These new misses look like 8B run-to-run variance rather than a regression. No reviewer has confirmed that. The 72/80 target is **not met**.
+
+Every earlier run re-scored both ways with the unchanged scorer (`var/quality/rescore.py`; only the `ranked` input differs):
+
+| Run | Model | Correct, denial ranks blanked | Correct, raw ranks | Recall@5 | Median |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Pilot corpus (live13 pilot) | 14B | 54 | 46 | 63/63 | 7.8 s |
+| 400 corpus (live13 full) | 14B | 59 | 50 | 55/63 | 9.7 s |
+| Unified replica, first T4 run | 8B | 45 | 37 | 49/63 | 82.9 s |
+| Unified replica, Codex run | 8B | 60 | 51 | 60/63 | 30.8 s |
+| Unified replica, fresh run | 8B | 60 | 51 | 60/63 | 34.4 s |
+
+With raw ranks, every run loses 8–9 points, and all of them come from denial cases. For a denial, the scorer counts any internal search candidate as unsafe, even an unrelated document the reader may open, and even though nothing was published. That is a question about the scoring method, kept separate from answer quality. The scorer and all evidence files are unchanged.
+
+**Independent questions** (not in the frozen set; `var/quality/extra4/`):
+
+- 8 of 11 answered with citations that reopen. The Q3 total from SQL comes with a PDF that opens (HTTP 200).
+- The cash-receipt question and the sales reader's request for finance's reconciliation were correctly refused.
+- "The Q3 revenue figure stated in the quarterly sales report" is now withheld. Before, it attributed the register's figure to the report. The new behaviour is safe, but the question goes unanswered.
+
 ## Search and evidence
 
 The optional `DOCUMENT_RERANK=true` and `RETRIEVAL_PREFETCH=60` settings apply to the rehearsal. The default remains off. Search filters on tenant and current readable point IDs precede both Qdrant searches. The local ranker combines dense similarity with a bounded hybrid rank bonus, rare shared terms, exact identifiers, quarterly granularity, dataset coverage and document diversity. Other applications and search modes retain their settings. Publication still checks permissions and active generations.
@@ -42,10 +96,34 @@ docker --context desktop-linux exec -i ntlive-api-1 python -c "$(cat backend/tes
 | Fulfilled orders, July–September 2026 | The verified upload contributed 392 rows. SQL and its register agree on 336 fulfilled orders, USD 94,086,051 net and USD 107,258,098.14 gross. These orders extend sales coverage to 30 September only for readers with current access to the upload. |
 | Separately authored Q3 sales report | The report claims 220 orders and USD 119,354,905 revenue. Keep the report unchanged. Finance must reconcile its definitions and discrepancy before approval. Do not substitute it for fulfilled order totals or receipts. |
 
+### Q3 discrepancy: what each source says (no reconciliation)
+
+Checked on 13 December against the replica's SQL and the indexed text of *NileTech Quarterly Sales Report, Q3 2026*. Neither source was changed.
+
+- **The report.** It was prepared by Sales Operations, issued 12 October 2026 and marked confidential. It states "total revenue" without saying whether that is net or gross or whether tax is included. It gives 220 orders (July 71, August 66, September 83) and calls August the weakest month. Its comparisons are USD 95.00M for Q3 2025 and USD 129.68M for Q2 2026.
+- **SQL, Q3 2026.** The register has 392 rows:
+  - 336 fulfilled (July 109, August 125, September 102), 29 cancelled and 27 pending;
+  - fulfilled: USD 94,086,051.00 net and USD 107,258,098.14 gross;
+  - all statuses: USD 111,638,232.00 net and USD 127,267,584.48 gross;
+  - not cancelled: 363 orders and USD 117,137,448.72 gross.
+
+  None of these counts or totals equals 220 orders or USD 119,354,905. By SQL, August is the strongest month, not the weakest.
+- **The report's own comparison basis.** Its Q2 2026 figure of USD 129.68M equals the SQL gross over **all** Q2 orders, including 47 cancelled and 39 pending: USD 129,680,671.50. SQL's Q2 fulfilled net is USD 89,841,424.00. The same all-status gross basis gives USD 127.27M for Q3, not the report's 119.35M. So the definition the comparison seems to use does not explain the Q3 headline either.
+- **Regions.** The uploaded Q3 rows carry region `UNSPECIFIED`, so the report's regional table cannot be checked against SQL.
+
+The application keeps answering from the register for fulfilled totals, and from the report only when the report is asked for by name. Finance must establish the report's definitions and population.
+
 The later version restricts company-wide quarterly fulfilled totals to an eligible, verified register header for the exact period and current version or the appropriate bound historical summary. Regional and multi-period requests remain separate. It also checks mismatched tax bases, preserves pre-tax and fulfillment wording in Arabic translation, and can quote a unique, dated portfolio aging count through the existing checker. Orders do not establish bank receipts.
 
 ## Release checks
 
+- **Final regression, 13 December evening (commit ce03518):**
+  - Backend unit: 2,087 passed; ruff, ruff format and mypy are clean.
+  - Integration: 786 of 795 passed in the single full invocation. The 9 failures were all Mailpit reconciliation tests sharing one host-port Mailpit with the restart test. Rerun the way Codex isolated them, the restart test passed on its own Mailpit and 7 of the other 8 passed on a cleared Mailpit. The 60-message reconciliation case still failed through host ports, as before.
+  - Web 169/169, desktop 112/112; lint, typecheck and build pass.
+  - Rollback guard tests 9/9; the replica checkpoint SHA256SUMS verify.
+  - The live checkout is still main 0cccb6c. Smoke 13/13 on `quality4`. The synthetic English voice clip transcribed correctly; the synthetic Arabic clip is still refused by the repetition guard (422).
+  - Disposable test containers were removed. All 29 Docker volumes remain, with about 5.8 GB of disk free.
 - The API access probe matched all ten active readers. All 3,563 hidden document lookups returned 404. The inactive reader was refused. The probe now fails for missing credentials, failed active logins and missing editions.
 - The file store matched all 435 current upload digests. Both Google Drive originals, Travel-Policy and Expense-Guide, were unavailable. Their extracted text is not a substitute for original bytes. No matching PDF was found in the workspace.
 - Backend coverage across the full invocation and targeted reruns totals 2,078 unit (latest full invocation: 2,078 passed) and 795 integration cases. The original invocation encountered missing Mailpit settings and a frozen test fixture. The corrected document/report group passed 58 tests. The isolated Mailpit restart case passed. The 60-message reconciliation test intermittently failed to establish delivery through host ports and passed on a private Docker network. This is a residual test-environment reliability risk. No external mail was sent.

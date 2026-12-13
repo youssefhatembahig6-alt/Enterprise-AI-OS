@@ -2,7 +2,7 @@
 
 **Status: prepared and rehearsed, not activated. The live application is unchanged. Activation needs the owner's approval, the department owners' approval of the corpus, and a human review of the evaluation.**
 
-**Later review on the same replica** — see the [quality review](niletech-quality-review.md) for the latest results, revised scoring, independent checks and release checklist. Retrieval reached 60/63 with the optional reranker. The provisional evaluation remains below the release target. The tables below retain the initial rehearsal results for comparison.
+**Later review on the same replica** — see the [quality review](niletech-quality-review.md) for the latest results, revised scoring, independent checks and release checklist. The latest fresh full run (run4-8b, commit ce03518, Qwen3-8B on T4) scored 60/80 on content and sources. Retrieval was 60/63, refusals 17/17, disclosures 0, Arabic 13/13 and median latency 34.4 s. That is still below the 72/80 release target. No 14B measurement exists on the unified replica. The tables below retain the initial rehearsal results for comparison.
 
 This report covers the rehearsal of the [migration runbook](../runbooks/niletech-unified-migration.md) on `ntlive`, a full copy of the live application. The result is one application: one frontend, one API with its workers, one database, one search index and one file store. It holds the live data and all 400 corpus records.
 
