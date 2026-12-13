@@ -58,6 +58,23 @@ def test_switch_and_switch_back_are_exact(
     assert (root / ".env").read_text() == ENV
 
 
+def test_originals_are_never_started_on_newer_code(
+    unify: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = checkout(tmp_path)
+    monkeypatch.setattr(unify, "volume_exists", lambda name: True)
+    unify.use_niletech(root)
+    newer = root / unify.NEWER_SCHEMA
+    newer.parent.mkdir(parents=True)
+    newer.write_text("")
+    with pytest.raises(SystemExit, match="check out the commit"):
+        unify.use_original(root)
+    assert "niletech-unify: begin" in (root / ".env").read_text()
+    newer.unlink()
+    unify.use_original(root)
+    assert (root / ".env").read_text() == ENV
+
+
 def test_without_a_local_override_it_is_not_named(unify: ModuleType, tmp_path: Path) -> None:
     lines = unify.unified_lines(checkout(tmp_path, override=False), "eaios-nt")
     assert lines[1] == f"COMPOSE_FILE=compose.yaml{os.pathsep}infra/niletech/compose.unified.yaml"

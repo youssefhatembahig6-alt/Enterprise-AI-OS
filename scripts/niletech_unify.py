@@ -179,6 +179,7 @@ def backup(folder: Path, root: Path) -> None:
     with (folder / "roles.sql").open("wb") as out:
         compose("exec", "-T", "postgres", "pg_dumpall", "-U", "postgres", "--globals-only", out=out)
     compose("stop")  # every service: the volume archives are taken at rest
+    owner = f"{os.getuid()}:{os.getgid()}" if hasattr(os, "getuid") else "0:0"
     for volume in VOLUMES:
         name = original(volume)
         if not volume_exists(name):
@@ -193,12 +194,12 @@ def backup(folder: Path, root: Path) -> None:
             "-v",
             f"{folder.resolve()}:/backup",
             TOOL_IMAGE,
-            "tar",
-            "-C",
-            "/from",
-            "-czf",
-            f"/backup/{volume}.tgz",
-            ".",
+            "sh",
+            "-c",
+            # Private and owned by whoever runs the backup, like the rest of the folder
+            # (a native Docker engine would otherwise leave it to root).
+            f"umask 077 && tar -C /from -czf /backup/{volume}.tgz . "
+            f"&& chown {owner} /backup/{volume}.tgz",
         )
     for name in (".env", "compose.override.yaml"):
         if (root / name).is_file():
@@ -217,6 +218,8 @@ def backup(folder: Path, root: Path) -> None:
     head = subprocess.run(
         ["git", "-C", str(root), "rev-parse", "HEAD"], text=True, capture_output=True, check=False
     ).stdout.strip()
+    # The rollback runs on the previous commit, which does not have this script.
+    (folder / "niletech_unify.py").write_bytes(Path(__file__).read_bytes())
     manifest = {"project": project(), "checkout": head, "images": images, "volumes": VOLUMES}
     (folder / "manifest.json").write_text(json.dumps(manifest, indent=1))
     sums = [
@@ -356,7 +359,16 @@ def use_niletech(root: Path) -> None:
     print("the next `docker compose` or `scripts/dev.py up` runs on the NileTech copies")
 
 
+# Code that would migrate the original database forward if started on the originals.
+NEWER_SCHEMA = "backend/app/db/migrations/versions/0028_document_dataset.py"
+
+
 def use_original(root: Path) -> None:
+    if (root / NEWER_SCHEMA).exists():
+        raise SystemExit(
+            "this checkout would migrate the original database: check out the commit in the "
+            "backup's manifest.json first, then run the backup's copy of this script"
+        )
     env = root / ".env"
     env.write_text(without_block(env.read_text()))
     print("the next `docker compose` or `scripts/dev.py up` runs on the original volumes")
