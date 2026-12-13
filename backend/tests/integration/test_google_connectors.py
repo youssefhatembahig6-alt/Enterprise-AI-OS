@@ -32,6 +32,7 @@ from fastapi.testclient import TestClient
 from app.google.demo import EXPENSE_TITLE, TRAVEL_TITLE, expense_pages, text_pdf, travel_pages
 from app.google.fake import FakeGoogle
 from app.main import create_app
+from app.reporting.model_client import FakeModelClient
 from tests.integration.conftest import (
     DbHarness,
     disposable_database,
@@ -619,6 +620,51 @@ def test_an_unanswerable_drive_question_abstains(g: G) -> None:
     g.synced()
     stream = g.ask(FINANCE, "What is the visitor parking policy at the Cairo office?")
     assert stream.done["outcome"] == "abstained"
+
+
+CLAIM_AR = "متى يجب تقديم مطالبات مصروفات السفر؟"
+
+
+def test_an_arabic_drive_question_is_searched_in_english(
+    g: G, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Drive-only skips routing, not translation: Arabic words never match English PDFs."""
+
+    g.reset("drive")
+    g.synced()
+    fake = FakeModelClient({"translate": [json.dumps({"english": CLAIM_Q})]})
+    monkeypatch.setattr(g.client.app.state, "model", fake)
+    stream = g.ask(FINANCE, CLAIM_AR)
+    assert [purpose for purpose, _ in fake.calls] == ["translate"]  # no routing call
+    run = owner_exec(
+        g.db,
+        "SELECT question, kind, source_scope FROM report_runs WHERE id = :r",
+        {"r": stream.run_id},
+    ).one()
+    assert (run.question, run.kind, run.source_scope) == (CLAIM_Q, "documents", "drive")
+    steps = (
+        owner_exec(
+            g.db,
+            "SELECT payload->>'step' FROM report_run_events WHERE run_id = :r"
+            " AND event_type = 'status'",
+            {"r": stream.run_id},
+        )
+        .scalars()
+        .all()
+    )
+    assert "translation" in steps  # so the answer goes back in Arabic
+
+
+def test_an_untranslatable_drive_question_asks_to_rephrase(
+    g: G, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    g.reset("drive")
+    g.synced()
+    fake = FakeModelClient({"translate": ["not json"]})
+    monkeypatch.setattr(g.client.app.state, "model", fake)
+    stream = g.ask(FINANCE, CLAIM_AR)
+    assert stream.run_id is None, stream.raw[-400:]
+    assert stream.done["handler"] == "clarify" and "rephrase" in stream.raw
 
 
 def test_a_user_without_drive_access_gets_nothing(g: G) -> None:
