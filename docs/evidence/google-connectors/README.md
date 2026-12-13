@@ -23,7 +23,9 @@ Live stack `eaios` (localhost:3000/8000), branch deployed at 0b8eab5, Qwen3-14B-
 | Access: finance.reader, who is not shared on the folder, asks Drive-only | **real, pass**. Abstained, nothing from the PDFs |
 | Test 8, destructive and failure cases (revoke at Google, deleted or edited file, token refresh failure, uncertain Gmail send) | **mocked only**, by design: these would modify the owner's real Drive or send real mail |
 
-Not run against real Google: Gmail approval and sending (live sending is off until the owner approves a live test), Drive change/delete propagation (would modify real documents), disconnect/reconnect (left connected for the owner).
+| Live Gmail send (owner approved in chat) | **real, pass**. Live sending turned on, the Test 6 draft approved and sent to niletech.manager.demo@gmail.com at 07:36 UTC: outbox `delivered`, Gmail accepted it in 1 s and returned a message id. Live sending was turned off again right after |
+
+Not run against real Google: Drive change/delete propagation (would modify real documents), disconnect/reconnect (left connected for the owner).
 
 ## Labels
 
