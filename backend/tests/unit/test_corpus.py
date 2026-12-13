@@ -145,6 +145,28 @@ def test_import_detects_binding_and_content_drift() -> None:
     assert inspect(doc, [row], {"id": {**acl, "permissions_current": False}}) == "blocked"
     assert inspect(replace(doc, audience="finance"), [row], {"id": acl}) == "permissions"
 
+    # The same bytes already uploaded under their own title and file name (an existing
+    # tenant's archive file) are that record: counted once, never added again.
+    earlier = {
+        **row,
+        "title": "Expense Policy",
+        "versions": [{**row["versions"][0], "filename": "expense_policy.md"}],
+    }
+    assert inspect(doc, [earlier], {"id": acl}) == "present"
+    assert inspect(doc, [{**earlier, "status": "processing"}], {"id": acl}) == "pending"
+    assert inspect(doc, [earlier], {"id": {**acl, "department": "sales"}}) == "permissions"
+    assert inspect(doc, [earlier], {}) == "blocked"
+    assert inspect(doc, [row, earlier], {"id": acl}) == "duplicate"
+    older = {
+        **earlier,
+        "current_version": 2,
+        "versions": [
+            *earlier["versions"],
+            {"version": 2, "filename": "expense_policy.md", "byte_sha256": "0" * 64},
+        ],
+    }
+    assert inspect(doc, [older], {"id": acl}) == "add"
+
 
 def test_batches_keep_editions_of_a_record_together() -> None:
     docs = [edition(key=f"k{i:03}") for i in range(85)]

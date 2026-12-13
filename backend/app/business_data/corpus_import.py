@@ -34,14 +34,28 @@ def filename(doc: Edition) -> str:
     return f"{doc.identity}.md"
 
 
+def _current(row: Row) -> list[Row]:
+    return [v for v in row["versions"] if v["version"] == row["current_version"]]
+
+
 def inspect(doc: Edition, existing: list[Row], sharing: dict[str, Row]) -> str:
+    """One edition's state against the tenant's documents. An existing document whose
+    current version has the same bytes is the same record under the title it already has
+    (an archive file uploaded before the corpus existed): it is counted once, never added
+    again and never renamed."""
+
     prefix = doc.label.split("]")[0] + "]"
-    matches = [
+    sha = doc.metadata()["sha256"]
+    named = [
         d
         for d in existing
         if d["title"].startswith(prefix)
         or any(v["filename"] == filename(doc) for v in d["versions"])
     ]
+    same_bytes = [
+        d for d in existing if d not in named and any(v["byte_sha256"] == sha for v in _current(d))
+    ]
+    matches = named + same_bytes
     if not matches:
         return "add"
     if len(matches) != 1:
@@ -65,12 +79,14 @@ def inspect(doc: Edition, existing: list[Row], sharing: dict[str, Row]) -> str:
         )
     ):
         return "permissions"
-    current = [v for v in row["versions"] if v["version"] == row["current_version"]]
+    current = _current(row)
     if (
-        row["title"] != doc.label
-        or len(current) != 1
-        or current[0]["filename"] != filename(doc)
-        or current[0]["byte_sha256"] != doc.metadata()["sha256"]
+        len(current) != 1
+        or current[0]["byte_sha256"] != sha
+        or (
+            not same_bytes
+            and (row["title"] != doc.label or current[0]["filename"] != filename(doc))
+        )
     ):
         return "changed"
     return "present" if row["searchable"] and row["status"] == "ready" else "pending"
@@ -104,8 +120,10 @@ def selected(docs: list[Edition], plan: list[list[str]], batch: int | None) -> l
 def preflight(client: httpx.Client, docs: list[Edition], credentials: dict[str, str]) -> Row:
     """Each edition's state, as its department administrator sees it."""
 
-    states: dict[str, str] = {}
     headers: dict[str, dict[str, str]] = {}
+    # Every department's documents, so a copy filed under another department is found too.
+    rows: dict[str, Row] = {}
+    sharing: dict[str, dict[str, Row]] = {}
     for department in sorted({d.department for d in docs}):
         email = admin(department)
         response = client.post(
@@ -114,12 +132,15 @@ def preflight(client: httpx.Client, docs: list[Edition], credentials: dict[str, 
         )
         token = response.raise_for_status().json()["access_token"]
         headers[department] = {"Authorization": f"Bearer {token}"}
-        rows = client.get("documents", headers=headers[department]).raise_for_status().json()
+        listed = client.get("documents", headers=headers[department]).raise_for_status().json()
+        rows.update({r["document_id"]: r for r in listed})
         acl = client.get("admin/documents", headers=headers[department]).raise_for_status()
-        sharing = {r["document_id"]: r for r in acl.json()}
-        for doc in docs:
-            if doc.department == department:
-                states[f"{doc.collection}/{doc.identity}"] = inspect(doc, rows, sharing)
+        sharing[department] = {r["document_id"]: r for r in acl.json()}
+    existing = list(rows.values())
+    states = {
+        f"{doc.collection}/{doc.identity}": inspect(doc, existing, sharing[doc.department])
+        for doc in docs
+    }
     return {"states": states, "headers": headers}
 
 
