@@ -9,7 +9,8 @@ See docs/runbooks/niletech-unified-migration.md for the order and the checks.
     python3 scripts/niletech_unify.py backup          # app stopped: dump, volume archives, .env
     python3 scripts/niletech_unify.py clone           # copy eaios_* volumes to eaios-nt_*
     python3 scripts/niletech_unify.py use-niletech    # .env: run on the copies
-    python3 scripts/niletech_unify.py use-original    # .env: back to the original volumes
+    python3 scripts/niletech_unify.py checkpoint --dir PATH  # stopped copies, before checkout
+    python3 scripts/niletech_unify.py use-original --checkpoint PATH
     python3 scripts/niletech_unify.py inventory --out FILE
     python3 scripts/niletech_unify.py compare BEFORE.json AFTER.json
     python3 scripts/niletech_unify.py restore-volumes --dir BACKUP --prefix NAME
@@ -156,32 +157,9 @@ def differences(before: dict[str, object], after: dict[str, object]) -> list[str
 # -- backup -------------------------------------------------------------------------------
 
 
-def backup(folder: Path, root: Path) -> None:
-    """A complete, private copy of the original: database dump and roles, every volume,
-    the configuration and the images. Refuses to write into an existing folder."""
-
-    if BEGIN in ((root / ".env").read_text() if (root / ".env").is_file() else ""):
-        raise SystemExit("the configuration points at the copies: run use-original first")
-    busy = running() & set(APP_SERVICES)
-    if busy:
-        raise SystemExit(
-            "stop the application first (writes must be paused): docker compose stop "
-            + " ".join(sorted(busy))
-        )
-    if folder.exists():
-        raise SystemExit(f"{folder} exists: backups are never overwritten")
-    os.umask(0o077)
-    folder.mkdir(parents=True)
-    compose("up", "-d", "--wait", "postgres")
-    (folder / "inventory.json").write_text(json.dumps(inventory(), indent=1))
-    with (folder / "database.dump").open("wb") as out:
-        compose("exec", "-T", "postgres", "pg_dump", "-U", "postgres", "-Fc", DATABASE, out=out)
-    with (folder / "roles.sql").open("wb") as out:
-        compose("exec", "-T", "postgres", "pg_dumpall", "-U", "postgres", "--globals-only", out=out)
-    compose("stop")  # every service: the volume archives are taken at rest
+def archive_volumes(folder: Path, root: Path, volumes: dict[str, str]) -> None:
     owner = f"{os.getuid()}:{os.getgid()}" if hasattr(os, "getuid") else "0:0"
-    for volume in VOLUMES:
-        name = original(volume)
+    for volume, name in volumes.items():
         if not volume_exists(name):
             raise SystemExit(f"volume {name} is missing")
         docker(
@@ -206,6 +184,98 @@ def backup(folder: Path, root: Path) -> None:
             (folder / f"config{name if name.startswith('.') else '.' + name}").write_bytes(
                 (root / name).read_bytes()
             )
+
+
+def file_hash(path: Path) -> str:
+    with path.open("rb") as data:
+        return hashlib.file_digest(data, "sha256").hexdigest()
+
+
+def write_sums(folder: Path) -> None:
+    sums = [
+        f"{file_hash(p)}  {p.name}"
+        for p in sorted(folder.iterdir())
+        if p.is_file()
+    ]
+    (folder / "SHA256SUMS").write_text("\n".join(sums) + "\n")
+
+
+def copy_volumes(root: Path) -> dict[str, str]:
+    lines = (root / ".env").read_text().splitlines()
+    if BEGIN not in lines or END not in lines:
+        raise SystemExit("no unified configuration block")
+    block = lines[lines.index(BEGIN) + 1 : lines.index(END)]
+    names = [line.partition("=")[2] for line in block if line.startswith("NILETECH_VOLUME_PREFIX=")]
+    if len(names) != 1 or not names[0] or names[0] == project():
+        raise SystemExit("invalid copy prefix")
+    return {v: copy(v, names[0]) for v in VOLUMES}
+
+
+def stopped_digests(volumes: dict[str, str]) -> dict[str, str]:
+    for name in volumes.values():
+        if not volume_exists(name):
+            raise SystemExit(f"volume {name} is missing")
+        if docker("ps", "-q", "--filter", f"volume={name}").strip():
+            raise SystemExit("stop every service on the copies first")
+    return {name: tree_digest(name) for name in volumes.values()}
+
+
+def checkpoint(folder: Path, root: Path) -> None:
+    """Capture post-switch writes without starting any database or touching originals."""
+    volumes = copy_volumes(root)
+    if folder.exists():
+        raise SystemExit("checkpoints are never overwritten")
+    if running():
+        raise SystemExit("stop every service first")
+    config = json.loads(compose("config", "--format", "json"))
+    if any(config["volumes"][v].get("name") != name for v, name in volumes.items()):
+        raise SystemExit("Compose volume mapping differs from the unified configuration")
+    digests = stopped_digests(volumes)
+    os.umask(0o077)
+    folder.mkdir(parents=True)
+    archive_volumes(folder, root, volumes)
+    (folder / "checkpoint.json").write_text(json.dumps(digests, indent=1))
+    write_sums(folder)
+    verify_checkpoint(folder, root)
+    print(f"verified unified checkpoint: {folder}")
+
+
+def verify_checkpoint(folder: Path, root: Path) -> None:
+    # Runs even after checkout of the original commit, without its Compose override.
+    volumes = copy_volumes(root)
+    expected = {f"{v}.tgz" for v in VOLUMES} | {"checkpoint.json", "config.env"}
+    sums = (folder / "SHA256SUMS").read_text().splitlines()
+    hashes = {line[66:]: line[:64] for line in sums}
+    if any(hashes.get(name) != file_hash(folder / name) for name in expected):
+        raise SystemExit("checkpoint checksums do not match")
+    if json.loads((folder / "checkpoint.json").read_text()) != stopped_digests(volumes):
+        raise SystemExit("copies changed after checkpoint; take a fresh checkpoint")
+
+
+def backup(folder: Path, root: Path) -> None:
+    """A complete, private copy of the original: database dump and roles, every volume,
+    the configuration and the images. Refuses to write into an existing folder."""
+
+    if BEGIN in ((root / ".env").read_text() if (root / ".env").is_file() else ""):
+        raise SystemExit("the configuration points at the copies: run use-original first")
+    busy = running() & set(APP_SERVICES)
+    if busy:
+        raise SystemExit(
+            "stop the application first (writes must be paused): docker compose stop "
+            + " ".join(sorted(busy))
+        )
+    if folder.exists():
+        raise SystemExit(f"{folder} exists: backups are never overwritten")
+    os.umask(0o077)
+    folder.mkdir(parents=True)
+    compose("up", "-d", "--wait", "postgres")
+    (folder / "inventory.json").write_text(json.dumps(inventory(), indent=1))
+    with (folder / "database.dump").open("wb") as out:
+        compose("exec", "-T", "postgres", "pg_dump", "-U", "postgres", "-Fc", DATABASE, out=out)
+    with (folder / "roles.sql").open("wb") as out:
+        compose("exec", "-T", "postgres", "pg_dumpall", "-U", "postgres", "--globals-only", out=out)
+    compose("stop")  # every service: the volume archives are taken at rest
+    archive_volumes(folder, root, {v: original(v) for v in VOLUMES})
     images = {}
     stamp = folder.name
     for image in os.environ.get("NILETECH_IMAGES", "eaios-backend:m4 eaios-web:m4").split():
@@ -222,12 +292,7 @@ def backup(folder: Path, root: Path) -> None:
     (folder / "niletech_unify.py").write_bytes(Path(__file__).read_bytes())
     manifest = {"project": project(), "checkout": head, "images": images, "volumes": VOLUMES}
     (folder / "manifest.json").write_text(json.dumps(manifest, indent=1))
-    sums = [
-        f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}"
-        for p in sorted(folder.iterdir())
-        if p.is_file()
-    ]
-    (folder / "SHA256SUMS").write_text("\n".join(sums) + "\n")
+    write_sums(folder)
     print(f"backup written to {folder}; verify with: (cd {folder} && sha256sum -c SHA256SUMS)")
 
 
@@ -395,7 +460,8 @@ def main() -> None:
     b.add_argument("--dir", type=Path)
     sub.add_parser("clone")
     sub.add_parser("use-niletech")
-    sub.add_parser("use-original")
+    sub.add_parser("checkpoint").add_argument("--dir", type=Path, required=True)
+    sub.add_parser("use-original").add_argument("--checkpoint", type=Path, required=True)
     i = sub.add_parser("inventory")
     i.add_argument("--out", type=Path, required=True)
     c = sub.add_parser("compare")
@@ -417,7 +483,10 @@ def main() -> None:
         clone()
     elif args.command == "use-niletech":
         use_niletech(root)
+    elif args.command == "checkpoint":
+        checkpoint(args.dir, root)
     elif args.command == "use-original":
+        verify_checkpoint(args.checkpoint, root)
         use_original(root)
     elif args.command == "inventory":
         if args.out.exists():

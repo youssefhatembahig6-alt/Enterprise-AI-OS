@@ -22,7 +22,8 @@ The original `eaios_*` volumes are only ever mounted read-only by the migration 
 - The owner has approved this run and the department owners have approved the corpus records (see [the corpus record](../data/niletech-corpus.md)). These approvals are not yet given.
 - Colab serves the pinned model (`dev.py model-status` reports Connected). Indexing the new records needs it.
 - Free disk space is at least twice the size of the five volumes plus 3 GB. Check with `df -h /` and `DOCKER_CONTEXT=default docker system df -v`. On 13 December the disk was full once during the rehearsal: free space first.
-- Nobody is using the app. Writes are stopped for the backup and the copy.
+- Nobody is using the app. Keep employee traffic, connectors and scheduled deliveries paused throughout validation. Do not reopen writes until the owner accepts the cutover. Check for enough separate storage for the rollback checkpoint as well as the original backup.
+- Use the reviewed migration tool throughout. Older backup scripts lack the checkpoint guard. Keep the script with the backup if changing checkouts.
 
 Every command below runs in the live checkout, with the live Docker engine:
 
@@ -91,24 +92,35 @@ If the engine is stopped after a reboot, start it with `sudo systemctl start doc
 
 ## Roll back
 
-Rollback leaves the copies as they are and returns to the untouched originals. Anything written in the unified application after step 4 stays in the copies only.
+Keep traffic closed. The original database cannot represent all new records. If users have already written to the copies, a rollback preserves those writes in the checkpoint and stopped copies, but the old application will not show them. Review and reconcile the differences with the owners before reopening access. Prefer fixing forward when writes cannot be reconciled. Do not import an upgraded database dump into the old schema.
+
+While the unified checkout and Compose override still exist, stop the services and capture all five volumes. Choose a new private directory on a disk with enough space. The command refuses a running stack, a changed volume mapping or an existing destination.
 
 ```sh
 cd ~/Documents/Grad-wt-local-app && export DOCKER_CONTEXT=default
-docker compose down                                   # containers only; volumes stay
-git checkout --detach 0cccb6c                         # the commit in the backup's manifest.json
-python3 var/backups/niletech-unify-<time>/niletech_unify.py use-original
-python3 scripts/dev.py up
-python3 scripts/dev.py model-connect
+U=~/Documents/Grad/NileTech-Data/scripts/niletech_unify.py
+C="$PWD/var/backups/unified-writes-$(date -u +%Y%m%dT%H%M%SZ)"
+docker compose stop api worker worker-background scheduler frontend
+python3 "$U" inventory --out "$C.inventory.json"
+docker compose stop
+python3 "$U" checkpoint --dir "$C"
+(cd "$C" && sha256sum -c SHA256SUMS)
 ```
 
-`use-original` refuses while the checkout still contains migration 0028, so the original database is never started on code that would upgrade it. To prove the original is unchanged, stop the app services and compare inventories:
+Stop on any failure. Verify the original backup and use its recorded commit. Run the following in the same shell, setting ORIGINAL to the verified original backup directory.
 
 ```sh
-docker compose stop api worker worker-background scheduler frontend
-python3 var/backups/niletech-unify-<time>/niletech_unify.py inventory --out /tmp/after.json
-python3 var/backups/niletech-unify-<time>/niletech_unify.py compare var/backups/niletech-unify-<time>/inventory.json /tmp/after.json
+: "${ORIGINAL:?set ORIGINAL to the original backup directory}"
+(cd "$ORIGINAL" && sha256sum -c SHA256SUMS)
+docker compose down
+git checkout --detach "$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["checkout"])' "$ORIGINAL/manifest.json")"
+python3 "$U" use-original --checkpoint "$C"
+docker compose up -d --wait postgres
+python3 "$U" inventory --out "$C.original.json"
+python3 "$U" compare "$ORIGINAL/inventory.json" "$C.original.json"
 ```
+
+The switch refuses migration 0028, an invalid checkpoint, a running copy or any change to the volume contents since the checkpoint. Confirm the original inventory matches before starting application services. After reconciliation and approval, use `python3 scripts/dev.py up` and `python3 scripts/dev.py model-connect`. Keep the saved configuration private. A checkpoint can be restored with `restore-volumes` under a new prefix on the matching unified code.
 
 If the original volumes are ever damaged, rebuild them from the backup into new volumes and run on those. Nothing existing is replaced:
 
@@ -119,7 +131,7 @@ NILETECH_VOLUME_PREFIX=eaios-restored python3 $U use-niletech      # on the bran
 
 ## Afterwards
 
-Keep the original volumes and the backup folder until the owner decides otherwise. Deleting them is a separate, explicit decision. The temporary test projects (`nt13pilot`, `nt400`, `ntlive`) live on the Docker Desktop engine and are not part of the application. Remove them with `docker --context desktop-linux compose -p <name> down -v` once their evidence has been kept.
+Keep the original volumes and the backup folder until the owner decides otherwise. Deleting them is a separate, explicit decision. The temporary test projects (`nt13pilot`, `nt400`, `ntlive`) live on the Docker Desktop engine and are not part of the application. Keep the rehearsal volumes until the owner explicitly authorizes their removal.
 
 ## Rehearsal, 13 December 2026
 

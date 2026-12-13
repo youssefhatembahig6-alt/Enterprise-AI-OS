@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import sys
 from pathlib import Path
@@ -130,3 +131,33 @@ def test_inventory_differences_name_each_change(unify: ModuleType) -> None:
         "revision: 0027 -> 0028",
         "tables.documents: 144 -> 493",
     ]
+
+
+def test_rollback_requires_a_fresh_checkpoint_of_every_copy(
+    unify: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = checkout(tmp_path)
+    monkeypatch.setattr(unify, "volume_exists", lambda name: True)
+    unify.use_niletech(root)
+    volumes = unify.copy_volumes(root)
+    assert set(volumes.values()) == {unify.copy(v) for v in unify.VOLUMES}
+    monkeypatch.setattr(unify, "docker", lambda *args: "running")
+    with pytest.raises(SystemExit, match="stop every service"):
+        unify.stopped_digests(volumes)
+    monkeypatch.setattr(unify, "docker", lambda *args: "")
+    monkeypatch.setattr(unify, "tree_digest", lambda name: "current")
+    folder = root / "checkpoint"
+    folder.mkdir()
+    for volume in volumes:
+        (folder / f"{volume}.tgz").write_bytes(b"archive")
+    (folder / "config.env").write_bytes((root / ".env").read_bytes())
+    (folder / "checkpoint.json").write_text(json.dumps(unify.stopped_digests(volumes)))
+    unify.write_sums(folder)
+    unify.verify_checkpoint(folder, root)
+    monkeypatch.setattr(unify, "tree_digest", lambda name: "new writes")
+    with pytest.raises(SystemExit, match="copies changed"):
+        unify.verify_checkpoint(folder, root)
+    (folder / "postgres-data.tgz").write_bytes(b"damaged")
+    with pytest.raises(SystemExit, match="checksums"):
+        unify.verify_checkpoint(folder, root)
+    assert unify.BEGIN in (root / ".env").read_text()
