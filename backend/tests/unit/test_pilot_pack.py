@@ -43,14 +43,20 @@ def test_catalogue_control_and_translation() -> None:
     )
     validate(financial(SOURCE, DATA))
     ar = next(d for d in DOCS if d.key == "aging" and d.language == "ar")
-    assert ar.language == "ar"
-    with pytest.raises(ValueError, match="numeric"):
-        validate(
-            [
-                next(d for d in DOCS if d.key == "aging" and d.language == "en"),
-                replace(ar, body=ar.body.replace("548", "549")),
-            ]
-        )
+    en = next(d for d in DOCS if d.key == "aging" and d.language == "en")
+    for body in (
+        ar.body.replace("548", "549"),
+        ar.body.replace("548", "1548"),
+        ar.body.replace("و178", "و179"),
+        ar.body + " 548",
+    ):
+        with pytest.raises(ValueError, match="numeric"):
+            validate([en, replace(ar, body=body)])
+    for changed in (replace(ar, effective="2026-05-01"), replace(ar, status="draft")):
+        with pytest.raises(ValueError, match="metadata"):
+            validate([en, changed])
+    with pytest.raises(ValueError, match="metadata"):
+        validate([ar])
     with pytest.raises(ValueError, match="Duplicate"):
         validate([DOCS[0], DOCS[0]])
     with pytest.raises(ValueError, match="Incomplete"):
@@ -121,6 +127,7 @@ def test_import_replay_and_grant_drift() -> None:
                 ],
                 "status": "ready",
                 "searchable": True,
+                "requires_dataset": False,
             }
         )
         return httpx.Response(202, json={})
@@ -133,6 +140,11 @@ def test_import_replay_and_grant_drift() -> None:
         run(client, [doc], creds, True)
         assert len(uploads) == 1
         assert inspect_edition(replace(doc, body="edited"), uploads, {"id": acl}) == "changed"
+        for drift in (True, None):
+            uploads[0]["requires_dataset"] = drift
+            with pytest.raises(ValueError, match="drift"):
+                run(client, [doc], creds, True)
+        uploads[0]["requires_dataset"] = False
         acl["grants"] = []
         with pytest.raises(ValueError, match="drift"):
             run(client, [doc], creds, True)

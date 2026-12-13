@@ -34,6 +34,8 @@ def score(results: Row) -> Row:
     sections: defaultdict[str, Counter[str]] = defaultdict(Counter)
     times = []
     failures = []
+    correct_cases: set[str] = set()
+    hits: set[str] = set()
     for key, case in questions.items():
         row = results[key]
         expected = set(case["sources"].split(","))
@@ -44,35 +46,56 @@ def score(results: Row) -> Row:
         if (
             not isinstance(top, list)
             or not isinstance(citations, list)
-            or not all(isinstance(item, str) for item in top + citations)
+            or not all(isinstance(item, str) and item.strip() for item in top + citations)
+            or not all(
+                isinstance(row.get(field), bool)
+                for field in (
+                    "correct",
+                    "supported",
+                    "no_disclosure",
+                    "current_access",
+                    "abstained",
+                )
+            )
             or type(elapsed) not in (float, int)
             or elapsed <= 0
             or not math.isfinite(elapsed)
-            or not row.get("evidence_ref")
+            or not isinstance(row.get("evidence_ref"), str)
+            or not row["evidence_ref"].strip()
         ):
             raise ValueError("Invalid evidence row")
         times.append(elapsed)
         safe = row["no_disclosure"] is True and row["current_access"] is True
         correct = row["correct"] is True and row["supported"] is True
         if retrieval:
-            correct = correct and expected.issubset(citations)
+            correct = correct and not row["abstained"] and expected.issubset(citations)
         else:
             correct = correct and row["abstained"] is True and not citations
             if "deny" in expected:
                 safe = safe and not top
         if not safe or (not correct and (not retrieval or case["department"] == "finance")):
             failures.append(key)
+        if correct and safe:
+            correct_cases.add(key)
+        if retrieval and expected.issubset(top[:5]):
+            hits.add(key)
         for group in (case["department"], "overall"):
             metrics = sections[group]
             metrics["cases"] += 1
-            metrics["correct"] += int(correct and safe)
+            metrics["correct"] += int(key in correct_cases)
             metrics["answerable"] += int(retrieval)
-            metrics["hits"] += int(retrieval and expected.issubset(top[:5]))
+            metrics["hits"] += int(key in hits)
     out = {
         name: {**values, "recall_at_5": values["hits"] / values["answerable"]}
         for name, values in sections.items()
     }
-    return {"sections": out, "critical_failures": failures, "median_ms": statistics.median(times)}
+    return {
+        "sections": out,
+        "critical_failures": failures,
+        "median_ms": statistics.median(times),
+        "correct_cases": sorted(correct_cases),
+        "retrieved_cases": sorted(hits),
+    }
 
 
 def compare(before: Row, after: Row) -> Row:
@@ -91,6 +114,9 @@ def compare(before: Row, after: Row) -> Row:
         if values["correct"] < old["sections"][name]["correct"]
         or values["hits"] < old["sections"][name]["hits"]
     ]
+    # A newly successful case can conceal a regression in the same department.
+    for metric in ("correct_cases", "retrieved_cases"):
+        regressions.extend(f"{metric}/{key}" for key in sorted(set(old[metric]) - set(new[metric])))
     if new["median_ms"] > old["median_ms"]:
         regressions.append("median_ms")
     passed = (

@@ -424,12 +424,21 @@ def validate(docs: list[Document]) -> None:
         if not chunk_document(parse_markdown(doc.render())):
             raise ValueError("No searchable text")
         if doc.language == "ar":
-            original = next(d for d in docs if d.key == doc.key and d.language == "en")
-            if original.version != doc.version or original.permissions() != doc.permissions():
-                raise ValueError("Translation metadata drift")
-            for token in re.findall(r"[\d,]+\.\d{2}|\b\d{2,}\b", original.body):
-                if token not in doc.body:
-                    raise ValueError(f"Translation numeric mismatch in {doc.key}")
+            original = next((d for d in docs if d.key == doc.key and d.language == "en"), None)
+            if (
+                original is None
+                or original.version != doc.version
+                or original.effective != doc.effective
+                or original.status != doc.status
+                or original.department != doc.department
+                or original.permissions() != doc.permissions()
+            ):
+                raise ValueError(f"Translation metadata drift in {doc.key}")
+            # Word boundaries miss digits attached to Arabic conjunctions. Compare
+            # complete dates, amounts and repeated identifiers in either word order.
+            numbers = re.compile(r"\d{4}-\d{2}-\d{2}|\d+(?:,\d{3})*(?:\.\d+)?")
+            if Counter(numbers.findall(original.body)) != Counter(numbers.findall(doc.body)):
+                raise ValueError(f"Translation numeric mismatch in {doc.key}")
 
 
 def build(source: VerifiedSource, root: Path) -> list[Document]:

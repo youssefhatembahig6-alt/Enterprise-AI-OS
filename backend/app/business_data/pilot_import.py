@@ -49,7 +49,8 @@ def inspect_edition(doc: Document, existing: list[Row], sharing: dict[str, Row])
         for g in perms["grants"]
     )
     if (
-        acl["department"] != doc.department
+        row.get("requires_dataset") is not (doc.department == FINANCE)
+        or acl["department"] != doc.department
         or acl["grants"] != grants
         or any(
             acl[field] != perms[field]

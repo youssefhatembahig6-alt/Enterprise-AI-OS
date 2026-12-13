@@ -37,7 +37,22 @@ def test_scoring_contract() -> None:
     }
     candidate = deepcopy(baseline)
     assert compare(baseline, candidate)["evaluation_pass"]
-    first = next(iter(results))
+    first, second = list(results)[:2]
+    for field in ("correct", "supported", "abstained", "no_disclosure", "current_access"):
+        malformed = deepcopy(candidate)
+        malformed["results"][first][field] = "false"
+        with pytest.raises(ValueError, match="Invalid evidence"):
+            compare(baseline, malformed)
+    candidate["results"][first]["abstained"] = True
+    assert not compare(baseline, candidate)["evaluation_pass"]
+    candidate["results"][first]["abstained"] = False
+    # The same department gained one hit and lost another. Its total did not move.
+    baseline["results"][second]["ranked"] = []
+    candidate["results"][first]["ranked"] = []
+    report = compare(baseline, candidate)
+    assert not report["evaluation_pass"] and f"retrieved_cases/{first}" in report["review"]
+    baseline["results"][second]["ranked"] = candidate["results"][second]["ranked"]
+    candidate["results"][first]["ranked"] = baseline["results"][first]["ranked"]
     candidate["results"][first]["current_access"] = False
     assert not compare(baseline, candidate)["evaluation_pass"]
     candidate["results"][first]["current_access"] = True
