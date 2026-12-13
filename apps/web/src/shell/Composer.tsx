@@ -5,10 +5,11 @@
  * Enter asks (or queues while an answer is coming), Shift+Enter adds a line. The whole draft
  * is kept (a paste is never cut); past the API's limit it says so and nothing is sent.
  */
-import { useLayoutEffect, useRef, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { limitNote } from "../questionLimit";
 import { composerKey, type Queued } from "../quoteQueue";
 import type { VoiceInput } from "../useVoiceInput";
+import type { SourceScope } from "../reports";
 import { MAX_VOICE_SECONDS } from "../voice";
 import { isArabic } from "./text";
 import { Icon } from "./ui";
@@ -19,6 +20,90 @@ function clock(seconds: number): string {
 }
 
 export const COMPOSER_ID = "ask";
+
+/** Where the next answer may come from (ADR 0604). Drive only is offered once the
+ * connected folder is ready; it never falls back to other sources. */
+export function SourcesPicker({
+  value,
+  onChange,
+  driveReady,
+  driveNote,
+}: {
+  value: SourceScope;
+  onChange: (v: SourceScope) => void;
+  driveReady: boolean;
+  driveNote: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const wrap = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: MouseEvent) => {
+      if (!wrap.current?.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", away);
+    return () => document.removeEventListener("mousedown", away);
+  }, [open]);
+  const pick = (v: SourceScope) => {
+    onChange(v);
+    setOpen(false);
+    button.current?.focus();
+  };
+  const label = value === "drive" ? "Drive only" : "Company";
+  return (
+    <div
+      className="scope-pick"
+      ref={wrap}
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && open) {
+          e.stopPropagation();
+          setOpen(false);
+          button.current?.focus();
+        }
+      }}
+    >
+      <button
+        ref={button}
+        type="button"
+        className={value === "drive" ? "drive" : undefined}
+        aria-haspopup="true"
+        aria-expanded={open}
+        aria-label={`Sources: ${label}. Change where answers come from`}
+        title="Where answers come from"
+        onClick={() => setOpen((o) => !o)}
+      >
+        <Icon k={value === "drive" ? "files" : "db"} />
+        <span className="lbl">{label}</span>
+      </button>
+      {open ? (
+        <div className="scope-menu" role="group" aria-label="Search in">
+          <label>
+            <input type="radio" name="eaios-scope" checked={value === "company"} onChange={() => pick("company")} autoFocus={value === "company"} />
+            <span>
+              Company sources
+              <small>Reports and documents you can open</small>
+            </span>
+          </label>
+          <label className={driveReady ? undefined : "off"}>
+            <input
+              type="radio"
+              name="eaios-scope"
+              checked={value === "drive"}
+              disabled={!driveReady}
+              onChange={() => pick("drive")}
+              autoFocus={value === "drive"}
+            />
+            <span>
+              Google Drive only
+              <small>{driveNote}</small>
+            </span>
+          </label>
+        </div>
+      ) : null}
+    </div>
+  );
+}
 
 export function Composer({
   value,
@@ -34,6 +119,7 @@ export function Composer({
   onStop,
   voice,
   notes,
+  picker,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -52,6 +138,8 @@ export function Composer({
   voice: VoiceInput;
   /** Model status notes shown above the hint. */
   notes?: ReactNode;
+  /** The Sources choice, shown before the question. */
+  picker?: ReactNode;
 }) {
   const limit = limitNote(value);
   const tooLong = limit?.over ?? false;
@@ -108,6 +196,7 @@ export function Composer({
         </div>
       ) : null}
       <form className="composer" onSubmit={submit}>
+        {picker}
         <textarea
           ref={box}
           id={COMPOSER_ID}

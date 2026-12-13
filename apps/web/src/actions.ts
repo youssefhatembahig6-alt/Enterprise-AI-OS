@@ -26,6 +26,10 @@ export interface Delivery {
   confirmed_at: string | null;
   uncertain_since: string | null;
   mailpit_id: string | null;
+  /** ADR 0604: "gmail" once queued for the tenant's Gmail; Mailpit otherwise. */
+  provider?: "mailpit" | "gmail";
+  provider_message_id?: string | null;
+  provider_accepted_at?: string | null;
 }
 
 /** The PDF bound to a draft version: approving the version approves these exact bytes. */
@@ -55,7 +59,15 @@ export interface Draft {
   delivery: Delivery | null;
   created_at: string;
   updated_at: string;
+  /** "report" (a verified report, PDF attached) or "drive_answer" (cited Drive PDFs). */
+  source_kind?: "report" | "drive_answer";
+  /** Bound into the draft: changing it needs a new draft. */
+  provider?: "mailpit" | "gmail";
+  /** The From address Gmail will use (Gmail drafts only). */
+  sender?: string | null;
 }
+
+export type Provider = "mailpit" | "gmail";
 
 export interface Approval {
   approval_token: string;
@@ -196,10 +208,11 @@ export const actions = {
     call<Recipient[]>(token, runId ? `/recipients?run_id=${encodeURIComponent(runId)}` : "/recipients"),
   drafts: (token: string) => call<Draft[]>(token, "/email-drafts"),
   draft: (token: string, id: string) => call<Draft>(token, `/email-drafts/${id}`),
-  create: (token: string, sourceRunId: string, recipientUserId: string) =>
+  create: (token: string, sourceRunId: string, recipientUserId: string, provider: Provider = "mailpit") =>
     call<Draft>(token, "/email-drafts", "POST", {
       source_run_id: sourceRunId,
       recipient_user_id: recipientUserId,
+      ...(provider === "gmail" ? { provider } : {}),
     }),
   edit: (token: string, d: Draft, recipientUserId: string, subject: string, body: string) =>
     call<Draft>(token, `/email-drafts/${d.action_id}`, "PUT", {
@@ -227,6 +240,21 @@ export const actions = {
   runNow: (token: string, id: string) => call<Schedule>(token, `/briefings/${id}/run`, "POST"),
   deleteTask: (token: string, id: string) => call<null>(token, `/briefings/${id}`, "DELETE"),
 };
+
+/** The same states for a Gmail draft (ADR 0604): Gmail has no receipt lookup, so an
+ * uncertain send stays uncertain for a person to check in the Sent folder. */
+export const GMAIL_STATUS_TEXT: Record<string, string> = {
+  uncertain:
+    "Delivery uncertain — Gmail may have accepted it. It will not be re-sent; check the sender's Gmail Sent folder.",
+  delivered: "Accepted by Gmail",
+  blocked: "Blocked — access, the Gmail connection or settings changed before sending",
+};
+
+export function statusText(d: Pick<Draft, "status" | "provider">): string {
+  const gmail = d.provider === "gmail" ? GMAIL_STATUS_TEXT[d.status] : undefined;
+  if (gmail) return gmail;
+  return STATUS_TEXT[d.status] ?? d.status;
+}
 
 /** Plain-language delivery states, including the explicit uncertain state. */
 export const STATUS_TEXT: Record<string, string> = {

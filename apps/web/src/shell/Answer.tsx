@@ -5,11 +5,12 @@
  * again). Everything shown comes from the run's own events; nothing is predefined.
  */
 import { useEffect, useState } from "react";
-import { actions, type Recipient } from "../actions";
+import { actions, type Provider, type Recipient } from "../actions";
 import { ApiError, modelFailureText } from "../api";
 import type { Turn } from "../chatState";
 import { copyWhole } from "../clipboard";
-import { prepareEmailDraft, recipientChoice } from "../emailDraft";
+import { gmailRecipientBlocked, prepareEmailDraft, recipientChoice } from "../emailDraft";
+import type { GmailStatus } from "../google";
 import { fetchRunFigure, fetchRunPdf, type RunFigure, type RunPdf } from "../reports";
 import { citationKind, citationNumber, HANDLER_LABELS, quotedPassages, runKind, type RunView } from "../runView";
 import { suggestTask } from "../scheduledTasks";
@@ -148,14 +149,22 @@ function EmailModal({
   title,
   onPrepared,
   onClose,
+  gmail,
+  driveAnswer = false,
 }: {
   token: string;
   runId: string;
   title: string;
   onPrepared: (draftId: string) => void;
   onClose: () => void;
+  /** The tenant's Gmail, when this person may send with it (ADR 0604). */
+  gmail: GmailStatus | null;
+  /** A cited Drive answer: the message is the answer and its sources, no PDF. */
+  driveAnswer?: boolean;
 }) {
   const [recipients, setRecipients] = useState<Recipient[] | null>(null);
+  const gmailUsable = Boolean(gmail?.can_send);
+  const [provider, setProvider] = useState<Provider>(gmailUsable ? "gmail" : "mailpit");
   const [to, setTo] = useState("");
   const [subject, setSubject] = useState(title);
   const [note, setNote] = useState("");
@@ -170,7 +179,7 @@ function EmailModal({
     setBusy(true);
     setError(null);
     try {
-      let draft = await prepareEmailDraft(token, runId, to);
+      let draft = await prepareEmailDraft(token, runId, to, provider);
       const wantSubject = subject.trim() && subject.trim() !== draft.subject ? subject.trim() : null;
       if ((wantSubject || note.trim()) && !draft.content_withheld && draft.body !== null) {
         try {
@@ -197,10 +206,33 @@ function EmailModal({
   };
   return (
     <Modal label={`Email ${title}`} onClose={onClose}>
-      <h2>Send email</h2>
+      <h2>{driveAnswer ? "Prepare email" : "Send email"}</h2>
       <p className="muted">
         This only makes a draft. It waits in <b>Approvals</b> and nothing is sent until you approve this exact version.
       </p>
+      {gmail && (gmailUsable || gmail.state === "connected") ? (
+        <fieldset className="send-with">
+          <legend className="l">Send with</legend>
+          <label>
+            <input
+              type="radio"
+              name="mail-provider"
+              checked={provider === "gmail"}
+              disabled={!gmailUsable}
+              onChange={() => {
+                setProvider("gmail");
+                setTo("");
+              }}
+            />{" "}
+            Gmail{gmail.sender ? ` · from ${gmail.sender}` : ""}
+            {!gmail.live_send_enabled ? " (live sending is off)" : ""}
+          </label>
+          <label>
+            <input type="radio" name="mail-provider" checked={provider === "mailpit"} onChange={() => setProvider("mailpit")} /> Local
+            test inbox (Mailpit)
+          </label>
+        </fieldset>
+      ) : null}
       <label className="l" htmlFor="mail-to">
         To
       </label>
@@ -217,9 +249,11 @@ function EmailModal({
         <option value="">{recipients ? "Choose a recipient…" : "Loading…"}</option>
         {(recipients ?? []).map((r) => {
           const choice = recipientChoice(r);
+          const offList = provider === "gmail" && gmailRecipientBlocked(r.email, gmail?.allowed_recipients ?? []);
           return (
-            <option key={r.user_id} value={r.user_id} disabled={choice.disabled}>
+            <option key={r.user_id} value={r.user_id} disabled={choice.disabled || offList}>
               {choice.label}
+              {offList && !choice.disabled ? " — not on the Gmail recipient list" : ""}
             </option>
           );
         })}
@@ -232,7 +266,11 @@ function EmailModal({
         Note (optional)
       </label>
       <textarea id="mail-note" className="f" rows={3} value={note} placeholder="Hi, the figures you asked for are attached." onChange={(e) => setNote(e.target.value)} />
-      <p className="muted small">Attached: the verified report as a PDF, with its table and sources.</p>
+      <p className="muted small">
+        {driveAnswer
+          ? "The message is the cited answer with each source PDF and page. No file is attached."
+          : "Attached: the verified report as a PDF, with its table and sources."}
+      </p>
       {error ? (
         <p className="alert" role="alert">
           {error}
@@ -262,6 +300,7 @@ export function Answer({
   onRetry,
   onCopied,
   onSchedule,
+  gmail = null,
 }: {
   turn: Turn;
   focused: string | null;
@@ -274,6 +313,7 @@ export function Answer({
   onRetry: () => void;
   onCopied: (ok: boolean) => void;
   onSchedule: (fields: TaskFields) => void;
+  gmail?: GmailStatus | null;
 }) {
   const [modal, setModal] = useState<"pdf" | "mail" | null>(null);
   const { view, failure } = turn;
@@ -313,7 +353,11 @@ export function Answer({
   const checked = finished && isChecked(view);
   const sourceCount = new Set(view.citations.map((c) => c.document_id ?? c.evidence_id ?? c.citation_id)).size;
   const published = view.done?.outcome === "published" && Boolean(view.runId);
-  const title = view.title ?? "Verified report";
+  // ADR 0604: a fully cited Drive-only answer may be emailed (the server checks again
+  // that every sentence is cited and every cited PDF is unchanged).
+  const driveAnswer =
+    view.sourceScope === "drive" && view.sentences.length > 0 && view.sentences.every((x) => (x.citations ?? []).length > 0);
+  const title = view.title ?? (driveAnswer ? "Answer from company PDFs" : "Verified report");
   const plain = answerText(view);
   const rtl = arabic || (askedInArabic && kind !== "report" && isArabic(plain));
   // What the report's figures mean (date basis, statuses, tax, currency): under Details.
@@ -563,6 +607,11 @@ export function Answer({
                 <Icon k="mail" /> Send email
               </button>
             ) : null}
+            {kind === "answer" && published && canEmail && driveAnswer ? (
+              <button type="button" onClick={() => setModal("mail")}>
+                <Icon k="mail" /> Prepare email
+              </button>
+            ) : null}
             <button type="button" onClick={onRetry}>
               <Icon k="redo" /> Ask again
             </button>
@@ -580,7 +629,15 @@ export function Answer({
       </div>
       {modal === "pdf" && view.runId ? <PdfModal token={token} runId={view.runId} title={title} onClose={() => setModal(null)} /> : null}
       {modal === "mail" && view.runId ? (
-        <EmailModal token={token} runId={view.runId} title={title} onPrepared={onDraftPrepared} onClose={() => setModal(null)} />
+        <EmailModal
+          token={token}
+          runId={view.runId}
+          title={title}
+          onPrepared={onDraftPrepared}
+          onClose={() => setModal(null)}
+          gmail={gmail}
+          driveAnswer={driveAnswer}
+        />
       ) : null}
     </>
   );

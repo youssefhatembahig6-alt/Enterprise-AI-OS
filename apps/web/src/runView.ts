@@ -39,6 +39,8 @@ export interface RunView {
   /** M8: the handler the server's orchestrator chose (from the run's first event). */
   handler: string | null;
   handlerLabel: string | null;
+  /** ADR 0604: "drive" when the answer could come only from the connected Drive folder. */
+  sourceScope?: "company" | "drive";
 }
 
 export const EMPTY_RUN: RunView = {
@@ -72,6 +74,7 @@ export function applyEvent(view: RunView, event: ReportEvent): RunView {
   if (!next.runId && typeof d.run_id === "string") next.runId = d.run_id;
   if (!next.handler && typeof d.handler === "string") next.handler = d.handler;
   if (!next.handlerLabel && typeof d.handler_label === "string") next.handlerLabel = d.handler_label;
+  if (d.source_scope === "drive") next.sourceScope = "drive";
   switch (event.event) {
     case "status": {
       const step: Step = {

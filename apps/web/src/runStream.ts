@@ -6,7 +6,7 @@
  */
 
 import { ApiError } from "./api.js";
-import { resumeReport, startReport, type AskMode, type ChatStart, type ReportEvent } from "./reports.js";
+import { resumeReport, startReport, type AskMode, type ChatStart, type ReportEvent, type SourceScope } from "./reports.js";
 import { applyEvent, EMPTY_RUN, newRequestId, type RunView } from "./runView.js";
 
 const MAX_RECONNECTS = 5;
@@ -39,6 +39,7 @@ export async function executeRun(
   conversationId: string | null = null,
   onStart?: (start: ChatStart) => void,
   quote: string | null = null,
+  sources: SourceScope = "company",
 ): Promise<string | null> {
   let view: RunView = EMPTY_RUN;
   const onEvent = (event: ReportEvent) => {
@@ -57,6 +58,7 @@ export async function executeRun(
       conversationId,
       onStart,
       quote,
+      sources,
     );
     if (runId && !view.runId) {
       view = { ...view, runId };
@@ -104,6 +106,7 @@ export async function executeChatTurn(
   onReportPublished: (runId: string, title: string) => void,
   onStart?: (start: ChatStart) => void,
   quote: string | null = null,
+  sources: SourceScope = "company",
 ): Promise<string | null> {
   let last: RunView | null = null;
   const failure = await executeRun(
@@ -118,6 +121,7 @@ export async function executeChatTurn(
     conversationId,
     onStart,
     quote,
+    sources,
   );
   const final = last as RunView | null;
   if (!signal.aborted && final?.table && final.done?.outcome === "published" && final.runId) {

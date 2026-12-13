@@ -6,10 +6,20 @@
  * employee approves that exact version and presses "Send now" (ADR 0601).
  */
 
-import { actions, type Draft } from "./actions.js";
+import { actions, type Draft, type Provider } from "./actions.js";
 
-export function prepareEmailDraft(token: string, reportRunId: string, recipientUserId: string): Promise<Draft> {
-  return actions.create(token, reportRunId, recipientUserId);
+export function prepareEmailDraft(
+  token: string,
+  reportRunId: string,
+  recipientUserId: string,
+  provider: Provider = "mailpit",
+): Promise<Draft> {
+  return actions.create(token, reportRunId, recipientUserId, provider);
+}
+
+/** Gmail sends only to the server's allowlist (the server checks it again). */
+export function gmailRecipientBlocked(email: string, allowed: readonly string[]): boolean {
+  return !allowed.map((a) => a.toLowerCase()).includes(email.toLowerCase());
 }
 
 /** Short status names shown to employees (the API's own status names stay unchanged). */

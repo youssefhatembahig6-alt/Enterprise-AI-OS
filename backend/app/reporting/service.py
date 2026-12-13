@@ -441,7 +441,9 @@ class ReportService:
                 "run_id": str(run.id),
                 "inference": self.inference_mode,
                 "handler": kind,
-                "handler_label": HANDLER_LABELS[kind],
+                "handler_label": "Google Drive PDFs"
+                if source_scope == "drive"
+                else HANDLER_LABELS[kind],
             }
             if route_reason is not None:
                 payload["route_reason"] = route_reason
