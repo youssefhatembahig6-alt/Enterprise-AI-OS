@@ -4,6 +4,21 @@ Branch `feat/google-connectors`, base `origin/main` 76aff39. Recorded on 13 Dec 
 
 Most of this file used a fake Google: the in-process fake in the tests, or the `fake-google` Compose service. The section **Real Google (live stack, 13 Dec)** below is the exception: it ran against the owner's real Google account, real Drive folder and the real model on Colab. No real email was sent at any point (`GMAIL_LIVE_SEND_ENABLED=false`).
 
+## Planner review fixes (review of bcca155, 13 Dec)
+
+All of these were tested with the fake Google only. No real email was sent, the owner's Google account was not touched, and the live `.env` was not changed.
+
+"Fails without the fix" means the test was run with the fix stashed and failed.
+
+| Finding | Commit | Regression tests | Fails without the fix |
+|---|---|---|---|
+| CI: `mypy app tests` (4 errors) | 1421f42 | narrowed with `isinstance`/`is not None`, no ignores; 314df05 also removes the file's older `type: ignore` lines | n/a: mypy is clean on 255 files |
+| P1: changing or clearing `GOOGLE_DRIVE_ALLOWED_ROOT` | 7dddd61 | `test_changing_the_allowed_root_denies_indexed_documents_before_any_sync[changed, cleared]`. With no sync in between: search abstains for the operator and a reader, citation reopen is refused, approval is refused, an already-queued delivery is not delivered, and nothing is sent. Restoring the root restores access | yes (2/2) |
+| P1: pending OAuth after disconnect | 05ea5af | `test_a_full_disconnect_expires_a_pending_sign_in`, `test_a_stale_callback_cannot_restore_a_disconnected_connection` (the code is never exchanged), `test_a_callback_racing_a_disconnect_never_leaves_google_connected` (3 rounds) | yes for the first two. The race test is a guard (no deadlock, never connected) and also passed before |
+| P2: OAuth scopes | 4ed751c | an outside scope at sign-in is refused and revoked (full Drive, `profile`, `gmail.readonly`); canonical identity scopes are stored; a scope removed at Google is dropped at refresh and at reconnect; a broader scope at refresh means `reconnect_required` with tokens erased; a refresh with no scopes is not used; a unit test for canonical names and the allowlist | 5 of 9 (the others were covered by the old blocklist) |
+| P2: Gmail message id | f3ce13a | 11 unit cases (null, empty, number, list, object, non-ASCII digits, space, 129 characters, a non-object body, non-JSON); an integration test where Google takes the message but the id is null, a number, empty or missing: the email is `uncertain` and never sent twice; a real id is accepted | unit 3/11, integration 2/4 (null, number) |
+| P2: demo account permissions | 314df05 | an admin `--like` template is refused; a widened existing `google_operator` role is refused, not reused; an empty department is refused; each refusal changes nothing | yes (3/3) |
+
 ## Real Google (live stack, 13 Dec)
 
 Live stack `eaios` (localhost:3000/8000), branch deployed at 0b8eab5, Qwen3-14B-AWQ on a Colab L4 through the gateway. Tenant `niletech`. The owner did the Google consent in the browser; nothing else was done by hand.
@@ -38,14 +53,15 @@ Not run against real Google: Drive change/delete propagation (would modify real 
 
 | Check | Command | Result |
 |---|---|---|
-| Lint, types, build | `npm run check` | pass |
+| Lint, types, build | `npm run lint && npm run typecheck && npm run build` | pass |
+| Evaluation check | `.venv/bin/python -m app.evaluation check --base origin/main --git-history` (CI uses `--ci-base`) | passed |
 | Web tests | `npm run test:web` | 169 / 169 pass (includes `google.test`) |
 | Desktop tests | `npm run test:desktop` | 112 / 112 pass (includes `googleConsent.test`) |
 | Backend lint | `cd backend && .venv/bin/ruff check app tests && .venv/bin/ruff format --check app tests` | pass |
-| Backend types | `.venv/bin/mypy app` | no issues, 152 files |
-| Full backend suite | `.venv/bin/pytest -q tests` (needs the test PostgreSQL, Redis, Qdrant and Mailpit) | 2751 passed, 6 skipped, 13 min 29 s (at 0b8eab5) |
-| Google units | `.venv/bin/pytest -q tests/unit/test_google_units.py` | 25 passed |
-| Google integration | `.venv/bin/pytest -q tests/integration/test_google_connectors.py` | 45 passed |
+| Backend types (CI command) | `.venv/bin/mypy app tests` | no issues, 255 files |
+| Full backend suite | `.venv/bin/pytest -q tests` (needs the test PostgreSQL, Redis, Qdrant and Mailpit) | 2783 passed, 6 skipped, 15 min 15 s (at 314df05) |
+| Google units | `.venv/bin/pytest -q tests/unit/test_google_units.py` | 37 passed |
+| Google integration | `.venv/bin/pytest -q tests/integration/test_google_connectors.py` | 65 passed |
 | Compose | `docker compose --env-file .env.example config --quiet` | pass |
 
 The six skips in the full suite were there before this branch: the Mailpit restart test needs `TEST_MAILPIT_RESTART_CMD`, and five source-data tests need the original export, which is not on this machine.
