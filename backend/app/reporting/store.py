@@ -161,6 +161,7 @@ def dataset_info(conn: Connection, user_id: UUID | None = None) -> dict[str, Any
         "dataset": row.dataset,
         "fingerprint": fingerprint,
         "reference_date": reference,
+        "invoice_snapshot": row.reference_date,
         "first_date": row.first_date,
         "uploads": [
             {

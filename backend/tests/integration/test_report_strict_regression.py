@@ -54,7 +54,7 @@ B_PLAN = json.dumps(
     }
 )
 N_QUESTION = (
-    "For overdue invoices issued in Q1 2025, show the total invoice amount and number of "
+    "For marked overdue invoices issued in Q1 2025, show the total invoice amount and number of "
     "invoices. Include all underlying order statuses. Do not substitute the order date for "
     "the invoice issue date."
 )
@@ -211,7 +211,7 @@ def test_n_invoices_by_issue_date_not_order_date(
 def test_n_invoices_issued_in_another_quarter_when_plans_are_rejected(
     make_client: Callable[..., TestClient], report_db: DbHarness
 ) -> None:
-    question = "How many overdue invoices were issued in Q2 2025, and for what total amount?"
+    question = "How many marked overdue invoices were issued in Q2 2025, and for what total amount?"
     client, token, stream, _ = ask_as_finance(
         make_client, report_db, {"plan": [BAD, BAD, BAD]}, question
     )
@@ -324,3 +324,25 @@ def test_profit_stays_unsupported_whatever_the_model_says(
         "What was our profit margin by product in Gulf in 2025?",
     )
     assert stream.done["outcome"] == "abstained"
+
+
+@pytest.mark.parametrize(
+    ("question", "count", "amount"),
+    [
+        ("How many invoices were overdue on 30 June 2026?", 548, "178299557.94"),
+        ("How many past due invoices were issued in Q1 2025?", 63, "23092080.54"),
+    ],
+)
+def test_invoice_aging(
+    make_client: Callable[..., TestClient],
+    report_db: DbHarness,
+    question: str,
+    count: int,
+    amount: str,
+) -> None:
+    client, token, stream, _ = ask_as_finance(make_client, report_db, {}, question)
+    result = run_of(client, token, stream)
+    (row,) = rows(result)
+    assert row["orders"] == count
+    assert Decimal(str(row["invoiced"])) == Decimal(amount)
+    assert "2026-06-30" in result["title"]

@@ -45,7 +45,7 @@ from app.db.engine import tenant_transaction
 from app.reporting import analysis as an
 from app.reporting import coverage as cov
 from app.reporting import requirements as req
-from app.reporting import store
+from app.reporting import snapshot, store
 from app.reporting.access import authorize_dataset
 from app.reporting.analysis_prompts import (
     CHECK_MAX_TOKENS,
@@ -449,9 +449,65 @@ class ReportWorkflow:
         stats["profile_version"] = profile.version
         return {"profile": profile, "dataset": dataset, "sql_attempt": 0, "report_attempt": 0}
 
+    def _direct_plan(self, state: RunState, planned: an.Plan) -> dict[str, Any]:
+        self._stats_for(state)["plan"] = planned.describe()
+        self._status(state, Step.PLANNING, "completed", label=planned.describe())
+        return {
+            "planning": True,
+            "plan": planned,
+            "plan_attempt": 1,
+            "ruled": True,
+            "plan_feedback": [],
+            "unmet": [],
+            "analysis": None,
+        }
+
+    def _snapshot_route(self, state: RunState, reference: date) -> dict[str, Any] | None:
+        question = state["question"]
+        if reason := snapshot.limitation(question):
+            terminal = self._abstain(AbstentionCode.CLARIFICATION_NEEDED, "missing_evidence")
+            terminal["messages"] = reason
+            return {"terminal": terminal}
+        if snapshot.CATALOGUE.search(question) and "sales" in question.lower():
+            first_day = state["dataset"].get("first_date")
+            if first_day and self.deps.executor is not None and not state.get("fallback"):
+                catalogue = snapshot.catalogue_plan(
+                    question, first_day, reference, self._vocab(state, [])
+                )
+                if catalogue:
+                    return self._direct_plan(state, catalogue)
+            terminal = self._abstain(AbstentionCode.CLARIFICATION_NEEDED, "catalogue_scope")
+            terminal["messages"] = (
+                "Specify net sales for one exact SKU or one product family and a covered period.",
+                "حدد رمز منتج واحد أو عائلة منتجات وفترة متاحة لحساب صافي المبيعات.",
+            )
+            return {"terminal": terminal}
+        if snapshot.AGING.search(question):
+            dataset = state["dataset"]
+            as_of = dataset.get("invoice_snapshot", reference)
+            first = dataset.get("first_date")
+            if (
+                first
+                and as_of <= reference
+                and self.deps.executor is not None
+                and not state.get("fallback")
+                and (invoice := snapshot.invoice_plan(question, first, as_of))
+            ):
+                return self._direct_plan(state, invoice)
+            terminal = self._abstain(AbstentionCode.CLARIFICATION_NEEDED, "aging_scope")
+            terminal["messages"] = (
+                "Ask for invoices past due at the reference date, optionally by issue quarter. "
+                "Historical balances require payment history.",
+                "حدد الفواتير المتأخرة في التاريخ المرجعي. الأرصدة السابقة تتطلب سجل المدفوعات.",
+            )
+            return {"terminal": terminal}
+        return None
+
     def route(self, state: RunState) -> dict[str, Any]:
         profile = state["profile"]
         reference: date = state["dataset"]["reference_date"]
+        if direct := self._snapshot_route(state, reference):
+            return direct
         fixed = read_fixed(state["question"])
         if req.asks_sales_reps(state["question"]):
             terminal = self._abstain(AbstentionCode.UNSUPPORTED_REQUEST, "no_sales_rep_field")
@@ -1632,6 +1688,7 @@ class ReportWorkflow:
         groups, totals, found = data["groups"], data["totals"], state["facts"]
         if (
             planned.uncovered
+            or planned.invoice_snapshot
             or state.get("zero")
             or state.get("total_ask") is not None
             or data.get("by_currency")
@@ -1798,7 +1855,9 @@ class ReportWorkflow:
                 "covered": [p.model_dump(mode="json") for p in planned.periods],
                 "unavailable": [p.model_dump(mode="json") for p in planned.uncovered],
                 "partial": bool(planned.uncovered),
-                "cutoff": state["dataset"]["reference_date"].isoformat(),
+                "cutoff": (
+                    planned.invoice_snapshot or state["dataset"]["reference_date"]
+                ).isoformat(),
                 "verified_zero": bool(state.get("zero")),
             },
             "table": {

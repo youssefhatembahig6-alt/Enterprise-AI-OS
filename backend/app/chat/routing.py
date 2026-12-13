@@ -32,6 +32,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 from app.legal.extract import question_clause_kinds
+from app.reporting import snapshot
 from app.reporting.requirements import asks_margin
 from app.reporting.router import (
     _MONTH_RE,
@@ -277,6 +278,12 @@ def _company_handler(text: str) -> tuple[Handler, str] | None:
         # "Our gross margin on X in 2025": a figure the sales data cannot give (no costs);
         # the report says so instead of a document search that finds nothing.
         return "report", "margin_figures"
+    if (snapshot.AGING.search(text) or snapshot.limitation(text)) and not (
+        _WHY.search(text)
+        or _SALES_POLICY.search(text)
+        or re.search(r"\b(policy|memo|guide|commentary|document)\b", text, re.I)
+    ):
+        return "report", "sales_data_terms"
     if _asks_sales_data(text):
         return "report", "sales_data_terms"
     if (

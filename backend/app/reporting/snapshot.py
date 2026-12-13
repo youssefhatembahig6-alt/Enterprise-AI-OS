@@ -1,0 +1,125 @@
+"""Deterministic snapshot questions. Never infer receipt dates from the PAID flag."""
+
+import re
+from datetime import date
+
+from app.reporting import analysis as an
+from app.reporting.router import day_period
+
+AGING = re.compile(r"\b(?:overdue|past[ -]due)\b|متأخر|تجاوزت تاريخ الاستحقاق", re.I)
+HISTORY = re.compile(
+    r"\b(?:cash (?:arrived|received|collected|flow|inflow)|cash did|collections received|"
+    r"payments? received|recognized revenue|recognised revenue|revenue recognition)\b"
+    r"|النقدية المحصلة|الإيراد المعترف",
+    re.I,
+)
+CATALOGUE = re.compile(r"\b(?:sku|[a-z]{2,8}-\d{4}|family)\b", re.I)
+ALIAS = re.compile(r"\b(?:integration hub|analytics studio)\b", re.I)
+
+
+def limitation(question: str) -> tuple[str, str] | None:
+    if HISTORY.search(question):
+        return (
+            "Dated payment records or revenue recognition evidence are missing. "
+            "An invoice status cannot establish when cash arrived or revenue was earned.",
+            "حالة الفاتورة لا تثبت تاريخ التحصيل أو الاعتراف بالإيراد.",
+        )
+    if ALIAS.search(question):
+        return (
+            "That product alias is unconfirmed. Please specify the catalogue name or SKU.",
+            "الاسم البديل غير مؤكد. يرجى تحديد اسم المنتج في الكتالوج أو رمزه.",
+        )
+    return None
+
+
+def invoice_plan(question: str, first: date, snapshot: date) -> an.Plan | None:
+    """Only answer supported scopes. An issue window is distinct from the aging date."""
+    text = " ".join(question.lower().split())
+    if not AGING.search(text) or first > snapshot:
+        return None
+    for spelling in (
+        snapshot.isoformat(),
+        f"{snapshot.day} {snapshot:%B %Y}",
+        f"{snapshot:%B} {snapshot.day}, {snapshot.year}",
+        f"{snapshot.day} يونيو {snapshot.year}" if snapshot.month == 6 else "",
+    ):
+        if spelling:
+            text = text.replace(spelling.lower(), "snapshot")
+    period = day_period(first, snapshot)
+    issued = re.search(r"\bissued (?:in |during )?((?:q[1-4] )?20\d\d)\b", text)
+    if issued:
+        window = an.read_period(issued[1].upper())
+        if not window or window.start < first or window.end > snapshot:
+            return None
+        period = window
+        text = text.replace(issued[0], "")
+    # Refuse extra scopes rather than silently dropping a customer, date or status.
+    remaining = re.sub(
+        r"\b(?:how|many|much|what|was|were|are|is|the|a|of|at|on|as|for|and|in|all|"
+        r"order|statuses|status|underlying|include|"
+        r"do not substitute the order date for the invoice issue date|"
+        r"invoice[s]?|overdue|open|past|due|unpaid|count|amount|value|total|number|"
+        r"show|give|me|snapshot|reference|date|marked|stored|labelled|labeled|flagged|"
+        r"كم|عدد|الفواتير|المتأخرة|المفتوحة|قيمة|في|بتاريخ|حتى|المصنفة|عند|تاريخ|المرجع)\b",
+        "",
+        text,
+    )
+    if re.search(r"\w", remaining):
+        return None
+    stored = bool(re.search(r"\b(marked|stored|labelled|labeled|flagged)\b|المصنفة", text))
+    opened = bool(re.search(r"\bopen\b|المفتوحة", text))
+    if stored and opened:
+        return None
+    labels = ("OVERDUE",) if stored else ("OPEN",) if opened else ("OPEN", "OVERDUE")
+    return an.Plan(
+        measures=("orders", "invoiced"),
+        dims=(),
+        periods=(period,),
+        filters=(("invoice_status", labels),),
+        statuses=(),
+        source="invoices",
+        top=None,
+        order=None,
+        chart="table",
+        date_basis="issue_date",
+        invoice_snapshot=snapshot,
+        past_due=not stored,
+    )
+
+
+def catalogue_plan(question: str, first: date, last: date, vocab: an.Vocab) -> an.Plan | None:
+    """Resolve an explicit SKU or requested family without fuzzy matches."""
+    text = question.casefold().strip(" .?")
+    period = day_period(first, last)
+    if match := re.search(r"\b((?:q[1-4] )?20\d\d)$", text):
+        asked = an.read_period(match[1].upper())
+        if not asked or asked.start < first or asked.end > last:
+            return None
+        period = asked
+        text = re.sub(r"\s+(?:(?:in|during|for) )?$", "", text[: match.start()])
+    text = re.sub(r"^(?:what were |show |find )?(?:net )?(?:fulfilled )?sales for ", "", text)
+    text = re.sub(r" (?:net )?(?:fulfilled )?sales$", "", text)
+    if text.endswith(" family"):
+        name = text.removesuffix(" family")
+        values = tuple(
+            p for p in vocab.values.get("product", ()) if re.sub(r" \d+$", "", p.casefold()) == name
+        )
+        dimension = "product"
+    else:
+        values = tuple(
+            s for s in vocab.values.get("sku", ()) if s.casefold() == text.removeprefix("sku ")
+        )
+        dimension = "sku"
+    if not values:
+        return None
+    return an.Plan(
+        measures=("net_sales",),
+        dims=(),
+        periods=(period,),
+        filters=((dimension, values),),
+        statuses=("FULFILLED",),
+        source="lines",
+        top=None,
+        order=None,
+        chart="table",
+    )
