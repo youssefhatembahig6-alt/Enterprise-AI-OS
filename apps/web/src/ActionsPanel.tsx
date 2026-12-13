@@ -234,7 +234,7 @@ function DraftEditor({
         <StatusPill tone={tone(draft.status)}>{draftStatusLabel(draft.status)}</StatusPill>
         <span className="text-xs text-muted-fg">
           Version {draft.version}
-          {draft.edited ? " (edited)" : ""} · {draft.origin === "briefing" ? "scheduled briefing" : "from a report"}
+          {draft.edited ? " (edited)" : ""} · {draft.origin === "briefing" ? "scheduled briefing" : draft.source_kind === "drive_answer" ? "from a Drive answer" : "from a report"}
         </span>
       </div>
       <p className="text-sm">
@@ -416,7 +416,7 @@ export function ActionsPanel({ token, focusDraftId }: { token: string; focusDraf
               <b>{d.subject ?? "(content hidden)"}</b> <StatusPill tone={tone(d.status)}>{draftStatusLabel(d.status)}</StatusPill>
               <div className="meta">
                 to {d.recipient.display_name} · version {d.version}
-                {d.edited ? " (edited)" : ""} · {d.origin === "briefing" ? "scheduled task" : "from a report"} ·{" "}
+                {d.edited ? " (edited)" : ""} · {d.origin === "briefing" ? "scheduled task" : d.source_kind === "drive_answer" ? "from a Drive answer" : "from a report"} ·{" "}
                 {new Date(d.updated_at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}
               </div>
             </div>

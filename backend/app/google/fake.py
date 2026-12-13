@@ -389,10 +389,35 @@ def _consent_page(fake: FakeGoogle, query: str) -> bytes:
     ).encode()
 
 
-def serve(port: int, base: str, accounts: list[str], client_file: str | None) -> None:
+def seed_demo(fake: FakeGoogle, folder_id: str, readers: tuple[str, ...]) -> None:
+    """The demo Drive: the two policy PDFs and a Markdown note (skipped) in the allowed
+    folder, shared with ``readers``, and one PDF in a sibling folder that must never be
+    imported."""
+
+    from app.google.demo import demo_pdfs, text_pdf  # noqa: PLC0415
+
+    fake.folder("Company PDFs", file_id=folder_id)
+    for pdf in demo_pdfs():
+        fake.pdf(pdf.filename, pdf.content, folder_id, readers)
+    fake.pdf("Notes.md", b"# Notes\n\nNot a PDF.\n", folder_id, readers, mime_type="text/markdown")
+    outside = fake.folder("Elsewhere")
+    outside_pdf = text_pdf(["Outside the allowed folder. Claims take 99 days."])
+    fake.pdf("Outside.pdf", outside_pdf, outside, readers)
+
+
+def serve(
+    port: int,
+    base: str,
+    accounts: list[str],
+    client_file: str | None,
+    demo_folder: str | None = None,
+    demo_readers: tuple[str, ...] = (),
+) -> None:
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer  # noqa: PLC0415
 
     fake = FakeGoogle(base, accounts=accounts)
+    if demo_folder:
+        seed_demo(fake, demo_folder, demo_readers)
     if client_file:
         web = json.loads(open(client_file, encoding="utf-8").read())["web"]  # noqa: SIM115
         fake.client_id, fake.client_secret = web["client_id"], web["client_secret"]
@@ -502,8 +527,17 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--base", default="http://localhost:8090")
     parser.add_argument("--account", action="append", default=[])
     parser.add_argument("--client-file")
+    parser.add_argument("--demo-folder", help="seed the demo PDFs into this folder id")
+    parser.add_argument("--demo-reader", action="append", default=[], help="share the demo files")
     args = parser.parse_args(argv)
-    serve(args.port, args.base, args.account or ["owner@example.test"], args.client_file)
+    serve(
+        args.port,
+        args.base,
+        args.account or ["owner@example.test"],
+        args.client_file,
+        args.demo_folder,
+        tuple(args.demo_reader),
+    )
 
 
 Hook = Callable[[], None]

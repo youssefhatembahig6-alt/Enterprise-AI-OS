@@ -314,3 +314,20 @@ def test_live_send_is_off_and_recipients_are_normalized_by_default() -> None:
     assert s.google_redirect_uri == CALLBACK
     with pytest.raises(ValueError):
         settings(GOOGLE_DRIVE_ALLOWED_ROOT="../etc")
+
+
+def test_fake_google_demo_seed_has_root_pdfs_a_skipped_note_and_an_outside_pdf() -> None:
+    from app.google.fake import FakeGoogle, seed_demo
+
+    fake = FakeGoogle("http://fake", accounts=["owner@example.test"])
+    seed_demo(fake, "demoRoot01", ("reader@example.test",))
+    in_root = {f.name: f for f in fake.files.values() if f.parents == ["demoRoot01"]}
+    assert sorted(in_root) == [
+        "NileTech Expense Guide.pdf",
+        "NileTech Travel Policy.pdf",
+        "Notes.md",
+    ]
+    assert all(f.readers == ["reader@example.test"] for f in in_root.values())
+    assert in_root["NileTech Travel Policy.pdf"].content.startswith(b"%PDF")
+    outside = [f for f in fake.files.values() if f.name == "Outside.pdf"]
+    assert len(outside) == 1 and outside[0].parents != ["demoRoot01"]

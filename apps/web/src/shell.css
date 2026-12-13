@@ -479,3 +479,9 @@ dialog.mbox .cnote.crit { color: var(--crit); font-size: 12.5px; margin-top: 8px
   .eaios-shell .gapps { margin-top: 14px; }
   .eaios-shell .scope-pick .lbl { display: none; }
 }
+
+/* "Send with" provider choice in the email dialog (ADR 0604) */
+dialog .send-with { border: 0; padding: 0; margin: 10px 0 4px; display: grid; gap: 6px; }
+dialog .send-with legend { padding: 0; margin-bottom: 4px; }
+dialog .send-with label { display: flex; gap: 8px; align-items: baseline; overflow-wrap: anywhere; }
+.eaios-shell .gcard .gstate { flex: none; font-size: 12px; color: var(--muted); white-space: nowrap; }

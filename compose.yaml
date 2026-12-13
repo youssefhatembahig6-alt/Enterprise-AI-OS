@@ -311,7 +311,9 @@ services:
               "--base", "http://fake-google:8090",
               "--account", "${GOOGLE_DEMO_ACCOUNT:-owner@example.test}",
               "--account", "someone-else@example.test",
-              "--client-file", "/run/secrets/eaios-google/fake-client.json"]
+              "--client-file", "/run/secrets/eaios-google/fake-client.json",
+              "--demo-folder", "${GOOGLE_DRIVE_ALLOWED_ROOT:-googleDemoRoot001}",
+              "--demo-reader", "${GOOGLE_FAKE_DEMO_READER:-finance.reader@niletech.example}"]
     environment:
       EAIOS_ENV: ${EAIOS_ENV:-development}
     volumes:

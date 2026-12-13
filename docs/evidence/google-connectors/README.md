@@ -1,0 +1,90 @@
+# Evidence — Google Drive PDFs and Gmail (ADR 0604)
+
+Branch `feat/google-connectors`, base `origin/main` 76aff39. Recorded on 13 Dec 2026.
+
+**Everything here used a fake Google.** Some runs used the in-process fake in the tests, others the `fake-google` Compose service. No request reached Google, and no real email was sent. Results against real Google are the owner's to record: see "Not tested" below.
+
+## Labels
+
+- **mocked**: automated test against the fake Google, real PostgreSQL/RLS, Redis, Qdrant, the storage service, Mailpit and Celery workers.
+- **app (fake)**: the rebuilt app run as a separate Compose project (`eaios-gapp`, ports 33000/38000/38025/38090, its own image tags). The browser pane and Electron talked to it, with the fake Google and the labelled fake model.
+- **not tested**: needs the owner's Google account or the real model.
+
+## Commands and counts
+
+| Check | Command | Result |
+|---|---|---|
+| Lint, types, build | `npm run check` | pass |
+| Web tests | `npm run test:web` | 169 / 169 pass (includes `google.test`) |
+| Desktop tests | `npm run test:desktop` | 112 / 112 pass (includes `googleConsent.test`) |
+| Backend lint | `cd backend && .venv/bin/ruff check app tests && .venv/bin/ruff format --check app tests` | pass |
+| Backend types | `.venv/bin/mypy app` | no issues, 152 files |
+| Full backend suite | `.venv/bin/pytest -q tests` (needs the test PostgreSQL, Redis, Qdrant and Mailpit) | 2748 passed, 6 skipped, 13 min 51 s |
+| Google units | `.venv/bin/pytest -q tests/unit/test_google_units.py` | 25 passed |
+| Google integration | `.venv/bin/pytest -q tests/integration/test_google_connectors.py` | 43 passed |
+| Compose | `docker compose --env-file .env.example config --quiet` | pass |
+
+The six skips in the full suite were there before this branch: the Mailpit restart test needs `TEST_MAILPIT_RESTART_CMD`, and five source-data tests need the original export, which is not on this machine.
+
+## Acceptance matrix
+
+| Area | Case | Evidence | How |
+|---|---|---|---|
+| Setup | No Google settings: the app works, Google shows as unavailable | mocked | `test_without_google_settings_…`, `test_a_missing_key_file_…`, web `google.test` |
+| OAuth | Operator only; other tenants never see the connection | mocked | `test_only_the_designated_operator_…`, `test_another_tenant_…` |
+| OAuth | Denied consent, wrong account (grant revoked), partial grant, no offline access | mocked | four tests: `test_denied_consent_…`, `test_a_different_google_account_…`, `test_a_partial_grant_…`, `test_a_first_connection_without_offline_access_…` |
+| OAuth | State works once; expired, superseded or signed-out requests fail | mocked | three tests: `test_a_state_works_once_…`, `test_an_expired_or_superseded_…`, `test_a_signed_out_operator_…` |
+| OAuth | PKCE S256, nonce, `aud` and `email_verified` checks | mocked | `test_google_units.py` |
+| OAuth | Drive then Gmail share one connection; incremental scopes | mocked + app (fake) | `test_drive_then_gmail_…`; screenshots 02, 05 |
+| Tokens | Sealed at rest; refresh; revocation leads to reconnect; disconnect erases tokens and bumps the generation | mocked + app (fake) | tests; on the app, `disconnect all` gave `revoked`, generation 1→2 and both sealed tokens NULL |
+| Tokens | The callback query is never logged | mocked | `test_the_callback_query_is_never_logged` |
+| Drive | Only PDFs under the root: the Markdown note is skipped and the PDF in a sibling folder is never imported | mocked + app (fake) | `test_only_pdfs_under_the_allowed_root_…`; screenshot 02 ("2 PDFs · 1 skipped") |
+| Drive | Drive-only answer with PDF and page citation | mocked + app (fake) | `test_a_drive_only_answer_…`; screenshots 03, 04 (Travel Policy, page 2, text hash verified) |
+| Drive | Drive-only never falls back; an unanswerable question abstains; a user without access gets nothing | mocked | three tests |
+| Drive | Edit, remove, unshare and restore follow Drive; stale permissions deny | mocked | `test_edit_remove_unshare_and_restore_…`, `test_stale_permissions_…` |
+| Drive | Disconnect denies at once; a sync that outlives a reconnect is superseded | mocked + app (fake) | tests; screenshot 16 (the reader's scope fell back to Company by itself) |
+| Drive | Answer from two PDFs in one reply | **not tested** | The fake model quotes one passage per answer. This needs the real model. |
+| Gmail | Approved report sent once with the exact PDF (raw MIME and attachment SHA-256) | mocked | `test_an_approved_report_goes_through_gmail_once_…` |
+| Gmail | Concurrent dispatch sends once; the provider never changes; never falls back to Mailpit | mocked | three tests |
+| Gmail | Kill switch, allowlist, bound sender, disconnect or reconnect block | mocked | four tests |
+| Gmail | Timeout or 5xx → uncertain and never resent; refused connection or 429 → retried once; 401/403 → blocked and reconnect | mocked | three tests plus the units' outcome parametrize |
+| Gmail | Worker dies after the request started | mocked (shared path) | Gmail rows use ADR 0601's attempt marker and recovery. There is no Gmail-specific worker-kill test. |
+| Drive answer email | Cited answer emailed with sources, no attachment | mocked + app (fake) | `test_a_cited_drive_answer_…`; screenshots 05, 06; the fake received exactly one `text/plain` message from the operator to finance.reader with "Sources: [c1] NileTech Travel Policy, page 2" |
+| Drive answer email | Changing the PDF from 14 to 21 days blocks the old draft, and the new answer says 21 | mocked + app (fake) | `test_a_changed_pdf_blocks_…`; screenshots 07, 08 and 14 (Electron) |
+| Drive answer email | A recipient who lost Drive access is refused; a company answer cannot be sent as a Drive answer | mocked + app (fake) | tests; in the dialog only people the files are shared with can be picked |
+| Provisioning | Demo users added once; existing users never changed | mocked + app (fake) | test; `google-demo-users` output in the PR |
+| UI | All card states (unavailable, off, connect, connecting, ready, sync pending, limited, reconnect, error) | mocked (web unit) + app (fake) | `google.test`; screenshots 01, 02, 09, 16 |
+| UI | Keyboard: the Sources picker opens, arrow keys select, Escape returns focus | app (fake) | checked in the browser pane |
+| UI | Screen-reader labels (cards, picker radios, Manage button) | app (fake) | accessible names read from the page |
+| UI | 390 px and 1440 px, light and dark | app (fake) | screenshots 09–12 |
+| UI | Arabic question | app (fake) | screenshot 10: a safe, Drive-scoped refusal. The fake model cannot match Arabic to English PDFs, so an Arabic answer needs the real model (**not tested**). |
+| UI | Pop-up blocked in the browser | app (fake) | The card shows "The browser blocked the Google window…". The browser pane blocks pop-ups that automation starts, so consent was completed in a second tab. |
+| Desktop | Bridge exposes `openGoogleConsent`; renderer has no Node; main refuses non-Google URLs | app (fake) + unit | five bad URLs returned `false` in Electron; `googleConsent.test` |
+| Desktop | Cards and a Drive-only answer in Electron, light and dark | app (fake) | screenshots 13–15 |
+| Desktop | Consent opens in the system browser | **not tested** | not run, to avoid opening the owner's browser; the validator and IPC are covered above |
+| Live | Real Google consent, Drive sync, Gmail delivery to an inbox | **not tested** | the owner's live demo (runbook section 1) |
+
+## Screenshots
+
+These are the files in this folder. Test accounts only (`*.niletech.example`); no secrets appear.
+
+1. `01-cards-drive-ready-sources-picker.jpg` — operator, Drive ready, picker open
+2. `02-manage-drive-ready.jpg` — Manage dialog after "Set up folder and sync"
+3. `03-drive-only-answer-14-days.jpg`
+4. `04-citation-page-2.jpg`
+5. `05-prepare-email-gmail.jpg`
+6. `06-accepted-by-gmail.jpg`
+7. `07-old-draft-blocked-after-edit.jpg`
+8. `08-answer-21-days-after-sync.jpg`
+9. `09-reader-390px-cards-readonly.jpg`
+10. `10-reader-390px-dark-arabic-refusal.jpg`
+11. `11-reader-390px-dark-750-egp.jpg`
+12. `12-reader-1440px-dark.jpg`
+13. `13-electron-cards.png`
+14. `14-electron-drive-answer.png`
+15. `15-electron-dark-cards.png`
+16. `16-reader-after-disconnect-scope-reset.jpg`
+
+## Found while testing (outside this change)
+
+The scheduler's start-up memory peak is about 177 MiB, above its 160 MiB `mem_limit`. This reproduces with main's `eaios-backend:m4` image too (exit 137, OOMKilled). Running schedulers settle near 50 MiB, so the problem appears only when a scheduler container is started again. The isolated test stack raised the limit in its own override; `compose.yaml` is unchanged here.

@@ -122,7 +122,7 @@ Then start the fake and the services:
 docker compose --profile fake-google up -d fake-google api worker worker-background
 ```
 
-The consent page on `localhost:8090` offers **Allow**, **Deny** and **Wrong account**. Its folder `googleDemoRoot001` holds the two demo PDFs, a Markdown file (skipped as unsupported) and a PDF in a sibling folder outside the root, which is never imported. New Chat shows a *Fake Google · development* chip while the fake is in use.
+Set `GOOGLE_DRIVE_ALLOWED_ROOT=googleDemoRoot001` (or any folder id): the fake starts with that folder holding the two demo PDFs and a Markdown file (skipped as unsupported), plus a PDF in a sibling folder outside the root, which is never imported. The files are owned by `GOOGLE_DEMO_ACCOUNT` and shared with `GOOGLE_FAKE_DEMO_READER` (default `finance.reader@niletech.example`). The consent page on `localhost:8090` lets you pick the account (the demo account, or a wrong one) and **Allow** or **Deny**. The fake keeps its state in memory: restarting it forgets connections and edits. New Chat shows a *Fake Google · development* chip while the fake is in use.
 
 ## 7. Tests
 

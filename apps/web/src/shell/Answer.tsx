@@ -248,7 +248,7 @@ function EmailModal({
       >
         <option value="">{recipients ? "Choose a recipient…" : "Loading…"}</option>
         {(recipients ?? []).map((r) => {
-          const choice = recipientChoice(r);
+          const choice = recipientChoice(r, driveAnswer ? "sources" : "report");
           const offList = provider === "gmail" && gmailRecipientBlocked(r.email, gmail?.allowed_recipients ?? []);
           return (
             <option key={r.user_id} value={r.user_id} disabled={choice.disabled || offList}>
@@ -265,7 +265,7 @@ function EmailModal({
       <label className="l" htmlFor="mail-note">
         Note (optional)
       </label>
-      <textarea id="mail-note" className="f" rows={3} value={note} placeholder="Hi, the figures you asked for are attached." onChange={(e) => setNote(e.target.value)} />
+      <textarea id="mail-note" className="f" rows={3} value={note} placeholder={driveAnswer ? "Hi, here is the answer with its sources." : "Hi, the figures you asked for are attached."} onChange={(e) => setNote(e.target.value)} />
       <p className="muted small">
         {driveAnswer
           ? "The message is the cited answer with each source PDF and page. No file is attached."
