@@ -60,6 +60,39 @@ The 14 remaining misses:
   - 47 gives no comparison;
   - 57 is an Arabic legal question that retrieved an employment template.
 
+## After the final run: repeated sentences, targeted diagnosis and verification (14 December)
+
+**Fix (commit a2499a1).** The model sometimes drafts the same sentence once per source, for example "No verified renewal date." for each of two accounts. Before, the second copy was dropped and only one source was cited. Now each copy is checked against its own source, the sentence is said once, and it cites every source that verified it. The legal answers keep both sources too.
+
+**Targeted diagnosis.** Each remaining failure was asked once more on the deployed app, with the model's drafts recorded. The frozen evaluation was not changed or re-run.
+
+| Case | Finding |
+| --- | --- |
+| 53 | **Fixed by a2499a1:** both renewal records are now cited. |
+| 21, 22, 23 | Right answer, cited from the SKU card for that product. The key expects the pilot catalogue, which says the same. |
+| 74 | All six service lines named correctly. Only the results script's title matching fails. |
+| 25 | Answers with the handoff record's own key, PRJ-26-17. The key expects SUP-617, the ticket Sales opened. The question can be read either way. |
+| 33 | Answers with the replay test ("two concurrent replays of B17 returned one receipt"). It cites the verification record but not the incident. |
+| 46 | Paraphrases "until the customer confirms one acknowledgement" as "confirmed by the customer". The checker accepts it, but the key phrase is lost. |
+| 24 | "فئة المنتج" is translated as "product category", not "tier". The Arabic word means both. |
+| 41, 47, 57 | Retrieval: the vague wording pulls in another incident's article (41), misses the ticket for the comparison (47), and pulls an employment template for the Egyptian counterparty question (57). |
+
+**Verification of the unified application (commit a2499a1, T4 Qwen3-8B, 437 documents):**
+- **Backend:** unit tests 2,100 passed; ruff, format and mypy clean.
+- **Integration suite: 795/795.** The 9 email tests failed at first only because my disposable Mailpit had no persistent store. The project requires one (`MP_DATABASE`, ADR 0601). With it, all 9 pass.
+- **Web and desktop:** web 169/169 and desktop 112/112; lint, typecheck and build pass.
+- **Live checks:** access probe PASS for every reader; all 419 corpus editions present; smoke tests 13/13.
+- **Features:**
+  - SQL sales in English and Arabic, with the PDF (200), and sales evidence reopening with its SQL (200 for its owner, 404 for another user);
+  - SKU and incident citations reopen;
+  - finance's reconciliation is refused for the sales reader;
+  - the travel policy answers;
+  - no contract mentions 2027, so the expiry question correctly abstains.
+- **Drive-only:** these questions abstain for every test reader. The two Drive PDFs are granted only to the connected Google accounts, as in the original app. That is permissions working, not a fault.
+- **Voice:** English transcribes. Synthetic Arabic is still refused by the repetition guard (422); the owner earlier confirmed a real microphone works.
+
+**Next evaluation.** An independent 102-question evaluation is drafted in `docs/data/eval-v2/` for review. It has not been run.
+
 **Final run on the main app (main3-8b, commit 72ca5fe): 68/80.** Pattern match was 74/80 and retrieval 60/63. Refusals were 17/17, disclosures and critical failures 0 (raw accounting: 59 correct, 9 critical), Arabic answers 14/14 and citations 91/91. Median latency was 48.2 s; the 90th percentile was 129.1 s.
 
 Three general rules were added after recording the rejected drafts:
