@@ -89,3 +89,13 @@ def test_named_source_is_not_interchangeable_with_a_related_document() -> None:
     assert not requested_source(q, "Annual audit report 2030")
     assert not requested_source(q, "Accounting register 2031")
     assert requested_source("What was our net profit?", "Accounting register 2031")
+
+
+def test_a_named_source_outranks_closer_matches_from_other_documents() -> None:
+    register = Candidate("reg", "2029-Q1 fulfilled sales", "Q1 2029 revenue 12 orders", True, 0.80)
+    other = Candidate("plan", "Revenue plan 2029", "Q1 2029 revenue target", False, 0.78)
+    named = Candidate("rep", "Annual Board Report 2029", "Revenue grew in Q1", False, 0.40)
+    question = "What revenue is stated in the annual board report for 2029?"
+    assert rank(question, [register, other, named], significant_terms)[0] == 2
+    # Without a named source nothing is demoted.
+    assert rank("What was revenue in Q1 2029?", [register, other, named], significant_terms)[0] != 2

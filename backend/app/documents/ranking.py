@@ -9,6 +9,7 @@ from datetime import date
 from uuid import UUID
 
 from app.documents import access, reconciliations, store
+from app.documents.evidence import requested_source
 from app.documents.qdrant import Hit
 
 
@@ -95,6 +96,10 @@ def rank(
         exact = ids & set(re.findall(r"\b[a-z]+-\d+\b", surface.lower()))
         score = c.score + 0.22 * lexical + (0.24 if exact else 0)
         score += _period(question, c, bounds)
+        if not requested_source(question, c.title):
+            # "stated in the quarterly sales report": another document is never the answer
+            # (the evidence filter drops it later), so it must not take the named one's place.
+            score -= 1.0
         if (
             c.bound
             and re.search(r"\b(?:rank\w*|top|highest)\b", question, re.I)
