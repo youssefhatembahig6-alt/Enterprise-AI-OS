@@ -215,6 +215,44 @@ class Settings(BaseSettings):
     )
     email_max_attempts: int = Field(default=3, alias="EMAIL_MAX_ATTEMPTS", ge=1, le=10)
 
+    # ADR 0604: one Google account per demo tenant (OAuth in the system browser). Every
+    # value is optional: without the client file and key, Google stays unavailable and
+    # the app (Mailpit, uploads, legacy Drive) works as before.
+    google_oauth_client_file: str | None = Field(default=None, alias="GOOGLE_OAUTH_CLIENT_FILE")
+    google_token_key_file: str | None = Field(default=None, alias="GOOGLE_TOKEN_KEY_FILE")
+    google_redirect_uri: str = Field(
+        default="http://localhost:8000/connectors/google/callback", alias="GOOGLE_REDIRECT_URI"
+    )
+    google_demo_account: str | None = Field(default=None, alias="GOOGLE_DEMO_ACCOUNT")
+    google_demo_tenant: str | None = Field(default=None, alias="GOOGLE_DEMO_TENANT")
+    google_drive_allowed_root: str | None = Field(
+        default=None, alias="GOOGLE_DRIVE_ALLOWED_ROOT", pattern=r"^[A-Za-z0-9_-]{5,200}$"
+    )
+    # The department the connected folder's PDFs belong to (their Drive sharing still
+    # decides who reads each one).
+    google_drive_department: str = Field(
+        default="finance", alias="GOOGLE_DRIVE_DEPARTMENT", pattern=r"^[a-z][a-z0-9_-]{0,62}$"
+    )
+    gmail_demo_recipients: Annotated[tuple[str, ...], NoDecode] = Field(
+        default=(), alias="GMAIL_DEMO_RECIPIENTS"
+    )
+    gmail_live_send_enabled: bool = Field(default=False, alias="GMAIL_LIVE_SEND_ENABLED")
+    google_http_timeout_seconds: float = Field(
+        default=15.0, alias="GOOGLE_HTTP_TIMEOUT_SECONDS", gt=0, le=60
+    )
+    # Development and tests only: send every Google call to a local fake Google
+    # (python -m app.google.fake). Refused in production; the status says "Fake Google".
+    google_fake_base_url: str | None = Field(default=None, alias="GOOGLE_FAKE_BASE_URL")
+    # The fake's address as the browser reaches it (consent page), if it differs.
+    google_fake_auth_base_url: str | None = Field(default=None, alias="GOOGLE_FAKE_AUTH_BASE_URL")
+
+    @field_validator("gmail_demo_recipients", mode="before")
+    @classmethod
+    def _recipient_list(cls, value: object) -> object:
+        if isinstance(value, str):
+            return tuple(a.strip().lower() for a in value.split(",") if a.strip())
+        return value
+
     sse_poll_interval_seconds: float = Field(
         default=0.5, alias="SSE_POLL_INTERVAL_SECONDS", gt=0, le=5
     )
@@ -337,6 +375,8 @@ class Settings(BaseSettings):
                 raise ValueError("JWT_SECRET looks like a placeholder; refusing production start")
             if self.model_mode is ModelMode.FAKE:
                 raise ValueError("MODEL_MODE=fake is development/test only")
+            if self.google_fake_base_url:
+                raise ValueError("GOOGLE_FAKE_BASE_URL is development/test only")
         return self
 
 

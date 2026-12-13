@@ -143,7 +143,9 @@ class AdminService:
         run_sync: SyncRunner | None,
         github_config: GitHubConnectorConfig | None = None,
         drop_points: Callable[[list[UUID]], None] | None = None,
+        google_roots: Callable[[str], frozenset[str]] | None = None,
     ) -> None:
+        self._google_roots = google_roots or (lambda slug: frozenset())
         self._engine = engine
         self._drive_config = drive_config
         self._run_sync = run_sync
@@ -737,7 +739,11 @@ class AdminService:
                     AND i.state <> 'removed') AS item_count,
                s.external_ref, s.visibility, s.external_revision, s.unresolved_principals,
                s.owner_user_id, (SELECT email FROM users u WHERE u.id = s.owner_user_id)
-                 AS owner_email
+                 AS owner_email, s.auth_mode, s.content_filter,
+               (s.auth_mode = 'operator' OR EXISTS (
+                    SELECT 1 FROM google_connections gc WHERE gc.tenant_id = s.tenant_id
+                       AND gc.status = 'active' AND gc.drive_enabled
+                       AND gc.generation = s.connection_generation)) AS connection_current
           FROM connector_sources s LEFT JOIN tenant_settings ts ON ts.tenant_id = s.tenant_id
     """
 
@@ -749,6 +755,8 @@ class AdminService:
             access = "paused"
         elif r.kind == "local_folder":
             access = "current"  # backend-assigned sharing; nothing external to go stale
+        elif not r.connection_current and r.last_verified_sync_at is not None:
+            access = "google_disconnected"  # ADR 0604: the Google connection changed
         elif r.last_verified_sync_at is None:
             access = "never_verified"
         elif not r.permissions_current and r.last_error_code in (
@@ -789,6 +797,8 @@ class AdminService:
             "external_revision": r.external_revision,
             "unresolved_principals": r.unresolved_principals or [],
             "owner": r.owner_email,
+            "auth_mode": r.auth_mode,
+            "content_filter": r.content_filter,
         }
 
     def _load_source(self, conn: Connection, scope: frozenset[str] | None, source_id: UUID) -> Any:
@@ -865,9 +875,26 @@ class AdminService:
             raise AdminInvalid("invalid_classification", "Unknown classification.")
         root = body["external_root"]
         kind = body.get("kind") or "google_drive"
+        auth_mode = body.get("auth_mode") or "operator"
         with self._tx(ctx) as conn:
             require_connector(conn, kind)
-            if kind == "github":
+            if auth_mode == "google_oauth":
+                if kind != "google_drive" or root not in self._google_roots(ctx.tenant_slug):
+                    raise AdminInvalid(
+                        "root_not_allowed",
+                        "This folder is not the one the server operator allowed for Google.",
+                    )
+                existing = conn.execute(
+                    text(
+                        "SELECT id FROM connector_sources WHERE kind = 'google_drive'"
+                        " AND external_root = :root AND auth_mode = 'google_oauth'"
+                        " AND status <> 'deleted'"
+                    ),
+                    {"root": root},
+                ).scalar()
+                if existing is not None:  # repeated setup is idempotent
+                    return self._source_out(self._load_source(conn, scope, existing))
+            elif kind == "github":
                 gh = self._github_config.tenant(ctx.tenant_slug)  # re-read each time
                 if gh is None:
                     raise AdminInvalid(
@@ -899,9 +926,9 @@ class AdminService:
                         """
                         INSERT INTO connector_sources (id, tenant_id, kind, name, external_root,
                             external_ref, department, classification, department_restricted,
-                            allowed_countries, created_by)
+                            allowed_countries, created_by, auth_mode, content_filter)
                         VALUES (:id, :t, :kind, :n, :root, :ref, :dept, :cls, :restricted,
-                                :countries, :u)
+                                :countries, :u, :auth, :filter)
                         """
                     ),
                     {
@@ -916,6 +943,8 @@ class AdminService:
                         "restricted": bool(body.get("department_restricted", False)),
                         "countries": body["allowed_countries"],
                         "u": ctx.user_id,
+                        "auth": auth_mode,
+                        "filter": "pdf_only" if auth_mode == "google_oauth" else "all",
                     },
                 )
             except Exception as exc:
@@ -928,7 +957,12 @@ class AdminService:
                 "admin.source",
                 "source_created",
                 action="resource.admin",
-                details={"source_id": str(source_id), "department": department, "kind": kind},
+                details={
+                    "source_id": str(source_id),
+                    "department": department,
+                    "kind": kind,
+                    "auth_mode": auth_mode,
+                },
             )
             return self._source_out(self._load_source(conn, scope, source_id))
 

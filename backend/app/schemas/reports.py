@@ -28,6 +28,14 @@ class ChatRequest(StrictModel):
         "permission checks, verification and citations. An explicit mode (API clients and "
         "tests) runs that handler directly.",
     )
+    sources: Literal["company", "drive"] = Field(
+        default="company",
+        description="company (default): the chat's normal routing over every source the caller "
+        "may read. drive (ADR 0604): answer from Google Drive PDFs only, with page citations; "
+        "the documents handler runs directly, other sources are never searched, and with no "
+        "eligible Drive document the run abstains (no_sources). Stored on the run, so retries, "
+        "queued turns and replays keep it.",
+    )
     quote: str | None = Field(
         default=None,
         max_length=2000,

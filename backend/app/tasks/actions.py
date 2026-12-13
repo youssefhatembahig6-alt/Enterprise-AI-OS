@@ -20,7 +20,8 @@ from app.actions.delivery import EmailDelivery
 from app.actions.mail import MailpitLookup, SmtpMailer
 from app.actions.store import mark_outbox_dispatched
 from app.config import get_settings
-from app.db.engine import create_app_engine
+from app.db.engine import GoogleScope, create_app_engine
+from app.google.wiring import build_google, gmail_delivery
 from app.logging_setup import configure_logging
 from app.reporting.service import CeleryDispatcher, ReportService, build_dispatcher
 from app.tasks.queues import queue_for
@@ -45,12 +46,17 @@ def _get() -> _Components:
         if _components is None:
             configure_logging()
             settings = get_settings()
-            engine = create_app_engine(settings.database_url.get_secret_value(), pool_size=2)
+            engine = create_app_engine(
+                settings.database_url.get_secret_value(),
+                pool_size=2,
+                google_scope=GoogleScope.from_settings(settings),
+            )
             delivery = EmailDelivery(
                 engine,
                 settings,
                 SmtpMailer(settings.smtp_host, settings.smtp_port, settings.smtp_timeout_seconds),
                 MailpitLookup(settings.mailpit_api_url),
+                **gmail_delivery(build_google(engine, settings), settings),
             )
 
             def send(name: str, args: list[str]) -> None:

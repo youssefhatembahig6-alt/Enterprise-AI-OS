@@ -67,6 +67,12 @@ class SourceIn(StrictModel):
     classification: CLASSIFICATION
     department_restricted: bool = False
     allowed_countries: list[str] = Field(default_factory=lambda: ["*"], min_length=1, max_length=50)
+    auth_mode: Literal["operator", "google_oauth"] = Field(
+        default="operator",
+        description="google_oauth (ADR 0604): the tenant's Google connection reads the folder; "
+        "its root must be the deployment's GOOGLE_DRIVE_ALLOWED_ROOT and only PDFs are imported. "
+        "Repeating the setup returns the existing source.",
+    )
 
 
 class SourcePatchIn(StrictModel):

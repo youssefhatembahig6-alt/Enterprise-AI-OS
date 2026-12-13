@@ -30,6 +30,7 @@ CONNECTORS: dict[str, str] = {
     "github": "GitHub repository sync (code)",
     "local_folder": "Desktop local folder with backend-assigned sharing",
     "mailpit": "Development email delivery through Mailpit (approved sends only)",
+    "gmail": "Approved email through the connected Google account (Gmail API, send only)",
 }
 SYNC_MODES: tuple[str, ...] = ("demo", "nightly")
 RUN_KIND_PACK: dict[str, str] = {

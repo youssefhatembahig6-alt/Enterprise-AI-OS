@@ -56,6 +56,23 @@ x-backend-env: &backend-env
   MAILPIT_API_URL: http://mailpit:8025
   MAIL_FROM: ${MAIL_FROM:-Enterprise AI OS <no-reply@eaios.local>}
   ACTION_APPROVAL_TTL_SECONDS: ${ACTION_APPROVAL_TTL_SECONDS:-900}
+  # ADR 0604: the tenant's Google connection (OAuth Drive PDFs, Gmail send). Secret files
+  # live in GOOGLE_SECRETS_DIR (default ./var/secrets/google, git-ignored), mounted read-only at
+  # /run/secrets/eaios-google on api, worker and worker-background only. Unset = Google
+  # shows as unavailable and everything else works as before (Mailpit stays the default).
+  GOOGLE_OAUTH_CLIENT_FILE: ${GOOGLE_OAUTH_CLIENT_FILE:-}
+  GOOGLE_TOKEN_KEY_FILE: ${GOOGLE_TOKEN_KEY_FILE:-}
+  GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-http://localhost:8000/connectors/google/callback}
+  GOOGLE_DEMO_TENANT: ${GOOGLE_DEMO_TENANT:-}
+  GOOGLE_DEMO_ACCOUNT: ${GOOGLE_DEMO_ACCOUNT:-}
+  GOOGLE_DRIVE_ALLOWED_ROOT: ${GOOGLE_DRIVE_ALLOWED_ROOT:-}
+  GOOGLE_DRIVE_DEPARTMENT: ${GOOGLE_DRIVE_DEPARTMENT:-finance}
+  GMAIL_DEMO_RECIPIENTS: ${GMAIL_DEMO_RECIPIENTS:-}
+  # The kill switch: false stops every Gmail approval and send at once.
+  GMAIL_LIVE_SEND_ENABLED: ${GMAIL_LIVE_SEND_ENABLED:-false}
+  # Development only (refused in production): the local fake Google (profile fake-google).
+  GOOGLE_FAKE_BASE_URL: ${GOOGLE_FAKE_BASE_URL:-}
+  GOOGLE_FAKE_AUTH_BASE_URL: ${GOOGLE_FAKE_AUTH_BASE_URL:-}
 
 services:
   postgres:
@@ -174,6 +191,7 @@ services:
     environment: *backend-env
     volumes:
       - ./var/connectors:/run/eaios/connectors:ro
+      - ${GOOGLE_SECRETS_DIR:-./var/secrets/google}:/run/secrets/eaios-google:ro
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
@@ -201,6 +219,7 @@ services:
     environment: *backend-env
     volumes:
       - ./var/connectors:/run/eaios/connectors:ro
+      - ${GOOGLE_SECRETS_DIR:-./var/secrets/google}:/run/secrets/eaios-google:ro
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -225,6 +244,7 @@ services:
     environment: *backend-env
     volumes:
       - ./var/connectors:/run/eaios/connectors:ro
+      - ${GOOGLE_SECRETS_DIR:-./var/secrets/google}:/run/secrets/eaios-google:ro
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -254,7 +274,9 @@ services:
       timeout: 5s
       retries: 3
       start_period: 20s
-    mem_limit: 160m
+    # Celery beat peaks near 180 MiB while starting (it settles near 50 MiB): 160m got
+    # it OOM-killed whenever the container was recreated.
+    mem_limit: 256m
     restart: unless-stopped
 
   frontend:
@@ -279,6 +301,30 @@ services:
 
   # Test profile only: runs the backend suite inside the network against the real
   # PostgreSQL and Redis. Creates and drops its own database and roles.
+  # Development only: a deterministic fake Google (OAuth consent page, Drive v3, Gmail
+  # send) for testing the connectors without real accounts. Start with
+  #   docker compose --profile fake-google up -d fake-google
+  # and set GOOGLE_FAKE_BASE_URL=http://fake-google:8090 and
+  # GOOGLE_FAKE_AUTH_BASE_URL=http://localhost:8090 (see docs/runbooks/google-connectors.md).
+  fake-google:
+    profiles: ["fake-google"]
+    image: eaios-backend:m4
+    command: ["python", "-m", "app.google.fake", "--port", "8090",
+              "--base", "http://fake-google:8090",
+              "--account", "${GOOGLE_DEMO_ACCOUNT:-owner@example.test}",
+              "--account", "someone-else@example.test",
+              "--client-file", "/run/secrets/eaios-google/fake-client.json",
+              "--demo-folder", "${GOOGLE_DRIVE_ALLOWED_ROOT:-googleDemoRoot001}",
+              "--demo-reader", "${GOOGLE_FAKE_DEMO_READER:-finance.reader@niletech.example}"]
+    environment:
+      EAIOS_ENV: ${EAIOS_ENV:-development}
+    volumes:
+      - ${GOOGLE_SECRETS_DIR:-./var/secrets/google}:/run/secrets/eaios-google:ro
+    ports:
+      - "127.0.0.1:8090:8090"
+    mem_limit: 128m
+    restart: "no"
+
   backend-tests:
     profiles: ["test"]
     build:

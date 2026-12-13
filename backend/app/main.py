@@ -6,6 +6,7 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
+import httpx
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from redis import Redis
@@ -17,6 +18,7 @@ from app.actions.service import ActionService
 from app.actions.store import mark_outbox_dispatched
 from app.admin.service import AdminService
 from app.api import actions, admin, auth, conversations, documents, health, local_folders, reports
+from app.api import google as google_api
 from app.api import model as model_api
 from app.api import voice as voice_api
 from app.api.errors import install_error_handlers
@@ -30,10 +32,12 @@ from app.connectors.github_sync import GitHubSyncService
 from app.connectors.local_folder import LocalFolderService
 from app.connectors.router import ConnectorSyncRouter
 from app.connectors.sync import DriveSyncService, SyncOutcome
-from app.db.engine import create_app_engine
+from app.db.engine import GoogleScope, create_app_engine
 from app.documents import store as doc_store
 from app.documents.ingest import DocumentService
 from app.documents.qdrant import QdrantClient
+from app.google.wiring import allowed_roots, build_google, gmail_delivery
+from app.google.wiring import drive_clients as drive_clients_for_google
 from app.logging_setup import configure_logging, request_id_var
 from app.reporting.factory import build_components, build_object_store
 from app.reporting.model_client import ModelClient, build_model_client
@@ -52,16 +56,21 @@ def create_app(  # noqa: PLR0915
     github_clients: GitHubClientFactory | None = None,
     mailer: Mailer | None = None,
     mail_lookup: MailLookup | None = None,
+    google_transport: httpx.BaseTransport | None = None,
 ) -> FastAPI:
     """Build the API. ``model``, ``drive_clients`` and ``github_clients`` override the
     model client and the Google Drive / GitHub client factories (tests inject doubles).
-    ``mailer`` / ``mail_lookup`` override SMTP delivery and the Mailpit lookup (M6)."""
+    ``mailer`` / ``mail_lookup`` override SMTP delivery and the Mailpit lookup (M6).
+    ``google_transport`` sends every Google call (OAuth, Drive, Gmail) to a test double
+    (ADR 0604)."""
 
     settings = settings or get_settings()
     configure_logging()
 
     engine = create_app_engine(
-        settings.database_url.get_secret_value(), pool_size=settings.database_pool_size
+        settings.database_url.get_secret_value(),
+        pool_size=settings.database_pool_size,
+        google_scope=GoogleScope.from_settings(settings),
     )
     redis = Redis.from_url(
         settings.redis_url.get_secret_value(),
@@ -78,7 +87,13 @@ def create_app(  # noqa: PLR0915
     components = None
     if settings.report_dispatch.value == "inline":
         components = build_components(
-            settings, engine, model_client, objects, qdrant, github_clients=github_clients
+            settings,
+            engine,
+            model_client,
+            objects,
+            qdrant,
+            github_clients=github_clients,
+            google_transport=google_transport,
         )
     runner = components.runner if components else None
     dispatcher = build_dispatcher(settings, runner, engine)
@@ -147,11 +162,15 @@ def create_app(  # noqa: PLR0915
     app.state.chat_history = ChatHistory(engine)  # M8: private chat history
     # M6: email actions. With inline dispatch the API delivers on its own thread pool;
     # with Celery the worker does and beat runs recovery, reconciliation and briefings.
+    # ADR 0604: the tenant's Google connection (OAuth, OAuth-backed Drive, Gmail).
+    google = build_google(engine, settings, google_transport)
+    app.state.google = google
     delivery = EmailDelivery(
         engine,
         settings,
         mailer or SmtpMailer(settings.smtp_host, settings.smtp_port, settings.smtp_timeout_seconds),
         mail_lookup or MailpitLookup(settings.mailpit_api_url),
+        **gmail_delivery(google, settings, google_transport),
     )
     email_dispatcher = build_dispatcher(
         settings,
@@ -193,6 +212,9 @@ def create_app(  # noqa: PLR0915
         ingest_dispatcher.dispatch if ingest_dispatcher else None,
         lease_seconds=settings.drive_sync_lease_seconds,
         roots=drive_config.allowed_roots,
+    )
+    drive_sync.use_google(
+        drive_clients_for_google(google, settings, google_transport), allowed_roots(settings)
     )
     app.state.drive_sync = drive_sync
     # M5: GitHub repositories (same fenced runs) and desktop local folders (push).
@@ -256,6 +278,7 @@ def create_app(  # noqa: PLR0915
         run_sync,
         github_config,
         local.drop_points,
+        allowed_roots(settings),
     )
     readiness = ReadinessChecker(
         engine=engine,
@@ -311,4 +334,6 @@ def create_app(  # noqa: PLR0915
     app.include_router(admin.router)
     app.include_router(local_folders.router)
     app.include_router(actions.router)
+    app.include_router(google_api.router)
+    app.include_router(google_api.callback_router)
     return app

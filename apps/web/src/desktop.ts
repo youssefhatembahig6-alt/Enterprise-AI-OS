@@ -67,6 +67,9 @@ export interface DesktopBridge {
   listFolders(): Promise<DesktopFolder[]>;
   syncNow(folderId: string): Promise<void>;
   onStatus(listener: (status: DesktopSyncStatus) => void): () => void;
+  /** ADR 0604: open Google's consent page in the system browser. The main process opens
+   * only Google's own consent URL (or the local fake Google in development). */
+  openGoogleConsent?(url: string): Promise<boolean>;
 }
 
 declare global {

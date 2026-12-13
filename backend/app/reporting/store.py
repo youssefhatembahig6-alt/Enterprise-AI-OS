@@ -40,11 +40,13 @@ class RunRow:
     created_at: datetime
     finished_at: datetime | None
     kind: str = "report"
+    # ADR 0604: "drive" limits a documents run to Google Drive documents.
+    source_scope: str = "company"
 
 
 _RUN_COLUMNS = """id, tenant_id, owner_user_id, resource_id, report_key, question, status,
     cancel_requested, inference_mode, policy_epoch_at_start, outcome_code, result, stats,
-    last_seq, created_at, finished_at, kind"""
+    last_seq, created_at, finished_at, kind, source_scope"""
 
 
 def _run(row: Any) -> RunRow:
@@ -66,6 +68,7 @@ def _run(row: Any) -> RunRow:
         created_at=row.created_at,
         finished_at=row.finished_at,
         kind=row.kind,
+        source_scope=row.source_scope,
     )
 
 
@@ -208,20 +211,24 @@ def create_run(
     inference_mode: str,
     policy_epoch: int,
     kind: str = "report",
+    source_scope: str = "company",
 ) -> tuple[RunRow, bool]:
     """Insert the run and its job row in the caller's transaction. Idempotent on
     ``(tenant, owner, client_request_id)``: a retried POST returns the same run."""
 
     run_id = uuid.uuid4()
+    # The column default is "company"; it is written only for a narrower scope.
+    scope_col, scope_val = (", source_scope", ", :scope") if source_scope != "company" else ("", "")
     inserted = conn.execute(
         text(
-            """
+            f"""
             INSERT INTO report_runs (id, tenant_id, owner_user_id, question, client_request_id,
-                                     status, inference_mode, policy_epoch_at_start, kind)
-            VALUES (:id, :t, :u, :q, :crid, 'queued', :mode, :epoch, :kind)
+                                     status, inference_mode, policy_epoch_at_start,
+                                     kind{scope_col})
+            VALUES (:id, :t, :u, :q, :crid, 'queued', :mode, :epoch, :kind{scope_val})
             ON CONFLICT (tenant_id, owner_user_id, client_request_id) DO NOTHING
             RETURNING id
-            """
+            """  # noqa: S608 - fixed fragments
         ),
         {
             "id": run_id,
@@ -232,6 +239,7 @@ def create_run(
             "mode": inference_mode,
             "epoch": policy_epoch,
             "kind": kind,
+            "scope": source_scope,
         },
     ).one_or_none()
     if inserted is not None:

@@ -15,7 +15,8 @@
  * JSON report (see ``smoke.ts``).
  */
 
-import { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, safeStorage, session, type MessageBoxOptions } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, safeStorage, session, shell, type MessageBoxOptions } from "electron";
+import { consentUrlAllowed } from "./googleConsent";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -116,6 +117,18 @@ const vault: Vault = {
   decrypt: (data) => safeStorage.decryptString(data),
 };
 
+// The fake Google is accepted only when the API itself is local (a development stack).
+const ALLOW_FAKE_GOOGLE = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(API_BASE);
+
+function registerGoogleConsent(): void {
+  ipcMain.handle("eaios:open-google-consent", async (_e, raw: unknown) => {
+    const url = consentUrlAllowed(raw, ALLOW_FAKE_GOOGLE);
+    if (!url) return false;
+    await shell.openExternal(url);
+    return true;
+  });
+}
+
 function registerAccounts(accounts: AccountStore): void {
   ipcMain.handle("eaios:saved-accounts", () => accounts.list());
   ipcMain.handle("eaios:save-account", (_e, account: unknown, password: unknown) => accounts.save(account, password));
@@ -195,6 +208,7 @@ void app.whenReady().then(async () => {
   const menu = applicationMenu(process.platform);
   Menu.setApplicationMenu(menu ? Menu.buildFromTemplate(menu) : null);
   serveWebApp();
+  registerGoogleConsent();
   // Refuse every web permission except the microphone for voice questions (permissions.ts).
   session.defaultSession.setPermissionRequestHandler((_wc, permission, callback, details) =>
     callback(allowPermission(permission, details, `${SCHEME}://${HOST}/`)),

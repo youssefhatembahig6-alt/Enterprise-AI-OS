@@ -44,6 +44,9 @@ def draft_sha256(
     source_sha: str,
     attachment_sha: str | None = None,
     attachment_filename: str | None = None,
+    provider: str | None = None,
+    sender_email: str | None = None,
+    connection_generation: int | None = None,
 ) -> str:
     """Hash binding everything a send depends on. An approval names this value, so a
     change to any field (even by a direct database edit) invalidates it.
@@ -69,6 +72,16 @@ def draft_sha256(
             "filename": attachment_filename,
             "sha256": attachment_sha,
             "content_type": "application/pdf",
+        }
+    # ADR 0604: a Gmail version binds the provider, the connected sender address and the
+    # connection generation; a Mailpit version (None) hashes exactly as before.
+    if provider is not None:
+        if sender_email is None or connection_generation is None:
+            raise ValueError("a provider needs its sender and connection generation")
+        fields["delivery"] = {
+            "provider": provider,
+            "sender_email": sender_email,
+            "connection_generation": connection_generation,
         }
     return hashlib.sha256(canonical_json(fields)).hexdigest()
 
@@ -177,3 +190,44 @@ def render_report(result: dict[str, Any], sender_name: str) -> tuple[str, str]:
     ]
     subject = f"Verified report: {title}"[:200].replace("\r", " ").replace("\n", " ")
     return subject, "\n".join(lines)
+
+
+# -- ADR 0604 item 5: a cited Google Drive answer ---------------------------------------
+
+DOCUMENT_ANSWER_NOTICE = (
+    "This is a document answer from cited Google Drive PDFs, checked against the quoted"
+    " passages. It is not a verified database report."
+)
+
+
+def _one_line(value: str, limit: int) -> str:
+    return " ".join(str(value).split())[:limit]
+
+
+def render_document_email(result: dict[str, Any], sender_name: str) -> tuple[str, str]:
+    """Subject and short plain-text body of a cited Drive answer: the cited sentences and
+    the file names and pages they come from. No attachment, link or access token."""
+
+    try:
+        answer = list(result["answer"])
+        citations = {str(c["citation_id"]): c for c in result["citations"]}
+    except (KeyError, TypeError) as exc:
+        raise UnsupportedSource("not a document answer") from exc
+    if not answer or not citations:
+        raise UnsupportedSource("an answer without citations")
+    titles: list[str] = []
+    for c in citations.values():
+        title = _one_line(c.get("title") or "Document", 120)
+        if title not in titles:
+            titles.append(title)
+    subject = _one_line("Answer from " + ", ".join(titles), 180) or "Document answer"
+    lines = [f"Shared by {_one_line(sender_name, 120)}.", "", DOCUMENT_ANSWER_NOTICE, ""]
+    for sentence in answer:
+        refs = [f"[{c}]" for c in sentence.get("citations") or [] if c in citations]
+        lines.append(f"{_one_line(sentence.get('text') or '', 2000)} {' '.join(refs)}".strip())
+    lines += ["", "Sources:"]
+    for cid, c in citations.items():
+        page = c.get("page")
+        where = f", page {int(page)}" if isinstance(page, int) else ""
+        lines.append(f"[{cid}] {_one_line(c.get('title') or 'Document', 200)}{where}")
+    return subject, "\n".join(lines) + "\n"

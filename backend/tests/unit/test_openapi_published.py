@@ -91,6 +91,12 @@ def test_published_openapi_matches_app() -> None:
         "/api/v1/actions/briefings/{schedule_id}/deactivate",
         "/api/v1/actions/briefings/{schedule_id}/activate",
         "/api/v1/actions/briefings/{schedule_id}/run",
+        # ADR 0604: Google connection (no send route: Gmail only through the outbox)
+        "/api/v1/connectors/google/status",
+        "/api/v1/connectors/google/start",
+        "/api/v1/connectors/google/disconnect",
+        "/api/v1/connectors/google/drive/sync",
+        "/connectors/google/callback",
     }
     chat = generated["paths"]["/api/v1/chat"]["post"]["responses"]["200"]["content"]
     assert "text/event-stream" in chat

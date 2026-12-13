@@ -55,6 +55,36 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(payload, default=str)
 
 
+# ADR 0604: Google's redirect carries the authorization code and state in its query
+# string. The access log keeps the path and drops the query for that route.
+_REDACTED_QUERY_PATHS = ("/connectors/google/callback",)
+
+
+class _QueryRedaction(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple):
+            record.args = tuple(_without_query(a) for a in args)
+        record.msg = _without_query(record.msg)
+        return True
+
+
+def _without_query(value: Any) -> Any:
+    if isinstance(value, str):
+        for path in _REDACTED_QUERY_PATHS:
+            at = value.find(path + "?")
+            while at != -1:
+                end = at + len(path)
+                stop = len(value)
+                for sep in (" ", '"', "'"):
+                    found = value.find(sep, end)
+                    if found != -1:
+                        stop = min(stop, found)
+                value = value[:end] + "?[redacted]" + value[stop:]
+                at = value.find(path + "?", end + len("?[redacted]"))
+    return value
+
+
 def configure_logging(level: int = logging.INFO) -> None:
     root = logging.getLogger()
     if any(isinstance(h.formatter, JsonFormatter) for h in root.handlers):
@@ -67,3 +97,8 @@ def configure_logging(level: int = logging.INFO) -> None:
     for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
         logging.getLogger(name).handlers = []
         logging.getLogger(name).propagate = True
+    access = logging.getLogger("uvicorn.access")
+    if not any(isinstance(f, _QueryRedaction) for f in access.filters):
+        access.addFilter(_QueryRedaction())
+    for name in ("httpx", "httpcore"):  # request lines would include token endpoints' bodies
+        logging.getLogger(name).setLevel(logging.WARNING)

@@ -20,13 +20,40 @@ SOURCE_JOIN_SQL = """FROM resources r
 # M5 (ADR 0503): a local-folder source has no external permission system to go stale;
 # its readers are assigned by the backend (owner + ``source_grants``), so only the
 # source status and the tenant's connector switch apply.
-PERMISSIONS_CURRENT_SQL = """(r.permission_state = 'verified' AND (r.source_id IS NULL OR (
+#
+# ADR 0604: an OAuth-backed Drive source is current only while the tenant's Google
+# connection is active with Drive enabled and has the generation that verified the
+# source. A disconnect, a Drive switch-off or an account change therefore denies its
+# content at the next authorization point, before any new sync.
+#
+# The source's root must also still be the process's allowed root for this tenant
+# (``app.db.engine.GoogleScope``): changing or clearing GOOGLE_DRIVE_ALLOWED_ROOT denies
+# documents indexed from the old root at once. Unset settings match nothing.
+GOOGLE_CONNECTION_SQL = """
+                       AND (cs.auth_mode = 'operator' OR (
+                            cs.external_root
+                              = NULLIF(current_setting('eaios.google_drive_root', true), '')
+                            AND EXISTS (
+                            SELECT 1 FROM tenants gt
+                             WHERE gt.id = r.tenant_id
+                               AND gt.slug
+                                 = NULLIF(current_setting('eaios.google_tenant', true), ''))
+                            AND EXISTS (
+                            SELECT 1 FROM google_connections gc
+                             WHERE gc.tenant_id = r.tenant_id AND gc.status = 'active'
+                               AND gc.drive_enabled
+                               AND gc.generation = cs.connection_generation)))"""
+PERMISSIONS_CURRENT_SQL = (
+    """(r.permission_state = 'verified' AND (r.source_id IS NULL OR (
                        cs.status = 'active'
-                       AND cs.kind = ANY (ts.enabled_connectors)
+                       AND cs.kind = ANY (ts.enabled_connectors)"""
+    + GOOGLE_CONNECTION_SQL
+    + """
                        AND (cs.kind = 'local_folder' OR (cs.permissions_current
                             AND cs.last_verified_sync_at
                                 > now() - make_interval(secs => ts.max_staleness_seconds))))))
                    AS permissions_current"""
+)
 
 
 # M4 (ADR 0401): a Drive group share becomes an allow only while the Google group is

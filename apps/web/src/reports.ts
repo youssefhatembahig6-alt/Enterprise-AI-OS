@@ -88,6 +88,9 @@ export interface DocumentCitation {
 }
 
 export type AskMode = "auto" | "documents" | "report" | "legal" | "code" | "general";
+/** Where an answer may come from (ADR 0604): everything the employee can open, or only the
+ * connected Google Drive folder's PDFs (no fallback to any other source). */
+export type SourceScope = "company" | "drive";
 
 export interface Verification {
   label: string;
@@ -247,6 +250,7 @@ export async function startReport(
   conversationId: string | null = null,
   onStart?: (start: ChatStart) => void,
   quote: string | null = null,
+  sources: SourceScope = "company",
 ): Promise<{ runId: string | null; ended: "done" | "dropped" }> {
   const response = await fetch(`${API_BASE_URL}/api/v1/chat`, {
     method: "POST",
@@ -257,6 +261,7 @@ export async function startReport(
       mode,
       ...(conversationId ? { conversation_id: conversationId } : {}),
       ...(quote ? { quote } : {}),
+      ...(sources === "drive" ? { sources } : {}),
     }),
     credentials: FETCH_CREDENTIALS,
     cache: "no-store",

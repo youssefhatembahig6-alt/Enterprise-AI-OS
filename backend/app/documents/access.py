@@ -28,11 +28,20 @@ from app.security.policy import Action, Decision, Reason, ResourceMeta, Subject,
 REPOSITORY_SOURCES = frozenset({"github"})
 
 
-def pack_sources(kind: str) -> tuple[frozenset[str] | None, frozenset[str]]:
-    """(only these sources or ``None`` for any, excluded sources) for a run kind."""
+DRIVE_SOURCES = frozenset({"google_drive"})
+SOURCE_SCOPES = ("company", "drive")
 
+
+def pack_sources(kind: str, scope: str = "company") -> tuple[frozenset[str] | None, frozenset[str]]:
+    """(only these sources or ``None`` for any, excluded sources) for a run kind. A
+    ``drive`` scope (ADR 0604) keeps Google Drive documents only."""
+
+    if scope not in SOURCE_SCOPES:
+        raise ValueError(f"unknown source scope: {scope}")
     if kind == "code":
         return REPOSITORY_SOURCES, frozenset()
+    if scope == "drive":
+        return DRIVE_SOURCES, REPOSITORY_SOURCES
     return None, REPOSITORY_SOURCES
 
 
@@ -44,18 +53,35 @@ class Eligibility:
     denied: dict[UUID, str]  # private reasons, for the audit log only
 
 
-def eligible(conn: Connection, user_id: UUID, kind: str = "documents") -> Eligibility:
+def eligible(
+    conn: Connection, user_id: UUID, kind: str = "documents", scope: str = "company"
+) -> Eligibility:
     """Eligible documents and active point ids for ``user_id`` at the current policy
-    epoch, limited to the sources the run kind's pack searches (``pack_sources``)."""
+    epoch, limited to the sources the run kind's pack searches (``pack_sources``) and
+    the run's source scope. Applied before any search, so retrieval and reranking only
+    ever see points of the scope."""
 
     epoch = int(conn.execute(text("SELECT policy_epoch FROM tenants")).scalar_one())
     subject = load_subject(conn, user_id)
-    only, excluded = pack_sources(kind)
+    only, excluded = pack_sources(kind, scope)
     docs = [
         d
         for d in store.searchable_documents(conn)
         if d.source not in excluded and (only is None or d.source in only)
     ]
+    if scope == "drive":
+        # Only the connected Google folder (OAuth, PDF-only sources): operator Drive
+        # sources and every other source stay out of a Drive-only answer.
+        connected = set(
+            conn.execute(
+                text(
+                    "SELECT r.id FROM resources r JOIN connector_sources cs"
+                    " ON cs.tenant_id = r.tenant_id AND cs.id = r.source_id"
+                    " WHERE cs.auth_mode = 'google_oauth' AND cs.content_filter = 'pdf_only'"
+                )
+            ).scalars()
+        )
+        docs = [d for d in docs if d.id in connected]
     metas = load_resource_metas(conn, [d.id for d in docs])
     allowed: list[UUID] = []
     denied: dict[UUID, str] = {}

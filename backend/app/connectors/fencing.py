@@ -49,6 +49,10 @@ class SourceRow:
     status: str
     policy_version: int = 1
     external_ref: str | None = None
+    # ADR 0604: operator credentials (DRIVE_CONNECTOR_CONFIG) or the tenant's Google
+    # OAuth connection; an OAuth demo source imports PDFs only.
+    auth_mode: str = "operator"
+    content_filter: str = "all"
 
 
 class SyncSuperseded(Exception):
@@ -85,12 +89,15 @@ def _source(row: Any) -> SourceRow:
         status=row.status,
         policy_version=int(row.policy_version),
         external_ref=row.external_ref,
+        auth_mode=row.auth_mode,
+        content_filter=row.content_filter,
     )
 
 
 _SOURCE_SELECT = (
     "SELECT id, tenant_id, kind, name, external_root, department, classification,"
-    " department_restricted, allowed_countries, status, policy_version, external_ref"
+    " department_restricted, allowed_countries, status, policy_version, external_ref,"
+    " auth_mode, content_filter"
     " FROM connector_sources WHERE id = :id"
 )
 _SOURCE_LOCK = _SOURCE_SELECT + " FOR UPDATE"

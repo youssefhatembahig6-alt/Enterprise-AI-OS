@@ -61,7 +61,7 @@ class Submission:
     conn: Connection
     existing: store.RunRow | None
     """The run an earlier request with the same key created; nothing may be added then."""
-    create: Callable[[str, str, str | None, Step | None], tuple[store.RunRow, bool]]
+    create: Callable[..., tuple[store.RunRow, bool]]
     """(question, kind, route_reason, reading) -> (run, created). Refuses a disabled
     pack. ``reading``: how the question differs from the typed one (``Step.TRANSLATION`` for
     an Arabic question in English, ``Step.READING`` for the model's reading), or None."""
@@ -311,7 +311,11 @@ class ReportService:
             store.lock_request_key(conn, ctx.tenant_id, ctx.user_id, client_request_id)
 
             def create(
-                question: str, kind: str, route_reason: str | None, reading: Step | None
+                question: str,
+                kind: str,
+                route_reason: str | None,
+                reading: Step | None,
+                source_scope: str = "company",
             ) -> tuple[store.RunRow, bool]:
                 nonlocal created_run
                 run, created = self._insert_run(
@@ -325,6 +329,7 @@ class ReportService:
                     request_id=ctx.request_id,
                     route_reason=route_reason,
                     reading=reading,
+                    source_scope=source_scope,
                 )
                 if created:
                     created_run = run
@@ -410,10 +415,13 @@ class ReportService:
         request_id: str | None,
         route_reason: str | None,
         reading: Step | None = None,
+        source_scope: str = "company",
     ) -> tuple[store.RunRow, bool]:
         """Insert the run, its job, first event and audit row in the caller's transaction."""
 
         require_pack(conn, RUN_KIND_PACK[kind])  # M4: backend-enforced tenant packs
+        if source_scope != "company" and kind != "documents":
+            raise ValueError("a source scope applies to document answers only")
         run, created = store.create_run(
             conn,
             tenant_id=tenant_id,
@@ -423,6 +431,7 @@ class ReportService:
             inference_mode=self.inference_mode,
             policy_epoch=policy_epoch,
             kind=kind,
+            source_scope=source_scope,
         )
         if created:
             payload: dict[str, Any] = {
@@ -432,10 +441,14 @@ class ReportService:
                 "run_id": str(run.id),
                 "inference": self.inference_mode,
                 "handler": kind,
-                "handler_label": HANDLER_LABELS[kind],
+                "handler_label": "Google Drive PDFs"
+                if source_scope == "drive"
+                else HANDLER_LABELS[kind],
             }
             if route_reason is not None:
                 payload["route_reason"] = route_reason
+            if source_scope != "company":
+                payload["source_scope"] = source_scope
             if self.inference_mode == ModelMode.FAKE.value:
                 payload["inference_label"] = FAKE_LABEL
             store.append_event(conn, run.id, tenant_id, EventType.STATUS, payload)

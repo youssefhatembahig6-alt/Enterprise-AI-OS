@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   actions,
   fetchAttachment,
-  STATUS_TEXT,
+  statusText,
   type Approval,
   type Draft,
   type Recipient,
@@ -78,6 +78,14 @@ export function AttachmentReview({ token, draft }: { token: string; draft: Draft
     setCheck(null);
   }, [draft.action_id, draft.version]);
 
+  if (!draft.has_attachment && draft.source_kind === "drive_answer") {
+    return (
+      <p className="text-xs text-muted-fg">
+        No attachment: the message is the cited answer with each source PDF and page listed, exactly as shown. If a
+        cited PDF changes in Drive, this draft can no longer be sent.
+      </p>
+    );
+  }
   if (!draft.has_attachment) {
     return (
       <p className="text-xs text-muted-fg">
@@ -226,10 +234,18 @@ function DraftEditor({
         <StatusPill tone={tone(draft.status)}>{draftStatusLabel(draft.status)}</StatusPill>
         <span className="text-xs text-muted-fg">
           Version {draft.version}
-          {draft.edited ? " (edited)" : ""} · {draft.origin === "briefing" ? "scheduled briefing" : "from a report"}
+          {draft.edited ? " (edited)" : ""} · {draft.origin === "briefing" ? "scheduled briefing" : draft.source_kind === "drive_answer" ? "from a Drive answer" : "from a report"}
         </span>
       </div>
-      <p className="text-sm">{STATUS_TEXT[draft.status] ?? draft.status}</p>
+      <p className="text-sm">
+        {draft.provider === "gmail" ? (
+          <>
+            <b>Gmail</b> · From {draft.sender ?? "the connected account"} · To {draft.recipient.email}
+            <br />
+          </>
+        ) : null}
+        {statusText(draft)}
+      </p>
       {draft.status_reason ? <p className="text-xs text-muted-fg">Reason: {draft.status_reason}</p> : null}
       {draft.content_withheld ? (
         <Alert>You no longer have access to the source report, so this draft's content is hidden.</Alert>
@@ -262,6 +278,9 @@ function DraftEditor({
       {draft.delivery ? (
         <p className="text-xs text-muted-fg break-all">
           Delivery {draft.delivery.status} · attempts {draft.delivery.attempts} · Message-ID {draft.delivery.message_id}
+          {draft.delivery.provider === "gmail" && draft.delivery.provider_message_id
+            ? ` · Gmail id ${draft.delivery.provider_message_id}`
+            : ""}
         </p>
       ) : null}
       {error ? <Alert>{error}</Alert> : null}
@@ -397,7 +416,7 @@ export function ActionsPanel({ token, focusDraftId }: { token: string; focusDraf
               <b>{d.subject ?? "(content hidden)"}</b> <StatusPill tone={tone(d.status)}>{draftStatusLabel(d.status)}</StatusPill>
               <div className="meta">
                 to {d.recipient.display_name} · version {d.version}
-                {d.edited ? " (edited)" : ""} · {d.origin === "briefing" ? "scheduled task" : "from a report"} ·{" "}
+                {d.edited ? " (edited)" : ""} · {d.origin === "briefing" ? "scheduled task" : d.source_kind === "drive_answer" ? "from a Drive answer" : "from a report"} ·{" "}
                 {new Date(d.updated_at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}
               </div>
             </div>
@@ -419,7 +438,7 @@ export function ActionsPanel({ token, focusDraftId }: { token: string; focusDraf
 
       <p className="muted note">
         Emails from your scheduled tasks that wait for your review appear in this list too. Development delivery goes
-        to the local Mailpit inbox.
+        to the local Mailpit inbox; a draft prepared for Gmail goes only through the connected Gmail account.
       </p>
     </Card>
   );

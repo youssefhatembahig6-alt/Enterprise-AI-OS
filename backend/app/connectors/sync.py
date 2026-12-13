@@ -52,6 +52,7 @@ import hashlib
 import json
 import logging
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
@@ -227,12 +228,7 @@ class DriveSyncService(FencedSyncBase):
         jobs: list[UUID] = []
         seen: set[str] | None = None
         try:
-            # Re-read the operator allowlist now: a removed root never reaches Drive.
-            if source.external_root not in self._roots(slug):
-                raise RootNotAllowed("root removed from the operator allowlist")
-            client = self._clients(slug)
-            if client is None:
-                raise DriveNotConfigured("no credentials for tenant")
+            client = self._client_for(source, slug, outcome)
             listed = self._walk(client, source.external_root)
             seen = set()
             groups: dict[str, frozenset[str] | None] = {}
@@ -254,6 +250,60 @@ class DriveSyncService(FencedSyncBase):
             for job_id in jobs:
                 self._dispatch(job_id, tenant_id)
         return outcome
+
+    # -- credentials (ADR 0401 item 12, ADR 0604 item 3) ------------------------------------
+
+    oauth_clients: Callable[[UUID], tuple[Any, int]] | None = None
+    oauth_roots: Callable[[str], frozenset[str]] | None = None
+
+    def use_google(
+        self,
+        clients: Callable[[UUID], tuple[Any, int]],
+        roots: Callable[[str], frozenset[str]],
+    ) -> None:
+        """OAuth demo sources: a Drive client on the tenant's Google connection (and the
+        generation its token came from), and the deployment's allowed root."""
+
+        self.oauth_clients, self.oauth_roots = clients, roots
+
+    def _client_for(self, source: SourceRow, slug: str, outcome: SyncOutcome) -> Any:
+        """Re-read the allowlist first: a removed root never reaches Drive."""
+
+        if source.auth_mode == "google_oauth":
+            roots = self.oauth_roots(slug) if self.oauth_roots else frozenset()
+            if source.external_root not in roots:
+                raise RootNotAllowed("root not allowed for the Google connection")
+            if self.oauth_clients is None:
+                raise DriveNotConfigured("google connection not wired")
+            client, generation = self.oauth_clients(source.tenant_id)
+            outcome.context["connection_generation"] = generation
+            return client
+        if source.external_root not in self._roots(slug):
+            raise RootNotAllowed("root removed from the operator allowlist")
+        client = self._clients(slug)
+        if client is None:
+            raise DriveNotConfigured("no credentials for tenant")
+        return client
+
+    def _finish_extra(self, conn: Connection, source: SourceRow, outcome: SyncOutcome) -> None:
+        """An OAuth source is verified only for the connection generation that read it:
+        a disconnect or account change since the run started supersedes it."""
+
+        if source.auth_mode != "google_oauth":
+            return
+        generation = outcome.context.get("connection_generation")
+        live = conn.execute(
+            text(
+                "SELECT generation FROM google_connections"
+                " WHERE status = 'active' AND drive_enabled"
+            )
+        ).scalar()
+        if generation is None or live != generation:
+            raise SyncSuperseded
+        conn.execute(
+            text("UPDATE connector_sources SET connection_generation = :g WHERE id = :s"),
+            {"g": generation, "s": source.id},
+        )
 
     # -- walk / apply --------------------------------------------------------------------
 
@@ -320,7 +370,8 @@ class DriveSyncService(FencedSyncBase):
                     groups[email] = client.list_group_members(email)
                 except DriveError:
                     groups[email] = None
-        need_content = supported_type(f) and (
+        supported = supported_type(f, source.content_filter)
+        need_content = supported and (
             not live_doc or existing.content_fingerprint != f.content_fingerprint
         )
         data: bytes | None = None
@@ -345,7 +396,7 @@ class DriveSyncService(FencedSyncBase):
             unresolved = json.dumps(list(resolved.unresolved) if resolved else [])
             document_id = existing.document_id if live_doc else None
             state = "active"
-            if not supported_type(f) or (not live_doc and data is None):
+            if not supported or (not live_doc and data is None):
                 state = "unsupported"
                 outcome.bump("unsupported")
             elif not live_doc and data is not None:

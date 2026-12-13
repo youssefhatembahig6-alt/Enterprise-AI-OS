@@ -194,6 +194,18 @@ def _read(
     return _Read(first, None if is_settled(first) else read_question(model, first), tuple(rest))
 
 
+def _read_drive(model: ModelClient, question: str) -> _Read:
+    """An Arabic Drive-only question in English. Drive-only skips routing, not translation:
+    the PDFs are searched in English, and the recorded translation step makes the answer come
+    back in Arabic, as for company files."""
+
+    try:
+        return _Read(to_english(model, question))
+    except TranslationFailed as exc:
+        logger.warning("question_translation_failed", extra={"reason": exc.code})
+        return _Read(None)
+
+
 def _choose(
     typed: str, read: _Read, enabled: frozenset[str] | None, planner: bool = False
 ) -> tuple[ChatRoute, str, str]:
@@ -344,8 +356,10 @@ def chat(
     arabic = needs_translation(question)
     read = _Read(question)
     # Before the transaction below, which must not stay open during a model call.
-    if body.mode == "auto" and not service.has_run(ctx, key):
+    if body.mode == "auto" and body.sources == "company" and not service.has_run(ctx, key):
         read = _read(model, question, arabic, earlier, quote)
+    elif body.sources == "drive" and arabic and not service.has_run(ctx, key):
+        read = _read_drive(model, question)
     try:
         with service.submission(ctx, key) as submission:
             conn = submission.conn
@@ -355,7 +369,20 @@ def chat(
                 route_reason: str | None = None
                 kind: str
                 asked = question
-                if body.mode == "auto":
+                if body.sources == "drive":
+                    # ADR 0604: Drive-only questions skip routing; never another source.
+                    if read.english is None:
+                        conversation = history.record_clarification(
+                            conn, ctx, body.conversation_id, question, UNREADABLE_MESSAGE, quote
+                        )
+                        return _clarify_response(
+                            ChatRoute("clarify", "translation_failed"),
+                            UNREADABLE_MESSAGE,
+                            conversation,
+                            (),
+                        )
+                    kind, route_reason, asked = "documents", "drive_only", read.english
+                elif body.mode == "auto":
                     route, asked, message = _choose(question, read, enabled, service.planner)
                     if route.route == "clarify":
                         conversation = history.record_clarification(
@@ -367,7 +394,11 @@ def chat(
                     kind = choose_kind(question, body.mode, enabled)
                 shown = Step.TRANSLATION if arabic else Step.READING
                 run, created = submission.create(
-                    asked, kind, route_reason, shown if asked != question else None
+                    asked,
+                    kind,
+                    route_reason,
+                    shown if asked != question else None,
+                    "drive" if body.sources == "drive" else "company",
                 )
             conversation = history.record_run(
                 conn, ctx, body.conversation_id, run, question, created=created, quote=quote

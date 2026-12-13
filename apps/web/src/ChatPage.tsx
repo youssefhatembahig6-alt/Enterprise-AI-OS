@@ -46,7 +46,10 @@ import {
 } from "./chatState";
 import { actions, type Schedule } from "./actions";
 import { history } from "./history";
-import { cancelReport, type ChatStart } from "./reports";
+import { cancelReport, type ChatStart, type SourceScope } from "./reports";
+import { GoogleCards } from "./GoogleCards";
+import { useGoogleStatus } from "./useGoogleStatus";
+import { driveScopeReady } from "./google";
 import { askNext, executeChatTurn, replayRun } from "./runStream";
 import { answerDocuments, clarifyView, EMPTY_RUN, newRequestId, type RunView } from "./runView";
 import { nextQueued, quoteFrom, withoutChat, type Queued } from "./quoteQueue";
@@ -60,7 +63,7 @@ import type { TaskFields } from "./actions";
 import { ruleText } from "./scheduledTasks";
 import { dragTarget, keyWidth, maxWidth, readWidth, SIDE_DEFAULT, SIDE_MIN, writeWidth } from "./sideWidth";
 import { Answer } from "./shell/Answer";
-import { Composer, COMPOSER_ID } from "./shell/Composer";
+import { Composer, COMPOSER_ID, SourcesPicker } from "./shell/Composer";
 import { SourcesPanel } from "./shell/SourcesPanel";
 import { initials } from "./shell/initials";
 import { isArabic } from "./shell/text";
@@ -174,6 +177,13 @@ export function ChatPage({
   const stateRef = useRef(state);
   stateRef.current = state;
   const [draft, setDraft] = useState("");
+  // ADR 0604: the tenant's Google connection, and where the next answer may come from.
+  const { status: googleStatus, refresh: refreshGoogle } = useGoogleStatus(token);
+  const driveReady = driveScopeReady(googleStatus);
+  const [sources, setSources] = useState<SourceScope>("company");
+  useEffect(() => {
+    if (!driveReady && sources === "drive") setSources("company"); // never a silent wider scope later
+  }, [driveReady, sources]);
   // Voice: the transcript joins what is typed; the employee checks it, then sends it.
   const voice = useVoiceInput(token, (heard) => {
     setDraft((d) => withTranscript(d, heard.text));
@@ -365,6 +375,7 @@ export function ChatPage({
       const current = activeConversation(state);
       const conversationId = current?.id ?? `local-${newRequestId()}`;
       let serverId = current?.serverId ?? null;
+      const scope: SourceScope = sources === "drive" && driveReady ? "drive" : "company";
       // One message may hold several questions: the server answers the first and names the
       // others, which are asked here one after another in the same chat.
       const turn = async (asked: string, quiet: boolean, cited: string | null = null): Promise<string[]> => {
@@ -400,6 +411,7 @@ export function ChatPage({
             dispatch({ type: "bind", conversationId, serverId });
           },
           cited,
+          scope,
         );
         if (controllers.current.get(turnId) === controller) controllers.current.delete(turnId);
         if (controller.signal.aborted) return [];
@@ -420,7 +432,7 @@ export function ChatPage({
         }
       })();
     },
-    [state, token, sendable],
+    [state, token, sendable, sources, driveReady],
   );
 
   // Reopen a chat (every time, not only the first): hide its saved answers at once, fetch
@@ -1029,6 +1041,7 @@ export function ChatPage({
                   <p className="muted">
                     Ask about company data and documents. Every answer shows its sources and is limited to what you can open.
                   </p>
+                  <GoogleCards token={token} status={googleStatus} refresh={refreshGoogle} />
                 </div>
               ) : (
                 turns.map((turn) => (
@@ -1048,6 +1061,7 @@ export function ChatPage({
                     onRetry={() => askOrQueue(turn.question, turn.quote ?? null)}
                     onCopied={(ok) => toast(ok ? "Answer copied" : "Could not copy: the clipboard is not available here")}
                     onSchedule={onScheduleTask}
+                    gmail={googleStatus?.gmail ?? null}
                   />
                 ))
               )}
@@ -1068,6 +1082,22 @@ export function ChatPage({
             onStop={onStop}
             voice={voice}
             notes={<ModelNote check={check} sendable={sendable} />}
+            picker={
+              googleStatus?.available ? (
+                <SourcesPicker
+                  value={sources}
+                  onChange={setSources}
+                  driveReady={driveReady}
+                  driveNote={
+                    driveReady
+                      ? "Only the connected folder's PDFs you can open"
+                      : googleStatus.drive.state === "connected"
+                        ? "Waiting for the folder to finish syncing"
+                        : "Connect Google Drive first"
+                  }
+                />
+              ) : null
+            }
           />
           {picked ? (
             <div
