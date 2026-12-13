@@ -115,3 +115,13 @@ test("CHANGE 6: the composer has no attach button; the Files page keeps uploadin
   assert.doesNotMatch(composer, /onAttach|attachTitle|k="clip"/);
   assert.match(src("DocumentsPanel.tsx"), /type="file"/);
 });
+
+test("Text direction: questions stay on the right; English reads from the left, Arabic from the right", () => {
+  const css = src("shell.css");
+  assert.doesNotMatch(css, /\.q\[dir=rtl\] \{ align-self: flex-start/, "an Arabic question is not moved to the left side");
+  assert.match(css, /unicode-bidi: plaintext; text-align: start;/, "free text takes its own direction");
+  const chat = src("ChatPage.tsx");
+  assert.match(chat, /<span className="t" dir=\{isArabic\(c\.title\) \? "rtl" : "ltr"\}>/, "only the sidebar title changes direction");
+  assert.doesNotMatch(chat, /className=\{`ci[^`]*`\}\s*data-conversation=\{[^}]*\}\s*dir=/, "the sidebar row itself is not mirrored");
+  assert.match(src("shell/Composer.tsx"), /dir=\{isArabic\(value\) \? "rtl" : "ltr"\}/);
+});

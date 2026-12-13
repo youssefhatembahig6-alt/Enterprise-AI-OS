@@ -930,7 +930,7 @@ export function ChatPage({
           {recents.map((c) =>
             confirming === c.id ? (
               <div key={c.id} className="ci confirm" role="group" aria-label={`Delete chat: ${c.title}`}>
-                <span className="t">Delete “{c.title}”?</span>
+                <span className="t" dir="auto">Delete “{c.title}”?</span>
                 <button type="button" className="btn sm danger" onClick={() => void removeSaved(c)}>
                   Delete
                 </button>
@@ -943,7 +943,6 @@ export function ChatPage({
                 key={c.id}
                 className={`ci${view === "chat" && c.id === state.activeId ? " cur" : ""}`}
                 data-conversation={c.serverId ?? undefined}
-                dir={isArabic(c.title) ? "rtl" : undefined}
               >
                 <button
                   type="button"
@@ -953,7 +952,9 @@ export function ChatPage({
                   onClick={() => openChat(c)}
                 >
                   {c.turns.some((t) => t.running) ? <span className="spin" aria-label="Answering" /> : null}
-                  <span className="t">{c.title}</span>
+                  <span className="t" dir={isArabic(c.title) ? "rtl" : "ltr"}>
+                    {c.title}
+                  </span>
                 </button>
                 <button
                   type="button"

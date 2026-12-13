@@ -30,6 +30,21 @@ holds captures of this branch. Test results are in [REGRESSION-RESULTS.md](REGRE
 - **Notices over the composer.** On narrow windows, notices overlapped the composer. They now appear
   at the top centre.
 
+## Follow-up: text direction
+
+Requested after review: English on the left, Arabic on the right.
+
+- Arabic questions stay on the right like every other question (they were moved to the left side),
+  with right-aligned text.
+- In the sidebar, only the title text changes direction. The whole Arabic row was mirrored, which
+  moved its delete button to the left.
+- Free text (inputs, answer paragraphs, quotes, drafts, task titles, search results) uses
+  `unicode-bidi: plaintext` with `text-align: start`, so each line reads in the direction of its
+  first letter: English from the left, Arabic from the right. The composer still switches as you
+  type.
+- Checked in the running app with the Arabic Q2 report chat and by typing in each language.
+  Covered by the "Text direction" test in `uiRefinements.test.ts`.
+
 ## Intentional differences from the prototype
 
 - **One layout.** Oasis only; the prototype's Studio and Atlas are gone.

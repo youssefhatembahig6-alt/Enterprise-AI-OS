@@ -9,7 +9,7 @@ are from actual runs on this machine; nothing below is estimated.
 | Suite | Command | Result | Before the refinements (8693868) |
 |---|---|---|---|
 | Lint, type check, build (all workspaces) | `npm run check` | **pass** (exit 0) | pass |
-| Web unit tests | `npm run test:web` | **162 / 162 pass** | 152 / 152 |
+| Web unit tests | `npm run test:web` | **163 / 163 pass** (incl. text-direction test) | 152 / 152 |
 | Desktop unit tests | `npm run test:desktop` | **108 / 108 pass** | 108 / 108 |
 | Desktop smoke against the mock backend | `npm run smoke:mock -w @eaios/desktop` | **pass, 15 / 15 steps** | 15 / 15 |
 | Backend unit tests (disposable container, no network) | `docker run --rm --network none … pytest -q tests/unit` | **1960 passed, 5 skipped** | 1960 passed, 5 skipped |

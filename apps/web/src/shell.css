@@ -54,6 +54,12 @@
 .eaios-shell .ci:hover { background: var(--surface2); }
 .eaios-shell .ci.cur { background: var(--surface2); font-weight: 500; }
 .eaios-shell .ci .t { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.eaios-shell .ci .t[dir=rtl] { text-align: right; }
+
+/* Free text takes the direction of its own first letter: English lines start on the left,
+   Arabic lines on the right (inputs, answers, quotes, drafts, search results, lists). */
+.eaios-shell :is(textarea, input[type=text], input[type=search], input:not([type]), .txt p, .ans p, .qq, .squote, .mquote, blockquote, .task-row b, .draft b, dialog.searchbox b, dialog.searchbox small),
+dialog :is(textarea, input[type=text], input:not([type])) { unicode-bidi: plaintext; text-align: start; }
 .eaios-shell .ci .x { opacity: 0; color: var(--muted); padding: 2px; border-radius: 6px; display: grid; place-items: center; }
 .eaios-shell .ci .x svg.i { width: 16px; height: 16px; }
 .eaios-shell .ci:hover .x, .eaios-shell .ci .x:focus-visible, .eaios-shell .ci.cur .x { opacity: 1; }
@@ -94,7 +100,9 @@
 
 /* messages */
 .eaios-shell .q { align-self: flex-end; max-width: 78%; background: var(--surface2); padding: 10px 14px; border-radius: var(--r); white-space: pre-wrap; overflow-wrap: anywhere; }
-.eaios-shell .q[dir=rtl] { align-self: flex-start; }
+/* Every question sits on the right; its text reads in its own direction: English from the
+   left, Arabic from the right. */
+.eaios-shell .q[dir=rtl] { text-align: right; }
 .eaios-shell .q .qq { border-left: 3px solid var(--accent); padding-left: 8px; color: var(--muted); font-size: 12.5px; margin-bottom: 6px; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
 .eaios-shell .q[dir=rtl] .qq { border-left: 0; padding-left: 0; border-right: 3px solid var(--accent); padding-right: 8px; }
 .eaios-shell .ans { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 16px 18px; min-width: 0; }
