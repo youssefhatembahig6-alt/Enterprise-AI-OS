@@ -2137,6 +2137,36 @@ def _check_sentence(
     }
 
 
+def merged_repeats(sentences: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The same verified sentence drafted once per source ("No verified renewal date." for
+    each of two accounts) is said once, with every source that verified it: each further
+    source's span is kept under ``also`` and becomes one more citation of that sentence."""
+
+    merged: list[dict[str, Any]] = []
+    first: dict[str, dict[str, Any]] = {}
+    for sentence in sentences:
+        text = sentence["text"].strip()
+        if text not in first or "passage" not in sentence or "passage" not in first[text]:
+            if text not in first:
+                first[text] = dict(sentence)
+                merged.append(first[text])
+            continue
+        kept = first[text]
+        spans = [(kept["passage"]["source_id"], kept["char_start"], kept["char_end"])]
+        spans += [
+            (a["passage"]["source_id"], a["char_start"], a["char_end"])
+            for a in kept.get("also", [])
+        ]
+        span = (sentence["passage"]["source_id"], sentence["char_start"], sentence["char_end"])
+        if span not in spans:
+            extra = {k: sentence[k] for k in ("passage", "char_start", "char_end")}
+            kept["also"] = [*kept.get("also", []), extra]
+            kept["cites"] = list(
+                dict.fromkeys([*kept.get("cites", []), *sentence.get("cites", [])])
+            )
+    return merged
+
+
 class DocumentAnswerWorkflow(ReportWorkflow):
     """Document answers. Subclasses (legal, code; M5) reuse eligibility, the access
     recheck before text, the publication boundary and per-event re-authorization, and
@@ -2497,12 +2527,13 @@ class DocumentAnswerWorkflow(ReportWorkflow):
         if self.kind == "documents" and unnamed_subject(state["question"], state["passages"]):
             # Answered the same as when the employee may not open a document about it.
             return {"terminal": self._abstain(AbstentionCode.NO_SOURCES, "named_subject_absent")}
-        seen: set[str] = set()
+        seen: set[tuple[str, tuple[str, ...]]] = set()
         drafted: list[tuple[int, dict[str, Any]]] = []
         for index, sentence in enumerate(state["sentences"], start=1):
-            if sentence["text"].strip() in seen:
-                continue  # the same sentence twice is said once
-            seen.add(sentence["text"].strip())
+            key = (sentence["text"].strip(), tuple(sorted(sentence.get("cites") or [])))
+            if key in seen:
+                continue  # the same sentence from the same sources twice is checked once
+            seen.add(key)
             drafted.append((index, sentence))
         # Worked-out sentences first: a percentage they work out ("12% and a free month is
         # 20.3%") is what picks a table row in the sentences after them.
@@ -2608,6 +2639,7 @@ class DocumentAnswerWorkflow(ReportWorkflow):
             {k: v for k, v in s.items() if k != "order"}
             for s in sorted([*verified, *worked], key=lambda s: s["order"])
         ]
+        verified = merged_repeats(verified)
         verified = with_window_verdict(state["question"], verified)
         if self.kind == "documents":
             verified = with_negative_verdict(state["question"], verified)
@@ -2712,7 +2744,14 @@ class DocumentAnswerWorkflow(ReportWorkflow):
             cid = f"c{len(cited) + 1}"
             passage = sentence["passage"]
             cited[cid] = self.citation(cid, passage, sentence["char_start"], sentence["char_end"])
-            answer.append({"text": sentence["text"], "citations": [cid]})
+            ids = [cid]
+            for also in sentence.get("also", []):
+                extra = f"c{len(cited) + 1}"
+                cited[extra] = self.citation(
+                    extra, also["passage"], also["char_start"], also["char_end"]
+                )
+                ids.append(extra)
+            answer.append({"text": sentence["text"], "citations": ids})
         if self.kind == "documents" and (note := report_figure_note(state["sentences"])):
             answer.append({"text": note, "citations": []})
         for item in state.get("unverified") or []:
