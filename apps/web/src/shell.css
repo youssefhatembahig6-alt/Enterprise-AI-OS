@@ -26,7 +26,7 @@
 .eaios-shell .nav button:hover { background: var(--surface2); color: var(--fg); }
 .eaios-shell .nav button[aria-current=page] { color: var(--fg); background: var(--surface2); font-weight: 500; }
 .eaios-shell .nav .badge { background: var(--accent); color: var(--on-accent); border-radius: 9px; font-size: 10.5px; padding: 0 6px; font-weight: 600; }
-.eaios-shell .avatar, .eaios-signin .avatar { width: 34px; height: 34px; border-radius: 50%; background: var(--fg); color: var(--bg); font-weight: 600; font-size: 12px; display: grid; place-items: center; flex: none; }
+.eaios-shell .avatar, .eaios-signin .avatar { width: 34px; height: 34px; border-radius: 50%; background: var(--fg); color: var(--surface); font-weight: 600; font-size: 12px; display: grid; place-items: center; flex: none; }
 .eaios-shell .chip.status { cursor: pointer; }
 .eaios-shell .chip.status.pending .dot { animation: eaios-pulse 1s infinite; }
 .eaios-shell .chip.status.pending { color: var(--muted); }
@@ -282,8 +282,9 @@ dialog.searchbox .sres-text b { display: block; overflow: hidden; text-overflow:
 dialog.searchbox .sres-text small { display: block; color: var(--muted); font-size: 12px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 dialog.searchbox time { color: var(--muted); font-size: 12px; flex: none; padding-top: 1px; }
 dialog.searchbox .snote { margin-top: 10px; }
-.toasts { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); z-index: 80; display: flex; flex-direction: column; gap: 6px; align-items: center; pointer-events: none; }
-.toasts { bottom: 90px; } /* above the dock */
+/* Notices appear at the top centre, never over the composer or the dock. */
+.toasts { position: fixed; top: 14px; left: 50%; transform: translateX(-50%); z-index: 80; display: flex; flex-direction: column; gap: 6px; align-items: center; pointer-events: none; max-width: calc(100vw - 24px); }
+@media (max-width: 900px) { .toasts { top: 58px; } }
 
 
 /* ===== Oasis: floating dock at the bottom, rounded cards (the only layout) ===== */
