@@ -66,6 +66,10 @@ PINNED = {
         "revision": "41f01f3fe87f28c78e2fbf8b568835947dd65ed9",
     },
 }
+# Explicit opt-in keeps the measured 8B configuration reproducible on larger GPUs.
+T4_PROFILE = os.environ.get("GATEWAY_PROFILE") == "t4"
+if T4_PROFILE and CHAT_MODEL != "Qwen/Qwen3-8B-AWQ":
+    raise ValueError("The T4 profile requires Qwen3-8B-AWQ")
 VLLM_ARGS = {
     # Naming "awq" forces vLLM's slow AWQ path. The 8B keeps it because it was measured that way;
     # on an L4 the 14B went from 3.3 to about 28 tokens/s with "awq_marlin" (2026-12-04).
@@ -73,7 +77,8 @@ VLLM_ARGS = {
     "dtype": "half",
     "max_model_len": 4096,
     "max_num_seqs": 8,
-    "gpu_memory_utilization": 0.75,
+    "gpu_memory_utilization": 0.65 if T4_PROFILE else 0.75,
+    **({"enforce_eager": True} if T4_PROFILE else {}),
     "seed": 0,
 }
 CHECKER_MAX_TOKENS = 512
@@ -172,6 +177,7 @@ def vllm_command(model_path: str, port: int, api_key: str, vllm_cli: str = "vllm
         "--max-num-seqs", str(VLLM_ARGS["max_num_seqs"]),
         "--gpu-memory-utilization", str(VLLM_ARGS["gpu_memory_utilization"]),
         "--seed", str(VLLM_ARGS["seed"]),
+        *(["--enforce-eager"] if T4_PROFILE else []),
         "--api-key", api_key,
     ]  # fmt: skip
 

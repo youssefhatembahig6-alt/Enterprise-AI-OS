@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import binascii
 import io
+import re
 import wave
 
 from fastapi import APIRouter, Request
@@ -73,4 +74,14 @@ def transcribe(body: TranscriptionIn, request: Request, _ctx: CurrentContext) ->
         raise ApiError(
             503, "speech_unavailable", "Voice input is not available right now."
         ) from exc
+    # A failed decode can repeat a short phrase until the generation limit.
+    # Never put such output in the question composer, or log the recording.
+    words = re.findall(r"\w+", heard.text.casefold())
+    for width in range(1, 6):
+        if len(words) >= width * 8 and words[-width * 8 :] == words[-width:] * 8:
+            raise ApiError(
+                422,
+                "invalid_audio",
+                "The transcript repeats unexpectedly. Please record the question again.",
+            )
     return TranscriptionOut(text=heard.text, language=heard.language)

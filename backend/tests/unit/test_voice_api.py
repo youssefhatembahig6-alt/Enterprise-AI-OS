@@ -112,3 +112,12 @@ def test_model_failures_are_a_typed_503(error: Exception) -> None:
 def test_fake_mode_returns_a_labelled_placeholder() -> None:
     reply = post(client_for(FakeModelClient()), wav(1.0))
     assert reply.json() == {"text": FAKE_TRANSCRIPT, "language": "en"}
+
+
+@pytest.mark.parametrize("phrase", ["yes, ", "مرحبا بكم ", "run this again. "])
+def test_repeating_decoder_output_is_not_returned(phrase: str) -> None:
+    transcript = Transcript("A question " + phrase * 20, "en")
+    reply = post(client_for(Model(transcript)), wav(3.0))
+    assert reply.status_code == 422
+    assert reply.json()["error"]["code"] == "invalid_audio"
+    assert phrase not in reply.text

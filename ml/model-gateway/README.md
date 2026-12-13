@@ -71,3 +71,13 @@ These Colab steps have not been exercised yet; Colab's Python version may need t
 ## Tests
 
 `backend/tests/unit/test_model_gateway_contract.py` loads this exact file with stub models on CPU and drives it with the backend's `GatewayModelClient`: route composition, auth, streaming relay, checker refusal of over-long input, the vLLM command flags, request validation on every `POST` route, the embedding identity, the `/parse` contract into the backend parser, the fallback signal when Docling is not loaded, and the Docling subprocess runner.
+
+### Everyday notebook on T4
+
+The M8 notebook selects `GATEWAY_PROFILE=t4` for the pinned 8B model on a GPU
+with at most 20 GiB. This sets the vLLM memory fraction to 0.65 and enables
+`--enforce-eager`. The ordinary profile keeps 0.75. L4 and A100 continue to use
+their existing model choices. Run cell 3 in a fresh runtime after changing
+profiles. The laptop's `model-connect` checks the announced model and memory
+fraction, then updates the backend setting. Cell 5 retries a tunnel failure
+before replacing that tunnel only. It cannot restart a terminated runtime.
