@@ -183,7 +183,16 @@ export function cardView(status: GoogleStatus | null, service: Service): CardVie
   }
   switch (s.state) {
     case "connecting":
-      return { service, name, purpose, line: "Waiting for Google…", tone: "muted", action: { label: "Connecting…", kind: "connect", disabled: true } };
+      // A started sign-in may never come back (window closed, pop-up lost): the operator
+      // can always start again, which replaces the pending request.
+      return {
+        service,
+        name,
+        purpose,
+        line: "Waiting for Google…",
+        tone: "muted",
+        action: manage ? { label: "Try again", kind: "connect" } : { label: "Connecting…", kind: "info", disabled: true },
+      };
     case "reconnect":
       return {
         service,
