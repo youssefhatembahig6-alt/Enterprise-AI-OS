@@ -340,7 +340,9 @@ def test_invoice_aging(
     count: int,
     amount: str,
 ) -> None:
-    client, token, stream, _ = ask_as_finance(make_client, report_db, {}, question)
+    client = make_client()
+    token = token_for(client, report_db, FINANCE)
+    stream = ask(client, token, question)
     result = run_of(client, token, stream)
     (row,) = rows(result)
     assert row["orders"] == count

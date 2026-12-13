@@ -51,6 +51,8 @@ def test_snapshot_query(question: str, expected: int) -> None:
 def test_unsupported_scope() -> None:
     for question in (
         "overdue on 2024-01-01",
+        "How many overdue invoices were there on June 29 2026?",
+        "How many overdue invoices were there in Egypt on June 30, 2026?",
         "overdue by customer",
         "overdue in Europe",
         "past due last year",

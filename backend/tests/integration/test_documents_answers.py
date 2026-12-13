@@ -876,7 +876,8 @@ def test_question_vector_of_another_embedder_is_never_searched(
 def test_auto_mode_routes_questions(corpus: Any, documents_db: DbHarness) -> None:
     client, _, _ = corpus
     token = login(client, documents_db, "niletech/finance-reader")
-    documents = ask(client, token, FINANCE_Q)
+    # A bare invoice count uses SQL. Naming the commentary requests its text.
+    documents = ask(client, token, f"According to the finance commentary, {FINANCE_Q}")
     assert documents.done["outcome"] == "published"
     assert documents.of("citation")[0].data.get("document_id")
     run = owner_exec(

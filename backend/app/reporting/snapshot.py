@@ -56,6 +56,7 @@ def invoice_plan(question: str, first: date, snapshot: date) -> an.Plan | None:
         snapshot.isoformat(),
         f"{snapshot.day} {snapshot:%B %Y}",
         f"{snapshot:%B} {snapshot.day}, {snapshot.year}",
+        f"{snapshot:%B} {snapshot.day} {snapshot.year}",
         f"{snapshot.day} {months[snapshot.month - 1]} {snapshot.year}",
     ):
         text = text.replace(spelling.lower(), "snapshot")
@@ -69,7 +70,7 @@ def invoice_plan(question: str, first: date, snapshot: date) -> an.Plan | None:
         text = text.replace(issued[0], "")
     # Refuse extra scopes rather than silently dropping a customer, date or status.
     remaining = re.sub(
-        r"\b(?:how|many|much|what|was|were|are|is|the|a|of|at|on|as|for|and|in|all|"
+        r"\b(?:how|many|much|what|was|were|are|is|there|the|a|of|at|on|as|for|and|in|all|"
         r"order|statuses|status|underlying|include|showing|please|label|flag|with|"
         r"(?:do not substitute|rather than) (?:the )?order date(?: for the invoice issue date)?|"
         r"invoices?|overdue|open|past|due|unpaid|count|amount|value|total|number|"

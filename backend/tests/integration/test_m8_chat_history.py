@@ -150,6 +150,26 @@ def arabic_client(
     return TestClient(create_app(report_settings(db, stub_http_url), model=model)), model
 
 
+@pytest.mark.parametrize(
+    ("date_text", "translated"),
+    [("30 يونيو 2026", "June 30, 2026"), ("٣٠ يونيو ٢٠٢٦", "June 30 2026")],
+)
+def test_arabic_invoice_snapshot(
+    report_db: DbHarness, stub_http_url: str, date_text: str, translated: str
+) -> None:
+    question = f"كم عدد الفواتير المتأخرة في {date_text}؟"
+    app, _ = arabic_client(
+        report_db, stub_http_url, f"How many overdue invoices were there on {translated}?"
+    )
+    with app as client:
+        reply = chat(client, login(client, report_db, FINANCE), question)
+        assert reply.headers["x-handler"] == "report"
+        assert reply.done["outcome"] == "published"
+        [table] = [f.data for f in reply.of("token") if f.data["part"] == "table"]
+        assert "548" in table["arabic"] and "178,299,557.94" in table["arabic"]
+        assert "2026-06-30" in table["arabic"]
+
+
 def test_an_arabic_sales_question_gets_the_verified_report(
     report_db: DbHarness, stub_http_url: str
 ) -> None:
