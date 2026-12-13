@@ -21,6 +21,45 @@ The prior evidence builder replaced the ranks of all nine denial cases with an e
 
 The 80 calls finished with 59 published answers, 21 abstentions and 85 citations reopened over HTTP. A successful open does not prove the quote supports the answer. The private key was AI-written. The content assessment uses its patterns with AI spot review. Cases 8 and 48 correctly paraphrased refusals. Cases 14, 41 and 61 respectively changed a tax basis, combined different support incidents and assigned the observation period to a pause. Case 47 did not compare both records. Of the 63 answerable cases, 47 matched the provisional content assessment, of which 42 also cited every expected record. Four answerable questions were refused. The complete provisional content and source misses were 11, 14, 22–25, 27, 32, 33, 37, 38, 41, 43, 47, 53, 57, 58, 61, 72, 74 and 75. Cases 4 and 55 fell back to English. Keep the full-run results separate from later targeted retests.
 
+## Main application after local activation (main1-8b, 13 December night)
+
+This is the first full run of all 80 frozen questions on the activated main application. It used the live checkout on the `eaios-nt_*` copies at commit 9a055da, with 437 documents, the same Qwen3-8B-AWQ on T4, and the unchanged runner, readers and scorer. The evidence is in `var/quality/main1-8b/`.
+
+| Measure (8B, regex-only) | Replica, Codex run | Replica, run4-8b | **Main app, main1-8b** |
+| --- | ---: | ---: | ---: |
+| Expected content and every expected source | 60/80 | 60/80 | **66/80** |
+| Answer pattern matched | 65/80 | 63/80 | 70/80 |
+| Expected records in first five | 60/63 | 60/63 | 60/63 |
+| Correct refusals / disclosures | 17/17 / 0 | 17/17 / 0 | 17/17 / 0 |
+| Scorer `correct`, denial ranks blanked / raw | 60 / 51 | 60 / 51 | 66 / 57 |
+| Critical failures, blanked / raw | 1 / 10 | 0 / 9 | 0 / 9 |
+| Arabic answered in Arabic | 11/13 | 13/13 | 13/13 |
+| Citations reopened | 85/85 | 82/82 | 86/86 |
+| Median / 90th-percentile latency | 30.8 / 76.8 s | 34.4 / 87.8 s | 43.0 / 105.4 s |
+
+Between run4-8b and main1-8b, four general rules were added:
+- a negative answer to a yes-or-no question starts with "No.";
+- an identifier must be of the asked record kind;
+- a source the question names ranks first;
+- figures quoted from a separately authored sales report carry a note.
+
+The latency rose on the main app. Its database has much more history, and the T4 gateway was shared with validation runs. Latency was not isolated.
+
+The 14 remaining misses:
+
+- **Right content, other source than the key expects:**
+  - 21 and 22 cite the single SKU card, not the catalogue;
+  - 33 cites only the verification record, not the incident as well;
+  - 74 names all six service lines in order. Here the results script keeps the full title of a document without an `[NT-…]` prefix, so the expected `company` source never matches. The script is unchanged.
+- **Wording or definition differs from the key:** 24 (category vs tier), 25 (the handoff's project key instead of the ticket) and 46.
+- **Withheld or incomplete:**
+  - 23 and 53 were withheld after the checker refused the drafts;
+  - 27 is an Arabic question whose translation does not retrieve the handoff record;
+  - 37 named the batch and release instead of the project in all three drafts;
+  - 41 mixed in a different incident's article;
+  - 47 gives no comparison;
+  - 57 is an Arabic legal question that retrieved an employment template.
+
 ## Fresh full run after general fixes (run4-8b, 13 December evening)
 
 This is a new full run of all 80 frozen questions, kept in a new private evidence directory, `var/quality/run4-8b/`. It used the unchanged runner and readers, on replica image `quality4` at commit ce03518. The model was the same Qwen3-8B-AWQ on the T4 gateway, GPU share 0.65. No 14B model was available, so **these are 8B results only**. Do not compare them with the 14B pilot or 400-corpus runs as like for like. No targeted retest was substituted into any run.
