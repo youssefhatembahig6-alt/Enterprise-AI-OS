@@ -1,0 +1,43 @@
+"""An answer to "which record" names the record's identifier (general rule, invented data)."""
+
+from app.documents.answers import asks_identifier, missing_identifier
+
+PASSAGES = [
+    {
+        "title": "OPS-204 cooling outage",
+        "span_text": "On May 3 the chiller tripped. Facilities opened CHG-88-2 to replace the relay.",
+    }
+]
+
+
+def test_questions_that_ask_which_record() -> None:
+    assert asks_identifier("To which change request was the outage linked?")
+    assert asks_identifier("What was the change identifier for the relay work?")
+    assert asks_identifier("Give me the ticket number for the cooling outage.")
+    assert asks_identifier("Which incident caused the delay?")
+    assert not asks_identifier("How many incidents were opened in May?")
+    assert not asks_identifier("Which incident process applies to outages?")
+    assert not asks_identifier("What did facilities replace?")
+
+
+def test_feedback_names_only_identifiers_from_the_passages() -> None:
+    vague = [{"text": "Facilities opened a change to replace the relay."}]
+    feedback = missing_identifier("Which change request replaced the relay?", vague, PASSAGES)
+    assert feedback is not None
+    assert "OPS-204" in feedback and "CHG-88-2" in feedback
+
+
+def test_no_feedback_when_named_unasked_or_unavailable() -> None:
+    named = [{"text": "Facilities opened CHG-88-2 to replace the relay."}]
+    assert missing_identifier("Which change request replaced the relay?", named, PASSAGES) is None
+    vague = [{"text": "Facilities replaced the relay."}]
+    assert missing_identifier("What did facilities replace?", vague, PASSAGES) is None
+    assert missing_identifier("Which change request replaced the relay?", [], PASSAGES) is None
+    plain = [{"title": "Cooling note", "span_text": "The relay was replaced."}]
+    assert missing_identifier("Which change request replaced the relay?", vague, plain) is None
+
+
+def test_an_identifier_the_question_already_gives_is_not_offered() -> None:
+    vague = [{"text": "It was linked to a change."}]
+    feedback = missing_identifier("Which change followed OPS-204?", vague, PASSAGES)
+    assert feedback is not None and "OPS-204" not in feedback and "CHG-88-2" in feedback

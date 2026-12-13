@@ -512,3 +512,55 @@ def test_reduced_wording_elsewhere_is_not_a_discount() -> None:
     claim = _said("Receipts are required above USD 25.", "Receipt Required Above: 25")
     question = "When is a receipt required, and does that reduce the approval workload?"
     assert run_verify(question, [claim], expense)[0]
+
+
+def test_days_between_dates_from_two_cited_sources() -> None:
+    from app.documents import worked as wk
+
+    calc = {"op": "days_between", "args": ["May 3", "May 7"], "result": "4"}
+    done, said = wk.check(
+        calc,
+        "The relay was replaced 4 days after the trip.",
+        "On May 3 the chiller tripped.",
+        "How many days after the trip was the relay replaced?",
+        ("On May 3 the chiller tripped.", "May 7. Facilities replaced the relay."),
+    )
+    assert done.public() == {"op": "days_between", "result": "4"}
+    assert said == "The relay was replaced 4 days after the trip."
+
+
+def test_days_between_refuses_dates_no_source_gives_or_a_wrong_count() -> None:
+    import pytest
+
+    from app.documents import worked as wk
+
+    with pytest.raises(wk.NotWorked):
+        wk.check(
+            {"op": "days_between", "args": ["May 3", "May 9"], "result": "6"},
+            "It took 6 days.",
+            "On May 3 the chiller tripped.",
+            "How long did it take?",
+            ("On May 3 the chiller tripped.",),
+        )
+    done, said = wk.check(
+        {"op": "days_between", "args": ["May 3", "May 7"], "result": "5"},
+        "It took 5 days.",
+        "On May 3 the chiller tripped.",
+        "How long did it take?",
+        ("On May 3 the chiller tripped.", "May 7. Facilities replaced the relay."),
+    )
+    assert done.public()["result"] == "4" and said == "7 May is 4 days after 3 May."
+
+
+def test_days_between_across_a_leap_day_needs_years() -> None:
+    import pytest
+
+    from app.documents import worked as wk
+
+    with pytest.raises(wk.NotWorked, match="leap"):
+        wk.check(
+            {"op": "days_between", "args": ["February 27", "March 2"], "result": "4"},
+            "It took 4 days.",
+            "February 27 start; March 2 end.",
+            "How long?",
+        )

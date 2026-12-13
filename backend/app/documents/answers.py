@@ -1087,6 +1087,61 @@ def unaddressed_parts(question: str, verified: list[dict[str, Any]]) -> list[str
     return [p for p in parts if len(_content_words(p) & said) * 2 < len(_content_words(p))]
 
 
+_IDENTIFIER = re.compile(
+    r"(?<![\w-])(?:[A-Z]{2,6}(?:-[A-Z0-9]+)*-\d[A-Z0-9]*|[A-Z]{1,3}\d{2,})(?![\w-])"
+)
+_RECORD_KINDS = (
+    r"(?:incident|ticket|project|case|batch|release|handoff|order|invoice|contract|"
+    r"account|request|change|problem|issue|sku|po|purchase order)"
+)
+_ASKS_IDENTIFIER = re.compile(
+    rf"\b(?:which|what)\s+(?:\w+\s+)?{_RECORD_KINDS}s?\b(?!\s+(?:policy|process|rule|"
+    rf"procedure|steps?|team|owner|manager|status))"
+    rf"|\b{_RECORD_KINDS}\s+(?:identifier|id|key|code|reference|number)\b"
+    r"|\b(?:identifier|reference number|project key)\b",
+    re.I,
+)
+
+
+def asks_identifier(question: str) -> bool:
+    """Whether the question asks which record it is ("to which incident...", "what was the
+    project identifier...", "the ticket number"), so the answer must name it."""
+
+    return bool(_ASKS_IDENTIFIER.search(question)) and not re.match(
+        r"\s*how\s+(?:many|much)\b", question, re.I
+    )
+
+
+def missing_identifier(
+    question: str, verified: list[dict[str, Any]], passages: list[dict[str, Any]]
+) -> str | None:
+    """Feedback when the question asks which record and no verified sentence names one,
+    although the retrieved passages give identifiers. Only identifiers already in passages
+    the employee may read are mentioned, so nothing new is disclosed."""
+
+    if not verified or not asks_identifier(question):
+        return None
+    if any(_IDENTIFIER.search(v.get("text", "")) for v in verified):
+        return None
+    # Identifiers the question already names ("the B17 case") are not what it asks for.
+    given = list(
+        dict.fromkeys(
+            found
+            for p in passages
+            for found in _IDENTIFIER.findall(f"{p.get('title', '')} {p.get('span_text', '')}")
+            if found not in question
+        )
+    )
+    if not given:
+        return None
+    return (
+        "the question asks which record it is, but no sentence names its identifier; name the "
+        "identifier exactly as a source writes it (the sources mention "
+        + ", ".join(given[:6])
+        + ") in a sentence whose quote contains it, using the source's own words around it"
+    )
+
+
 def partial_sentence(parts: list[str]) -> str:
     """Said when verification left part of the answer out (no citation: nothing verified)."""
 
@@ -1332,13 +1387,16 @@ def answer_messages(
         "may work something out from its own quote and the question (a sum, difference, "
         "product or ratio of amounts; the Nth business day after a date; the next allowed day "
         'and time). Then give it a "calc" with op add, subtract, multiply, divide, '
-        "business_day or next_allowed, the arguments copied from the quote or the question, "
+        "business_day, next_allowed or days_between (days from one date to a later one, each "
+        "date from a source the sentence cites), the arguments copied from the quote or the "
+        "question, "
         "and the result, and write the arguments and the result in the sentence. Examples: "
         '{"op": "divide", "args": ["USD 1.8 million", "18"], "result": "100,000"} for '
         '"USD 1.8 million over 18 months is USD 100,000 a month."; {"op": "business_day", '
         '"args": ["31 December 2026", "5", "Sunday-Thursday"], "result": "7 January 2027"}; '
         '{"op": "next_allowed", "args": ["Friday 11 December 2026 14:00", "Sunday-Thursday", '
-        '"10:00-15:00"], "result": "Sunday 13 December 2026 10:00"}; {"op": "add", "args": '
+        '"10:00-15:00"], "result": "Sunday 13 December 2026 10:00"}; {"op": "days_between", '
+        '"args": ["May 3", "May 7"], "result": "4"}; {"op": "add", "args": '
         '["12%", "8.3%"], "result": "20.3%"}. If the question asks whether the '
         "asker's own case meets a rule (their years, days or characters) and can be "
         "answered yes or no, compare their number with the rule's condition first and start "
@@ -1730,7 +1788,8 @@ def _check_worked(
     if reason := _quote_problem(sentence["text"], question, quote, passage):
         return reason
     try:
-        done, said = wk.check(sentence["calc"], sentence["text"], quote, question)
+        cited = tuple(by_id[c]["span_text"] for c in sentence["cites"])
+        done, said = wk.check(sentence["calc"], sentence["text"], quote, question, cited)
     except wk.NotWorked as exc:
         return f"the calculation is not right: {exc} (fix the calc, or leave it out)"
     return {
@@ -2423,6 +2482,12 @@ class DocumentAnswerWorkflow(ReportWorkflow):
                 ],
                 "checker_scores": values,
             }
+        if self.kind == "documents" and not last:
+            unnamed = missing_identifier(state["question"], [*verified, *worked], state["passages"])
+            if unnamed:
+                # One more draft; on the last one the checked sentences stand as they are.
+                self._stat(state, "rejections", "answer:identifier_not_named")
+                return {"answer_feedback": [unnamed], "checker_scores": values}
         if self.kind == "documents" and undated_event(
             state["question"], [v["text"] for v in [*verified, *worked]]
         ):

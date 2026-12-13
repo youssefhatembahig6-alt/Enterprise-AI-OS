@@ -92,3 +92,33 @@ def test_net_sales_and_network_sales_are_distinct() -> None:
         "بلغ صافي المبيعات المنفذة 50 دولارًا."
     ]
     assert to_arabic(model, ["Network sales were 50 dollars."]) == [sentence]
+
+
+def test_arabic_number_words_and_ordinals_count_as_the_figure() -> None:
+    from app.chat.arabic import check_arabic
+
+    assert (
+        check_arabic(
+            "HR schedules an access review on day five.",
+            "تجدول الموارد البشرية مراجعة الوصول في اليوم الخامس.",
+        )
+        is None
+    )
+    assert (
+        check_arabic("No match in the 60-contract register.", "لا يوجد تطابق في سجل العقود الستين.")
+        is None
+    )
+    # A different number is still refused.
+    assert (
+        check_arabic(
+            "No match in the 60-contract register.", "لا يوجد تطابق في سجل العقود الخمسين."
+        )
+        == "numbers_changed"
+    )
+
+
+def test_glossary_is_only_for_terms_the_sentence_contains() -> None:
+    from app.chat.arabic import SYSTEM_PROMPT
+
+    assert "only where the English sentence contains the term" in SYSTEM_PROMPT
+    assert "employees receive leave" not in SYSTEM_PROMPT
