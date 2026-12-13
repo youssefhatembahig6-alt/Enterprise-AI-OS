@@ -2,7 +2,28 @@
 
 Branch `feat/google-connectors`, base `origin/main` 76aff39. Recorded on 13 Dec 2026.
 
-**Everything here used a fake Google.** Some runs used the in-process fake in the tests, others the `fake-google` Compose service. No request reached Google, and no real email was sent. Results against real Google are the owner's to record: see "Not tested" below.
+Most of this file used a fake Google: the in-process fake in the tests, or the `fake-google` Compose service. The section **Real Google (live stack, 13 Dec)** below is the exception: it ran against the owner's real Google account, real Drive folder and the real model on Colab. No real email was sent at any point (`GMAIL_LIVE_SEND_ENABLED=false`).
+
+## Real Google (live stack, 13 Dec)
+
+Live stack `eaios` (localhost:3000/8000), branch deployed at 0b8eab5, Qwen3-14B-AWQ on a Colab L4 through the gateway. Tenant `niletech`. The owner did the Google consent in the browser; nothing else was done by hand.
+
+| Check | Result |
+|---|---|
+| OAuth: Drive, then Gmail, as niletech.assistant.demo@gmail.com | **real, pass**. Connection active; granted scopes exactly `openid`, `userinfo.email`, `drive.readonly`, `gmail.send`; refresh token stored sealed; audit `connected` ×2 |
+| Folder setup and sync of folder `1Myxa9p7…` | **real, pass**. 2 PDFs indexed (Travel-Policy, Expense-Guide), 0 skipped, source `ready` |
+| Automatic sync (tenant sync mode `demo`, every 15 min) | **real, pass**. Manual setup sync 07:04 UTC; the scheduler synced again on its own at 07:20, `succeeded`, nothing changed |
+| Test 1, travel deadline (Drive only) | **real, pass**. "14 calendar days after the trip ends", cites Travel-Policy p1 with the exact quote; quotes verified, checker 0.98 |
+| Test 2, receipt rule | **real, pass**. "750 EGP or more", cites Expense-Guide p1 |
+| Test 3, both facts | **real, pass**. Two sentences, citing Travel-Policy p1 and Expense-Guide p1 |
+| Test 4, the Arabic question | **real, failed first, then fixed, pass**. Before 0b8eab5 it abstained (`no_sources`): the Drive branch skipped translation, so the word-overlap filter compared Arabic with English. After the fix: both facts in Arabic beside the exact English quotes, both citations. One Arabic sentence is awkwardly worded by the model; the numbers are right |
+| Test 5, missing information ("daily hotel allowance for Dubai") | **real, pass**. Abstained, `no_sources`; nothing invented |
+| Test 6, "Prepare an email summarizing both … for the manager" | **real, pass**. The chat produces a cited Drive answer and sends nothing. Prepare email lists only the manager (marked "your manager") and the operator as able to receive, because only they can open both PDFs. A Gmail draft (`source_kind=drive_answer`) with both citations was created and left unapproved. Outbox afterwards: 15 Mailpit rows from before, **0 Gmail rows** |
+| Test 7, regressions on the live stack | **real, pass**. Company scope: "total sales in Q1 2026" published (report, figures verified); an Arabic leave question published (documents) |
+| Access: finance.reader, who is not shared on the folder, asks Drive-only | **real, pass**. Abstained, nothing from the PDFs |
+| Test 8, destructive and failure cases (revoke at Google, deleted or edited file, token refresh failure, uncertain Gmail send) | **mocked only**, by design: these would modify the owner's real Drive or send real mail |
+
+Not run against real Google: Gmail approval and sending (live sending is off until the owner approves a live test), Drive change/delete propagation (would modify real documents), disconnect/reconnect (left connected for the owner).
 
 ## Labels
 
