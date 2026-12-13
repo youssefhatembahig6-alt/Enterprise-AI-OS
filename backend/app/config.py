@@ -246,6 +246,12 @@ class Settings(BaseSettings):
     # The fake's address as the browser reaches it (consent page), if it differs.
     google_fake_auth_base_url: str | None = Field(default=None, alias="GOOGLE_FAKE_AUTH_BASE_URL")
 
+    @field_validator("google_drive_allowed_root", mode="before")
+    @classmethod
+    def _optional_drive_root(cls, value: object) -> object:
+        # Compose passes the unset optional folder as an empty string.
+        return None if value == "" else value
+
     @field_validator("gmail_demo_recipients", mode="before")
     @classmethod
     def _recipient_list(cls, value: object) -> object:

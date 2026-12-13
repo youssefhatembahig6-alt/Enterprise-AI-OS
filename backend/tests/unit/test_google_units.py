@@ -323,6 +323,13 @@ def test_live_send_is_off_and_recipients_are_normalized_by_default() -> None:
     assert s.gmail_live_send_enabled is False
     assert s.gmail_demo_recipients == ("a@example.test", "b@example.test")
     assert s.google_redirect_uri == CALLBACK
+
+
+def test_compose_empty_drive_root_keeps_drive_unconfigured() -> None:
+    assert settings(GOOGLE_DRIVE_ALLOWED_ROOT="").google_drive_allowed_root is None
+    assert (
+        settings(GOOGLE_DRIVE_ALLOWED_ROOT="demoRoot01").google_drive_allowed_root == "demoRoot01"
+    )
     with pytest.raises(ValueError):
         settings(GOOGLE_DRIVE_ALLOWED_ROOT="../etc")
 
