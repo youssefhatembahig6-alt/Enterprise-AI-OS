@@ -2516,6 +2516,7 @@ class DocumentAnswerWorkflow(ReportWorkflow):
             else:
                 worked.append({**done, "order": index})
         derived = frozenset(d for d in (_derived_percent(w) for w in worked) if d is not None)
+        held: list[dict[str, Any]] = []
         for index, sentence in drafted:
             if sentence.get("calc"):
                 continue
@@ -2531,11 +2532,15 @@ class DocumentAnswerWorkflow(ReportWorkflow):
                     and len(checked["cites"]) == 1
                     and identifier_claim(state["question"], checked, by_id[checked["cites"][0]])
                 ):
-                    # Held by fixed rules: the checker reads the source's own sentence.
-                    checked = {**checked, "compared": checked["quote"]}
+                    # Held by fixed rules, which stand in for the checker like a worked step.
+                    held.append({**checked, "order": index})
+                    continue
                 verified.append({**checked, "order": index})
         if worked:
             self._stat(state, "worked_out", len(worked))
+        if held:
+            self._stat(state, "identifiers_by_rule", len(held))
+            worked = [*worked, *held]
         last = state.get("answer_attempt", 0) >= self.max_drafts
         left_out = 0
         if feedback:

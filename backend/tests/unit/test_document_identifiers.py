@@ -145,3 +145,23 @@ def test_an_identifier_sentence_holds_by_fixed_rules_when_the_source_is_unambigu
     two = {**_RACE, "span_text": _RACE["span_text"] + " PRJ-26-18 follows."}
     assert not identifier_claim(question, sentence, two)
     assert not identifier_claim("What caused the acknowledgement race?", sentence, _RACE)
+
+
+def test_an_identifier_held_by_fixed_rules_is_published_without_the_checker() -> None:
+    from tests.unit.test_worked_answers import run_verify, source
+
+    race = source(_RACE["span_text"], title=_RACE["title"])
+    sentence = {
+        "text": "The project identifier for the acknowledgement race was PRJ-26-17.",
+        "cites": ["s1"],
+        "quote": "Fix PRJ-26-17 by reserving the batch key before dispatch.",
+    }
+    question = "What was the project identifier for the acknowledgement race?"
+    texts, sent, _ = run_verify(question, [sentence], race, entailment=0.01)
+    assert texts == [sentence["text"]]
+    assert sent == []
+    # Not an identifier question: the checker judges it, and refuses it here.
+    texts, sent, _ = run_verify(
+        "What caused the acknowledgement race?", [sentence], race, entailment=0.01
+    )
+    assert texts == [] and sent
