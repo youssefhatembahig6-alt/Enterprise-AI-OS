@@ -40,9 +40,9 @@ Not run against real Google: Gmail approval and sending (live sending is off unt
 | Desktop tests | `npm run test:desktop` | 112 / 112 pass (includes `googleConsent.test`) |
 | Backend lint | `cd backend && .venv/bin/ruff check app tests && .venv/bin/ruff format --check app tests` | pass |
 | Backend types | `.venv/bin/mypy app` | no issues, 152 files |
-| Full backend suite | `.venv/bin/pytest -q tests` (needs the test PostgreSQL, Redis, Qdrant and Mailpit) | 2748 passed, 6 skipped, 13 min 51 s |
+| Full backend suite | `.venv/bin/pytest -q tests` (needs the test PostgreSQL, Redis, Qdrant and Mailpit) | 2751 passed, 6 skipped, 13 min 29 s (at 0b8eab5) |
 | Google units | `.venv/bin/pytest -q tests/unit/test_google_units.py` | 25 passed |
-| Google integration | `.venv/bin/pytest -q tests/integration/test_google_connectors.py` | 43 passed |
+| Google integration | `.venv/bin/pytest -q tests/integration/test_google_connectors.py` | 45 passed |
 | Compose | `docker compose --env-file .env.example config --quiet` | pass |
 
 The six skips in the full suite were there before this branch: the Mailpit restart test needs `TEST_MAILPIT_RESTART_CMD`, and five source-data tests need the original export, which is not on this machine.
