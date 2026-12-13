@@ -45,6 +45,7 @@ SCOPE = "https://www.googleapis.com/auth/drive.readonly"
 DIRECTORY_SCOPE = "https://www.googleapis.com/auth/admin.directory.group.member.readonly"
 DIRECTORY_API = "https://admin.googleapis.com/admin/directory/v1"
 FOLDER = "application/vnd.google-apps.folder"
+PDF = "application/pdf"
 MAX_BYTES = 10 * 1024 * 1024
 # Google-native types are exported; everything else is downloaded as stored.
 EXPORTS: dict[str, tuple[str, str]] = {
@@ -139,7 +140,12 @@ def export_name(file: DriveFile) -> str:
     return file.name
 
 
-def supported_type(file: DriveFile) -> bool:
+def supported_type(file: DriveFile, content_filter: str = "all") -> bool:
+    """``pdf_only`` (OAuth demo sources, ADR 0604): stored PDFs only. Shortcuts and other
+    Google-native items are never followed or exported."""
+
+    if content_filter == "pdf_only":
+        return file.mime_type == PDF and file.name.lower().endswith(".pdf")
     return not file.mime_type.startswith("application/vnd.google-apps.") or (
         file.mime_type in EXPORTS
     )
@@ -194,6 +200,10 @@ class ConnectorConfig:
 
 
 # -- HTTP implementation -------------------------------------------------------------------
+
+
+class TokenProvider(Protocol):
+    def token(self) -> str: ...
 
 
 class _TokenSource:
@@ -272,11 +282,15 @@ class HttpDriveClient:
         timeout: float = 30.0,
         transport: httpx.BaseTransport | None = None,
         group_membership: str = "unavailable",
+        tokens: TokenProvider | None = None,
+        api: str = API,
     ) -> None:
         self._http = httpx.Client(timeout=timeout, transport=transport)
         self._group_membership = group_membership
+        self._api = api.rstrip("/")
         scope = f"{SCOPE} {DIRECTORY_SCOPE}" if group_membership == "directory" else SCOPE
-        self._tokens = _TokenSource(auth, self._http, scope)
+        # ADR 0604: an OAuth demo source passes the tenant connection's token provider.
+        self._tokens: TokenProvider = tokens or _TokenSource(auth, self._http, scope)
 
     def close(self) -> None:
         self._http.close()
@@ -284,7 +298,7 @@ class HttpDriveClient:
     def _get(self, path: str, params: dict[str, Any] | None = None) -> httpx.Response:
         try:
             return self._http.get(
-                f"{API}{path}",
+                f"{self._api}{path}",
                 params=params,
                 headers={"Authorization": f"Bearer {self._tokens.token()}"},
             )

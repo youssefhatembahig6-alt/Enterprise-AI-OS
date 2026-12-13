@@ -31,6 +31,13 @@ Nothing is re-rendered at send time, so every attempt carries the same attachmen
 
 Lock order everywhere: tenant policy epoch (share) -> email_actions -> email_outbox ->
 email_approvals.
+
+Gmail rows (ADR 0604 item 4) follow the same states. The access token is obtained
+between the claim and the handoff (never while the handoff holds its locks), and the
+handoff re-checks the provider binding: live-send switch, connection, generation,
+sender and recipient allowlist. The SMTP-start record doubles as the provider-attempt
+marker. A Gmail row is never looked up in Mailpit and never rerouted: an attempt that may
+have reached Google stays ``uncertain`` (``gmail_outcome_unknown``) for an operator.
 """
 
 from __future__ import annotations
@@ -58,6 +65,7 @@ from app.actions.mail import (
 )
 from app.config import Settings
 from app.db.engine import contextless_transaction, create_app_engine, tenant_transaction
+from app.google.gmail import AuthFailed, GmailSender
 from app.repositories.audit import record_audit_event
 
 logger = logging.getLogger("eaios.actions")
@@ -82,6 +90,12 @@ class EmailDelivery:
     # locks) from competing with transactions queued behind those locks for the main
     # pool, which could otherwise exhaust it and stall the handoff.
     marker_engine: Engine | None = None
+    # ADR 0604: Gmail delivery. ``google_tokens(tenant_id)`` returns a Gmail access token
+    # (raises ``GoogleUnavailable``); ``on_auth_failure(tenant_id, code)`` marks the
+    # connection for reconnection after a definitive refusal.
+    gmail: GmailSender | None = None
+    google_tokens: Callable[[UUID], Any] | None = None
+    on_auth_failure: Callable[[UUID, str], None] | None = None
 
     def __post_init__(self) -> None:
         if self.marker_engine is None:
@@ -144,9 +158,57 @@ class EmailDelivery:
         claimed = self._claim(execution_key, tenant_id)
         if isinstance(claimed, str):
             return claimed
+        token: Any = None
+        if claimed.provider == "gmail":
+            token = self._gmail_token(claimed)
+            if isinstance(token, str):
+                return token
         if hook := self.hooks.get("before_smtp"):
             hook(claimed)
-        return self._handoff(claimed)
+        outcome = self._handoff(claimed, token)
+        if outcome == "gmail_auth_failed" and self.on_auth_failure is not None:
+            # After the handoff committed: marking the connection raises the policy epoch,
+            # which must not wait on this worker's own share lock.
+            self.on_auth_failure(claimed.tenant_id, "gmail_auth_failed")
+        return outcome
+
+    def _gmail_token(self, claimed: store.OutboxRow) -> Any:
+        """A Gmail access token, obtained outside the handoff's locks. A refusal blocks
+        the send; a transient failure puts it back to ``pending`` (nothing was sent: no
+        provider-attempt record exists for this attempt)."""
+
+        from app.google.service import GoogleUnavailable  # noqa: PLC0415 - avoid cycle
+
+        if self.gmail is None or self.google_tokens is None:
+            return self._release(claimed, "gmail_not_configured", retry=False)
+        try:
+            return self.google_tokens(claimed.tenant_id)
+        except GoogleUnavailable as exc:
+            transient = exc.code in ("google_unavailable",)
+            return self._release(claimed, exc.code, retry=transient)
+
+    def _release(self, claimed: store.OutboxRow, reason: str, *, retry: bool) -> str:
+        with tenant_transaction(self.engine, claimed.tenant_id) as conn:
+            conn.execute(text("SELECT lock_tenant_policy_epoch()"))
+            locked = store.lock_action_then_outbox(conn, claimed.execution_key)
+            if locked is None or isinstance(locked, str):
+                return "missing"
+            action, row = locked
+            if row.status != "dispatching" or row.attempts != claimed.attempts:
+                return "superseded"
+            if retry:
+                store.update_outbox(
+                    conn,
+                    row.execution_key,
+                    status="pending",
+                    status_reason="gmail_token_retry",
+                    dispatched_at=None,
+                )
+                store.set_action(conn, action.id, status="queued", reason="retrying")
+                self._audit(conn, row, action.owner_user_id, "info", "gmail_token_retry")
+                return "not_sent"
+            self._block(conn, row, action, reason)
+        return "blocked"
 
     def _claim(self, execution_key: UUID, tenant_id: UUID) -> str | store.OutboxRow:
         with tenant_transaction(self.engine, tenant_id) as conn:
@@ -164,7 +226,7 @@ class EmailDelivery:
             assert version is not None  # noqa: S101 - FK
             # A retry after an uncertain outcome must not send a second copy if the
             # first one did arrive.
-            if row.attempts > 0:
+            if row.attempts > 0 and row.provider == "mailpit":
                 try:
                     found = self.lookup.find(row.message_id, version.recipient_email)
                 except MailpitUnavailable:
@@ -204,7 +266,7 @@ class EmailDelivery:
         store.set_action(conn, action.id, status="blocked", reason=reason)
         self._audit(conn, row, action.owner_user_id, "deny", reason)
 
-    def _handoff(self, claimed: store.OutboxRow) -> str:
+    def _handoff(self, claimed: store.OutboxRow, token: Any = None) -> str:
         with tenant_transaction(self.engine, claimed.tenant_id) as conn:
             conn.execute(text("SELECT lock_tenant_policy_epoch()"))
             locked = store.lock_action_then_outbox(conn, claimed.execution_key)
@@ -231,6 +293,8 @@ class EmailDelivery:
                 assert stored is not None  # noqa: S101 - checked by _still_allowed
                 attachment = MailAttachment(stored.filename, stored.content)
             self._record_smtp_start(row)
+            if row.provider == "gmail":
+                return self._send_gmail(conn, row, action, version, attachment, token)
             message = build_message(
                 sender=self.settings.mail_from,
                 recipient=version.recipient_email,
@@ -270,6 +334,77 @@ class EmailDelivery:
             )
         return "delivered"
 
+    def _send_gmail(
+        self,
+        conn: Any,
+        row: store.OutboxRow,
+        action: store.ActionRow,
+        version: store.VersionRow,
+        attachment: MailAttachment | None,
+        token: Any,
+    ) -> str:
+        assert self.gmail is not None and version.sender_email is not None  # noqa: S101
+        if token is None or getattr(token, "generation", None) != version.connection_generation:
+            # The token belongs to another connection generation: nothing is sent.
+            self._block(conn, row, action, "gmail_sender_changed")
+            return "blocked"
+        message = build_message(
+            sender=version.sender_email,
+            recipient=version.recipient_email,
+            subject=version.subject,
+            body=version.body,
+            message_id=row.message_id,
+            attachment=attachment,
+        )
+        try:
+            accepted = self.gmail.send(message, token.token)
+        except NotSent as exc:
+            return self._record_failure(conn, row, action, "not_sent", str(exc))
+        except Rejected as exc:
+            store.update_outbox(
+                conn, row.execution_key, status="failed", status_reason="gmail_rejected"
+            )
+            store.set_action(conn, action.id, status="failed", reason="gmail_rejected")
+            self._audit(conn, row, action.owner_user_id, "info", "gmail_rejected", detail=str(exc))
+            return "rejected"
+        except AuthFailed:
+            # Definitive: Google refused the credentials before accepting anything.
+            self._block(conn, row, action, "gmail_auth_failed")
+            return "gmail_auth_failed"
+        except Ambiguous as exc:
+            store.update_outbox(
+                conn,
+                row.execution_key,
+                status="uncertain",
+                status_reason="gmail_ambiguous",
+                uncertain_since="now",
+            )
+            store.set_action(conn, action.id, status="uncertain", reason="gmail_ambiguous")
+            self._audit(
+                conn, row, action.owner_user_id, "info", "gmail_ambiguous", detail=str(exc)[:120]
+            )
+            return "ambiguous"
+        if hook := self.hooks.get("after_accept"):
+            hook(row)
+        store.update_outbox(
+            conn,
+            row.execution_key,
+            status="delivered",
+            status_reason="gmail_accepted",
+            provider_message_id=accepted.message_id,
+            provider_accepted_at="now",
+        )
+        store.set_action(conn, action.id, status="delivered", reason="gmail_accepted")
+        self._audit(
+            conn,
+            row,
+            action.owner_user_id,
+            "allow",
+            "gmail_accepted",
+            provider_message_id=accepted.message_id,
+        )
+        return "delivered"
+
     def _still_allowed(
         self,
         conn: Any,
@@ -293,6 +428,8 @@ class EmailDelivery:
             return "draft_integrity"
         if reason := attachment_problem(conn, version):
             return reason
+        if (version.provider or "mailpit") != row.provider:
+            return "provider_mismatch"  # never reroute a send to another provider
         result = gate.check(
             conn,
             owner_user_id=action.owner_user_id,
@@ -301,6 +438,13 @@ class EmailDelivery:
             delivery=True,
             expected_source_sha=version.source_sha256,
             expected_email=version.recipient_email,
+            binding=gate.DeliveryBinding(
+                version.provider, version.sender_email or "", version.connection_generation or 0
+            )
+            if version.provider
+            else None,
+            settings=self.settings,
+            origin=action.origin,
         )
         return result.reason
 
@@ -455,6 +599,14 @@ class EmailDelivery:
                 )
                 self._audit(conn, row, action.owner_user_id, "info", "never_reached_smtp_retry")
                 return "requeued"
+            if row.provider == "gmail":
+                # gmail.send cannot read Sent mail: the outcome stays for an operator.
+                reason = "gmail_outcome_unknown"
+                if row.status_reason != reason:
+                    store.update_outbox(conn, execution_key, status_reason=reason)
+                    store.set_action(conn, action.id, status="uncertain", reason=reason)
+                    self._audit(conn, row, action.owner_user_id, "info", reason)
+                return "receipt_missing"
             version = store.load_version(conn, row.action_id, row.version)
             assert version is not None  # noqa: S101
             try:

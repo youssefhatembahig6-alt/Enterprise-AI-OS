@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
 
+import httpx
 from sqlalchemy import Engine
 
 from app.code.workflow import CodeAnswerWorkflow
@@ -27,6 +28,8 @@ from app.documents.ingest import IngestionRunner, collection_name
 from app.documents.qdrant import QdrantClient
 from app.documents.storage import FileSystemStore, ObjectStore, S3Store
 from app.general.workflow import GeneralAnswerWorkflow
+from app.google.wiring import allowed_roots, build_google
+from app.google.wiring import drive_clients as google_drive_clients
 from app.legal.workflow import LegalAnswerWorkflow
 from app.reporting.executor import ReportExecutor, create_report_engine
 from app.reporting.model_client import ModelClient, build_model_client
@@ -72,6 +75,7 @@ def build_components(
     drive_clients: DriveClientFactory | None = None,
     ingest_dispatch: Callable[[UUID, UUID], None] | None = None,
     github_clients: GitHubClientFactory | None = None,
+    google_transport: httpx.BaseTransport | None = None,
 ) -> Components:
     model = model or build_model_client(settings)
     objects = objects or build_object_store(settings)
@@ -115,6 +119,11 @@ def build_components(
         ingest_dispatch,
         lease_seconds=settings.drive_sync_lease_seconds,
         roots=connector_config.allowed_roots,
+    )
+    # ADR 0604: OAuth demo sources read Drive through the tenant's Google connection.
+    google = build_google(app_engine, settings, google_transport)
+    drive_sync.use_google(
+        google_drive_clients(google, settings, google_transport), allowed_roots(settings)
     )
     github_config = GitHubConnectorConfig(settings.github_connector_config)
     github_sync = GitHubSyncService(

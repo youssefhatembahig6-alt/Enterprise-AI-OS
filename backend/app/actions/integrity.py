@@ -28,6 +28,9 @@ def version_sha(tenant_id: UUID, v: store.VersionRow, *, version: int | None = N
         source_sha=v.source_sha256,
         attachment_sha=v.attachment_sha256,
         attachment_filename=v.attachment_filename,
+        provider=v.provider,
+        sender_email=v.sender_email,
+        connection_generation=v.connection_generation,
     )
 
 

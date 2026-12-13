@@ -47,6 +47,11 @@ class VersionRow:
     # The reviewed PDF attachment (None for drafts created before attachments existed).
     attachment_sha256: str | None = None
     attachment_filename: str | None = None
+    # ADR 0604: a Gmail draft binds the provider, the connected sender and the connection
+    # generation (all None for Mailpit, whose hash is unchanged).
+    provider: str | None = None
+    sender_email: str | None = None
+    connection_generation: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +96,9 @@ class OutboxRow:
     uncertain_since: datetime | None
     confirmed_at: datetime | None
     mailpit_id: str | None
+    provider: str = "mailpit"
+    provider_message_id: str | None = None
+    provider_accepted_at: datetime | None = None
 
 
 def load_user(conn: Connection, user_id: UUID) -> UserRow | None:
@@ -203,8 +211,9 @@ def insert_version(conn: Connection, tenant_id: UUID, v: VersionRow) -> None:
             """
             INSERT INTO email_draft_versions (tenant_id, action_id, version, recipient_user_id,
                 recipient_email, subject, body, source_sha256, draft_sha256, edited_by,
-                attachment_sha256, attachment_filename)
-            VALUES (:t, :a, :v, :ru, :re, :s, :b, :src, :d, :e, :ash, :afn)
+                attachment_sha256, attachment_filename, provider, sender_email,
+                connection_generation)
+            VALUES (:t, :a, :v, :ru, :re, :s, :b, :src, :d, :e, :ash, :afn, :prov, :snd, :gen)
             """
         ),
         {
@@ -220,6 +229,9 @@ def insert_version(conn: Connection, tenant_id: UUID, v: VersionRow) -> None:
             "e": v.edited_by,
             "ash": v.attachment_sha256,
             "afn": v.attachment_filename,
+            "prov": v.provider,
+            "snd": v.sender_email,
+            "gen": v.connection_generation,
         },
     )
 
@@ -297,7 +309,8 @@ def load_version(conn: Connection, action_id: UUID, version: int) -> VersionRow 
         text(
             "SELECT action_id, version, recipient_user_id, recipient_email, subject, body,"
             " source_sha256, draft_sha256, edited_by, created_at, attachment_sha256,"
-            " attachment_filename FROM email_draft_versions WHERE action_id = :a AND version = :v"
+            " attachment_filename, provider, sender_email, connection_generation"
+            " FROM email_draft_versions WHERE action_id = :a AND version = :v"
         ),
         {"a": action_id, "v": version},
     ).one_or_none()
@@ -316,6 +329,9 @@ def load_version(conn: Connection, action_id: UUID, version: int) -> VersionRow 
         row.created_at,
         row.attachment_sha256,
         row.attachment_filename,
+        row.provider,
+        row.sender_email,
+        row.connection_generation,
     )
 
 
@@ -436,7 +452,8 @@ def consume_approval(conn: Connection, approval_id: UUID) -> bool:
 
 _OUTBOX = """execution_key, tenant_id, action_id, version, approval_id, message_id, status,
     status_reason, attempts, reconcile_checks, claimed_at, smtp_accepted_at,
-    uncertain_since, confirmed_at, mailpit_id"""
+    uncertain_since, confirmed_at, mailpit_id, provider, provider_message_id,
+    provider_accepted_at"""
 
 
 def _outbox(row: Any) -> OutboxRow:
@@ -456,6 +473,9 @@ def _outbox(row: Any) -> OutboxRow:
         row.uncertain_since,
         row.confirmed_at,
         row.mailpit_id,
+        row.provider,
+        row.provider_message_id,
+        row.provider_accepted_at,
     )
 
 
@@ -468,13 +488,14 @@ def insert_outbox(
     version: int,
     approval_id: UUID,
     message_id: str,
+    provider: str = "mailpit",
 ) -> None:
     conn.execute(
         text(
             """
             INSERT INTO email_outbox (execution_key, tenant_id, action_id, version, approval_id,
-                                      message_id)
-            VALUES (:k, :t, :a, :v, :ap, :m)
+                                      message_id, provider)
+            VALUES (:k, :t, :a, :v, :ap, :m, :p)
             """
         ),
         {
@@ -484,6 +505,7 @@ def insert_outbox(
             "v": version,
             "ap": approval_id,
             "m": message_id,
+            "p": provider,
         },
     )
 
@@ -518,6 +540,8 @@ def update_outbox(conn: Connection, execution_key: UUID, **values: Any) -> None:
         "uncertain_since",
         "confirmed_at",
         "mailpit_id",
+        "provider_message_id",
+        "provider_accepted_at",
     }
     sets, params = ["updated_at = clock_timestamp()"], {"k": execution_key}
     for key, value in values.items():

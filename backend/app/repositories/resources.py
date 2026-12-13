@@ -20,9 +20,19 @@ SOURCE_JOIN_SQL = """FROM resources r
 # M5 (ADR 0503): a local-folder source has no external permission system to go stale;
 # its readers are assigned by the backend (owner + ``source_grants``), so only the
 # source status and the tenant's connector switch apply.
+#
+# ADR 0604: an OAuth-backed Drive source is current only while the tenant's Google
+# connection is active with Drive enabled and has the generation that verified the
+# source. A disconnect, a Drive switch-off or an account change therefore denies its
+# content at the next authorization point, before any new sync.
 PERMISSIONS_CURRENT_SQL = """(r.permission_state = 'verified' AND (r.source_id IS NULL OR (
                        cs.status = 'active'
                        AND cs.kind = ANY (ts.enabled_connectors)
+                       AND (cs.auth_mode = 'operator' OR EXISTS (
+                            SELECT 1 FROM google_connections gc
+                             WHERE gc.tenant_id = r.tenant_id AND gc.status = 'active'
+                               AND gc.drive_enabled
+                               AND gc.generation = cs.connection_generation))
                        AND (cs.kind = 'local_folder' OR (cs.permissions_current
                             AND cs.last_verified_sync_at
                                 > now() - make_interval(secs => ts.max_staleness_seconds))))))

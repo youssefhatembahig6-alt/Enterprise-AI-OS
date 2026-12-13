@@ -8,7 +8,7 @@ approval binds to the authenticated session. Extra fields are rejected.
 from __future__ import annotations
 
 from datetime import datetime, time
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -21,6 +21,10 @@ class StrictRequest(BaseModel):
 class DraftCreate(StrictRequest):
     source_run_id: UUID
     recipient_user_id: UUID
+    # ADR 0604: mailpit (default, development) or gmail (the tenant's connected account;
+    # manual approval only, allowlisted recipients, behind GMAIL_LIVE_SEND_ENABLED). The
+    # provider is bound into the draft hash; changing it means a new draft.
+    provider: Literal["mailpit", "gmail"] = "mailpit"
 
 
 class VersionRef(StrictRequest):
@@ -175,6 +179,10 @@ class DeliveryOut(BaseModel):
     confirmed_at: datetime | None = None
     uncertain_since: datetime | None = None
     mailpit_id: str | None = None
+    provider: str = "mailpit"
+    # Gmail: "Accepted by Gmail" (inbox receipt is verified separately).
+    provider_message_id: str | None = None
+    provider_accepted_at: datetime | None = None
 
 
 class AttachmentOut(BaseModel):
@@ -194,6 +202,11 @@ class DraftOut(BaseModel):
     status_reason: str | None = None
     origin: str
     source_run_id: UUID
+    # report (verified sales report with its PDF) or drive_answer (cited Drive PDFs).
+    source_kind: str = "report"
+    # Shown before approval: the delivery provider and the From address it will use.
+    provider: str = "mailpit"
+    sender: str | None = None
     version: int
     draft_sha256: str
     recipient: RecipientOut

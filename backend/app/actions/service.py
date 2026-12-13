@@ -54,6 +54,7 @@ from app.actions.pdf import (
 )
 from app.actions.render import (
     UnsupportedSource,
+    render_document_email,
     render_short_email,
     source_sha256,
 )
@@ -93,13 +94,32 @@ _GATE_MESSAGES = {
     "pack_disabled": "Email actions are not enabled for this organization.",
     "connector_disabled": "Email delivery is not enabled for this organization.",
     "source_unavailable": "The source report is not available.",
-    "unsupported_source": "Only published verified reports can be emailed in this version.",
+    "unsupported_source": (
+        "Only published verified reports, and fully cited answers from Google Drive PDFs,"
+        " can be emailed."
+    ),
     "source_access_revoked": "You no longer have access to the source report.",
     "source_changed": "The source report changed; create a new draft.",
     "recipient_not_found": "The recipient is not a user in your organization.",
     "recipient_inactive": "The recipient's account is not active.",
     "recipient_changed": "The recipient's address changed; review and approve again.",
     "recipient_not_authorized": "The recipient is not authorized to see this report.",
+    "evidence_changed": (
+        "A cited document changed, was removed or was re-synced since this answer. Ask the"
+        " question again and prepare a new draft."
+    ),
+    "evidence_incomplete": "The answer's citations could not be verified; nothing was sent.",
+    "gmail_connector_disabled": "Gmail delivery is not enabled for this organization.",
+    "gmail_live_send_disabled": (
+        "Live Gmail sending is switched off for this deployment (GMAIL_LIVE_SEND_ENABLED)."
+    ),
+    "gmail_manual_only": "Gmail is used only for drafts you approve yourself.",
+    "gmail_not_connected": "Gmail is not connected. Connect it from New Chat first.",
+    "gmail_sender_changed": (
+        "The connected Gmail account changed since this draft was made. Create a new draft."
+    ),
+    "gmail_sender_not_authorized": "Only the designated Gmail sender can send through Gmail.",
+    "recipient_not_allowlisted": "Gmail can only send to the deployment's demo recipients.",
     "attachment_render_failed": (
         "The PDF attachment for this report could not be created, so no draft was saved and"
         " nothing was sent. Try again; if it keeps failing, ask an administrator to check the"
@@ -123,6 +143,29 @@ def gate_error(reason: str) -> ActionError:
     if reason == "attachment_render_failed":
         return ActionError(422, reason, _GATE_MESSAGES[reason], reason)
     return ActionError(422, "action_blocked", _GATE_MESSAGES.get(reason, "Blocked."), reason)
+
+
+def binding_of(v: store.VersionRow) -> gate.DeliveryBinding | None:
+    if v.provider is None:
+        return None
+    assert v.sender_email is not None and v.connection_generation is not None  # noqa: S101
+    return gate.DeliveryBinding(v.provider, v.sender_email, v.connection_generation)
+
+
+def current_binding(conn: Any, provider: str) -> gate.DeliveryBinding | None:
+    """The binding of a new draft: Gmail binds the connection as it is now."""
+
+    if provider == "mailpit":
+        return None
+    row = conn.execute(
+        text(
+            "SELECT generation, google_email FROM google_connections"
+            " WHERE status = 'active' AND gmail_enabled"
+        )
+    ).one_or_none()
+    if row is None or row.google_email is None:
+        raise Denied("email.draft", None, "gmail_not_connected", gate_error("gmail_not_connected"))
+    return gate.DeliveryBinding("gmail", row.google_email, int(row.generation))
 
 
 def token_hash(token: str) -> str:
@@ -188,6 +231,9 @@ class ActionService:
             status_reason=action.status_reason,
             origin=action.origin,
             source_run_id=action.source_run_id,
+            source_kind=gate.source_kind(run) if run is not None else "report",
+            provider=version.provider or "mailpit",
+            sender=version.sender_email or _address_of(self.settings.mail_from),
             version=action.version,
             draft_sha256=version.draft_sha256,
             recipient=RecipientOut(
@@ -253,6 +299,8 @@ class ActionService:
                 origin="user",
                 sender_name=ctx.display_name,
                 request_id=ctx.request_id,
+                provider=body.provider,
+                settings=self.settings,
             )
             return self._draft_out(conn, action, ctx.user_id)
 
@@ -302,6 +350,9 @@ class ActionService:
                 recipient_user_id=body.recipient_user_id,
                 delivery=False,
                 expected_source_sha=current.source_sha256,
+                binding=binding_of(current),
+                settings=self.settings,
+                origin=action.origin,
             )
             if not result.ok or result.recipient is None:
                 reason = result.reason or "blocked"
@@ -321,6 +372,9 @@ class ActionService:
                 datetime.now(UTC),
                 current.attachment_sha256,
                 current.attachment_filename,
+                current.provider,
+                current.sender_email,
+                current.connection_generation,
             )
             row = dataclasses.replace(row, draft_sha256=version_sha(ctx.tenant_id, row))
             store.insert_version(conn, ctx.tenant_id, row)
@@ -370,6 +424,9 @@ class ActionService:
                 delivery=True,
                 expected_source_sha=current.source_sha256,
                 expected_email=current.recipient_email,
+                binding=binding_of(current),
+                settings=self.settings,
+                origin=action.origin,
             )
             if not result.ok:
                 reason = result.reason or "blocked"
@@ -443,6 +500,9 @@ class ActionService:
                 delivery=True,
                 expected_source_sha=current.source_sha256,
                 expected_email=current.recipient_email,
+                binding=binding_of(current),
+                settings=self.settings,
+                origin=action.origin,
             )
             if not result.ok:
                 # The approval cannot be used for a send that is no longer allowed.
@@ -473,6 +533,7 @@ class ActionService:
                     version=current.version,
                     approval_id=approval.id,
                     message_id=message_id,
+                    provider=current.provider or "mailpit",
                 )
                 store.set_action(conn, action.id, status="queued")
                 self._audit(
@@ -872,22 +933,50 @@ def create_draft_in(
     origin: str,
     sender_name: str,
     request_id: str | None,
+    provider: str = "mailpit",
+    settings: Settings | None = None,
 ) -> store.ActionRow:
     """Create version 1 of a draft inside the caller's tenant transaction. Used by the
-    API and by scheduled briefings; never creates an approval."""
+    API and by scheduled briefings (always Mailpit); never creates an approval."""
 
+    binding = current_binding(conn, provider)
     result = gate.check(
         conn,
         owner_user_id=owner_user_id,
         source_run_id=source_run_id,
         recipient_user_id=recipient_user_id,
         delivery=False,
+        binding=binding,
+        settings=settings,
+        origin=origin,
     )
     if not result.ok or result.run is None or result.recipient is None:
         reason = result.reason or "blocked"
         raise Denied("email.draft", source_run_id, reason, gate_error(reason))
     assert result.run.result is not None  # noqa: S101 - published runs carry a result
     published = result.run.result
+    if gate.source_kind(result.run) == "drive_answer":
+        # ADR 0604 item 5: a short cited message; no attachment, link or token.
+        try:
+            subject, body = render_document_email(published, sender_name)
+        except UnsupportedSource as exc:
+            raise Denied(
+                "email.draft", source_run_id, "unsupported_source", gate_error("unsupported_source")
+            ) from exc
+        return _insert_draft(
+            conn,
+            tenant_id=tenant_id,
+            owner_user_id=owner_user_id,
+            source_run_id=source_run_id,
+            origin=origin,
+            recipient=result.recipient,
+            subject=subject,
+            body=body,
+            published=published,
+            pdf=None,
+            binding=binding,
+            request_id=request_id,
+        )
     try:
         # The message first: a result that is not a report is refused as unsupported,
         # not reported as a PDF failure.
@@ -904,6 +993,37 @@ def create_draft_in(
             "attachment_render_failed",
             gate_error("attachment_render_failed"),
         ) from exc
+    return _insert_draft(
+        conn,
+        tenant_id=tenant_id,
+        owner_user_id=owner_user_id,
+        source_run_id=source_run_id,
+        origin=origin,
+        recipient=result.recipient,
+        subject=subject,
+        body=body,
+        published=published,
+        pdf=pdf,
+        binding=binding,
+        request_id=request_id,
+    )
+
+
+def _insert_draft(
+    conn: Any,
+    *,
+    tenant_id: UUID,
+    owner_user_id: UUID,
+    source_run_id: UUID,
+    origin: str,
+    recipient: store.UserRow,
+    subject: str,
+    body: str,
+    published: dict[str, Any],
+    pdf: Any,
+    binding: gate.DeliveryBinding | None,
+    request_id: str | None,
+) -> store.ActionRow:
     action_id = uuid.uuid4()
     src = source_sha256(published)
     store.insert_action(
@@ -914,28 +1034,32 @@ def create_draft_in(
         run_id=source_run_id,
         origin=origin,
     )
-    store.insert_attachment(
-        conn,
-        tenant_id,
-        action_id=action_id,
-        sha256=pdf.sha256,
-        filename=pdf.filename,
-        content_type=CONTENT_TYPE,
-        content=pdf.content,
-    )
+    if pdf is not None:
+        store.insert_attachment(
+            conn,
+            tenant_id,
+            action_id=action_id,
+            sha256=pdf.sha256,
+            filename=pdf.filename,
+            content_type=CONTENT_TYPE,
+            content=pdf.content,
+        )
     row = store.VersionRow(
         action_id,
         1,
-        result.recipient.id,
-        result.recipient.email,
+        recipient.id,
+        recipient.email,
         subject,
         body,
         src,
         "",
         None,
         datetime.now(UTC),
-        pdf.sha256,
-        pdf.filename,
+        pdf.sha256 if pdf is not None else None,
+        pdf.filename if pdf is not None else None,
+        binding.provider if binding else None,
+        binding.sender_email if binding else None,
+        binding.connection_generation if binding else None,
     )
     row = dataclasses.replace(row, draft_sha256=version_sha(tenant_id, row))
     sha = row.draft_sha256
@@ -954,8 +1078,9 @@ def create_draft_in(
             "source_run_id": str(source_run_id),
             "origin": origin,
             "draft_sha256": sha,
-            "attachment_sha256": pdf.sha256,
-            "attachment_bytes": pdf.size,
+            "attachment_sha256": pdf.sha256 if pdf is not None else None,
+            "attachment_bytes": pdf.size if pdf is not None else None,
+            "provider": binding.provider if binding else "mailpit",
         },
     )
     action = store.load_action(conn, action_id)
@@ -1067,7 +1192,16 @@ def _delivery(outbox: store.OutboxRow | None) -> DeliveryOut | None:
         confirmed_at=outbox.confirmed_at,
         uncertain_since=outbox.uncertain_since,
         mailpit_id=outbox.mailpit_id,
+        provider=outbox.provider,
+        provider_message_id=outbox.provider_message_id,
+        provider_accepted_at=outbox.provider_accepted_at,
     )
+
+
+def _address_of(mail_from: str) -> str:
+    from email.utils import parseaddr  # noqa: PLC0415
+
+    return parseaddr(mail_from)[1] or mail_from
 
 
 def rule_text(s: store.ScheduleRow) -> str:

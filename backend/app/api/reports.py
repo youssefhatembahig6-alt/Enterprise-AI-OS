@@ -344,7 +344,7 @@ def chat(
     arabic = needs_translation(question)
     read = _Read(question)
     # Before the transaction below, which must not stay open during a model call.
-    if body.mode == "auto" and not service.has_run(ctx, key):
+    if body.mode == "auto" and body.sources == "company" and not service.has_run(ctx, key):
         read = _read(model, question, arabic, earlier, quote)
     try:
         with service.submission(ctx, key) as submission:
@@ -355,7 +355,10 @@ def chat(
                 route_reason: str | None = None
                 kind: str
                 asked = question
-                if body.mode == "auto":
+                if body.sources == "drive":
+                    # ADR 0604: Drive-only questions skip routing; never another source.
+                    kind, route_reason = "documents", "drive_only"
+                elif body.mode == "auto":
                     route, asked, message = _choose(question, read, enabled, service.planner)
                     if route.route == "clarify":
                         conversation = history.record_clarification(
@@ -367,7 +370,11 @@ def chat(
                     kind = choose_kind(question, body.mode, enabled)
                 shown = Step.TRANSLATION if arabic else Step.READING
                 run, created = submission.create(
-                    asked, kind, route_reason, shown if asked != question else None
+                    asked,
+                    kind,
+                    route_reason,
+                    shown if asked != question else None,
+                    "drive" if body.sources == "drive" else "company",
                 )
             conversation = history.record_run(
                 conn, ctx, body.conversation_id, run, question, created=created, quote=quote

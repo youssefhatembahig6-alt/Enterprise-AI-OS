@@ -1986,7 +1986,9 @@ class DocumentAnswerWorkflow(ReportWorkflow):
         settings = self.deps.settings
         tenant_id, user_id = state["tenant_id"], state["user_id"]
         with self._tx(state) as conn:
-            elig = access.eligible(conn, user_id, self.kind)
+            run = runs.load_run(conn, state["run_id"])
+            scope = run.source_scope if run is not None else "company"
+            elig = access.eligible(conn, user_id, self.kind, scope)
         hits = []
         if elig.point_ids:
             vector = self.deps.model.embed_text([state["question"]], cancel=self._token(state))[0]
