@@ -24,6 +24,11 @@ class PermissionsIn(StrictModel):
 
 
 class UploadIn(StrictModel):
+    required_report_key: str | None = Field(
+        default=None,
+        pattern=r"^[a-z][a-z0-9_.]{0,62}$",
+        description="Also require current query permission on this report's source dataset.",
+    )
     filename: str = Field(min_length=1, max_length=255)
     content_base64: str = Field(min_length=1, max_length=14_000_000)
     department: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,62}$")

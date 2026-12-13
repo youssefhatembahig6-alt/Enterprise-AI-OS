@@ -70,6 +70,7 @@ def inspect_edition(doc: Document, existing: list[Row], sharing: dict[str, Row])
 
 def payload(doc: Document) -> Row:
     return UploadIn(
+        required_report_key="sales.fulfilled" if doc.department == FINANCE else None,
         filename=f"{doc.identity}.md",
         title=title(doc),
         department=doc.department,

@@ -2811,6 +2811,19 @@
             ],
             "description": "Omit to store the document with unknown permissions: it is ingested but never searchable until permissions are set."
           },
+          "required_report_key": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_.]{0,62}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Also require current query permission on this report's source dataset.",
+            "title": "Required Report Key"
+          },
           "title": {
             "anyOf": [
               {

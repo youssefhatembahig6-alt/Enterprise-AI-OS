@@ -136,3 +136,20 @@ def test_import_replay_and_grant_drift() -> None:
         acl["grants"] = []
         with pytest.raises(ValueError, match="drift"):
             run(client, [doc], creds, True)
+
+
+def test_missing_dataset_and_revoked_document_both_fail_closed() -> None:
+    from app.business_data.pilot_import import payload
+    from app.business_data.review_pack import meta
+    from app.documents.access import document_decision
+    from app.fixtures import resource_for
+
+    user = subject_for(TENANT, TENANT.users["finance-reader"])
+    doc = meta(DOCS[0])
+    dataset = resource_for(TENANT, TENANT.resources["sales-reporting"])
+    key = dataset.resource_id
+    assert payload(DOCS[0])["required_report_key"] == "sales.fulfilled"
+    assert not document_decision(user, doc, key, {}).allowed
+    assert not document_decision(user, replace(doc, grants=()), key, {key: dataset}).allowed
+    assert not document_decision(user, doc, key, {key: replace(dataset, active=False)}).allowed
+    assert document_decision(user, doc, key, {key: dataset}).allowed

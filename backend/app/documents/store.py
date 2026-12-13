@@ -65,6 +65,7 @@ class DocumentRow:
     classification: str
     permission_state: str
     resource_status: str
+    required_dataset_id: UUID | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,7 +87,7 @@ class ChunkRow:
 _DOC_SELECT = """
     SELECT d.id, d.tenant_id, d.title, d.source, d.current_version, d.active_generation,
            d.deleted_at, d.created_by, d.created_at, r.department, r.classification,
-           r.permission_state, r.status AS resource_status
+           r.permission_state, r.status AS resource_status, d.required_dataset_id
       FROM documents d JOIN resources r ON r.tenant_id = d.tenant_id AND r.id = d.id
 """
 
@@ -106,6 +107,7 @@ def _doc(row: Any) -> DocumentRow:
         classification=row.classification,
         permission_state=row.permission_state,
         resource_status=row.resource_status,
+        required_dataset_id=row.required_dataset_id,
     )
 
 
@@ -155,6 +157,7 @@ def create_document(
     source: str = "upload",
     document_id: UUID | None = None,
     source_revision: dict[str, Any] | None = None,
+    required_dataset_id: UUID | None = None,
 ) -> tuple[UUID, UUID, str]:
     """Create the protected resource, its grants, the document, version 1 and its
     ingestion job, all in the caller's transaction. Permissions are therefore saved
@@ -188,10 +191,17 @@ def create_document(
         _write_grants(conn, tenant_id, document_id, p)
     conn.execute(
         text(
-            "INSERT INTO documents (tenant_id, id, source, title, current_version, created_by)"
-            " VALUES (:t, :id, :source, :title, 1, :u)"
+            "INSERT INTO documents (tenant_id, id, source, title, current_version, created_by,"
+            " required_dataset_id) VALUES (:t, :id, :source, :title, 1, :u, :dataset)"
         ),
-        {"t": tenant_id, "id": document_id, "source": source, "title": title, "u": created_by},
+        {
+            "t": tenant_id,
+            "id": document_id,
+            "source": source,
+            "title": title,
+            "u": created_by,
+            "dataset": required_dataset_id,
+        },
     )
     key = storage_key_for(document_id, 1)
     _insert_version(

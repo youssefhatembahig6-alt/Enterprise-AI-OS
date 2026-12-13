@@ -113,6 +113,7 @@ def upload(body: UploadIn, ctx: CurrentContext, docs: Documents) -> UploadOut:
             department=body.department,
             permissions=_spec(body.permissions) if body.permissions else None,
             title=body.title,
+            required_report_key=body.required_report_key,
         )
     except (DocumentNotFound, DocumentForbidden, InvalidRequest, CapabilityDisabled) as exc:
         raise _errors(exc) from exc

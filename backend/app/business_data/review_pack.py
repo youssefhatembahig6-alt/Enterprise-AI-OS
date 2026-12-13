@@ -10,8 +10,9 @@ from typing import Any
 from app.business_data.baseline import Records, difference, digest
 from app.business_data.pilot import FINANCE, TABLES, Document, build
 from app.business_data.source import sha256_hex, verify_zip
+from app.documents.access import document_decision
 from app.fixtures import fixture_id, load_foundation, resource_for, subject_for
-from app.security.policy import Grant, ResourceMeta, Subject, evaluate
+from app.security.policy import Grant, ResourceMeta, Subject
 
 FOUNDATION = load_foundation()
 TENANT = FOUNDATION.tenants["niletech"]
@@ -41,12 +42,9 @@ def meta(doc: Document) -> ResourceMeta:
 
 
 def permitted(user: Subject, doc: Document) -> bool:
-    if not evaluate(user, "resource.read", meta(doc)).allowed:
-        return False
-    if doc.department == FINANCE:
-        dataset = resource_for(TENANT, TENANT.resources["sales-reporting"])
-        return evaluate(user, "dataset.query", dataset).allowed
-    return True
+    dataset = resource_for(TENANT, TENANT.resources["sales-reporting"])
+    required = dataset.resource_id if doc.department == FINANCE else None
+    return document_decision(user, meta(doc), required, {dataset.resource_id: dataset}).allowed
 
 
 def select(

@@ -1646,3 +1646,44 @@ def test_a_malformed_docling_result_falls_back_instead_of_failing(
         ingestion._model = real
     row = version_row(ingest_db, document_id)
     assert row.parse_notes["docling"] == "unavailable: malformed_parse_result"
+
+
+def test_dataset_revocation_hides_derived_upload(
+    app_client: TestClient, ingest_db: DbHarness
+) -> None:
+    admin = login(app_client, ingest_db, "niletech/finance-admin")
+    reader = login(app_client, ingest_db, "niletech/finance-reader")
+    body = upload_body(ingest_db, corpus_doc("finance-q1-commentary"))
+    body["required_report_key"] = "sales.fulfilled"
+    response = app_client.post("/api/v1/documents", headers=auth(admin), json=body)
+    assert response.status_code == 202
+    doc_id = response.json()["document_id"]
+    wait_status(ingest_db, doc_id, {"ready"})
+    visible = listed(app_client, reader, doc_id)
+    assert visible and visible["requires_dataset"]
+    tenant = ingest_db.foundation.tenants["niletech"]
+    params = {
+        "t": tenant.id,
+        "r": tenant.resources["sales-reporting"].id,
+        "u": tenant.users["finance-reader"].id,
+    }
+    owner_exec(
+        ingest_db,
+        "INSERT INTO resource_grants (tenant_id, resource_id, user_id, effect, action)"
+        " VALUES (:t, :r, :u, 'deny', 'dataset.query')",
+        params,
+    )
+    try:
+        assert listed(app_client, reader, doc_id) is None
+        assert (
+            app_client.get(f"/api/v1/documents/{doc_id}", headers=auth(reader)).status_code == 404
+        )
+        assert listed(app_client, admin, doc_id) is not None
+    finally:
+        owner_exec(
+            ingest_db,
+            "DELETE FROM resource_grants WHERE tenant_id=:t AND resource_id=:r AND user_id=:u "
+            "AND effect='deny' AND action='dataset.query'",
+            params,
+        )
+    assert listed(app_client, reader, doc_id)
