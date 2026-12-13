@@ -959,6 +959,25 @@ def test_a_timeout_is_uncertain_and_never_resent(g: G) -> None:
     assert len(g.fake.sent) == before + 1
 
 
+@pytest.mark.parametrize("fault", ["null_id", "numeric_id", "empty_id", "no_id"])
+def test_an_accepted_send_without_a_valid_id_is_uncertain_and_never_resent(
+    g: G, fault: str
+) -> None:
+    g.reset("gmail")
+    token, draft = _report_draft(g)
+    before = len(g.fake.sent)
+    g.fake.send_faults.append(fault)
+    _send(g.client, token, draft, _approve(g.client, token, draft))
+    row = _wait(g, draft["action_id"], {"uncertain"})
+    assert row.status_reason == "gmail_ambiguous" and row.provider_message_id is None
+    assert len(g.fake.sent) == before + 1  # Google did take it
+    delivery = _app(g).state.email_delivery
+    assert delivery.deliver(row.execution_key, row.tenant_id) != "delivered"
+    delivery.reconcile(row.execution_key, row.tenant_id)
+    assert _outbox(g, draft["action_id"]).status == "uncertain"
+    assert len(g.fake.sent) == before + 1  # never sent a second time
+
+
 def test_a_refused_connection_is_retried_and_sent_once(g: G) -> None:
     g.reset("gmail")
     token, draft = _report_draft(g)

@@ -98,7 +98,9 @@ class FakeGoogle:
         self.access_tokens: dict[str, dict[str, Any]] = {}
         self.files: dict[str, FakeFile] = {}
         self.sent: list[SentMessage] = []
-        self.send_faults: list[str] = []  # "timeout", "connect", "500", "429", "401", "400"
+        # "timeout", "connect", "500", "429", "401", "400", "timeout_after_accept", and
+        # accepted with a bad reply: "null_id", "numeric_id", "empty_id", "no_id"
+        self.send_faults: list[str] = []
         self.omit_refresh_token = False
         self.issue_scopes: set[str] | None = None  # grant fewer scopes than asked
         self.extra_scopes: set[str] = set()  # report scopes nobody asked for (tests)
@@ -314,6 +316,12 @@ class FakeGoogle:
         self.sent.append(SentMessage(message_id, raw, acct.email))
         if fault == "timeout_after_accept":
             raise httpx.ReadTimeout("fake: accepted, then the reply was lost")
+        bad_ids = {"null_id": None, "numeric_id": 123456, "empty_id": "", "no_id": ...}
+        if fault in bad_ids:  # accepted, but the reply does not carry a usable id
+            reply: dict[str, Any] = {"threadId": message_id, "labelIds": ["SENT"]}
+            if bad_ids[fault] is not ...:
+                reply["id"] = bad_ids[fault]
+            return 200, reply
         return 200, {"id": message_id, "threadId": message_id, "labelIds": ["SENT"]}
 
     # -- dispatch --------------------------------------------------------------------------

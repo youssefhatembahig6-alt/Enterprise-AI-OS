@@ -20,6 +20,7 @@ reconciliation lookup for Gmail rows.
 from __future__ import annotations
 
 import base64
+import re
 from dataclasses import dataclass
 from email.message import EmailMessage
 from email.policy import SMTP as SMTP_POLICY
@@ -32,6 +33,9 @@ from app.actions.mail import Ambiguous, NotSent, Rejected
 
 class AuthFailed(Exception):
     """Google refused the credentials or scope: nothing was sent; reconnect needed."""
+
+
+_MESSAGE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}", re.ASCII)
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,16 +79,16 @@ class HttpGmailSender:
             raise Ambiguous(type(exc).__name__) from exc
         status = response.status_code
         if status == 200:
+            # Accepted only with a real Gmail id: a nonempty ASCII string. Anything else (no
+            # body, null, a number, a list, other characters) may still mean Google took the
+            # message, so it is ambiguous: the outbox marks it uncertain and never resends.
             try:
-                message_id = str(response.json()["id"])
-            except (ValueError, KeyError, TypeError) as exc:
-                raise Ambiguous("200 without a message id") from exc
-            if (
-                not message_id
-                or len(message_id) > 128
-                or not message_id.replace("-", "").replace("_", "").isalnum()
-            ):
-                raise Ambiguous("unexpected message id")
+                body = response.json()
+            except ValueError as exc:
+                raise Ambiguous("200 without a JSON body") from exc
+            message_id = body.get("id") if isinstance(body, dict) else None
+            if not isinstance(message_id, str) or not _MESSAGE_ID.fullmatch(message_id):
+                raise Ambiguous("200 without a valid message id")
             return GmailAccepted(message_id)
         if status == 429:
             raise NotSent("429 rate limited")

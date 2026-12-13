@@ -254,6 +254,16 @@ def test_an_accepted_send_carries_the_exact_raw_message() -> None:
         (httpx.Response(503, json={}), Ambiguous),
         (httpx.Response(200, json={}), Ambiguous),
         (httpx.Response(200, json={"id": "../../etc"}), Ambiguous),
+        (httpx.Response(200, json={"id": None}), Ambiguous),
+        (httpx.Response(200, json={"id": ""}), Ambiguous),
+        (httpx.Response(200, json={"id": 123456}), Ambiguous),
+        (httpx.Response(200, json={"id": ["18c2f0"]}), Ambiguous),
+        (httpx.Response(200, json={"id": {"v": "18c2f0"}}), Ambiguous),
+        (httpx.Response(200, json={"id": "١٢٣"}), Ambiguous),
+        (httpx.Response(200, json={"id": "18c2 f0"}), Ambiguous),
+        (httpx.Response(200, json={"id": "x" * 129}), Ambiguous),
+        (httpx.Response(200, json=["18c2f0"]), Ambiguous),
+        (httpx.Response(200, content=b"not json"), Ambiguous),
     ],
 )
 def test_gmail_outcomes_are_classified_safely(response: Any, error: type[Exception]) -> None:
@@ -350,3 +360,10 @@ def test_scopes_are_compared_by_canonical_name_against_an_allowlist() -> None:
     assert unexpected_scopes(canonical_scopes(f"openid email {DRIVE_SCOPE}")) == frozenset()
     for extra in ("profile", "https://www.googleapis.com/auth/drive", "https://mail.google.com/"):
         assert unexpected_scopes(canonical_scopes(f"openid {extra}")) == {extra}
+
+
+def test_a_real_gmail_id_is_accepted() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"id": "1a26e59eed0b4b6f", "threadId": "1a26e59eed0b4b6f"})
+
+    assert sender(handler).send(message(), "tok").message_id == "1a26e59eed0b4b6f"
