@@ -166,3 +166,9 @@ export function deleteQuestion(title: string, s: SalesImportView | null | undefi
     s?.status === "imported" ? ` Its ${s.orders.toLocaleString("en-US")} orders will be removed from the sales data.` : "";
   return `Delete "${title}"? The assistant will no longer find it.${orders}`;
 }
+
+/** A file can be indexed for other readers while its administrator cannot read it. */
+export function readyFileLabel(doc: { searchable: boolean; can_read: boolean }): string {
+  if (!doc.searchable) return "Not searchable";
+  return doc.can_read ? "Searchable" : "Manage only";
+}

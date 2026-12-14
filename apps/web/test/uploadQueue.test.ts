@@ -13,6 +13,7 @@ import {
   groupsSummary,
   MAX_UPLOAD_BYTES,
   salesImportNote,
+  readyFileLabel,
   titleFromFilename,
   uploadButtonLabel,
   uploadDepartments,
@@ -173,4 +174,10 @@ test("a retry offers only the files whose own upload failed (review Dec 10)", ()
   assert.equal(again.length, 1);
   assert.strictEqual(again[0], second);
   assert.deepEqual(failedFiles([first, second], [{ ok: true }]), []); // not reached yet
+});
+
+test("file status reflects the current reader's access", () => {
+  assert.equal(readyFileLabel({ searchable: true, can_read: false }), "Manage only");
+  assert.equal(readyFileLabel({ searchable: true, can_read: true }), "Searchable");
+  assert.equal(readyFileLabel({ searchable: false, can_read: true }), "Not searchable");
 });
