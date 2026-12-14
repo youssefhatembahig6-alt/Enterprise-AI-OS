@@ -368,15 +368,23 @@ def unsupported_number(
     known = stated_numbers(passage, quote)
     asked = {m.group(0).replace(",", "") for m in NUMBER_PATTERN.finditer(question)}
     cases = [m.span() for m in _OWN_CASE.finditer(sentence)]
+    # "1. Chief of Staff, 2. QA Engineer": a list's numbering, not a figure.
+    markers = {m.start(1) for m in _ENUMERATION.finditer(sentence)}
     worked = _worked_out(known) | {_decimal(n) for n in known}
     names = set().union(*(_numbered_names(question, p) for p in retrieved or [passage]))
     for m in NUMBER_PATTERN.finditer(sentence):
         number = m.group(0).replace(",", "")
         own = number in asked and any(a <= m.start() < b for a, b in cases)
         named = any(sentence[: m.end()].endswith(name) for name in names)
+        if m.start() in markers:
+            continue
         if number not in known and not own and not named and _decimal(number) not in worked:
             return m.group(0)
     return None
+
+
+# A list item's number: "1. Chief of Staff", "(2) QA Engineer", "3) Recruiter".
+_ENUMERATION = re.compile(r"(?:^|(?<=[\s:;,]))\(?([1-9]\d?)[.)](?=\s+[A-Z(])")
 
 
 _NUMBERED_NAME = re.compile(r"\b[A-Z][\w-]*(?: [A-Z][\w-]*)* \d{1,3}\b")

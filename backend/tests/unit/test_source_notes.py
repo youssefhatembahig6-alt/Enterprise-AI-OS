@@ -127,3 +127,16 @@ def test_a_word_only_one_title_has_picks_that_contract() -> None:
 
     titles = {"a": "Nda — Black Inc", "b": "Nda — Woods-Griffin", "c": "Nda — Young and Ray"}
     assert named_contracts("Is liability capped in the Black Inc NDA?", titles)[0] == ["a"]
+
+
+def test_list_numbering_is_not_a_figure() -> None:
+    from app.documents.answers import unsupported_number
+
+    passage = {"title": "Office", "prefix": "", "heading_path": [], "span_text": ""}
+    quote = "Open vacancies: 4 (Chief of Staff, QA Engineer, Recruiter, Sales Representative)."
+    listed = (
+        "Open vacancies: 1. Chief of Staff, 2. QA Engineer, 3. Recruiter, 4. Sales Representative."
+    )
+    assert unsupported_number(listed, passage, quote, "Which vacancies are open?") is None
+    assert unsupported_number("There are 5 open vacancies.", passage, quote, "How many?") == "5"
+    assert unsupported_number("Grade 3) is fine.", passage, quote, "Which grade?") == "3"
