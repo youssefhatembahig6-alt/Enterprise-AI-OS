@@ -11,7 +11,7 @@ import json
 import logging
 import re
 import secrets
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Annotated, Any
 from urllib.parse import quote
@@ -20,6 +20,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy import Connection
 
 from app.actions.figure import FigureUnavailable, render_figure
 from app.actions.pdf import PdfRenderError, render_report_pdf
@@ -37,6 +38,7 @@ from app.chat.translation import (
 )
 from app.chat.understanding import Reading, read_question
 from app.reporting import store
+from app.reporting.access import authorize_dataset
 from app.reporting.asked import read_fixed
 from app.reporting.contracts import (
     ABSTENTION_MESSAGES,
@@ -48,6 +50,7 @@ from app.reporting.contracts import (
 from app.reporting.model_client import ModelClient
 from app.reporting.router import _TOPIC, _YEAR_ONLY, extract_periods, unsupported_reason
 from app.reporting.service import AccessLost, ReportService, RunNotFound, sse_frame
+from app.reporting.workflow import SUPPORTED_REPORT
 from app.schemas.auth import ErrorResponse
 from app.schemas.reports import ChatRequest, EvidenceOut, RunFigureOut, RunOut
 from app.security.context import AccessContext
@@ -204,10 +207,24 @@ def _read_documents(model: ModelClient, question: str) -> _Read:
         return _Read(None)
 
 
+def _sales_allowed(conn: Connection, ctx: AccessContext) -> bool:
+    """Whether the caller may query the sales dataset now."""
+
+    profile = store.load_profile(conn, SUPPORTED_REPORT)
+    return profile is not None and authorize_dataset(conn, ctx.user_id, profile.resource_id).allowed
+
+
 def _choose(
-    typed: str, read: _Read, enabled: frozenset[str] | None, planner: bool = False
+    typed: str,
+    read: _Read,
+    enabled: frozenset[str] | None,
+    planner: bool = False,
+    sales_allowed: Callable[[], bool] | None = None,
 ) -> tuple[ChatRoute, str, str]:
-    """(handler, the question it gets, the reply when the handler is ``clarify``)."""
+    """(handler, the question it gets, the reply when the handler is ``clarify``).
+    ``sales_allowed``: whether the caller may query the sales data; without it a sales-report
+    question goes to the documents the caller may read (an account profile, a targets
+    record), which check access to every source themselves."""
 
     if read.english is None:
         return ChatRoute("clarify", "translation_failed"), typed, UNREADABLE_MESSAGE
@@ -221,6 +238,13 @@ def _choose(
     if reading and reading.follow_up and reading.about != "sales":
         english = reading.question or english  # "and in the UAE?" says nothing alone
     route = route_chat(english, enabled, reading)
+    if (
+        route.route == "report"
+        and sales_allowed is not None
+        and (enabled is None or RUN_KIND_PACK["documents"] in enabled)
+        and not sales_allowed()
+    ):
+        route = ChatRoute("documents", f"{route.reason}_no_dataset")
     asked = _asked(route, typed, english, read, planner)
     if asked is None:
         code = AbstentionCode.UNSUPPORTED_REQUEST
@@ -387,7 +411,13 @@ def chat(
                     if body.sources == "drive":
                         route_reason = "drive_only"
                 elif body.mode == "auto":
-                    route, asked, message = _choose(question, read, enabled, service.planner)
+                    route, asked, message = _choose(
+                        question,
+                        read,
+                        enabled,
+                        service.planner,
+                        lambda: _sales_allowed(conn, ctx),
+                    )
                     if route.route == "clarify":
                         conversation = history.record_clarification(
                             conn, ctx, body.conversation_id, question, message, quote
