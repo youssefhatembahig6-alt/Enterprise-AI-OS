@@ -212,7 +212,11 @@ def _read_documents(model: ModelClient, question: str) -> _Read:
 _SALES_RECORD = re.compile(
     r"\b(?:(?:account|customer|client) (?:profile|summary)|(?:sales |quarterly )?targets?|"
     r"target attainment|price list|list price|unit price|"
-    r"how many orders did [\w.'\u2019&-]+(?: [\w.'\u2019&-]+){0,5} place)\b",
+    r"which skus? make up|product line|generations? of|"
+    r"customer accounts? (?:are )?recorded in|"
+    r"how many orders did [\w.'\u2019&(), -]{1,80}? place)\b|"
+    r"\b(?:price|cost)\b[^?]{0,40}\b[a-z]{2,5}-\d{3,5}\b|"
+    r"\b[a-z]{2,5}-\d{3,5}\b[^?]{0,40}\b(?:price|cost)\b",
     re.I,
 )
 

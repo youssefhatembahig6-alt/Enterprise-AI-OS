@@ -74,11 +74,15 @@ def _period(question: str, candidate: Candidate, bounds: tuple[date, date] | Non
     return -0.1 if quarters(title) else 0
 
 
+_ARABIC_SCRIPT = re.compile(r"[\u0600-\u06FF]")
+
+
 def rank(
     question: str,
     candidates: list[Candidate],
     terms: Callable[[str], set[str]],
     bounds: tuple[date, date] | None = None,
+    prefer_arabic: bool = False,
 ) -> list[int]:
     """Keep dense similarity for paraphrases, favour rare shared terms and identifiers.
     Deduplicate repeated evidence before taking the prompt budget. Retain secondary
@@ -127,6 +131,10 @@ def rank(
             codes = set(re.findall(r"\b[A-Z]{2,}-\d+\b", c.text))
             if len(codes) > 1 and match:
                 score += 0.12
+        if prefer_arabic and (
+            "/ar]" in c.title.lower() or _ARABIC_SCRIPT.search(c.title + " " + c.text[:200])
+        ):
+            score += 0.18
         scores.append(score)
     order = sorted(range(len(scores)), key=lambda i: -scores[i])
     # Repeated forms with only a few values changed can crowd out a
@@ -154,6 +162,7 @@ def select(
     bounds: tuple[date, date] | None,
     limit: int,
     fused: list[Hit],
+    prefer_arabic: bool = False,
 ) -> list[Hit]:
     allowed = set(eligible.point_ids)
     prior = {h.point_id: 0.8 / (10 + i) for i, h in enumerate(fused)}
@@ -176,4 +185,7 @@ def select(
             )
         )
         valid.append(hit)
-    return [valid[i] for i in rank(question, candidates, terms, bounds)[:limit]]
+    return [
+        valid[i]
+        for i in rank(question, candidates, terms, bounds, prefer_arabic=prefer_arabic)[:limit]
+    ]

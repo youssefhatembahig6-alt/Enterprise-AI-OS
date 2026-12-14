@@ -2488,6 +2488,7 @@ class DocumentAnswerWorkflow(ReportWorkflow):
                         bounds,
                         settings.retrieval_top_k,
                         fused,
+                        prefer_arabic=runs.asked_in_arabic(conn, state["run_id"]),
                     )
                     # A metadata match has no embedding score. Keep score thresholds.
                     if headers and settings.relevance_filter is not RelevanceFilter.DENSE_SCORE:
@@ -2654,7 +2655,7 @@ class DocumentAnswerWorkflow(ReportWorkflow):
         attempt = state.get("answer_attempt", 0) + 1
         if attempt == 1 and self.kind == "documents":
             facts = record_facts.draft(state["question"], state["passages"])
-            if not facts and record_facts.needs_field(state["question"]):
+            if not facts and record_facts.ambiguous(state["question"], state["passages"]):
                 return {"terminal": self._abstain(AbstentionCode.NO_SOURCES, "ambiguous_field")}
             if not facts and self.deps.settings.document_rerank:
                 facts = reconciliations.aging_fact(state["question"], state["passages"])
@@ -2812,6 +2813,21 @@ class DocumentAnswerWorkflow(ReportWorkflow):
         if weak:
             for _ in weak:
                 self._stat(state, "rejections", "answer:claim_not_supported")
+            # Avoid burning 2 more full draft attempts when every sentence failed NLI and
+            # the retrieved passages barely overlap the question's significant terms (e.g.
+            # unrelated permitted distractors when the real source is inaccessible).
+            if self.kind == "documents" and len(weak) == len(verified) and not worked:
+                q_terms = significant_terms(state["question"])
+                p_terms = significant_terms(
+                    " ".join(f"{p['title']} {p['span_text']}" for p in state["passages"])
+                )
+                if q_terms and len(q_terms & p_terms) / len(q_terms) < 0.25:
+                    return {
+                        "terminal": self._abstain(
+                            AbstentionCode.NO_SOURCES, "low_overlap_verification_failed"
+                        ),
+                        "checker_scores": values,
+                    }
             return {
                 "answer_feedback": [
                     f"sentence {i}: not supported by its sources "

@@ -231,9 +231,10 @@ def plan_messages(
         '"Q1 2026", "March 2026", "2025", "H1 2026" or "3 Feb 2026 to 17 Mar 2026". When the '
         f"question names no time, use the latest data: the data ends {_day(reference)}.\n"
         + relative
-        + 'A change or comparison between named periods ("from Q1 2025 to Q1 2026", "Q2 vs '
-        'Q3") uses "each" with only those periods; a trend over every step between them uses '
-        '"from"/"to" with a time split. There is no week split: use month for it.\n'
+        + 'A change or comparison between named periods ("compare Q1 2025 and Q1 2026", "Q2 vs '
+        'Q3") uses "each" with only those periods; a total or trend across a continuous span '
+        '("from July 2024 to June 2026") uses "from"/"to" (with a time split only if asked for a '
+        "trend or breakdown). There is no week split: use month for it.\n"
         "filters: {dimension: [values]} with values from the data:\n"
         + "\n".join(f"- {dim}: {values}" for dim, values in known.items())
         + "\n- product, customer: their names as the question writes them\n"
@@ -322,7 +323,8 @@ def summary_messages(
         "(54,956,563 is USD 55.0M). Do not explain causes, predict, or add advice. Answer the "
         "question first. When the question asks which grew most, say whether by amount or by "
         "percent, using the calculations given; a change between neighbouring periods is not "
-        "the change over the whole span.\n"
+        "the change over the whole span. Write month names in full (for example, January 2025 "
+        "rather than Jan 2025).\n"
         'Reply with JSON only: {"sentences": ["...", "..."]} with 1 to 3 short sentences.'
     )
     total_line = "; ".join(  # the plan's own columns (a difference too), never helper keys
