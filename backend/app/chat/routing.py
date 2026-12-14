@@ -176,6 +176,8 @@ _AUDIENCE = re.compile(
 )
 # Database transactions are a programming subject.
 _DATABASE = re.compile(r"\b(?:sql|databases?|db|postgres\w*)\b", re.I)
+# A question this long that refers to nothing earlier says what it is about.
+_SPECIFIC_WORDS = 7
 # Vague requests that name no subject the rules can route.
 _VAGUE = re.compile(
     r"\b(it|that|this|those|these|them|the\s+(report|numbers|figures|data|results|file|"
@@ -452,6 +454,11 @@ def route_chat(
     if reading and reading.about == "general":
         return general("model_general")
     if reading and reading.about == "unclear":
+        if len(words) >= _SPECIFIC_WORDS and not _VAGUE.search(text) and on("documents"):
+            # "Does the number after Analytics Workspace tell us its release date?": a full
+            # question that refers to nothing earlier is searched for, not sent back; the
+            # documents handler still abstains when no source answers it.
+            return ChatRoute("documents", "model_unclear_specific")
         return ChatRoute("clarify", "model_unclear")
     if len(words) <= 4 and _VAGUE.search(text):
         return ChatRoute("clarify", "vague")

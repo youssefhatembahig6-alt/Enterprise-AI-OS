@@ -3381,6 +3381,33 @@ def asked_customers(text: str) -> list[str]:
     return [n for n in names if _plain(n)][:5]
 
 
+_ACCOUNT_CODE_HINT = re.compile(r"\b([A-Z]{2,5}-\d{2,6})\b")
+_CUSTOMER_PHRASE_HINT = re.compile(
+    r"\b(?:of|for|by|from|to|with|customer|account|client)\s+"
+    r"([A-Z][\w'&.-]+(?:(?:,\s*|\s+(?:and|&)\s+|\s+)[A-Z][\w'&.-]+){0,4})",
+)
+_HINT_STOP = re.compile(
+    r"\s+(?:from|in|during|between|for|on|over|since|until|to)\s+"
+    r"(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*|q[1-4]|fy\s*\d{4}|h[12]|\d{4})\b.*$",
+    re.I,
+)
+
+
+def question_customer_hints(question: str) -> list[str]:
+    """Candidate customer names or account codes mentioned in a question, for lookup against
+    ``reporting.sales_customers`` so a planner omission cannot silently drop a customer filter."""
+
+    hints: list[str] = []
+    for code in _ACCOUNT_CODE_HINT.findall(question):
+        if code not in hints:
+            hints.append(code)
+    for match in _CUSTOMER_PHRASE_HINT.finditer(question):
+        phrase = _HINT_STOP.sub("", match.group(1)).strip(" ,.?!")
+        if len(_plain(phrase)) >= 3 and phrase not in hints:
+            hints.append(phrase)
+    return hints[:5]
+
+
 def replace_plan(plan: Plan, **changes: Any) -> Plan:
     return Plan(**{**_fields(plan), **changes})
 
@@ -3587,10 +3614,12 @@ def customer_names_fact(plan: Plan, row: Sequence[Any], evidence_index: int) -> 
 
 
 def required_facts(
-    found: Sequence[Fact], summary: Sequence[str], growth: bool = False
+    found: Sequence[Fact], summary: Sequence[str], growth: bool = False, compare: bool = False
 ) -> list[Fact]:
     """The asked-for calculations a drafted summary does not state in full: each must have
-    every one of its numbers written somewhere in the summary."""
+    every one of its numbers written somewhere in the summary. ``compare``: the question
+    sets two periods or groups side by side, so a change between exactly two states both
+    figures as well as the gap."""
 
     written = [w for sentence in summary for w in _written(sentence)]
 
@@ -3606,7 +3635,11 @@ def required_facts(
 
     out = []
     for fact in found:
-        wanted = fact.required or (growth and fact.kind == "change_rank")
+        wanted = (
+            fact.required
+            or (growth and fact.kind == "change_rank")
+            or (compare and fact.kind == "change" and len(fact.labels) == 2)
+        )
         if wanted and not stated(fact):
             out.append(fact)
     return out

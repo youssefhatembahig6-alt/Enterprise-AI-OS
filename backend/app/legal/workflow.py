@@ -29,6 +29,7 @@ whether no contract exists, none is readable, or none has what was asked.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from datetime import date
 from typing import Any
 from uuid import UUID
@@ -119,11 +120,19 @@ def named_contracts(question: str, titles: dict[str, str]) -> tuple[list[str], b
 
     terms = significant_terms(question)
     matched, title_terms = [], set()
-    for doc_id, title in titles.items():
-        distinctive = significant_terms(title) - GENERIC_TITLE_WORDS
+    by_doc = {
+        doc_id: significant_terms(title) - GENERIC_TITLE_WORDS for doc_id, title in titles.items()
+    }
+    shared = Counter(t for distinctive in by_doc.values() for t in distinctive)
+    for doc_id, distinctive in by_doc.items():
         title_terms |= distinctive
         if distinctive & terms:
             matched.append(doc_id)
+    # "the Black Inc NDA": a word only one title has ("black") picks that contract; a word
+    # many titles share ("nda") does not add the others.
+    own = [d for d in matched if any(shared[t] == 1 for t in by_doc[d] & terms)]
+    if own:
+        matched = own
     words = re.findall(r"\b[A-Z][\w-]{2,}\b", question)[1:]
     named = {
         t
@@ -502,7 +511,7 @@ class LegalAnswerWorkflow(DocumentAnswerWorkflow):
             got = lx.attribute_in(check["kind"], lx.Span(0, len(quote), quote))
             if got is None or got.value != check["value"]:
                 return "clause value does not re-extract from the quote"
-            if not lx.numbers(sentence["statement"]) <= lx.numbers(quote):
+            if not lx.values(sentence["statement"]) <= lx.values(quote):
                 return "number not in the quote"
             return None
         if rule == "comparison":

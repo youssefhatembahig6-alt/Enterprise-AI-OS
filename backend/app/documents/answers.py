@@ -246,6 +246,19 @@ def locate_quote(span_text: str, quote: str) -> tuple[int, int] | None:
 
 
 _LOOSE = frozenset("*:|")
+# Typography a copied quote may change one character for another: dashes and quote marks.
+_TYPOGRAPHY = str.maketrans(
+    {
+        "\u2014": "-",
+        "\u2013": "-",
+        "\u2011": "-",
+        "\u2212": "-",
+        "\u2018": "'",
+        "\u2019": "'",
+        "\u201c": '"',
+        "\u201d": '"',
+    }
+)
 
 
 def _plain_span(span_text: str, quote: str) -> tuple[int, int] | None:
@@ -259,13 +272,17 @@ def _plain_span(span_text: str, quote: str) -> tuple[int, int] | None:
     for index, char in enumerate(span_text):
         if char == "*":
             continue  # bold marks are dropped: "more**;" is "more;"
-        mapped = " " if char in _LOOSE or char.isspace() else char
+        mapped = " " if char in _LOOSE or char.isspace() else char.translate(_TYPOGRAPHY)
         if mapped == " " and (not kept or kept[-1] == " "):
             continue
         kept.append(mapped)
         where.append(index)
     plain = "".join(kept)
-    wanted = " ".join("".join(" " if c in _LOOSE else c for c in quote.replace("*", "")).split())
+    wanted = " ".join(
+        "".join(
+            " " if c in _LOOSE else c for c in quote.replace("*", "").translate(_TYPOGRAPHY)
+        ).split()
+    )
     if len(wanted) < MIN_QUOTE_CHARS:
         return None
     position = plain.find(wanted)
@@ -340,6 +357,8 @@ def stated_numbers(passage: dict[str, Any], quote: str) -> set[str]:
         m.group(0).replace(",", "") for t in (quote, heading) for m in NUMBER_PATTERN.finditer(t)
     }
     found |= {n.lstrip("-") for n in found}  # "-35.5%" is "under budget by 35.5%"
+    # A heading's year or period written onto a code: "FY2026", "Q2" ("fiscal year 2026").
+    found |= set(re.findall(r"(?<=[A-Za-z])\d{1,4}(?![\d.,]?\d)", heading))
     words = re.findall(r"[a-z]+", quote.lower())
     return found | {_NUMBER_WORDS[w] for w in words if w in _NUMBER_WORDS}
 
@@ -366,15 +385,23 @@ def unsupported_number(
     known = stated_numbers(passage, quote)
     asked = {m.group(0).replace(",", "") for m in NUMBER_PATTERN.finditer(question)}
     cases = [m.span() for m in _OWN_CASE.finditer(sentence)]
+    # "1. Chief of Staff, 2. QA Engineer": a list's numbering, not a figure.
+    markers = {m.start(1) for m in _ENUMERATION.finditer(sentence)}
     worked = _worked_out(known) | {_decimal(n) for n in known}
     names = set().union(*(_numbered_names(question, p) for p in retrieved or [passage]))
     for m in NUMBER_PATTERN.finditer(sentence):
         number = m.group(0).replace(",", "")
         own = number in asked and any(a <= m.start() < b for a, b in cases)
         named = any(sentence[: m.end()].endswith(name) for name in names)
+        if m.start() in markers:
+            continue
         if number not in known and not own and not named and _decimal(number) not in worked:
             return m.group(0)
     return None
+
+
+# A list item's number: "1. Chief of Staff", "(2) QA Engineer", "3) Recruiter".
+_ENUMERATION = re.compile(r"(?:^|(?<=[\s:;,]))\(?([1-9]\d?)[.)](?=\s+[A-Z(])")
 
 
 _NUMBERED_NAME = re.compile(r"\b[A-Z][\w-]*(?: [A-Z][\w-]*)* \d{1,3}\b")
@@ -1487,7 +1514,9 @@ def answer_messages(
         '1500."), and never convert it. When asked for the '
         "most, highest or "
         "lowest, compare the figures in the sources and state the figure of the one you found "
-        '("Printing went over budget by 4.2% in Q1 2026."), not that it is the most. Never guess: '
+        '("Printing went over budget by 4.2% in Q1 2026."), not that it is the most. If a source '
+        'says it records no value for what is asked ("records no salary"), that is the answer: '
+        "say the source records none and quote it. Never guess: "
         "leave out any part of the question the sources do not answer, never answer a "
         "different question than the one asked, and "
         "never say what is "
@@ -1864,8 +1893,24 @@ def unnamed_subject(question: str, passages: list[dict[str, Any]]) -> str | None
         if word in _NOT_NAMES:
             continue
         if word not in haystack and _COUNTRY_CODES.get(word) not in codes:
+            if any(one in haystack for one in _singular(word)):
+                continue  # "the Chief Financial Officers": the source lists each "Officer"
             return m.group(1)
     return None
+
+
+def _singular(word: str) -> tuple[str, ...]:
+    """The singular forms a plural name may have in a source: "officers" -> "officer",
+    "companies" -> "company", "branches" -> "branch". Too short a stem is never tried."""
+
+    forms: list[str] = []
+    if word.endswith("ies") and len(word) > 5:
+        forms.append(word[:-3] + "y")
+    if word.endswith("es") and len(word) > 5:
+        forms.append(word[:-2])
+    if word.endswith("s") and not word.endswith("ss") and len(word) > 4:
+        forms.append(word[:-1])
+    return tuple(forms)
 
 
 # Sources record countries by ISO code ("Country EG", "the AE account team").
@@ -2018,6 +2063,48 @@ def _quote_problem(claim: str, question: str, quote: str, passage: dict[str, Any
     return None
 
 
+_QUOTE_PART = re.compile(r"\.{3}|\u2026|\n+|(?<=[.!?;])\s+")
+
+
+def quoted_sources(quote: str, by_id: dict[str, dict[str, Any]]) -> set[str]:
+    """The sources whose exact text the parts of a quote are, when every part is found in
+    one of them ("Respond within 15 minutes. ... Escalate within 30 minutes."). Empty when
+    a part is found in none."""
+
+    parts = [p.strip() for p in _QUOTE_PART.split(quote) if len(p.strip()) >= MIN_QUOTE_CHARS]
+    found: set[str] = set()
+    for part in parts:
+        where = [sid for sid, p in by_id.items() if locate_quote(p["span_text"], part)]
+        if not where:
+            return set()
+        found.add(where[0])
+    return found
+
+
+def _unlocated(quote: str, by_id: dict[str, dict[str, Any]]) -> str:
+    """Why a quote found in no cited source failed: a multi-document draft that joined two
+    sources' text into one quote is told to write one sentence per source."""
+
+    if len(sources := quoted_sources(quote, by_id)) > 1:
+        return (
+            "the quote joins text from sources "
+            + ", ".join(sorted(sources))
+            + "; write one sentence per source, each with an exact quote from only the"
+            " source it cites"
+        )
+    return "quote is not an exact passage of a cited source"
+
+
+# A template's blanks: "<cause>", "{customer_name}", "[date]", "____".
+PLACEHOLDER = re.compile(
+    r"<(?!(?:a|b|i|u|p|br|hr|li|ul|ol|em|td|tr|th|div|span|strong)>)[a-z][a-z _/-]{0,30}>"
+    r"|\{\{\s*[A-Za-z_][\w ]{0,30}\}\}"
+    r"|(?<![/\w$\"'])\{[A-Za-z_][\w ]{0,30}\}(?![/\w])"
+    r"|\[(?:[a-z][a-z _]{1,30}|[A-Z][A-Z _]{2,30})\](?!\()"
+    r"|_{4,}"
+)
+
+
 def _check_sentence(
     sentence: dict[str, Any],
     by_id: dict[str, dict[str, Any]],
@@ -2038,9 +2125,14 @@ def _check_sentence(
         return "unknown source id"
     if not MIN_QUOTE_CHARS <= len(sentence["quote"].strip()) <= MAX_QUOTE_CHARS:
         return "quote length out of range"
+    if PLACEHOLDER.search(sentence["text"]) or PLACEHOLDER.search(sentence["quote"]):
+        return (
+            "the quote is a blank template with placeholders; quote the passage that states"
+            " the fact itself, not a reply template"
+        )
     located = _located(sentence, by_id)
     if located is None:
-        return "quote is not an exact passage of a cited source"
+        return _unlocated(sentence["quote"], by_id)
     passage, (start, end) = located
     quote = passage["span_text"][start:end]
     if reason := _quote_problem(sentence["text"], question, quote, passage):
@@ -2172,6 +2264,95 @@ def merged_repeats(sentences: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 dict.fromkeys([*kept.get("cites", []), *sentence.get("cites", [])])
             )
     return merged
+
+
+# A source's own warning about the facts it gives: "Confirm the correct date with the
+# communications team before citing it."; "The source lists this announcement 2 times".
+_SOURCE_NOTE = re.compile(
+    r"\b(?:confirm|verify)\b[^.!?\n]{0,80}\b(?:correct|right|actual|current)\b[^.!?\n]{0,80}"
+    r"\bbefore\s+(?:citing|using|quoting|relying|publishing)\b|"
+    r"\bthe\s+(?:source|record|register|page|list)\s+(?:lists?|records?|shows?|gives?)\b"
+    r"[^.!?\n]{0,80}\b(?:\d+|two|three|several)\s+(?:times|entries|values|dates)\b|"
+    r"\b(?:conflicting|inconsistent|contradictory)\s+(?:values?|dates?|figures?|entries)\b",
+    re.I,
+)
+# One entry of a labelled list: "- Chief Executive Officer: Sultan AlHammadi, Dubai office."
+_LABELLED_ITEM = re.compile(r"^[ \t]*[-*•][ \t]+\**([A-Z][\w &/'-]{2,60}?)\**:[ \t]*(\S.*)$", re.M)
+MAX_SOURCE_ADDITIONS = 3
+
+
+def _first_sentence(text_: str) -> str:
+    m = re.match(r".+?[.!?](?=\s|$)", text_.strip())
+    return (m.group(0) if m else text_.strip())[:MAX_QUOTE_CHARS]
+
+
+def with_source_notes(verified: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """What a cited passage adds to the facts the answer quotes from it, each quoted word
+    for word from that passage: its own caution note ("Confirm the correct date ... before
+    citing it.") and the other entries of a list under the same label as a quoted entry (a
+    second "Chief Executive Officer:" line). An answer then never gives one of two listed
+    values as the only one, nor drops the source's warning."""
+
+    added: list[dict[str, Any]] = []
+    quoted = {
+        (v["passage"]["source_id"], v["char_start"], v["char_end"])
+        for v in verified
+        if "passage" in v and "char_start" in v
+    }
+    said = " ".join(str(v.get("text", "")) for v in verified).lower()
+
+    def add(passage: dict[str, Any], start: int, end: int, text_: str) -> None:
+        span = (passage["source_id"], passage["char_start"] + start, passage["char_start"] + end)
+        if len(added) >= MAX_SOURCE_ADDITIONS or span in quoted or text_.lower() in said:
+            return
+        if any(a <= span[1] < b or span[1] <= a < span[2] for s, a, b in quoted if s == span[0]):
+            return
+        quoted.add(span)
+        said_text = " ".join(text_.replace("**", "").split())
+        added.append(
+            {
+                "text": said_text,
+                "cites": [passage["source_id"]],
+                "quote": text_,
+                "passage": passage,
+                "char_start": span[1],
+                "char_end": span[2],
+                "compared": None,
+                "window": None,
+                "source_note": True,
+            }
+        )
+
+    seen: set[str] = set()
+    for v in verified:
+        passage = v.get("passage")
+        if not passage or passage["source_id"] in seen or "char_start" not in v:
+            continue
+        seen.add(passage["source_id"])
+        body = passage["span_text"]
+        quote_start = v["char_start"] - passage["char_start"]
+        quote_end = v["char_end"] - passage["char_start"]
+        # The other entries under the label of a quoted list entry.
+        for item in _LABELLED_ITEM.finditer(body):
+            if not item.start() <= quote_start <= item.end(2):
+                continue
+            label = item.group(1).strip().lower()
+            for other in _LABELLED_ITEM.finditer(body):
+                if other.start() == item.start() or other.group(1).strip().lower() != label:
+                    continue
+                start = other.start(1)
+                if quote_start <= start < quote_end:
+                    continue  # the quote already has it
+                first = _first_sentence(body[start : other.end(2)])
+                add(passage, start, start + len(first), first)
+        for piece in _PIECE.finditer(body):
+            if _SOURCE_NOTE.search(piece.group(0)):
+                raw = piece.group(0)
+                start = piece.start() + len(raw) - len(raw.lstrip())
+                end = piece.end() - (len(raw) - len(raw.rstrip()))
+                if end - start <= MAX_QUOTE_CHARS:
+                    add(passage, start, end, body[start:end])
+    return [*verified, *added]
 
 
 class DocumentAnswerWorkflow(ReportWorkflow):
@@ -2660,6 +2841,10 @@ class DocumentAnswerWorkflow(ReportWorkflow):
         verified = with_window_verdict(state["question"], verified)
         if self.kind == "documents":
             verified = with_negative_verdict(state["question"], verified)
+            before = len(verified)
+            verified = with_source_notes(verified)
+            if len(verified) > before:
+                self._stat(state, "source_additions", len(verified) - before)
         # A service no verified sentence addresses is said to be unverified, never denied:
         # not finding it in the documents checked does not show the company lacks it.
         unverified = unverified_services(state["question"], verified) if services else []
