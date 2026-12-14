@@ -1825,18 +1825,7 @@ class ReportWorkflow:
             for fact in found if state.get("trend") else an.lead_facts(found):
                 ids = [built.cite_ids[c] for c in fact.cites if c in built.cite_ids]
                 narrative.append({"text": fact.english, "citations": ids})
-        missing = list(state.get("unmet") or [])
-        if needs is not None:
-            missing = list(dict.fromkeys([*missing, *req.unmet(planned, needs)]))
-        if missing:
-            narrative.append(
-                {
-                    "text": "Not answered here: "
-                    + "; ".join(missing)
-                    + ". The figures above cover the rest of the question.",
-                    "citations": [],
-                }
-            )
+        missing = self._closing_lines(state, planned, needs, narrative)
         included = planned.statuses or tuple(profile.status_domain)
         mode = state["inference_mode"]
         verification: dict[str, Any] = {
@@ -1916,6 +1905,29 @@ class ReportWorkflow:
             "chart": chart,
         }
         return result, built.citations
+
+    @staticmethod
+    def _closing_lines(
+        state: RunState, planned: an.Plan, needs: req.Needs | None, narrative: list[dict[str, Any]]
+    ) -> list[str]:
+        """After the figures: what "revenue" means here, then any part not answered.
+        Returns the unanswered parts."""
+
+        if (basis := an.basis_fact(state["question"], planned)) is not None:
+            narrative.append({"text": basis.english, "citations": []})
+        missing = list(state.get("unmet") or [])
+        if needs is not None:
+            missing = list(dict.fromkeys([*missing, *req.unmet(planned, needs)]))
+        if missing:
+            narrative.append(
+                {
+                    "text": "Not answered here: "
+                    + "; ".join(missing)
+                    + ". The figures above cover the rest of the question.",
+                    "citations": [],
+                }
+            )
+        return missing
 
     @staticmethod
     def _currency_tables(
@@ -2095,7 +2107,11 @@ class ReportWorkflow:
         if not store.asked_in_arabic(conn, state["run_id"]):
             return {}
         if state.get("plan") is not None and state.get("analysis"):
-            return {"arabic": " ".join(f.arabic for f in an.lead_facts(state.get("facts") or []))}
+            lead = [f.arabic for f in an.lead_facts(state.get("facts") or [])]
+            planned = state["plan"]
+            if planned and (basis := an.basis_fact(state["question"], planned)) is not None:
+                lead.append(basis.arabic)
+            return {"arabic": " ".join(lead)}
         sections = state["sections"]
         answer = calculated_summary(state["form"], state["claim"], sections)
         lines = [

@@ -3478,6 +3478,33 @@ def all_data_fact(
     )
 
 
+# "Revenue" (or "turnover") is answered with the register's net sales of fulfilled orders.
+# Said once, so the figure is not read as a reported, gross or cash-received amount.
+_REVENUE_WORD = re.compile(r"\b(?:revenues?|turnover)\b|[اإ]يراد|العائدات", re.I)
+
+
+def basis_fact(question: str, plan: Plan) -> Fact | None:
+    """What a revenue figure is, when the question says "revenue" and the answer gives the
+    register's net sales of fulfilled orders (the default basis): before tax, pending and
+    cancelled orders left out, and not money received."""
+
+    if not _REVENUE_WORD.search(question) or "net_sales" not in plan.measures:
+        return None
+    if plan.statuses != ("FULFILLED",) or plan.invoice_snapshot:
+        return None
+    return Fact(
+        "Revenue here means net sales before tax of fulfilled orders in the sales register; "
+        "pending and cancelled orders are left out, and it is not cash received from customers.",
+        "الإيرادات هنا تعني صافي المبيعات قبل الضريبة للطلبات المنفذة في سجل المبيعات، دون "
+        "الطلبات المعلقة أو الملغاة، وهي ليست النقد المحصل من العملاء.",
+        (),
+        (),
+        (),
+        (),
+        "basis",
+    )
+
+
 def zero_fact(plan: Plan, currency: str) -> Fact:
     """A verified zero: every asked day is covered and no matching order exists."""
 
