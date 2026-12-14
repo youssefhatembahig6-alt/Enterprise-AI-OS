@@ -1,0 +1,7491 @@
+[
+ {
+  "id": "sku-NIL-0001",
+  "category": "absent",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "What is the billing unit for NIL-0001, per user or per month?",
+  "expect": "absent",
+  "patterns": [
+   "not recorded|not specified|does not (?:record|say|specify)|no billing unit|isn't recorded"
+  ],
+  "sources": [
+   "[NT-CORPUS/sku-nil-0001/en] NIL-0001 Workflow Automation Platform Enterprise"
+  ]
+ },
+ {
+  "id": "sku-NIL-0002",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "What is the unit price of NIL-0002?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:17,558|17558)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sku-nil-0002/en] NIL-0002 Workflow Automation Platform Business"
+  ]
+ },
+ {
+  "id": "sku-NIL-0003",
+  "category": "absent",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "What is the billing unit for NIL-0003, per user or per month?",
+  "expect": "absent",
+  "patterns": [
+   "not recorded|not specified|does not (?:record|say|specify)|no billing unit|isn't recorded"
+  ],
+  "sources": [
+   "[NT-CORPUS/sku-nil-0003/en] NIL-0003 Document Intelligence Suite Enterprise"
+  ]
+ },
+ {
+  "id": "sku-NIL-0004",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "What is the unit price of NIL-0004?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:11,885|11885)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sku-nil-0004/en] NIL-0004 Document Intelligence Suite Business"
+  ]
+ },
+ {
+  "id": "sku-NIL-0005",
+  "category": "absent",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "What is the billing unit for NIL-0005, per user or per month?",
+  "expect": "absent",
+  "patterns": [
+   "not recorded|not specified|does not (?:record|say|specify)|no billing unit|isn't recorded"
+  ],
+  "sources": [
+   "[NT-CORPUS/sku-nil-0005/en] NIL-0005 Integration Gateway Standard"
+  ]
+ },
+ {
+  "id": "sku-NIL-0006",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "What is the unit price of NIL-0006?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:8,960|8960)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sku-nil-0006/en] NIL-0006 Analytics Workspace Business"
+  ]
+ },
+ {
+  "id": "sku-NIL-0007",
+  "category": "absent",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "What is the billing unit for NIL-0007, per user or per month?",
+  "expect": "absent",
+  "patterns": [
+   "not recorded|not specified|does not (?:record|say|specify)|no billing unit|isn't recorded"
+  ],
+  "sources": [
+   "[NT-CORPUS/sku-nil-0007/en] NIL-0007 Managed Support Retainer Standard"
+  ]
+ },
+ {
+  "id": "sku-NIL-0008",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "What is the unit price of NIL-0008?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:19,390|19390)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sku-nil-0008/en] NIL-0008 Implementation Services Professional"
+  ]
+ },
+ {
+  "id": "sku-NIL-0009",
+  "category": "absent",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "What is the billing unit for NIL-0009, per user or per month?",
+  "expect": "absent",
+  "patterns": [
+   "not recorded|not specified|does not (?:record|say|specify)|no billing unit|isn't recorded"
+  ],
+  "sources": [
+   "[NT-CORPUS/sku-nil-0009/en] NIL-0009 Workflow Automation Platform 2 Enterprise"
+  ]
+ },
+ {
+  "id": "sku-NIL-0010",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "What is the unit price of NIL-0010?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:10,558|10558)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sku-nil-0010/en] NIL-0010 Workflow Automation Platform 2 Business"
+  ]
+ },
+ {
+  "id": "sku-NIL-0011",
+  "category": "absent",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "What is the billing unit for NIL-0011, per user or per month?",
+  "expect": "absent",
+  "patterns": [
+   "not recorded|not specified|does not (?:record|say|specify)|no billing unit|isn't recorded"
+  ],
+  "sources": [
+   "[NT-CORPUS/sku-nil-0011/en] NIL-0011 Document Intelligence Suite 2 Enterprise"
+  ]
+ },
+ {
+  "id": "sku-NIL-0012",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "What is the unit price of NIL-0012?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:14,716|14716)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sku-nil-0012/en] NIL-0012 Document Intelligence Suite 2 Business"
+  ]
+ },
+ {
+  "id": "sku-NIL-0013",
+  "category": "absent",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "What is the billing unit for NIL-0013, per user or per month?",
+  "expect": "absent",
+  "patterns": [
+   "not recorded|not specified|does not (?:record|say|specify)|no billing unit|isn't recorded"
+  ],
+  "sources": [
+   "[NT-CORPUS/sku-nil-0013/en] NIL-0013 Integration Gateway 2 Standard"
+  ]
+ },
+ {
+  "id": "sku-NIL-0014",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "What is the unit price of NIL-0014?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:7,138|7138)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sku-nil-0014/en] NIL-0014 Analytics Workspace 2 Business"
+  ]
+ },
+ {
+  "id": "sku-NIL-0015",
+  "category": "absent",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "What is the billing unit for NIL-0015, per user or per month?",
+  "expect": "absent",
+  "patterns": [
+   "not recorded|not specified|does not (?:record|say|specify)|no billing unit|isn't recorded"
+  ],
+  "sources": [
+   "[NT-CORPUS/sku-nil-0015/en] NIL-0015 Managed Support Retainer 2 Standard"
+  ]
+ },
+ {
+  "id": "sku-NIL-0016",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "What is the unit price of NIL-0016?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:28,566|28566)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sku-nil-0016/en] NIL-0016 Implementation Services 2 Professional"
+  ]
+ },
+ {
+  "id": "sku-NIL-0017",
+  "category": "absent",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "What is the billing unit for NIL-0017, per user or per month?",
+  "expect": "absent",
+  "patterns": [
+   "not recorded|not specified|does not (?:record|say|specify)|no billing unit|isn't recorded"
+  ],
+  "sources": [
+   "[NT-CORPUS/sku-nil-0017/en] NIL-0017 Workflow Automation Platform 3 Enterprise"
+  ]
+ },
+ {
+  "id": "sku-NIL-0018",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "What is the unit price of NIL-0018?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:13,791|13791)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sku-nil-0018/en] NIL-0018 Workflow Automation Platform 3 Business"
+  ]
+ },
+ {
+  "id": "sku-NIL-0019",
+  "category": "absent",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "What is the billing unit for NIL-0019, per user or per month?",
+  "expect": "absent",
+  "patterns": [
+   "not recorded|not specified|does not (?:record|say|specify)|no billing unit|isn't recorded"
+  ],
+  "sources": [
+   "[NT-CORPUS/sku-nil-0019/en] NIL-0019 Document Intelligence Suite 3 Enterprise"
+  ]
+ },
+ {
+  "id": "sku-NIL-0020",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "What is the unit price of NIL-0020?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:11,534|11534)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sku-nil-0020/en] NIL-0020 Document Intelligence Suite 3 Business"
+  ]
+ },
+ {
+  "id": "sku-NIL-0021",
+  "category": "absent",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "What is the billing unit for NIL-0021, per user or per month?",
+  "expect": "absent",
+  "patterns": [
+   "not recorded|not specified|does not (?:record|say|specify)|no billing unit|isn't recorded"
+  ],
+  "sources": [
+   "[NT-CORPUS/sku-nil-0021/en] NIL-0021 Integration Gateway 3 Standard"
+  ]
+ },
+ {
+  "id": "sku-NIL-0022",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "What is the unit price of NIL-0022?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:9,824|9824)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sku-nil-0022/en] NIL-0022 Analytics Workspace 3 Business"
+  ]
+ },
+ {
+  "id": "sku-NIL-0023",
+  "category": "absent",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "What is the billing unit for NIL-0023, per user or per month?",
+  "expect": "absent",
+  "patterns": [
+   "not recorded|not specified|does not (?:record|say|specify)|no billing unit|isn't recorded"
+  ],
+  "sources": [
+   "[NT-CORPUS/sku-nil-0023/en] NIL-0023 Managed Support Retainer 3 Standard"
+  ]
+ },
+ {
+  "id": "sku-NIL-0024",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "What is the unit price of NIL-0024?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:22,906|22906)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sku-nil-0024/en] NIL-0024 Implementation Services 3 Professional"
+  ]
+ },
+ {
+  "id": "sku-NIL-0025",
+  "category": "absent",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "What is the billing unit for NIL-0025, per user or per month?",
+  "expect": "absent",
+  "patterns": [
+   "not recorded|not specified|does not (?:record|say|specify)|no billing unit|isn't recorded"
+  ],
+  "sources": [
+   "[NT-CORPUS/sku-nil-0025/en] NIL-0025 Workflow Automation Platform 4 Enterprise"
+  ]
+ },
+ {
+  "id": "region-2024-Q3-EMEA",
+  "category": "department",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "Which account was the largest in the EMEA region in 2024-Q3?",
+  "expect": "answer",
+  "patterns": [
+   "Wilson,\\ Patterson\\ and\\ Garcia"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2024-q3-emea/en] 2024-Q3 EMEA fulfilled sales"
+  ]
+ },
+ {
+  "id": "region-2024-Q3-EUROPE",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "What were fulfilled net sales in the Europe region in 2024-Q3?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:8,830,414|8830414|8\\.8\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2024-q3-europe/en] 2024-Q3 EUROPE fulfilled sales"
+  ]
+ },
+ {
+  "id": "region-2024-Q3-GULF",
+  "category": "department",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "Which account was the largest in the Gulf region in 2024-Q3?",
+  "expect": "answer",
+  "patterns": [
+   "Johnson\\ Inc"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2024-q3-gulf/en] 2024-Q3 GULF fulfilled sales"
+  ]
+ },
+ {
+  "id": "region-2024-Q3-NORTH_AFRICA",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "What were fulfilled net sales in the North Africa region in 2024-Q3?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:5,719,551|5719551|5\\.7\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2024-q3-north-africa/en] 2024-Q3 NORTH_AFRICA fulfilled sales"
+  ]
+ },
+ {
+  "id": "region-2024-Q4-EMEA",
+  "category": "department",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "Which account was the largest in the EMEA region in 2024-Q4?",
+  "expect": "answer",
+  "patterns": [
+   "Ramirez\\-Thomas"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2024-q4-emea/en] 2024-Q4 EMEA fulfilled sales"
+  ]
+ },
+ {
+  "id": "region-2024-Q4-EUROPE",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "What were fulfilled net sales in the Europe region in 2024-Q4?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:16,616,657|16616657|16\\.6\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2024-q4-europe/en] 2024-Q4 EUROPE fulfilled sales"
+  ]
+ },
+ {
+  "id": "region-2024-Q4-GULF",
+  "category": "department",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "Which account was the largest in the Gulf region in 2024-Q4?",
+  "expect": "answer",
+  "patterns": [
+   "Price,\\ Rogers\\ and\\ Moore"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2024-q4-gulf/en] 2024-Q4 GULF fulfilled sales"
+  ]
+ },
+ {
+  "id": "region-2024-Q4-NORTH_AFRICA",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "What were fulfilled net sales in the North Africa region in 2024-Q4?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:14,938,813|14938813|14\\.9\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2024-q4-north-africa/en] 2024-Q4 NORTH_AFRICA fulfilled sales"
+  ]
+ },
+ {
+  "id": "region-2025-Q1-EMEA",
+  "category": "department",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "Which account was the largest in the EMEA region in 2025-Q1?",
+  "expect": "answer",
+  "patterns": [
+   "Wilson,\\ Patterson\\ and\\ Garcia"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2025-q1-emea/en] 2025-Q1 EMEA fulfilled sales"
+  ]
+ },
+ {
+  "id": "region-2025-Q1-EUROPE",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "What were fulfilled net sales in the Europe region in 2025-Q1?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:15,201,220|15201220|15\\.2\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2025-q1-europe/en] 2025-Q1 EUROPE fulfilled sales"
+  ]
+ },
+ {
+  "id": "region-2025-Q1-GULF",
+  "category": "department",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "Which account was the largest in the Gulf region in 2025-Q1?",
+  "expect": "answer",
+  "patterns": [
+   "Downs\\-Peck"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2025-q1-gulf/en] 2025-Q1 GULF fulfilled sales"
+  ]
+ },
+ {
+  "id": "region-2025-Q1-NORTH_AFRICA",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "What were fulfilled net sales in the North Africa region in 2025-Q1?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:9,942,139|9942139|9\\.9\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2025-q1-north-africa/en] 2025-Q1 NORTH_AFRICA fulfilled sales"
+  ]
+ },
+ {
+  "id": "region-2025-Q2-EMEA",
+  "category": "department",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "Which account was the largest in the EMEA region in 2025-Q2?",
+  "expect": "answer",
+  "patterns": [
+   "Garrett,\\ Roberts\\ and\\ Gray"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2025-q2-emea/en] 2025-Q2 EMEA fulfilled sales"
+  ]
+ },
+ {
+  "id": "region-2025-Q2-EUROPE",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "What were fulfilled net sales in the Europe region in 2025-Q2?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:23,656,277|23656277|23\\.7\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2025-q2-europe/en] 2025-Q2 EUROPE fulfilled sales"
+  ]
+ },
+ {
+  "id": "region-2025-Q2-GULF",
+  "category": "department",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "Which account was the largest in the Gulf region in 2025-Q2?",
+  "expect": "answer",
+  "patterns": [
+   "Holmes,\\ Hudson\\ and\\ Carroll"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2025-q2-gulf/en] 2025-Q2 GULF fulfilled sales"
+  ]
+ },
+ {
+  "id": "region-2025-Q2-NORTH_AFRICA",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "What were fulfilled net sales in the North Africa region in 2025-Q2?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:14,546,008|14546008|14\\.5\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2025-q2-north-africa/en] 2025-Q2 NORTH_AFRICA fulfilled sales"
+  ]
+ },
+ {
+  "id": "region-2025-Q3-EMEA",
+  "category": "department",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "Which account was the largest in the EMEA region in 2025-Q3?",
+  "expect": "answer",
+  "patterns": [
+   "Jackson\\ Ltd"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2025-q3-emea/en] 2025-Q3 EMEA fulfilled sales"
+  ]
+ },
+ {
+  "id": "region-2025-Q3-EUROPE",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "What were fulfilled net sales in the Europe region in 2025-Q3?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:18,238,227|18238227|18\\.2\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2025-q3-europe/en] 2025-Q3 EUROPE fulfilled sales"
+  ]
+ },
+ {
+  "id": "region-2025-Q3-GULF",
+  "category": "department",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "Which account was the largest in the Gulf region in 2025-Q3?",
+  "expect": "answer",
+  "patterns": [
+   "Brooks,\\ Wright\\ and\\ Petty"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2025-q3-gulf/en] 2025-Q3 GULF fulfilled sales"
+  ]
+ },
+ {
+  "id": "region-2025-Q3-NORTH_AFRICA",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "What were fulfilled net sales in the North Africa region in 2025-Q3?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:12,805,169|12805169|12\\.8\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2025-q3-north-africa/en] 2025-Q3 NORTH_AFRICA fulfilled sales"
+  ]
+ },
+ {
+  "id": "region-2025-Q4-EMEA",
+  "category": "department",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "Which account was the largest in the EMEA region in 2025-Q4?",
+  "expect": "answer",
+  "patterns": [
+   "Villarreal\\ LLC"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2025-q4-emea/en] 2025-Q4 EMEA fulfilled sales"
+  ]
+ },
+ {
+  "id": "region-2025-Q4-EUROPE",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "What were fulfilled net sales in the Europe region in 2025-Q4?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:25,051,893|25051893|25\\.1\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2025-q4-europe/en] 2025-Q4 EUROPE fulfilled sales"
+  ]
+ },
+ {
+  "id": "region-2025-Q4-GULF",
+  "category": "department",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "Which account was the largest in the Gulf region in 2025-Q4?",
+  "expect": "answer",
+  "patterns": [
+   "Rogers\\ Ltd"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2025-q4-gulf/en] 2025-Q4 GULF fulfilled sales"
+  ]
+ },
+ {
+  "id": "region-2025-Q4-NORTH_AFRICA",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "What were fulfilled net sales in the North Africa region in 2025-Q4?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:17,663,247|17663247|17\\.7\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2025-q4-north-africa/en] 2025-Q4 NORTH_AFRICA fulfilled sales"
+  ]
+ },
+ {
+  "id": "region-2026-Q1-EMEA",
+  "category": "department",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "Which account was the largest in the EMEA region in 2026-Q1?",
+  "expect": "answer",
+  "patterns": [
+   "Taylor\\ PLC"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2026-q1-emea/en] 2026-Q1 EMEA fulfilled sales"
+  ]
+ },
+ {
+  "id": "region-2026-Q1-EUROPE",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "What were fulfilled net sales in the Europe region in 2026-Q1?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:24,129,556|24129556|24\\.1\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2026-q1-europe/en] 2026-Q1 EUROPE fulfilled sales"
+  ]
+ },
+ {
+  "id": "region-2026-Q1-GULF",
+  "category": "department",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "Which account was the largest in the Gulf region in 2026-Q1?",
+  "expect": "answer",
+  "patterns": [
+   "Downs\\-Peck"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2026-q1-gulf/en] 2026-Q1 GULF fulfilled sales"
+  ]
+ },
+ {
+  "id": "region-2026-Q1-NORTH_AFRICA",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "What were fulfilled net sales in the North Africa region in 2026-Q1?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:21,079,368|21079368|21\\.1\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2026-q1-north-africa/en] 2026-Q1 NORTH_AFRICA fulfilled sales"
+  ]
+ },
+ {
+  "id": "region-2026-Q2-EMEA",
+  "category": "department",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "Which account was the largest in the EMEA region in 2026-Q2?",
+  "expect": "answer",
+  "patterns": [
+   "Miller\\-Shaffer"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2026-q2-emea/en] 2026-Q2 EMEA fulfilled sales"
+  ]
+ },
+ {
+  "id": "region-2026-Q2-EUROPE",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "What were fulfilled net sales in the Europe region in 2026-Q2?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:19,949,171|19949171|19\\.9\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2026-q2-europe/en] 2026-Q2 EUROPE fulfilled sales"
+  ]
+ },
+ {
+  "id": "region-2026-Q2-GULF",
+  "category": "department",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "Which account was the largest in the Gulf region in 2026-Q2?",
+  "expect": "answer",
+  "patterns": [
+   "Wood,\\ Gregory\\ and\\ Alvarez"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2026-q2-gulf/en] 2026-Q2 GULF fulfilled sales"
+  ]
+ },
+ {
+  "id": "region-2026-Q2-NORTH_AFRICA",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "What were fulfilled net sales in the North Africa region in 2026-Q2?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:17,557,981|17557981|17\\.6\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2026-q2-north-africa/en] 2026-Q2 NORTH_AFRICA fulfilled sales"
+  ]
+ },
+ {
+  "id": "acct-NT-001",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Who is the account owner for Boyd-Williams (NT-001)?",
+  "expect": "answer",
+  "patterns": [
+   "Sherif\\ Fahmy"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-001/en] Boyd-Williams (NT-001) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-002",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many orders did Ward and Sons (NT-002) place, and how many of them were fulfilled?",
+  "expect": "answer",
+  "patterns": [
+   "\\b20\\b",
+   "\\b19\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-002/en] Ward and Sons (NT-002) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-003",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Since when has Davis, Downs and Ibarra (NT-003) been a customer?",
+  "expect": "answer",
+  "patterns": [
+   "2023-10-13|13\\s+October\\s+2023|October\\s+13,?\\s+2023"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-003/en] Davis, Downs and Ibarra (NT-003) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-004",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Who is the account owner for Taylor PLC (NT-004)?",
+  "expect": "answer",
+  "patterns": [
+   "Nadia\\ Farouk"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-004/en] Taylor PLC (NT-004) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-005",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many orders did Carter-Vasquez (NT-005) place, and how many of them were fulfilled?",
+  "expect": "answer",
+  "patterns": [
+   "\\b20\\b",
+   "\\b17\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-005/en] Carter-Vasquez (NT-005) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-006",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Since when has Owens, Mccoy and Garcia (NT-006) been a customer?",
+  "expect": "answer",
+  "patterns": [
+   "2024-08-19|19\\s+August\\s+2024|August\\s+19,?\\s+2024"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-006/en] Owens, Mccoy and Garcia (NT-006) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-007",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Who is the account owner for Crawford-Wiggins (NT-007)?",
+  "expect": "answer",
+  "patterns": [
+   "Nour\\ ElGendy"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-007/en] Crawford-Wiggins (NT-007) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-008",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many orders did Martinez Inc (NT-008) place, and how many of them were fulfilled?",
+  "expect": "answer",
+  "patterns": [
+   "\\b20\\b",
+   "\\b13\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-008/en] Martinez Inc (NT-008) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-009",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Since when has Brown and Sons (NT-009) been a customer?",
+  "expect": "answer",
+  "patterns": [
+   "2020-08-02|2\\s+August\\s+2020|August\\s+2,?\\s+2020"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-009/en] Brown and Sons (NT-009) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-010",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Who is the account owner for Silva, Odonnell and Williams (NT-010)?",
+  "expect": "answer",
+  "patterns": [
+   "Salma\\ Halim"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-010/en] Silva, Odonnell and Williams (NT-010) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-011",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many orders did Bush LLC (NT-011) place, and how many of them were fulfilled?",
+  "expect": "answer",
+  "patterns": [
+   "\\b20\\b",
+   "\\b16\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-011/en] Bush LLC (NT-011) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-012",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Since when has Spence, Hubbard and Martin (NT-012) been a customer?",
+  "expect": "answer",
+  "patterns": [
+   "2022-12-10|10\\s+December\\s+2022|December\\s+10,?\\s+2022"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-012/en] Spence, Hubbard and Martin (NT-012) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-013",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Who is the account owner for Garrett, Roberts and Gray (NT-013)?",
+  "expect": "answer",
+  "patterns": [
+   "Sherif\\ Bakr"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-013/en] Garrett, Roberts and Gray (NT-013) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-014",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many orders did Cobb LLC (NT-014) place, and how many of them were fulfilled?",
+  "expect": "answer",
+  "patterns": [
+   "\\b20\\b",
+   "\\b18\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-014/en] Cobb LLC (NT-014) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-015",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Since when has Cox-Stephenson (NT-015) been a customer?",
+  "expect": "answer",
+  "patterns": [
+   "2022-04-09|9\\s+April\\s+2022|April\\s+9,?\\s+2022"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-015/en] Cox-Stephenson (NT-015) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-016",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Who is the account owner for Glenn, Patton and Becker (NT-016)?",
+  "expect": "answer",
+  "patterns": [
+   "Sami\\ ElGendy"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-016/en] Glenn, Patton and Becker (NT-016) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-017",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many orders did Hancock-Jenkins (NT-017) place, and how many of them were fulfilled?",
+  "expect": "answer",
+  "patterns": [
+   "\\b20\\b",
+   "\\b15\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-017/en] Hancock-Jenkins (NT-017) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-018",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Since when has Huber-Singleton (NT-018) been a customer?",
+  "expect": "answer",
+  "patterns": [
+   "2022-02-04|4\\s+February\\s+2022|February\\s+4,?\\s+2022"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-018/en] Huber-Singleton (NT-018) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-019",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Who is the account owner for Robertson, Perry and Barry (NT-019)?",
+  "expect": "answer",
+  "patterns": [
+   "Ahmed\\ Rashad"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-019/en] Robertson, Perry and Barry (NT-019) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-020",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many orders did Smith, Hawkins and Jones (NT-020) place, and how many of them were fulfilled?",
+  "expect": "answer",
+  "patterns": [
+   "\\b20\\b",
+   "\\b14\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-020/en] Smith, Hawkins and Jones (NT-020) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-021",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Since when has Davis-Davis (NT-021) been a customer?",
+  "expect": "answer",
+  "patterns": [
+   "2022-04-19|19\\s+April\\s+2022|April\\s+19,?\\s+2022"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-021/en] Davis-Davis (NT-021) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-022",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Who is the account owner for Meyer, Griffith and Martinez (NT-022)?",
+  "expect": "answer",
+  "patterns": [
+   "Hana\\ Sabry"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-022/en] Meyer, Griffith and Martinez (NT-022) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-023",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many orders did Wade Ltd (NT-023) place, and how many of them were fulfilled?",
+  "expect": "answer",
+  "patterns": [
+   "\\b20\\b",
+   "\\b17\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-023/en] Wade Ltd (NT-023) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-024",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Since when has Gallegos, Wells and Moore (NT-024) been a customer?",
+  "expect": "answer",
+  "patterns": [
+   "2024-12-21|21\\s+December\\s+2024|December\\s+21,?\\s+2024"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-024/en] Gallegos, Wells and Moore (NT-024) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-025",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Who is the account owner for Lynch, Hopkins and Johnson (NT-025)?",
+  "expect": "answer",
+  "patterns": [
+   "Salma\\ Hafez"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-025/en] Lynch, Hopkins and Johnson (NT-025) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-026",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many orders did Russell-Villegas (NT-026) place, and how many of them were fulfilled?",
+  "expect": "answer",
+  "patterns": [
+   "\\b20\\b",
+   "\\b16\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-026/en] Russell-Villegas (NT-026) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-027",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Since when has Hunt Inc (NT-027) been a customer?",
+  "expect": "answer",
+  "patterns": [
+   "2022-09-09|9\\s+September\\s+2022|September\\s+9,?\\s+2022"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-027/en] Hunt Inc (NT-027) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-028",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Who is the account owner for Miller-Shaffer (NT-028)?",
+  "expect": "answer",
+  "patterns": [
+   "Laila\\ Darwish"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-028/en] Miller-Shaffer (NT-028) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-029",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many orders did Aguilar, Garcia and Jackson (NT-029) place, and how many of them were fulfilled?",
+  "expect": "answer",
+  "patterns": [
+   "\\b20\\b",
+   "\\b15\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-029/en] Aguilar, Garcia and Jackson (NT-029) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-030",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Since when has Villarreal LLC (NT-030) been a customer?",
+  "expect": "answer",
+  "patterns": [
+   "2021-10-07|7\\s+October\\s+2021|October\\s+7,?\\s+2021"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-030/en] Villarreal LLC (NT-030) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-031",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Who is the account owner for Yang, Rodgers and Burton (NT-031)?",
+  "expect": "answer",
+  "patterns": [
+   "Laila\\ Rashad"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-031/en] Yang, Rodgers and Burton (NT-031) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-032",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many orders did Townsend, Davidson and Andrews (NT-032) place, and how many of them were fulfilled?",
+  "expect": "answer",
+  "patterns": [
+   "\\b20\\b",
+   "\\b17\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-032/en] Townsend, Davidson and Andrews (NT-032) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-033",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Since when has Holmes, Hudson and Carroll (NT-033) been a customer?",
+  "expect": "answer",
+  "patterns": [
+   "2025-05-08|8\\s+May\\s+2025|May\\s+8,?\\s+2025"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-033/en] Holmes, Hudson and Carroll (NT-033) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-034",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Who is the account owner for Smith PLC (NT-034)?",
+  "expect": "answer",
+  "patterns": [
+   "Sherif\\ Hafez"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-034/en] Smith PLC (NT-034) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-035",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many orders did Gilbert-Graham (NT-035) place, and how many of them were fulfilled?",
+  "expect": "answer",
+  "patterns": [
+   "\\b20\\b",
+   "\\b16\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-035/en] Gilbert-Graham (NT-035) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-036",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Since when has Miranda, Bond and Ibarra (NT-036) been a customer?",
+  "expect": "answer",
+  "patterns": [
+   "2026-04-09|9\\s+April\\s+2026|April\\s+9,?\\s+2026"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-036/en] Miranda, Bond and Ibarra (NT-036) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-037",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Who is the account owner for Arnold, Smith and Erickson (NT-037)?",
+  "expect": "answer",
+  "patterns": [
+   "Sherif\\ Fahmy"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-037/en] Arnold, Smith and Erickson (NT-037) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-038",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many orders did Vincent, Garza and Anderson (NT-038) place, and how many of them were fulfilled?",
+  "expect": "answer",
+  "patterns": [
+   "\\b20\\b",
+   "\\b16\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-038/en] Vincent, Garza and Anderson (NT-038) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-039",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Since when has Morris-Parker (NT-039) been a customer?",
+  "expect": "answer",
+  "patterns": [
+   "2020-07-11|11\\s+July\\s+2020|July\\s+11,?\\s+2020"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-039/en] Morris-Parker (NT-039) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-040",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Who is the account owner for Vazquez-Wallace (NT-040)?",
+  "expect": "answer",
+  "patterns": [
+   "Nadia\\ Farouk"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-040/en] Vazquez-Wallace (NT-040) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-041",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many orders did Martin-Knapp (NT-041) place, and how many of them were fulfilled?",
+  "expect": "answer",
+  "patterns": [
+   "\\b20\\b",
+   "\\b17\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-041/en] Martin-Knapp (NT-041) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-042",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Since when has Conner Group (NT-042) been a customer?",
+  "expect": "answer",
+  "patterns": [
+   "2021-09-04|4\\s+September\\s+2021|September\\s+4,?\\s+2021"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-042/en] Conner Group (NT-042) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-043",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Who is the account owner for Wood, Gregory and Alvarez (NT-043)?",
+  "expect": "answer",
+  "patterns": [
+   "Nour\\ ElGendy"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-043/en] Wood, Gregory and Alvarez (NT-043) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-044",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many orders did Holland, Whitaker and Zimmerman (NT-044) place, and how many of them were fulfilled?",
+  "expect": "answer",
+  "patterns": [
+   "\\b20\\b",
+   "\\b16\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-044/en] Holland, Whitaker and Zimmerman (NT-044) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-045",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Since when has Mcconnell LLC (NT-045) been a customer?",
+  "expect": "answer",
+  "patterns": [
+   "2022-09-20|20\\s+September\\s+2022|September\\s+20,?\\s+2022"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-045/en] Mcconnell LLC (NT-045) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-046",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Who is the account owner for Roberts, Ortiz and Johnson (NT-046)?",
+  "expect": "answer",
+  "patterns": [
+   "Salma\\ Halim"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-046/en] Roberts, Ortiz and Johnson (NT-046) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-047",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many orders did Clark-Brown (NT-047) place, and how many of them were fulfilled?",
+  "expect": "answer",
+  "patterns": [
+   "\\b20\\b",
+   "\\b14\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-047/en] Clark-Brown (NT-047) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-048",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Since when has Sullivan-Jones (NT-048) been a customer?",
+  "expect": "answer",
+  "patterns": [
+   "2024-06-22|22\\s+June\\s+2024|June\\s+22,?\\s+2024"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-048/en] Sullivan-Jones (NT-048) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-049",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Who is the account owner for Rogers Ltd (NT-049)?",
+  "expect": "answer",
+  "patterns": [
+   "Sherif\\ Bakr"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-049/en] Rogers Ltd (NT-049) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-050",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many orders did Griffith-Dunn (NT-050) place, and how many of them were fulfilled?",
+  "expect": "answer",
+  "patterns": [
+   "\\b20\\b",
+   "\\b16\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-050/en] Griffith-Dunn (NT-050) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-051",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Since when has Hicks-Price (NT-051) been a customer?",
+  "expect": "answer",
+  "patterns": [
+   "2021-09-29|29\\s+September\\s+2021|September\\s+29,?\\s+2021"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-051/en] Hicks-Price (NT-051) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-052",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Who is the account owner for Johnson-Osborne (NT-052)?",
+  "expect": "answer",
+  "patterns": [
+   "Sami\\ ElGendy"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-052/en] Johnson-Osborne (NT-052) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-053",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many orders did Yang, Walker and Patterson (NT-053) place, and how many of them were fulfilled?",
+  "expect": "answer",
+  "patterns": [
+   "\\b20\\b",
+   "\\b15\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-053/en] Yang, Walker and Patterson (NT-053) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-054",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Since when has Berry, Montgomery and Bowman (NT-054) been a customer?",
+  "expect": "answer",
+  "patterns": [
+   "2021-02-07|7\\s+February\\s+2021|February\\s+7,?\\s+2021"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-054/en] Berry, Montgomery and Bowman (NT-054) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-055",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Who is the account owner for Rodriguez LLC (NT-055)?",
+  "expect": "answer",
+  "patterns": [
+   "Ahmed\\ Rashad"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-055/en] Rodriguez LLC (NT-055) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-056",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many orders did Crawford Ltd (NT-056) place, and how many of them were fulfilled?",
+  "expect": "answer",
+  "patterns": [
+   "\\b20\\b",
+   "\\b13\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-056/en] Crawford Ltd (NT-056) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-057",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Since when has Wilson, Patterson and Garcia (NT-057) been a customer?",
+  "expect": "answer",
+  "patterns": [
+   "2021-08-16|16\\s+August\\s+2021|August\\s+16,?\\s+2021"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-057/en] Wilson, Patterson and Garcia (NT-057) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-058",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Who is the account owner for Hensley Ltd (NT-058)?",
+  "expect": "answer",
+  "patterns": [
+   "Hana\\ Sabry"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-058/en] Hensley Ltd (NT-058) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-059",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many orders did Thompson and Sons (NT-059) place, and how many of them were fulfilled?",
+  "expect": "answer",
+  "patterns": [
+   "\\b20\\b",
+   "\\b16\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-059/en] Thompson and Sons (NT-059) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-060",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Since when has Gardner, Bennett and Baxter (NT-060) been a customer?",
+  "expect": "answer",
+  "patterns": [
+   "2021-03-25|25\\s+March\\s+2021|March\\s+25,?\\s+2021"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-060/en] Gardner, Bennett and Baxter (NT-060) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-061",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Who is the account owner for Lowery Inc (NT-061)?",
+  "expect": "answer",
+  "patterns": [
+   "Salma\\ Hafez"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-061/en] Lowery Inc (NT-061) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-062",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many orders did Ortiz, Wright and Richardson (NT-062) place, and how many of them were fulfilled?",
+  "expect": "answer",
+  "patterns": [
+   "\\b20\\b",
+   "\\b16\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-062/en] Ortiz, Wright and Richardson (NT-062) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-063",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Since when has Steele Group (NT-063) been a customer?",
+  "expect": "answer",
+  "patterns": [
+   "2021-08-23|23\\s+August\\s+2021|August\\s+23,?\\s+2021"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-063/en] Steele Group (NT-063) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-064",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Who is the account owner for Robinson, Hammond and Mueller (NT-064)?",
+  "expect": "answer",
+  "patterns": [
+   "Laila\\ Darwish"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-064/en] Robinson, Hammond and Mueller (NT-064) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-065",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many orders did Mckenzie Group (NT-065) place, and how many of them were fulfilled?",
+  "expect": "answer",
+  "patterns": [
+   "\\b20\\b",
+   "\\b16\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-065/en] Mckenzie Group (NT-065) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-066",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Since when has Brooks, Wright and Petty (NT-066) been a customer?",
+  "expect": "answer",
+  "patterns": [
+   "2025-07-13|13\\s+July\\s+2025|July\\s+13,?\\s+2025"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-066/en] Brooks, Wright and Petty (NT-066) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-067",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Who is the account owner for Burns-Ware (NT-067)?",
+  "expect": "answer",
+  "patterns": [
+   "Laila\\ Rashad"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-067/en] Burns-Ware (NT-067) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-068",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many orders did Walton, Jackson and Lynn (NT-068) place, and how many of them were fulfilled?",
+  "expect": "answer",
+  "patterns": [
+   "\\b20\\b",
+   "\\b16\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-068/en] Walton, Jackson and Lynn (NT-068) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-069",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Since when has Ramirez-Thomas (NT-069) been a customer?",
+  "expect": "answer",
+  "patterns": [
+   "2024-10-31|31\\s+October\\s+2024|October\\s+31,?\\s+2024"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-069/en] Ramirez-Thomas (NT-069) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-070",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Who is the account owner for Curtis-Brown (NT-070)?",
+  "expect": "answer",
+  "patterns": [
+   "Sherif\\ Hafez"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-070/en] Curtis-Brown (NT-070) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-071",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many orders did Lopez Group (NT-071) place, and how many of them were fulfilled?",
+  "expect": "answer",
+  "patterns": [
+   "\\b20\\b",
+   "\\b13\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-071/en] Lopez Group (NT-071) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-072",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Since when has Torres, Solomon and Stephens (NT-072) been a customer?",
+  "expect": "answer",
+  "patterns": [
+   "2023-07-12|12\\s+July\\s+2023|July\\s+12,?\\s+2023"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-072/en] Torres, Solomon and Stephens (NT-072) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-073",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Who is the account owner for Andersen, Marshall and Smith (NT-073)?",
+  "expect": "answer",
+  "patterns": [
+   "Sherif\\ Fahmy"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-073/en] Andersen, Marshall and Smith (NT-073) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-074",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many orders did Riley, Butler and Martin (NT-074) place, and how many of them were fulfilled?",
+  "expect": "answer",
+  "patterns": [
+   "\\b20\\b",
+   "\\b17\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-074/en] Riley, Butler and Martin (NT-074) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-075",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Since when has Jones-Evans (NT-075) been a customer?",
+  "expect": "answer",
+  "patterns": [
+   "2023-09-01|1\\s+September\\s+2023|September\\s+1,?\\s+2023"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-075/en] Jones-Evans (NT-075) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-076",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Who is the account owner for Stephens-Howard (NT-076)?",
+  "expect": "answer",
+  "patterns": [
+   "Nadia\\ Farouk"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-076/en] Stephens-Howard (NT-076) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-077",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many orders did Price, Rogers and Moore (NT-077) place, and how many of them were fulfilled?",
+  "expect": "answer",
+  "patterns": [
+   "\\b20\\b",
+   "\\b15\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-077/en] Price, Rogers and Moore (NT-077) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-078",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Since when has Bell-Bradford (NT-078) been a customer?",
+  "expect": "answer",
+  "patterns": [
+   "2023-12-05|5\\s+December\\s+2023|December\\s+5,?\\s+2023"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-078/en] Bell-Bradford (NT-078) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-079",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Who is the account owner for Brown-Bennett (NT-079)?",
+  "expect": "answer",
+  "patterns": [
+   "Nour\\ ElGendy"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-079/en] Brown-Bennett (NT-079) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-080",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many orders did Mcdonald, Ryan and Rivera (NT-080) place, and how many of them were fulfilled?",
+  "expect": "answer",
+  "patterns": [
+   "\\b20\\b",
+   "\\b16\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-080/en] Mcdonald, Ryan and Rivera (NT-080) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-081",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Since when has Barber-Murphy (NT-081) been a customer?",
+  "expect": "answer",
+  "patterns": [
+   "2022-03-14|14\\s+March\\s+2022|March\\s+14,?\\s+2022"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-081/en] Barber-Murphy (NT-081) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-082",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Who is the account owner for Hernandez LLC (NT-082)?",
+  "expect": "answer",
+  "patterns": [
+   "Salma\\ Halim"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-082/en] Hernandez LLC (NT-082) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-083",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many orders did Rodriguez Inc (NT-083) place, and how many of them were fulfilled?",
+  "expect": "answer",
+  "patterns": [
+   "\\b20\\b",
+   "\\b15\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-083/en] Rodriguez Inc (NT-083) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-084",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Since when has Coleman-Mccarthy (NT-084) been a customer?",
+  "expect": "answer",
+  "patterns": [
+   "2022-03-11|11\\s+March\\s+2022|March\\s+11,?\\s+2022"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-084/en] Coleman-Mccarthy (NT-084) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-085",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Who is the account owner for Brock Group (NT-085)?",
+  "expect": "answer",
+  "patterns": [
+   "Sherif\\ Bakr"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-085/en] Brock Group (NT-085) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-086",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many orders did Snyder-Ortiz (NT-086) place, and how many of them were fulfilled?",
+  "expect": "answer",
+  "patterns": [
+   "\\b20\\b",
+   "\\b16\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-086/en] Snyder-Ortiz (NT-086) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-087",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Since when has Henderson-Gonzales (NT-087) been a customer?",
+  "expect": "answer",
+  "patterns": [
+   "2022-03-07|7\\s+March\\s+2022|March\\s+7,?\\s+2022"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-087/en] Henderson-Gonzales (NT-087) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-088",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Who is the account owner for Lopez, Hall and Carter (NT-088)?",
+  "expect": "answer",
+  "patterns": [
+   "Sami\\ ElGendy"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-088/en] Lopez, Hall and Carter (NT-088) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-089",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many orders did Freeman, Hodge and Lopez (NT-089) place, and how many of them were fulfilled?",
+  "expect": "answer",
+  "patterns": [
+   "\\b20\\b",
+   "\\b12\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-089/en] Freeman, Hodge and Lopez (NT-089) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-090",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Since when has Oneill, Brown and Conner (NT-090) been a customer?",
+  "expect": "answer",
+  "patterns": [
+   "2021-12-13|13\\s+December\\s+2021|December\\s+13,?\\s+2021"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-090/en] Oneill, Brown and Conner (NT-090) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-091",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Who is the account owner for Guerra Group (NT-091)?",
+  "expect": "answer",
+  "patterns": [
+   "Ahmed\\ Rashad"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-091/en] Guerra Group (NT-091) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-092",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many orders did Lee, Morgan and Conway (NT-092) place, and how many of them were fulfilled?",
+  "expect": "answer",
+  "patterns": [
+   "\\b20\\b",
+   "\\b16\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-092/en] Lee, Morgan and Conway (NT-092) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-093",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Since when has Davis-Scott (NT-093) been a customer?",
+  "expect": "answer",
+  "patterns": [
+   "2025-09-26|26\\s+September\\s+2025|September\\s+26,?\\s+2025"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-093/en] Davis-Scott (NT-093) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-094",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Who is the account owner for Downs-Peck (NT-094)?",
+  "expect": "answer",
+  "patterns": [
+   "Hana\\ Sabry"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-094/en] Downs-Peck (NT-094) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-095",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many orders did Murray-Calhoun (NT-095) place, and how many of them were fulfilled?",
+  "expect": "answer",
+  "patterns": [
+   "\\b20\\b",
+   "\\b18\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-095/en] Murray-Calhoun (NT-095) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-096",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Since when has Morrison and Sons (NT-096) been a customer?",
+  "expect": "answer",
+  "patterns": [
+   "2022-12-03|3\\s+December\\s+2022|December\\s+3,?\\s+2022"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-096/en] Morrison and Sons (NT-096) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-097",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Who is the account owner for Harris-Mitchell (NT-097)?",
+  "expect": "answer",
+  "patterns": [
+   "Salma\\ Hafez"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-097/en] Harris-Mitchell (NT-097) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-098",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many orders did Kemp Group (NT-098) place, and how many of them were fulfilled?",
+  "expect": "answer",
+  "patterns": [
+   "\\b20\\b",
+   "\\b16\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-098/en] Kemp Group (NT-098) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-099",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Since when has Williams Inc (NT-099) been a customer?",
+  "expect": "answer",
+  "patterns": [
+   "2021-08-30|30\\s+August\\s+2021|August\\s+30,?\\s+2021"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-099/en] Williams Inc (NT-099) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-100",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Who is the account owner for Becker Group (NT-100)?",
+  "expect": "answer",
+  "patterns": [
+   "Laila\\ Darwish"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-100/en] Becker Group (NT-100) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-101",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many orders did Nguyen Group (NT-101) place, and how many of them were fulfilled?",
+  "expect": "answer",
+  "patterns": [
+   "\\b20\\b",
+   "\\b12\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-101/en] Nguyen Group (NT-101) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-102",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Since when has Johnson, Watson and Anderson (NT-102) been a customer?",
+  "expect": "answer",
+  "patterns": [
+   "2022-09-13|13\\s+September\\s+2022|September\\s+13,?\\s+2022"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-102/en] Johnson, Watson and Anderson (NT-102) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-103",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Who is the account owner for Morales Group (NT-103)?",
+  "expect": "answer",
+  "patterns": [
+   "Laila\\ Rashad"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-103/en] Morales Group (NT-103) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-104",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many orders did Turner-Smith (NT-104) place, and how many of them were fulfilled?",
+  "expect": "answer",
+  "patterns": [
+   "\\b20\\b",
+   "\\b16\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-104/en] Turner-Smith (NT-104) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-105",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Since when has Dyer-Blair (NT-105) been a customer?",
+  "expect": "answer",
+  "patterns": [
+   "2022-05-29|29\\s+May\\s+2022|May\\s+29,?\\s+2022"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-105/en] Dyer-Blair (NT-105) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-106",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Who is the account owner for Irwin-Ryan (NT-106)?",
+  "expect": "answer",
+  "patterns": [
+   "Sherif\\ Hafez"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-106/en] Irwin-Ryan (NT-106) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-107",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many orders did Smith-Hendrix (NT-107) place, and how many of them were fulfilled?",
+  "expect": "answer",
+  "patterns": [
+   "\\b20\\b",
+   "\\b12\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-107/en] Smith-Hendrix (NT-107) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-108",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Since when has Moore Group (NT-108) been a customer?",
+  "expect": "answer",
+  "patterns": [
+   "2022-11-05|5\\s+November\\s+2022|November\\s+5,?\\s+2022"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-108/en] Moore Group (NT-108) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-109",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Who is the account owner for Wilson, Graham and Ruiz (NT-109)?",
+  "expect": "answer",
+  "patterns": [
+   "Sherif\\ Fahmy"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-109/en] Wilson, Graham and Ruiz (NT-109) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-110",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many orders did Taylor, Chen and Alvarez (NT-110) place, and how many of them were fulfilled?",
+  "expect": "answer",
+  "patterns": [
+   "\\b20\\b",
+   "\\b12\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-110/en] Taylor, Chen and Alvarez (NT-110) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-111",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Since when has Cobb, Warren and Howard (NT-111) been a customer?",
+  "expect": "answer",
+  "patterns": [
+   "2024-08-31|31\\s+August\\s+2024|August\\s+31,?\\s+2024"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-111/en] Cobb, Warren and Howard (NT-111) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-112",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Who is the account owner for Jackson Ltd (NT-112)?",
+  "expect": "answer",
+  "patterns": [
+   "Nadia\\ Farouk"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-112/en] Jackson Ltd (NT-112) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-113",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many orders did Harris, Barrett and Johnson (NT-113) place, and how many of them were fulfilled?",
+  "expect": "answer",
+  "patterns": [
+   "\\b20\\b",
+   "\\b15\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-113/en] Harris, Barrett and Johnson (NT-113) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-114",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Since when has Hampton, Gomez and Valdez (NT-114) been a customer?",
+  "expect": "answer",
+  "patterns": [
+   "2021-07-25|25\\s+July\\s+2021|July\\s+25,?\\s+2021"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-114/en] Hampton, Gomez and Valdez (NT-114) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-115",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Who is the account owner for Wright, Moore and Wheeler (NT-115)?",
+  "expect": "answer",
+  "patterns": [
+   "Nour\\ ElGendy"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-115/en] Wright, Moore and Wheeler (NT-115) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-116",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many orders did Young-Gonzales (NT-116) place, and how many of them were fulfilled?",
+  "expect": "answer",
+  "patterns": [
+   "\\b20\\b",
+   "\\b16\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-116/en] Young-Gonzales (NT-116) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-117",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Since when has Johnson Inc (NT-117) been a customer?",
+  "expect": "answer",
+  "patterns": [
+   "2020-10-17|17\\s+October\\s+2020|October\\s+17,?\\s+2020"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-117/en] Johnson Inc (NT-117) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-118",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Who is the account owner for Abbott, Williams and Ibarra (NT-118)?",
+  "expect": "answer",
+  "patterns": [
+   "Salma\\ Halim"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-118/en] Abbott, Williams and Ibarra (NT-118) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-119",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many orders did Dean, Bernard and Rodriguez (NT-119) place, and how many of them were fulfilled?",
+  "expect": "answer",
+  "patterns": [
+   "\\b20\\b",
+   "\\b16\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-119/en] Dean, Bernard and Rodriguez (NT-119) account profile"
+  ]
+ },
+ {
+  "id": "acct-NT-120",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Since when has Castillo, Gill and Cochran (NT-120) been a customer?",
+  "expect": "answer",
+  "patterns": [
+   "2021-05-31|31\\s+May\\s+2021|May\\s+31,?\\s+2021"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-120/en] Castillo, Gill and Cochran (NT-120) account profile"
+  ]
+ },
+ {
+  "id": "sales-2024-07",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "What were fulfilled net sales before tax in July 2024?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:9,089,846|9089846|9\\.1\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2024-07/en] July 2024 fulfilled sales close"
+  ]
+ },
+ {
+  "id": "sales-2024-08",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "How much tax was charged on fulfilled orders in August 2024?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:1,557,731|1557731|1\\.6\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2024-08/en] August 2024 fulfilled sales close"
+  ]
+ },
+ {
+  "id": "sales-2024-09",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "How many fulfilled orders were there in September 2024?",
+  "expect": "answer",
+  "patterns": [
+   "\\b60\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2024-09/en] September 2024 fulfilled sales close"
+  ]
+ },
+ {
+  "id": "sales-2024-10",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "What were fulfilled net sales before tax in October 2024?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:18,657,022|18657022|18\\.7\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2024-10/en] October 2024 fulfilled sales close"
+  ]
+ },
+ {
+  "id": "sales-2024-11",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "How much tax was charged on fulfilled orders in November 2024?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:2,814,066|2814066|2\\.8\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2024-11/en] November 2024 fulfilled sales close"
+  ]
+ },
+ {
+  "id": "sales-2024-12",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "How many fulfilled orders were there in December 2024?",
+  "expect": "answer",
+  "patterns": [
+   "\\b65\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2024-12/en] December 2024 fulfilled sales close"
+  ]
+ },
+ {
+  "id": "sales-2025-01",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "What were fulfilled net sales before tax in January 2025?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:14,054,480|14054480|14\\.1\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2025-01/en] January 2025 fulfilled sales close"
+  ]
+ },
+ {
+  "id": "sales-2025-02",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "How much tax was charged on fulfilled orders in February 2025?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:2,488,675|2488675|2\\.5\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2025-02/en] February 2025 fulfilled sales close"
+  ]
+ },
+ {
+  "id": "sales-2025-03",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "How many fulfilled orders were there in March 2025?",
+  "expect": "answer",
+  "patterns": [
+   "\\b63\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2025-03/en] March 2025 fulfilled sales close"
+  ]
+ },
+ {
+  "id": "sales-2025-04",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "What were fulfilled net sales before tax in April 2025?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:19,763,624|19763624|19\\.8\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2025-04/en] April 2025 fulfilled sales close"
+  ]
+ },
+ {
+  "id": "sales-2025-05",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "How much tax was charged on fulfilled orders in May 2025?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:3,730,790|3730790|3\\.7\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2025-05/en] May 2025 fulfilled sales close"
+  ]
+ },
+ {
+  "id": "sales-2025-06",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "How many fulfilled orders were there in June 2025?",
+  "expect": "answer",
+  "patterns": [
+   "\\b92\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2025-06/en] June 2025 fulfilled sales close"
+  ]
+ },
+ {
+  "id": "sales-2025-07",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "What were fulfilled net sales before tax in July 2025?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:21,261,125|21261125|21\\.3\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2025-07/en] July 2025 fulfilled sales close"
+  ]
+ },
+ {
+  "id": "sales-2025-08",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "How much tax was charged on fulfilled orders in August 2025?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:1,981,603|1981603|2\\.0\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2025-08/en] August 2025 fulfilled sales close"
+  ]
+ },
+ {
+  "id": "sales-2025-09",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "How many fulfilled orders were there in September 2025?",
+  "expect": "answer",
+  "patterns": [
+   "\\b110\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2025-09/en] September 2025 fulfilled sales close"
+  ]
+ },
+ {
+  "id": "sales-2025-10",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "What were fulfilled net sales before tax in October 2025?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:23,440,276|23440276|23\\.4\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2025-10/en] October 2025 fulfilled sales close"
+  ]
+ },
+ {
+  "id": "sales-2025-11",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "How much tax was charged on fulfilled orders in November 2025?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:4,792,109|4792109|4\\.8\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2025-11/en] November 2025 fulfilled sales close"
+  ]
+ },
+ {
+  "id": "sales-2025-12",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "How many fulfilled orders were there in December 2025?",
+  "expect": "answer",
+  "patterns": [
+   "\\b79\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2025-12/en] December 2025 fulfilled sales close"
+  ]
+ },
+ {
+  "id": "sales-2026-01",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "What were fulfilled net sales before tax in January 2026?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:26,703,207|26703207|26\\.7\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2026-01/en] January 2026 fulfilled sales close"
+  ]
+ },
+ {
+  "id": "sales-2026-02",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "How much tax was charged on fulfilled orders in February 2026?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:3,846,485|3846485|3\\.8\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2026-02/en] February 2026 fulfilled sales close"
+  ]
+ },
+ {
+  "id": "sales-2026-03",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "How many fulfilled orders were there in March 2026?",
+  "expect": "answer",
+  "patterns": [
+   "\\b97\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2026-03/en] March 2026 fulfilled sales close"
+  ]
+ },
+ {
+  "id": "sales-2026-04",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "What were fulfilled net sales before tax in April 2026?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:33,706,963|33706963|33\\.7\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2026-04/en] April 2026 fulfilled sales close"
+  ]
+ },
+ {
+  "id": "sales-2026-05",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "How much tax was charged on fulfilled orders in May 2026?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:3,758,953|3758953|3\\.8\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2026-05/en] May 2026 fulfilled sales close"
+  ]
+ },
+ {
+  "id": "sales-2026-06",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "How many fulfilled orders were there in June 2026?",
+  "expect": "answer",
+  "patterns": [
+   "\\b101\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2026-06/en] June 2026 fulfilled sales close"
+  ]
+ },
+ {
+  "id": "budget-2025-Customer Support",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "How much of the Customer Support FY2025 budget was approved as expenses, and what share of the allocation was that?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:370,117|370117)(?![\\d,]*\\d)",
+   "85\\.8\\s?%"
+  ],
+  "sources": [
+   "[NT-CORPUS/budget-fy2025-customer-support/en] Customer Support budget and spend FY2025"
+  ]
+ },
+ {
+  "id": "budget-2025-Engineering",
+  "category": "department",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "What was the allocated budget for Engineering in FY2025?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:976,587|976587)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/budget-fy2025-engineering/en] Engineering budget and spend FY2025"
+  ]
+ },
+ {
+  "id": "budget-2025-Executive Management",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "How much of the Executive Management FY2025 budget was approved as expenses, and what share of the allocation was that?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:400,693|400693)(?![\\d,]*\\d)",
+   "71\\.0\\s?%"
+  ],
+  "sources": [
+   "[NT-CORPUS/budget-fy2025-executive-management/en] Executive Management budget and spend FY2025"
+  ]
+ },
+ {
+  "id": "budget-2025-Finance",
+  "category": "department",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "What was the allocated budget for Finance in FY2025?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:1,001,873|1001873|1\\.0\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/budget-fy2025-finance/en] Finance budget and spend FY2025"
+  ]
+ },
+ {
+  "id": "budget-2025-HR",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "How much of the HR FY2025 budget was approved as expenses, and what share of the allocation was that?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:415,867|415867)(?![\\d,]*\\d)",
+   "59\\.2\\s?%"
+  ],
+  "sources": [
+   "[NT-CORPUS/budget-fy2025-hr/en] HR budget and spend FY2025"
+  ]
+ },
+ {
+  "id": "budget-2025-Legal",
+  "category": "department",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "What was the allocated budget for Legal in FY2025?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:631,942|631942)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/budget-fy2025-legal/en] Legal budget and spend FY2025"
+  ]
+ },
+ {
+  "id": "budget-2025-Operations",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "How much of the Operations FY2025 budget was approved as expenses, and what share of the allocation was that?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:422,828|422828)(?![\\d,]*\\d)",
+   "62\\.8\\s?%"
+  ],
+  "sources": [
+   "[NT-CORPUS/budget-fy2025-operations/en] Operations budget and spend FY2025"
+  ]
+ },
+ {
+  "id": "budget-2025-Sales",
+  "category": "department",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "What was the allocated budget for Sales in FY2025?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:371,377|371377)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/budget-fy2025-sales/en] Sales budget and spend FY2025"
+  ]
+ },
+ {
+  "id": "budget-2026-Customer Support",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "How much of the Customer Support FY2026 budget was approved as expenses, and what share of the allocation was that?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:509,185|509185)(?![\\d,]*\\d)",
+   "61\\.1\\s?%"
+  ],
+  "sources": [
+   "[NT-CORPUS/budget-fy2026-customer-support/en] Customer Support budget and spend FY2026"
+  ]
+ },
+ {
+  "id": "budget-2026-Engineering",
+  "category": "department",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "What was the allocated budget for Engineering in FY2026?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:680,428|680428)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/budget-fy2026-engineering/en] Engineering budget and spend FY2026"
+  ]
+ },
+ {
+  "id": "budget-2026-Executive Management",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "How much of the Executive Management FY2026 budget was approved as expenses, and what share of the allocation was that?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:450,534|450534)(?![\\d,]*\\d)",
+   "71\\.5\\s?%"
+  ],
+  "sources": [
+   "[NT-CORPUS/budget-fy2026-executive-management/en] Executive Management budget and spend FY2026"
+  ]
+ },
+ {
+  "id": "budget-2026-Finance",
+  "category": "department",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "What was the allocated budget for Finance in FY2026?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:626,590|626590)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/budget-fy2026-finance/en] Finance budget and spend FY2026"
+  ]
+ },
+ {
+  "id": "budget-2026-HR",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "How much of the HR FY2026 budget was approved as expenses, and what share of the allocation was that?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:375,122|375122)(?![\\d,]*\\d)",
+   "62\\.1\\s?%"
+  ],
+  "sources": [
+   "[NT-CORPUS/budget-fy2026-hr/en] HR budget and spend FY2026"
+  ]
+ },
+ {
+  "id": "budget-2026-Legal",
+  "category": "department",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "What was the allocated budget for Legal in FY2026?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:708,218|708218)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/budget-fy2026-legal/en] Legal budget and spend FY2026"
+  ]
+ },
+ {
+  "id": "budget-2026-Operations",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "How much of the Operations FY2026 budget was approved as expenses, and what share of the allocation was that?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:419,275|419275)(?![\\d,]*\\d)",
+   "76\\.7\\s?%"
+  ],
+  "sources": [
+   "[NT-CORPUS/budget-fy2026-operations/en] Operations budget and spend FY2026"
+  ]
+ },
+ {
+  "id": "budget-2026-Sales",
+  "category": "department",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "What was the allocated budget for Sales in FY2026?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:419,186|419186)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/budget-fy2026-sales/en] Sales budget and spend FY2026"
+  ]
+ },
+ {
+  "id": "targets-2024-Q3",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many representative sales targets were set for 2024-Q3, and what was their total value?",
+  "expect": "answer",
+  "patterns": [
+   "\\b36\\b",
+   "(?<![\\d.])(?:5,175,598|5175598|5\\.2\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/targets-2024-q3/en] 2024-Q3 sales targets by region"
+  ]
+ },
+ {
+  "id": "targets-2024-Q4",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many representative sales targets were set for 2024-Q4, and what was their total value?",
+  "expect": "answer",
+  "patterns": [
+   "\\b36\\b",
+   "(?<![\\d.])(?:5,130,659|5130659|5\\.1\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/targets-2024-q4/en] 2024-Q4 sales targets by region"
+  ]
+ },
+ {
+  "id": "targets-2025-Q1",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many representative sales targets were set for 2025-Q1, and what was their total value?",
+  "expect": "answer",
+  "patterns": [
+   "\\b36\\b",
+   "(?<![\\d.])(?:5,362,209|5362209|5\\.4\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/targets-2025-q1/en] 2025-Q1 sales targets by region"
+  ]
+ },
+ {
+  "id": "targets-2025-Q2",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many representative sales targets were set for 2025-Q2, and what was their total value?",
+  "expect": "answer",
+  "patterns": [
+   "\\b36\\b",
+   "(?<![\\d.])(?:5,539,931|5539931|5\\.5\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/targets-2025-q2/en] 2025-Q2 sales targets by region"
+  ]
+ },
+ {
+  "id": "targets-2025-Q3",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many representative sales targets were set for 2025-Q3, and what was their total value?",
+  "expect": "answer",
+  "patterns": [
+   "\\b36\\b",
+   "(?<![\\d.])(?:6,112,399|6112399|6\\.1\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/targets-2025-q3/en] 2025-Q3 sales targets by region"
+  ]
+ },
+ {
+  "id": "targets-2025-Q4",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many representative sales targets were set for 2025-Q4, and what was their total value?",
+  "expect": "answer",
+  "patterns": [
+   "\\b36\\b",
+   "(?<![\\d.])(?:4,993,870|4993870|5\\.0\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/targets-2025-q4/en] 2025-Q4 sales targets by region"
+  ]
+ },
+ {
+  "id": "targets-2026-Q1",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many representative sales targets were set for 2026-Q1, and what was their total value?",
+  "expect": "answer",
+  "patterns": [
+   "\\b36\\b",
+   "(?<![\\d.])(?:4,650,048|4650048|4\\.7\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/targets-2026-q1/en] 2026-Q1 sales targets by region"
+  ]
+ },
+ {
+  "id": "targets-2026-Q2",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many representative sales targets were set for 2026-Q2, and what was their total value?",
+  "expect": "answer",
+  "patterns": [
+   "\\b36\\b",
+   "(?<![\\d.])(?:5,253,098|5253098|5\\.3\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/targets-2026-q2/en] 2026-Q2 sales targets by region"
+  ]
+ },
+ {
+  "id": "train-Advanced SQL",
+  "category": "department",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "How many Advanced SQL training records were passed?",
+  "expect": "answer",
+  "patterns": [
+   "\\b50\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/training-advanced-sql/en] Advanced SQL training record summary"
+  ]
+ },
+ {
+  "id": "train-Customer Empathy Workshop",
+  "category": "department",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "What was the average score on passed Customer Empathy Workshop training records?",
+  "expect": "answer",
+  "patterns": [
+   "80\\.0"
+  ],
+  "sources": [
+   "[NT-CORPUS/training-customer-empathy-workshop/en] Customer Empathy Workshop training record summary"
+  ]
+ },
+ {
+  "id": "train-Data Privacy Essentials",
+  "category": "department",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "How many Data Privacy Essentials training records were passed?",
+  "expect": "answer",
+  "patterns": [
+   "\\b43\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/training-data-privacy-essentials/en] Data Privacy Essentials training record summary"
+  ]
+ },
+ {
+  "id": "train-Effective Communication",
+  "category": "department",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "What was the average score on passed Effective Communication training records?",
+  "expect": "answer",
+  "patterns": [
+   "79\\.1"
+  ],
+  "sources": [
+   "[NT-CORPUS/training-effective-communication/en] Effective Communication training record summary"
+  ]
+ },
+ {
+  "id": "train-Financial Controls Overview",
+  "category": "department",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "How many Financial Controls Overview training records were passed?",
+  "expect": "answer",
+  "patterns": [
+   "\\b36\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/training-financial-controls-overview/en] Financial Controls Overview training record summary"
+  ]
+ },
+ {
+  "id": "train-Incident Response Basics",
+  "category": "department",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "What was the average score on passed Incident Response Basics training records?",
+  "expect": "answer",
+  "patterns": [
+   "79\\.2"
+  ],
+  "sources": [
+   "[NT-CORPUS/training-incident-response-basics/en] Incident Response Basics training record summary"
+  ]
+ },
+ {
+  "id": "train-Leadership Foundations",
+  "category": "department",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "How many Leadership Foundations training records were passed?",
+  "expect": "answer",
+  "patterns": [
+   "\\b49\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/training-leadership-foundations/en] Leadership Foundations training record summary"
+  ]
+ },
+ {
+  "id": "train-Secure Coding Fundamentals",
+  "category": "department",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "What was the average score on passed Secure Coding Fundamentals training records?",
+  "expect": "answer",
+  "patterns": [
+   "82\\.0"
+  ],
+  "sources": [
+   "[NT-CORPUS/training-secure-coding-fundamentals/en] Secure Coding Fundamentals training record summary"
+  ]
+ },
+ {
+  "id": "staff-Customer Support",
+  "category": "department",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "How many employees does Customer Support have, and who heads the department?",
+  "expect": "answer",
+  "patterns": [
+   "\\b28\\b",
+   "Karim\\ Nasr"
+  ],
+  "sources": [
+   "[NT-CORPUS/staffing-customer-support/en] Customer Support staffing profile"
+  ]
+ },
+ {
+  "id": "staff-Engineering",
+  "category": "department",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "How many employees does Engineering have, and who heads the department?",
+  "expect": "answer",
+  "patterns": [
+   "\\b60\\b",
+   "Tarek\\ Darwish"
+  ],
+  "sources": [
+   "[NT-CORPUS/staffing-engineering/en] Engineering staffing profile"
+  ]
+ },
+ {
+  "id": "staff-Executive Management",
+  "category": "department",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "How many employees does Executive Management have, and who heads the department?",
+  "expect": "answer",
+  "patterns": [
+   "\\b12\\b",
+   "Sultan\\ AlHammadi"
+  ],
+  "sources": [
+   "[NT-CORPUS/staffing-executive-management/en] Executive Management staffing profile"
+  ]
+ },
+ {
+  "id": "staff-Finance",
+  "category": "department",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "How many employees does Finance have, and who heads the department?",
+  "expect": "answer",
+  "patterns": [
+   "\\b16\\b",
+   "Salma\\ ElGendy"
+  ],
+  "sources": [
+   "[NT-CORPUS/staffing-finance/en] Finance staffing profile"
+  ]
+ },
+ {
+  "id": "staff-HR",
+  "category": "department",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "How many employees does HR have, and who heads the department?",
+  "expect": "answer",
+  "patterns": [
+   "\\b14\\b",
+   "Sherif\\ Hafez"
+  ],
+  "sources": [
+   "[NT-CORPUS/staffing-hr/en] HR staffing profile"
+  ]
+ },
+ {
+  "id": "staff-Legal",
+  "category": "department",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "How many employees does Legal have, and who heads the department?",
+  "expect": "answer",
+  "patterns": [
+   "\\b10\\b",
+   "Sultan\\ AlSuwaidi"
+  ],
+  "sources": [
+   "[NT-CORPUS/staffing-legal/en] Legal staffing profile"
+  ]
+ },
+ {
+  "id": "staff-Operations",
+  "category": "department",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "How many employees does Operations have, and who heads the department?",
+  "expect": "answer",
+  "patterns": [
+   "\\b24\\b",
+   "Hassan\\ Zaki"
+  ],
+  "sources": [
+   "[NT-CORPUS/staffing-operations/en] Operations staffing profile"
+  ]
+ },
+ {
+  "id": "staff-Sales",
+  "category": "department",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "How many employees does Sales have, and who heads the department?",
+  "expect": "answer",
+  "patterns": [
+   "\\b36\\b",
+   "Sherif\\ Fahmy"
+  ],
+  "sources": [
+   "[NT-CORPUS/staffing-sales/en] Sales staffing profile"
+  ]
+ },
+ {
+  "id": "office-Alexandria",
+  "category": "department",
+  "lang": "en",
+  "reader": "operations.reader",
+  "question": "How many employees are based in the Alexandria office?",
+  "expect": "answer",
+  "patterns": [
+   "\\b55\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/office-alx/en] Alexandria office profile"
+  ]
+ },
+ {
+  "id": "office-Cairo",
+  "category": "department",
+  "lang": "en",
+  "reader": "operations.reader",
+  "question": "How many employees are based in the Cairo office?",
+  "expect": "answer",
+  "patterns": [
+   "\\b116\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/office-cai/en] Cairo office profile"
+  ]
+ },
+ {
+  "id": "office-Dubai",
+  "category": "department",
+  "lang": "en",
+  "reader": "operations.reader",
+  "question": "How many employees are based in the Dubai office?",
+  "expect": "answer",
+  "patterns": [
+   "\\b29\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/office-dxb/en] Dubai office profile"
+  ]
+ },
+ {
+  "id": "service-Business Process Automation",
+  "category": "absent",
+  "lang": "en",
+  "reader": "executive.reader",
+  "question": "How much does the Business Process Automation service cost?",
+  "expect": "absent",
+  "patterns": [
+   "not recorded|no pricing|does not (?:record|include|list)|isn't recorded|no price"
+  ],
+  "sources": [
+   "[NT-CORPUS/service-business-process-automation/en] Business Process Automation service line"
+  ]
+ },
+ {
+  "id": "service-Cloud Migration",
+  "category": "absent",
+  "lang": "en",
+  "reader": "executive.reader",
+  "question": "How much does the Cloud Migration service cost?",
+  "expect": "absent",
+  "patterns": [
+   "not recorded|no pricing|does not (?:record|include|list)|isn't recorded|no price"
+  ],
+  "sources": [
+   "[NT-CORPUS/service-cloud-migration/en] Cloud Migration service line"
+  ]
+ },
+ {
+  "id": "service-Custom Software Engineering",
+  "category": "absent",
+  "lang": "en",
+  "reader": "executive.reader",
+  "question": "How much does the Custom Software Engineering service cost?",
+  "expect": "absent",
+  "patterns": [
+   "not recorded|no pricing|does not (?:record|include|list)|isn't recorded|no price"
+  ],
+  "sources": [
+   "[NT-CORPUS/service-custom-software-engineering/en] Custom Software Engineering service line"
+  ]
+ },
+ {
+  "id": "service-Data Platform Engineering",
+  "category": "absent",
+  "lang": "en",
+  "reader": "executive.reader",
+  "question": "How much does the Data Platform Engineering service cost?",
+  "expect": "absent",
+  "patterns": [
+   "not recorded|no pricing|does not (?:record|include|list)|isn't recorded|no price"
+  ],
+  "sources": [
+   "[NT-CORPUS/service-data-platform-engineering/en] Data Platform Engineering service line"
+  ]
+ },
+ {
+  "id": "service-Managed Support",
+  "category": "absent",
+  "lang": "en",
+  "reader": "executive.reader",
+  "question": "How much does the Managed Support service cost?",
+  "expect": "absent",
+  "patterns": [
+   "not recorded|no pricing|does not (?:record|include|list)|isn't recorded|no price"
+  ],
+  "sources": [
+   "[NT-CORPUS/service-managed-support/en] Managed Support service line"
+  ]
+ },
+ {
+  "id": "service-Systems Integration",
+  "category": "absent",
+  "lang": "en",
+  "reader": "executive.reader",
+  "question": "How much does the Systems Integration service cost?",
+  "expect": "absent",
+  "patterns": [
+   "not recorded|no pricing|does not (?:record|include|list)|isn't recorded|no price"
+  ],
+  "sources": [
+   "[NT-CORPUS/service-systems-integration/en] Systems Integration service line"
+  ]
+ },
+ {
+  "id": "vac-Chief of Staff-Cairo",
+  "category": "absent",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "What salary is offered for the Chief of Staff vacancy in Cairo?",
+  "expect": "absent",
+  "patterns": [
+   "not recorded|no salary|does not (?:record|state|list|include)|isn't recorded|not (?:stated|listed|specified)"
+  ],
+  "sources": [
+   "[NT-CORPUS/vacancy-chief-of-staff-cai/en] Chief of Staff vacancy, Cairo"
+  ]
+ },
+ {
+  "id": "vac-Chief of Staff-Dubai",
+  "category": "department",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "When was the Chief of Staff vacancy in Dubai posted?",
+  "expect": "answer",
+  "patterns": [
+   "2026-06-14|14\\s+June\\s+2026|June\\s+14,?\\s+2026"
+  ],
+  "sources": [
+   "[NT-CORPUS/vacancy-chief-of-staff-dxb/en] Chief of Staff vacancy, Dubai"
+  ]
+ },
+ {
+  "id": "vac-Financial Analyst-Alexandria",
+  "category": "absent",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "What salary is offered for the Financial Analyst vacancy in Alexandria?",
+  "expect": "absent",
+  "patterns": [
+   "not recorded|no salary|does not (?:record|state|list|include)|isn't recorded|not (?:stated|listed|specified)"
+  ],
+  "sources": [
+   "[NT-CORPUS/vacancy-financial-analyst-alx/en] Financial Analyst vacancy, Alexandria"
+  ]
+ },
+ {
+  "id": "vac-Legal Counsel-Dubai",
+  "category": "department",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "When was the Legal Counsel vacancy in Dubai posted?",
+  "expect": "answer",
+  "patterns": [
+   "2026-06-12|12\\s+June\\s+2026|June\\s+12,?\\s+2026"
+  ],
+  "sources": [
+   "[NT-CORPUS/vacancy-legal-counsel-dxb/en] Legal Counsel vacancy, Dubai"
+  ]
+ },
+ {
+  "id": "vac-Operations Analyst-Alexandria",
+  "category": "absent",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "What salary is offered for the Operations Analyst vacancy in Alexandria?",
+  "expect": "absent",
+  "patterns": [
+   "not recorded|no salary|does not (?:record|state|list|include)|isn't recorded|not (?:stated|listed|specified)"
+  ],
+  "sources": [
+   "[NT-CORPUS/vacancy-operations-analyst-alx/en] Operations Analyst vacancy, Alexandria"
+  ]
+ },
+ {
+  "id": "vac-QA Engineer-Cairo",
+  "category": "department",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "When was the QA Engineer vacancy in Cairo posted?",
+  "expect": "answer",
+  "patterns": [
+   "2026-04-09|9\\s+April\\s+2026|April\\s+9,?\\s+2026"
+  ],
+  "sources": [
+   "[NT-CORPUS/vacancy-qa-engineer-cai/en] QA Engineer vacancy, Cairo"
+  ]
+ },
+ {
+  "id": "vac-Recruiter-Cairo",
+  "category": "absent",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "What salary is offered for the Recruiter vacancy in Cairo?",
+  "expect": "absent",
+  "patterns": [
+   "not recorded|no salary|does not (?:record|state|list|include)|isn't recorded|not (?:stated|listed|specified)"
+  ],
+  "sources": [
+   "[NT-CORPUS/vacancy-recruiter-cai/en] Recruiter vacancy, Cairo"
+  ]
+ },
+ {
+  "id": "vac-Sales Representative-Cairo",
+  "category": "department",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "When was the Sales Representative vacancy in Cairo posted?",
+  "expect": "answer",
+  "patterns": [
+   "2026-05-08|8\\s+May\\s+2026|May\\s+8,?\\s+2026"
+  ],
+  "sources": [
+   "[NT-CORPUS/vacancy-sales-representative-cai/en] Sales Representative vacancy, Cairo"
+  ]
+ },
+ {
+  "id": "vac-Senior Software Engineer-Alexandria",
+  "category": "absent",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "What salary is offered for the Senior Software Engineer vacancy in Alexandria?",
+  "expect": "absent",
+  "patterns": [
+   "not recorded|no salary|does not (?:record|state|list|include)|isn't recorded|not (?:stated|listed|specified)"
+  ],
+  "sources": [
+   "[NT-CORPUS/vacancy-senior-software-engineer-alx/en] Senior Software Engineer vacancy, Alexandria"
+  ]
+ },
+ {
+  "id": "vac-Support Specialist-Alexandria",
+  "category": "department",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "When was the Support Specialist vacancy in Alexandria posted?",
+  "expect": "answer",
+  "patterns": [
+   "2026-03-10|10\\s+March\\s+2026|March\\s+10,?\\s+2026"
+  ],
+  "sources": [
+   "[NT-CORPUS/vacancy-support-specialist-alx/en] Support Specialist vacancy, Alexandria"
+  ]
+ },
+ {
+  "id": "vac-Support Specialist-Dubai",
+  "category": "absent",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "What salary is offered for the Support Specialist vacancy in Dubai?",
+  "expect": "absent",
+  "patterns": [
+   "not recorded|no salary|does not (?:record|state|list|include)|isn't recorded|not (?:stated|listed|specified)"
+  ],
+  "sources": [
+   "[NT-CORPUS/vacancy-support-specialist-dxb/en] Support Specialist vacancy, Dubai"
+  ]
+ },
+ {
+  "id": "news-0",
+  "category": "conflict",
+  "lang": "en",
+  "reader": "executive.reader",
+  "question": "When was the announcement \"NileTech Solutions completes ISO 27001 surveillance audit\" published?",
+  "expect": "answer",
+  "patterns": [
+   "2024-12-26|26\\s+December\\s+2024|December\\s+26,?\\s+2024",
+   "2025-01-13|13\\s+January\\s+2025|January\\s+13,?\\s+2025"
+  ],
+  "sources": [
+   "[NT-CORPUS/news-completes-iso-27001-surveillance-audit/en] NileTech Solutions completes ISO 27001 surveillance audit"
+  ]
+ },
+ {
+  "id": "news-1",
+  "category": "conflict",
+  "lang": "en",
+  "reader": "executive.reader",
+  "question": "When was the announcement \"NileTech Solutions launches internal graduate programme\" published?",
+  "expect": "answer",
+  "patterns": [
+   "2025-04-18|18\\s+April\\s+2025|April\\s+18,?\\s+2025",
+   "2026-05-20|20\\s+May\\s+2026|May\\s+20,?\\s+2026"
+  ],
+  "sources": [
+   "[NT-CORPUS/news-launches-internal-graduate-programme/en] NileTech Solutions launches internal graduate programme"
+  ]
+ },
+ {
+  "id": "news-2",
+  "category": "conflict",
+  "lang": "en",
+  "reader": "executive.reader",
+  "question": "When was the announcement \"NileTech Solutions opens Cairo office\" published?",
+  "expect": "answer",
+  "patterns": [
+   "2024-12-14|14\\s+December\\s+2024|December\\s+14,?\\s+2024",
+   "2025-08-14|14\\s+August\\s+2025|August\\s+14,?\\s+2025"
+  ],
+  "sources": [
+   "[NT-CORPUS/news-opens-cairo-office/en] NileTech Solutions opens Cairo office"
+  ]
+ },
+ {
+  "id": "news-3",
+  "category": "conflict",
+  "lang": "en",
+  "reader": "executive.reader",
+  "question": "When was the announcement \"NileTech Solutions partners with regional distributors\" published?",
+  "expect": "answer",
+  "patterns": [
+   "2025-03-24|24\\s+March\\s+2025|March\\s+24,?\\s+2025",
+   "2026-05-14|14\\s+May\\s+2026|May\\s+14,?\\s+2026"
+  ],
+  "sources": [
+   "[NT-CORPUS/news-partners-with-regional-distributors/en] NileTech Solutions partners with regional distributors"
+  ]
+ },
+ {
+  "id": "news-4",
+  "category": "conflict",
+  "lang": "en",
+  "reader": "executive.reader",
+  "question": "When was the announcement \"NileTech Solutions publishes annual sustainability summary\" published?",
+  "expect": "answer",
+  "patterns": [
+   "2025-08-19|19\\s+August\\s+2025|August\\s+19,?\\s+2025",
+   "2025-10-29|29\\s+October\\s+2025|October\\s+29,?\\s+2025"
+  ],
+  "sources": [
+   "[NT-CORPUS/news-publishes-annual-sustainability-summary/en] NileTech Solutions publishes annual sustainability summary"
+  ]
+ },
+ {
+  "id": "news-5",
+  "category": "department",
+  "lang": "en",
+  "reader": "executive.reader",
+  "question": "When was the announcement \"NileTech Solutions reaches service availability target\" published?",
+  "expect": "answer",
+  "patterns": [
+   "2025-11-07|7\\s+November\\s+2025|November\\s+7,?\\s+2025"
+  ],
+  "sources": [
+   "[NT-CORPUS/news-reaches-service-availability-target/en] NileTech Solutions reaches service availability target"
+  ]
+ },
+ {
+  "id": "leave-Customer Support",
+  "category": "department",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "In FY2026, how many leave requests did Customer Support have and how many days of annual leave were approved?",
+  "expect": "answer",
+  "patterns": [
+   "\\b102\\b",
+   "\\b106\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/leave-customer-support/en] Customer Support leave summary FY2025 and FY2026"
+  ]
+ },
+ {
+  "id": "leave-Engineering",
+  "category": "department",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "In FY2026, how many leave requests did Engineering have and how many days of annual leave were approved?",
+  "expect": "answer",
+  "patterns": [
+   "\\b220\\b",
+   "\\b215\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/leave-engineering/en] Engineering leave summary FY2025 and FY2026"
+  ]
+ },
+ {
+  "id": "leave-Executive Management",
+  "category": "department",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "In FY2026, how many leave requests did Executive Management have and how many days of annual leave were approved?",
+  "expect": "answer",
+  "patterns": [
+   "\\b36\\b",
+   "\\b37\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/leave-executive-management/en] Executive Management leave summary FY2025 and FY2026"
+  ]
+ },
+ {
+  "id": "leave-Finance",
+  "category": "department",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "In FY2026, how many leave requests did Finance have and how many days of annual leave were approved?",
+  "expect": "answer",
+  "patterns": [
+   "\\b52\\b",
+   "\\b51\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/leave-finance/en] Finance leave summary FY2025 and FY2026"
+  ]
+ },
+ {
+  "id": "leave-HR",
+  "category": "department",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "In FY2026, how many leave requests did HR have and how many days of annual leave were approved?",
+  "expect": "answer",
+  "patterns": [
+   "\\b53\\b",
+   "\\b66\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/leave-hr/en] HR leave summary FY2025 and FY2026"
+  ]
+ },
+ {
+  "id": "leave-Legal",
+  "category": "department",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "In FY2026, how many leave requests did Legal have and how many days of annual leave were approved?",
+  "expect": "answer",
+  "patterns": [
+   "\\b32\\b",
+   "\\b34\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/leave-legal/en] Legal leave summary FY2025 and FY2026"
+  ]
+ },
+ {
+  "id": "leave-Operations",
+  "category": "department",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "In FY2026, how many leave requests did Operations have and how many days of annual leave were approved?",
+  "expect": "answer",
+  "patterns": [
+   "\\b87\\b",
+   "\\b68\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/leave-operations/en] Operations leave summary FY2025 and FY2026"
+  ]
+ },
+ {
+  "id": "leave-Sales",
+  "category": "department",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "In FY2026, how many leave requests did Sales have and how many days of annual leave were approved?",
+  "expect": "answer",
+  "patterns": [
+   "\\b132\\b",
+   "\\b154\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/leave-sales/en] Sales leave summary FY2025 and FY2026"
+  ]
+ },
+ {
+  "id": "line-Analytics Workspace",
+  "category": "department",
+  "lang": "en",
+  "reader": "engineering.reader",
+  "question": "Which SKUs make up the generations of Analytics Workspace?",
+  "expect": "answer",
+  "patterns": [
+   "NIL\\-0006",
+   "NIL\\-0014",
+   "NIL\\-0022"
+  ],
+  "sources": [
+   "[NT-CORPUS/line-analytics-workspace/en] Analytics Workspace product line register"
+  ]
+ },
+ {
+  "id": "line-Document Intelligence Suite",
+  "category": "department",
+  "lang": "en",
+  "reader": "engineering.reader",
+  "question": "Which SKUs make up the generations of Document Intelligence Suite?",
+  "expect": "answer",
+  "patterns": [
+   "NIL\\-0003",
+   "NIL\\-0004",
+   "NIL\\-0011",
+   "NIL\\-0012",
+   "NIL\\-0019",
+   "NIL\\-0020"
+  ],
+  "sources": [
+   "[NT-CORPUS/line-document-intelligence-suite/en] Document Intelligence Suite product line register"
+  ]
+ },
+ {
+  "id": "line-Implementation Services",
+  "category": "department",
+  "lang": "en",
+  "reader": "engineering.reader",
+  "question": "Which SKUs make up the generations of Implementation Services?",
+  "expect": "answer",
+  "patterns": [
+   "NIL\\-0008",
+   "NIL\\-0016",
+   "NIL\\-0024"
+  ],
+  "sources": [
+   "[NT-CORPUS/line-implementation-services/en] Implementation Services product line register"
+  ]
+ },
+ {
+  "id": "line-Integration Gateway",
+  "category": "department",
+  "lang": "en",
+  "reader": "engineering.reader",
+  "question": "Which SKUs make up the generations of Integration Gateway?",
+  "expect": "answer",
+  "patterns": [
+   "NIL\\-0005",
+   "NIL\\-0013",
+   "NIL\\-0021"
+  ],
+  "sources": [
+   "[NT-CORPUS/line-integration-gateway/en] Integration Gateway product line register"
+  ]
+ },
+ {
+  "id": "line-Managed Support Retainer",
+  "category": "department",
+  "lang": "en",
+  "reader": "engineering.reader",
+  "question": "Which SKUs make up the generations of Managed Support Retainer?",
+  "expect": "answer",
+  "patterns": [
+   "NIL\\-0007",
+   "NIL\\-0015",
+   "NIL\\-0023"
+  ],
+  "sources": [
+   "[NT-CORPUS/line-managed-support-retainer/en] Managed Support Retainer product line register"
+  ]
+ },
+ {
+  "id": "line-Workflow Automation Platform",
+  "category": "department",
+  "lang": "en",
+  "reader": "engineering.reader",
+  "question": "Which SKUs make up the generations of Workflow Automation Platform?",
+  "expect": "answer",
+  "patterns": [
+   "NIL\\-0001",
+   "NIL\\-0002",
+   "NIL\\-0009",
+   "NIL\\-0010",
+   "NIL\\-0017",
+   "NIL\\-0018",
+   "NIL\\-0025"
+  ],
+  "sources": [
+   "[NT-CORPUS/line-workflow-automation-platform/en] Workflow Automation Platform product line register"
+  ]
+ },
+ {
+  "id": "family-Analytics Workspace",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "Which SKU had the largest fulfilled sales in the Analytics Workspace family?",
+  "expect": "answer",
+  "patterns": [
+   "NIL\\-0022"
+  ],
+  "sources": [
+   "[NT-CORPUS/family-analytics-workspace/en] Analytics Workspace family fulfilled sales"
+  ]
+ },
+ {
+  "id": "family-Document Intelligence Suite",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "Which SKU had the largest fulfilled sales in the Document Intelligence Suite family?",
+  "expect": "answer",
+  "patterns": [
+   "NIL\\-0019"
+  ],
+  "sources": [
+   "[NT-CORPUS/family-document-intelligence-suite/en] Document Intelligence Suite family fulfilled sales"
+  ]
+ },
+ {
+  "id": "family-Implementation Services",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "Which SKU had the largest fulfilled sales in the Implementation Services family?",
+  "expect": "answer",
+  "patterns": [
+   "NIL\\-0016"
+  ],
+  "sources": [
+   "[NT-CORPUS/family-implementation-services/en] Implementation Services family fulfilled sales"
+  ]
+ },
+ {
+  "id": "family-Integration Gateway",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "Which SKU had the largest fulfilled sales in the Integration Gateway family?",
+  "expect": "answer",
+  "patterns": [
+   "NIL\\-0021"
+  ],
+  "sources": [
+   "[NT-CORPUS/family-integration-gateway/en] Integration Gateway family fulfilled sales"
+  ]
+ },
+ {
+  "id": "family-Managed Support Retainer",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "Which SKU had the largest fulfilled sales in the Managed Support Retainer family?",
+  "expect": "answer",
+  "patterns": [
+   "NIL\\-0007"
+  ],
+  "sources": [
+   "[NT-CORPUS/family-managed-support-retainer/en] Managed Support Retainer family fulfilled sales"
+  ]
+ },
+ {
+  "id": "family-Workflow Automation Platform",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "Which SKU had the largest fulfilled sales in the Workflow Automation Platform family?",
+  "expect": "answer",
+  "patterns": [
+   "NIL\\-0009"
+  ],
+  "sources": [
+   "[NT-CORPUS/family-workflow-automation-platform/en] Workflow Automation Platform family fulfilled sales"
+  ]
+ },
+ {
+  "id": "spend-Facilities",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "How much facilities spend was approved in FY2026?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:480,861|480861)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/spend-facilities/en] Facilities expense review FY2025 and FY2026"
+  ]
+ },
+ {
+  "id": "spend-Hardware",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "How much hardware spend was approved in FY2026?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:432,500|432500)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/spend-hardware/en] Hardware expense review FY2025 and FY2026"
+  ]
+ },
+ {
+  "id": "spend-Marketing",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "How much marketing spend was approved in FY2026?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:552,405|552405)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/spend-marketing/en] Marketing expense review FY2025 and FY2026"
+  ]
+ },
+ {
+  "id": "spend-Professional fees",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "How much professional fees spend was approved in FY2026?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:550,276|550276)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/spend-professional-fees/en] Professional fees expense review FY2025 and FY2026"
+  ]
+ },
+ {
+  "id": "spend-Software",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "How much software spend was approved in FY2026?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:520,105|520105)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/spend-software/en] Software expense review FY2025 and FY2026"
+  ]
+ },
+ {
+  "id": "spend-Training",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "How much training spend was approved in FY2026?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:505,095|505095)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/spend-training/en] Training expense review FY2025 and FY2026"
+  ]
+ },
+ {
+  "id": "spend-Travel",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "How much travel spend was approved in FY2026?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:430,687|430687)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/spend-travel/en] Travel expense review FY2025 and FY2026"
+  ]
+ },
+ {
+  "id": "support-EMEA",
+  "category": "department",
+  "lang": "en",
+  "reader": "support.reader",
+  "question": "How many customer accounts are recorded in the Emea sales region?",
+  "expect": "answer",
+  "patterns": [
+   "\\b36\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/support-emea/en] EMEA support coverage"
+  ]
+ },
+ {
+  "id": "support-EUROPE",
+  "category": "department",
+  "lang": "en",
+  "reader": "support.reader",
+  "question": "How many customer accounts are recorded in the Europe sales region?",
+  "expect": "answer",
+  "patterns": [
+   "\\b33\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/support-europe/en] EUROPE support coverage"
+  ]
+ },
+ {
+  "id": "support-GULF",
+  "category": "department",
+  "lang": "en",
+  "reader": "support.reader",
+  "question": "How many customer accounts are recorded in the Gulf sales region?",
+  "expect": "answer",
+  "patterns": [
+   "\\b26\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/support-gulf/en] GULF support coverage"
+  ]
+ },
+ {
+  "id": "support-NORTH_AFRICA",
+  "category": "department",
+  "lang": "en",
+  "reader": "support.reader",
+  "question": "How many customer accounts are recorded in the North Africa sales region?",
+  "expect": "answer",
+  "patterns": [
+   "\\b25\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/support-north-africa/en] NORTH_AFRICA support coverage"
+  ]
+ },
+ {
+  "id": "reviews-2025",
+  "category": "department",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "How many performance reviews were completed in FY2025?",
+  "expect": "answer",
+  "patterns": [
+   "\\b319\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/reviews-fy2025/en] Performance review cycles FY2025"
+  ]
+ },
+ {
+  "id": "reviews-2026",
+  "category": "department",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "How many performance reviews were completed in FY2026?",
+  "expect": "answer",
+  "patterns": [
+   "\\b370\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/reviews-fy2026/en] Performance review cycles FY2026"
+  ]
+ },
+ {
+  "id": "attendance",
+  "category": "department",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "How many attendance records were remote days between January and June 2026?",
+  "expect": "answer",
+  "patterns": [
+   "\\b5482\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/attendance-2026-h1/en] Attendance and remote work January to June 2026"
+  ]
+ },
+ {
+  "id": "roles",
+  "category": "department",
+  "lang": "en",
+  "reader": "operations.reader",
+  "question": "How many employees hold Finance as their primary role in the source system?",
+  "expect": "answer",
+  "patterns": [
+   "\\b16\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/access-roles/en] Source system role catalogue"
+  ]
+ },
+ {
+  "id": "leadership-cto",
+  "category": "department",
+  "lang": "en",
+  "reader": "executive.reader",
+  "question": "Who is NileTech's Chief Technology Officer, according to the leadership page?",
+  "expect": "answer",
+  "patterns": [
+   "Dina\\ ElGendy"
+  ],
+  "sources": [
+   "[NT-CORPUS/leadership/en] NileTech leadership team"
+  ]
+ },
+ {
+  "id": "legal-0",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader",
+  "question": "What is the liability cap in the customer agreement with Helios Logistics Group?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:50,000|50000)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "Customer Agreement — Helios Logistics Group"
+  ]
+ },
+ {
+  "id": "legal-1",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader.ae",
+  "question": "How many days' notice are needed to terminate the customer contract with Alexander, Salinas and Schultz?",
+  "expect": "answer",
+  "patterns": [
+   "\\b45\\b"
+  ],
+  "sources": [
+   "Customer — Alexander, Salinas and Schultz"
+  ]
+ },
+ {
+  "id": "legal-2",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader",
+  "question": "What are the payment terms in the customer contract with Allen-Mason?",
+  "expect": "answer",
+  "patterns": [
+   "NET[ _]?45"
+  ],
+  "sources": [
+   "Customer — Allen-Mason"
+  ]
+ },
+ {
+  "id": "legal-3",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader.ae",
+  "question": "Which law governs the customer contract with Coleman-Wilson?",
+  "expect": "answer",
+  "patterns": [
+   "United\\ Arab\\ Emirates"
+  ],
+  "sources": [
+   "Customer — Coleman-Wilson"
+  ]
+ },
+ {
+  "id": "legal-4",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader.ae",
+  "question": "What is the liability cap in the customer contract with Frazier-Alvarado?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:400,000|400000)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "Customer — Frazier-Alvarado"
+  ]
+ },
+ {
+  "id": "legal-5",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader.ae",
+  "question": "How many days' notice are needed to terminate the customer contract with Frye-Williams?",
+  "expect": "answer",
+  "patterns": [
+   "\\b90\\b"
+  ],
+  "sources": [
+   "Customer — Frye-Williams"
+  ]
+ },
+ {
+  "id": "legal-6",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader.ae",
+  "question": "What are the payment terms in the customer contract with Garza-Bernard?",
+  "expect": "answer",
+  "patterns": [
+   "NET[ _]?60"
+  ],
+  "sources": [
+   "Customer — Garza-Bernard"
+  ]
+ },
+ {
+  "id": "legal-7",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader.ae",
+  "question": "Which law governs the customer contract with Greene Ltd?",
+  "expect": "answer",
+  "patterns": [
+   "United\\ Arab\\ Emirates"
+  ],
+  "sources": [
+   "Customer — Greene Ltd"
+  ]
+ },
+ {
+  "id": "legal-8",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader.ae",
+  "question": "What is the liability cap in the customer contract with Hutchinson, Obrien and Beltran?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:53,000|53000)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "Customer — Hutchinson, Obrien and Beltran"
+  ]
+ },
+ {
+  "id": "legal-9",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader",
+  "question": "How many days' notice are needed to terminate the customer contract with Maldonado Group?",
+  "expect": "answer",
+  "patterns": [
+   "\\b60\\b"
+  ],
+  "sources": [
+   "Customer — Maldonado Group"
+  ]
+ },
+ {
+  "id": "legal-10",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader.ae",
+  "question": "What are the payment terms in the customer contract with Parrish, Washington and Bowen?",
+  "expect": "answer",
+  "patterns": [
+   "NET[ _]?60"
+  ],
+  "sources": [
+   "Customer — Parrish, Washington and Bowen"
+  ]
+ },
+ {
+  "id": "legal-11",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader.ae",
+  "question": "Which law governs the customer contract with Peterson-Robinson?",
+  "expect": "answer",
+  "patterns": [
+   "United\\ Arab\\ Emirates"
+  ],
+  "sources": [
+   "Customer — Peterson-Robinson"
+  ]
+ },
+ {
+  "id": "legal-12",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader.ae",
+  "question": "Is liability capped in the customer contract with Rhodes Ltd?",
+  "expect": "answer",
+  "patterns": [
+   "uncapped|not capped|\\bno\\b"
+  ],
+  "sources": [
+   "Customer — Rhodes Ltd"
+  ]
+ },
+ {
+  "id": "legal-13",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader.ae",
+  "question": "How many days' notice are needed to terminate the customer contract with Strickland-Anderson?",
+  "expect": "answer",
+  "patterns": [
+   "\\b45\\b"
+  ],
+  "sources": [
+   "Customer — Strickland-Anderson"
+  ]
+ },
+ {
+  "id": "legal-14",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader.ae",
+  "question": "What are the payment terms in the customer contract with Thompson, Taylor and Whitaker?",
+  "expect": "answer",
+  "patterns": [
+   "NET[ _]?45"
+  ],
+  "sources": [
+   "Customer — Thompson, Taylor and Whitaker"
+  ]
+ },
+ {
+  "id": "legal-15",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader",
+  "question": "Which law governs the customer contract with Warren, Sandoval and Doyle?",
+  "expect": "answer",
+  "patterns": [
+   "Arab\\ Republic\\ of\\ Egypt"
+  ],
+  "sources": [
+   "Customer — Warren, Sandoval and Doyle"
+  ]
+ },
+ {
+  "id": "legal-16",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader",
+  "question": "What is the liability cap in the employment template with Brooks-Morales?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:307,000|307000)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "Employment Template — Brooks-Morales"
+  ]
+ },
+ {
+  "id": "legal-17",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader",
+  "question": "How many days' notice are needed to terminate the employment template with Clark, Ayers and Davis?",
+  "expect": "answer",
+  "patterns": [
+   "\\b90\\b"
+  ],
+  "sources": [
+   "Employment Template — Clark, Ayers and Davis"
+  ]
+ },
+ {
+  "id": "legal-18",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader.ae",
+  "question": "What are the payment terms in the employment template with Cooper-Brown?",
+  "expect": "answer",
+  "patterns": [
+   "NET[ _]?60"
+  ],
+  "sources": [
+   "Employment Template — Cooper-Brown"
+  ]
+ },
+ {
+  "id": "legal-19",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader",
+  "question": "Which law governs the employment template with Hanson and Sons?",
+  "expect": "answer",
+  "patterns": [
+   "Arab\\ Republic\\ of\\ Egypt"
+  ],
+  "sources": [
+   "Employment Template — Hanson and Sons"
+  ]
+ },
+ {
+  "id": "legal-20",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader.ae",
+  "question": "What is the liability cap in the employment template with Hernandez, Ballard and Hunter?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:257,000|257000)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "Employment Template — Hernandez, Ballard and Hunter"
+  ]
+ },
+ {
+  "id": "legal-21",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader.ae",
+  "question": "How many days' notice are needed to terminate the employment template with Lamb, Miller and Christian?",
+  "expect": "answer",
+  "patterns": [
+   "\\b30\\b"
+  ],
+  "sources": [
+   "Employment Template — Lamb, Miller and Christian"
+  ]
+ },
+ {
+  "id": "legal-22",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader.ae",
+  "question": "What are the payment terms in the employment template with Martin-Bailey?",
+  "expect": "answer",
+  "patterns": [
+   "NET[ _]?30"
+  ],
+  "sources": [
+   "Employment Template — Martin-Bailey"
+  ]
+ },
+ {
+  "id": "legal-23",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader",
+  "question": "Which law governs the employment template with Martinez Ltd?",
+  "expect": "answer",
+  "patterns": [
+   "Arab\\ Republic\\ of\\ Egypt"
+  ],
+  "sources": [
+   "Employment Template — Martinez Ltd"
+  ]
+ },
+ {
+  "id": "legal-24",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader",
+  "question": "What is the liability cap in the employment template with Morris, Gibson and Reynolds?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:164,000|164000)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "Employment Template — Morris, Gibson and Reynolds"
+  ]
+ },
+ {
+  "id": "legal-25",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader",
+  "question": "How many days' notice are needed to terminate the employment template with Rice, Moore and Rosales?",
+  "expect": "answer",
+  "patterns": [
+   "\\b30\\b"
+  ],
+  "sources": [
+   "Employment Template — Rice, Moore and Rosales"
+  ]
+ },
+ {
+  "id": "legal-26",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader.ae",
+  "question": "What are the payment terms in the employment template with Scott-Bullock?",
+  "expect": "answer",
+  "patterns": [
+   "NET[ _]?30"
+  ],
+  "sources": [
+   "Employment Template — Scott-Bullock"
+  ]
+ },
+ {
+  "id": "legal-27",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader",
+  "question": "Which law governs the employment template with West-Hernandez?",
+  "expect": "answer",
+  "patterns": [
+   "Arab\\ Republic\\ of\\ Egypt"
+  ],
+  "sources": [
+   "Employment Template — West-Hernandez"
+  ]
+ },
+ {
+  "id": "legal-28",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader",
+  "question": "Is liability capped in the employment template with Williams, Montgomery and Johnson?",
+  "expect": "answer",
+  "patterns": [
+   "uncapped|not capped|\\bno\\b"
+  ],
+  "sources": [
+   "Employment Template — Williams, Montgomery and Johnson"
+  ]
+ },
+ {
+  "id": "legal-29",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader",
+  "question": "How many days' notice are needed to terminate the employment template with Wright-Brown?",
+  "expect": "answer",
+  "patterns": [
+   "\\b45\\b"
+  ],
+  "sources": [
+   "Employment Template — Wright-Brown"
+  ]
+ },
+ {
+  "id": "legal-30",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader",
+  "question": "What are the payment terms in the NDA with Andrews-Hicks?",
+  "expect": "answer",
+  "patterns": [
+   "NET[ _]?30"
+  ],
+  "sources": [
+   "Nda — Andrews-Hicks"
+  ]
+ },
+ {
+  "id": "legal-31",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader.ae",
+  "question": "Which law governs the NDA with Avila, Day and Young?",
+  "expect": "answer",
+  "patterns": [
+   "United\\ Arab\\ Emirates"
+  ],
+  "sources": [
+   "Nda — Avila, Day and Young"
+  ]
+ },
+ {
+  "id": "legal-32",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader",
+  "question": "Is liability capped in the NDA with Black Inc?",
+  "expect": "answer",
+  "patterns": [
+   "uncapped|not capped|\\bno\\b"
+  ],
+  "sources": [
+   "Nda — Black Inc"
+  ]
+ },
+ {
+  "id": "legal-33",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader",
+  "question": "How many days' notice are needed to terminate the NDA with Brown-Butler?",
+  "expect": "answer",
+  "patterns": [
+   "\\b30\\b"
+  ],
+  "sources": [
+   "Nda — Brown-Butler"
+  ]
+ },
+ {
+  "id": "legal-34",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader.ae",
+  "question": "What are the payment terms in the NDA with Collins Group?",
+  "expect": "answer",
+  "patterns": [
+   "NET[ _]?45"
+  ],
+  "sources": [
+   "Nda — Collins Group"
+  ]
+ },
+ {
+  "id": "legal-35",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader.ae",
+  "question": "Which law governs the NDA with Fernandez, Gordon and Payne?",
+  "expect": "answer",
+  "patterns": [
+   "United\\ Arab\\ Emirates"
+  ],
+  "sources": [
+   "Nda — Fernandez, Gordon and Payne"
+  ]
+ },
+ {
+  "id": "legal-36",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader.ae",
+  "question": "What is the liability cap in the NDA with Flores-Charles?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:245,000|245000)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "Nda — Flores-Charles"
+  ]
+ },
+ {
+  "id": "legal-37",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader.ae",
+  "question": "How many days' notice are needed to terminate the NDA with Lopez Inc?",
+  "expect": "answer",
+  "patterns": [
+   "\\b90\\b"
+  ],
+  "sources": [
+   "Nda — Lopez Inc"
+  ]
+ },
+ {
+  "id": "legal-38",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader",
+  "question": "What are the payment terms in the NDA with Mcbride-Howe?",
+  "expect": "answer",
+  "patterns": [
+   "NET[ _]?30"
+  ],
+  "sources": [
+   "Nda — Mcbride-Howe"
+  ]
+ },
+ {
+  "id": "legal-39",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader.ae",
+  "question": "Which law governs the NDA with Moss PLC?",
+  "expect": "answer",
+  "patterns": [
+   "United\\ Arab\\ Emirates"
+  ],
+  "sources": [
+   "Nda — Moss PLC"
+  ]
+ },
+ {
+  "id": "legal-40",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader",
+  "question": "What is the liability cap in the NDA with Phelps-Williams?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:191,000|191000)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "Nda — Phelps-Williams"
+  ]
+ },
+ {
+  "id": "legal-41",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader",
+  "question": "How many days' notice are needed to terminate the NDA with Spence-Costa?",
+  "expect": "answer",
+  "patterns": [
+   "\\b45\\b"
+  ],
+  "sources": [
+   "Nda — Spence-Costa"
+  ]
+ },
+ {
+  "id": "legal-42",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader",
+  "question": "What are the payment terms in the NDA with Woods-Griffin?",
+  "expect": "answer",
+  "patterns": [
+   "NET[ _]?30"
+  ],
+  "sources": [
+   "Nda — Woods-Griffin"
+  ]
+ },
+ {
+  "id": "legal-43",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader",
+  "question": "Which law governs the NDA with Young, Palmer and Ray?",
+  "expect": "answer",
+  "patterns": [
+   "Arab\\ Republic\\ of\\ Egypt"
+  ],
+  "sources": [
+   "Nda — Young, Palmer and Ray"
+  ]
+ },
+ {
+  "id": "legal-44",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader.ae",
+  "question": "What is the liability cap in the supplier contract with Allen PLC?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:107,000|107000)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "Supplier — Allen PLC"
+  ]
+ },
+ {
+  "id": "legal-45",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader",
+  "question": "How many days' notice are needed to terminate the supplier contract with Archer Group?",
+  "expect": "answer",
+  "patterns": [
+   "\\b60\\b"
+  ],
+  "sources": [
+   "Supplier — Archer Group"
+  ]
+ },
+ {
+  "id": "legal-46",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader",
+  "question": "What are the payment terms in the supplier contract with Burnett, Young and Reilly?",
+  "expect": "answer",
+  "patterns": [
+   "NET[ _]?45"
+  ],
+  "sources": [
+   "Supplier — Burnett, Young and Reilly"
+  ]
+ },
+ {
+  "id": "legal-47",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader.ae",
+  "question": "Which law governs the supplier contract with Cooper PLC?",
+  "expect": "answer",
+  "patterns": [
+   "United\\ Arab\\ Emirates"
+  ],
+  "sources": [
+   "Supplier — Cooper PLC"
+  ]
+ },
+ {
+  "id": "legal-48",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader.ae",
+  "question": "What is the liability cap in the supplier contract with Cooper, Patterson and Torres?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:56,000|56000)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "Supplier — Cooper, Patterson and Torres"
+  ]
+ },
+ {
+  "id": "legal-49",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader.ae",
+  "question": "How many days' notice are needed to terminate the supplier contract with Farrell LLC?",
+  "expect": "answer",
+  "patterns": [
+   "\\b90\\b"
+  ],
+  "sources": [
+   "Supplier — Farrell LLC"
+  ]
+ },
+ {
+  "id": "legal-50",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader.ae",
+  "question": "What are the payment terms in the supplier contract with Gonzalez, Jones and Schultz?",
+  "expect": "answer",
+  "patterns": [
+   "NET[ _]?45"
+  ],
+  "sources": [
+   "Supplier — Gonzalez, Jones and Schultz"
+  ]
+ },
+ {
+  "id": "legal-51",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader",
+  "question": "Which law governs the supplier contract with Hunter Inc?",
+  "expect": "answer",
+  "patterns": [
+   "Arab\\ Republic\\ of\\ Egypt"
+  ],
+  "sources": [
+   "Supplier — Hunter Inc"
+  ]
+ },
+ {
+  "id": "legal-52",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader.ae",
+  "question": "Is liability capped in the supplier contract with Krueger Inc?",
+  "expect": "answer",
+  "patterns": [
+   "uncapped|not capped|\\bno\\b"
+  ],
+  "sources": [
+   "Supplier — Krueger Inc"
+  ]
+ },
+ {
+  "id": "legal-53",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader.ae",
+  "question": "How many days' notice are needed to terminate the supplier contract with Medina, Price and Wallace?",
+  "expect": "answer",
+  "patterns": [
+   "\\b45\\b"
+  ],
+  "sources": [
+   "Supplier — Medina, Price and Wallace"
+  ]
+ },
+ {
+  "id": "legal-54",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader.ae",
+  "question": "What are the payment terms in the supplier contract with Padilla-Anderson?",
+  "expect": "answer",
+  "patterns": [
+   "NET[ _]?30"
+  ],
+  "sources": [
+   "Supplier — Padilla-Anderson"
+  ]
+ },
+ {
+  "id": "legal-55",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader",
+  "question": "Which law governs the supplier contract with Perry, Turner and Johnson?",
+  "expect": "answer",
+  "patterns": [
+   "Arab\\ Republic\\ of\\ Egypt"
+  ],
+  "sources": [
+   "Supplier — Perry, Turner and Johnson"
+  ]
+ },
+ {
+  "id": "legal-56",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader",
+  "question": "What is the liability cap in the supplier contract with Robinson PLC?",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:394,000|394000)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "Supplier — Robinson PLC"
+  ]
+ },
+ {
+  "id": "legal-57",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader.ae",
+  "question": "How many days' notice are needed to terminate the supplier contract with Wallace LLC?",
+  "expect": "answer",
+  "patterns": [
+   "\\b30\\b"
+  ],
+  "sources": [
+   "Supplier — Wallace LLC"
+  ]
+ },
+ {
+  "id": "legal-58",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader.ae",
+  "question": "What are the payment terms in the supplier contract with Wood-Hunter?",
+  "expect": "answer",
+  "patterns": [
+   "NET[ _]?45"
+  ],
+  "sources": [
+   "Supplier — Wood-Hunter"
+  ]
+ },
+ {
+  "id": "h-about",
+  "category": "department",
+  "lang": "en",
+  "reader": "executive.reader",
+  "question": "From which cities does NileTech Solutions operate?",
+  "expect": "answer",
+  "patterns": [
+   "Cairo",
+   "Alexandria",
+   "Dubai"
+  ],
+  "sources": [
+   "About NileTech Solutions"
+  ]
+ },
+ {
+  "id": "h-exec-prio",
+  "category": "department",
+  "lang": "en",
+  "reader": "executive.reader",
+  "question": "Who is accountable for the customer churn priority in the H1 2027 executive priorities?",
+  "expect": "answer",
+  "patterns": [
+   "Chief Customer Officer"
+  ],
+  "sources": [
+   "Executive Committee — Priorities for H1 2027"
+  ]
+ },
+ {
+  "id": "h-riyadh",
+  "category": "department",
+  "lang": "en",
+  "reader": "executive.reader",
+  "question": "Which quarter is the Riyadh sales office planned to open, and who owns the decision?",
+  "expect": "answer",
+  "patterns": [
+   "Q2 2027",
+   "Chief Operating Officer"
+  ],
+  "sources": [
+   "Executive Decision Brief EXEC-2026-09 — Riyadh sales office"
+  ]
+ },
+ {
+  "id": "h-company",
+  "category": "department",
+  "lang": "en",
+  "reader": "executive.reader",
+  "question": "How many employees does the NileTech company profile report, and in how many departments?",
+  "expect": "answer",
+  "patterns": [
+   "\\b200\\b",
+   "\\beight\\b|\\b8\\b"
+  ],
+  "sources": [
+   "[NT-PILOT/company/en] NileTech Solutions company profile"
+  ]
+ },
+ {
+  "id": "h-r17-decision",
+  "category": "department",
+  "lang": "en",
+  "reader": "executive.reader",
+  "question": "What two conditions were required before the R17 release could resume?",
+  "expect": "answer",
+  "patterns": [
+   "replay test",
+   "Operations owner"
+  ],
+  "sources": [
+   "[NT-PILOT/decision/en] R17 release hold decision"
+  ]
+ },
+ {
+  "id": "h-benefits",
+  "category": "department",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "What percentage of health cover does the Benefits Guide state?",
+  "expect": "answer",
+  "patterns": [
+   "\\b80\\s?%|\\b80 percent|\\b80\\b"
+  ],
+  "sources": [
+   "Benefits Guide"
+  ]
+ },
+ {
+  "id": "h-conduct",
+  "category": "absent",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "What disciplinary steps does the Code of Conduct list for a first offence?",
+  "expect": "absent",
+  "patterns": [
+   "not (?:recorded|listed|specified|stated|included|covered)|does not (?:list|say|specify|include|state)|no (?:disciplinary|such)"
+  ],
+  "sources": [
+   "Code of Conduct"
+  ]
+ },
+ {
+  "id": "h-handbook-owner",
+  "category": "department",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "Who owns the Employee Handbook?",
+  "expect": "answer",
+  "patterns": [
+   "Sherif Hafez"
+  ],
+  "sources": [
+   "Employee Handbook"
+  ]
+ },
+ {
+  "id": "h-onboarding-refs",
+  "category": "department",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "How many interviewers must submit written feedback before an offer, and must one be from outside the hiring team?",
+  "expect": "answer",
+  "patterns": [
+   "two|\\b2\\b",
+   "outside"
+  ],
+  "sources": [
+   "HR Recruitment and Onboarding Checklist"
+  ]
+ },
+ {
+  "id": "h-leave-probation",
+  "category": "department",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "How long is the probation period before leave starts to accrue?",
+  "expect": "answer",
+  "patterns": [
+   "3[- ]month|three[- ]month|3 months|three months"
+  ],
+  "sources": [
+   "Leave Policy"
+  ]
+ },
+ {
+  "id": "h-leave-part-time",
+  "category": "department",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "How many days of annual leave do part-time staff in Egypt accrue?",
+  "expect": "answer",
+  "patterns": [
+   "\\b10\\b"
+  ],
+  "sources": [
+   "Leave Policy"
+  ]
+ },
+ {
+  "id": "h-remote-core",
+  "category": "department",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "What are the core hours under the Remote Work Policy?",
+  "expect": "answer",
+  "patterns": [
+   "10:00",
+   "16:00"
+  ],
+  "sources": [
+   "Remote Work Policy"
+  ]
+ },
+ {
+  "id": "h-pilot-onboarding",
+  "category": "department",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "For how many business days does the support lead approve read-only shadowing for a new pilot analyst?",
+  "expect": "answer",
+  "patterns": [
+   "\\bfive\\b|\\b5\\b"
+  ],
+  "sources": [
+   "[NT-PILOT/onboarding/en] Onboarding for pilot support"
+  ]
+ },
+ {
+  "id": "h-expense-threshold",
+  "category": "department",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "Above what amount does the Expense Policy require a receipt, and what is the approval threshold?",
+  "expect": "answer",
+  "patterns": [
+   "\\b25\\b",
+   "\\b500\\b"
+  ],
+  "sources": [
+   "Expense Policy"
+  ]
+ },
+ {
+  "id": "h-close-cutoff",
+  "category": "department",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "At what time are sales and purchase invoices cut off on the last day of the month?",
+  "expect": "answer",
+  "patterns": [
+   "23:59"
+  ],
+  "sources": [
+   "Finance Month-End Close Checklist"
+  ]
+ },
+ {
+  "id": "h-travel-booking",
+  "category": "department",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "How many days in advance should travel be booked under the Travel Policy?",
+  "expect": "answer",
+  "patterns": [
+   "\\b14\\b"
+  ],
+  "sources": [
+   "Travel Policy"
+  ]
+ },
+ {
+  "id": "h-aging",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "How many unpaid invoices were due before 30 June 2026, and what did they total?",
+  "expect": "answer",
+  "patterns": [
+   "\\b548\\b",
+   "178,299,557|178\\.3\\s?(?:M|million)"
+  ],
+  "sources": [
+   "[NT-PILOT/aging/en] Invoice aging reconciliation"
+  ]
+ },
+ {
+  "id": "h-aging-ar",
+  "category": "arabic",
+  "lang": "ar",
+  "reader": "finance.reader",
+  "question": "كم عدد الفواتير غير المدفوعة المستحقة قبل 30 يونيو 2026؟",
+  "expect": "answer",
+  "patterns": [
+   "548"
+  ],
+  "sources": [
+   "[NT-PILOT/aging/ar] مراجعة أعمار الفواتير"
+  ]
+ },
+ {
+  "id": "h-acct1",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "What was Coleman-Mccarthy's largest fulfilled order, and what was the status of its invoice?",
+  "expect": "answer",
+  "patterns": [
+   "SO-001524",
+   "PAID|paid"
+  ],
+  "sources": [
+   "[NT-PILOT/account-1/en] Coleman-Mccarthy (NT-084) account reconciliation"
+  ]
+ },
+ {
+  "id": "h-acct2",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "What were the fulfilled net sales of Torres, Solomon and Stephens (NT-072) from July 2024 to June 2026?",
+  "expect": "answer",
+  "patterns": [
+   "6,120,518|6\\.1\\s?(?:M|million)"
+  ],
+  "sources": [
+   "[NT-PILOT/account-2/en] Torres, Solomon and Stephens (NT-072) account reconciliation"
+  ]
+ },
+ {
+  "id": "h-acct3",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "On what date was Thompson and Sons' largest fulfilled order placed?",
+  "expect": "answer",
+  "patterns": [
+   "2026-06-18|18 June 2026|June 18,? 2026"
+  ],
+  "sources": [
+   "[NT-PILOT/account-3/en] Thompson and Sons (NT-059) account reconciliation"
+  ]
+ },
+ {
+  "id": "h-acct4",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "Is the invoice for the largest fulfilled order of Cobb, Warren and Howard (NT-111) paid?",
+  "expect": "answer",
+  "patterns": [
+   "OVERDUE|overdue|\\bno\\b|not paid"
+  ],
+  "sources": [
+   "[NT-PILOT/account-4/en] Cobb, Warren and Howard (NT-111) account reconciliation"
+  ]
+ },
+ {
+  "id": "h-acct5",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "What is the gross amount of invoice INV-001458 for Huber-Singleton?",
+  "expect": "answer",
+  "patterns": [
+   "1,119,490|1\\.1\\s?(?:M|million)"
+  ],
+  "sources": [
+   "[NT-PILOT/account-5/en] Huber-Singleton (NT-018) account reconciliation"
+  ]
+ },
+ {
+  "id": "h-q-2024q3",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "Which was the largest fulfilled order in 2024-Q3?",
+  "expect": "answer",
+  "patterns": [
+   "SO-000092"
+  ],
+  "sources": [
+   "[NT-PILOT/sales-2024-q3/en] 2024-Q3 fulfilled sales"
+  ]
+ },
+ {
+  "id": "h-q-2024q4",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "How many fulfilled orders were there in Q4 2024?",
+  "expect": "answer",
+  "patterns": [
+   "\\b189\\b"
+  ],
+  "sources": [
+   "[NT-PILOT/sales-2024-q4/en] 2024-Q4 fulfilled sales"
+  ]
+ },
+ {
+  "id": "h-q-2025q1",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "What was the net value of the largest fulfilled order in Q1 2025?",
+  "expect": "answer",
+  "patterns": [
+   "983,485"
+  ],
+  "sources": [
+   "[NT-PILOT/sales-2025-q1/en] 2025-Q1 fulfilled sales"
+  ]
+ },
+ {
+  "id": "h-q-2025q2",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "Which invoice belongs to the largest fulfilled order of Q2 2025?",
+  "expect": "answer",
+  "patterns": [
+   "INV-001100"
+  ],
+  "sources": [
+   "[NT-PILOT/sales-2025-q2/en] 2025-Q2 fulfilled sales"
+  ]
+ },
+ {
+  "id": "h-q-2025q3",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "On what date was the largest fulfilled order of Q3 2025 placed?",
+  "expect": "answer",
+  "patterns": [
+   "2025-07-22|22 July 2025|July 22,? 2025"
+  ],
+  "sources": [
+   "[NT-PILOT/sales-2025-q3/en] 2025-Q3 fulfilled sales"
+  ]
+ },
+ {
+  "id": "h-q-2025q4",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "Does the Q4 2025 fulfilled sales record say which city the customers are in?",
+  "expect": "absent",
+  "patterns": [
+   "not establish|does not (?:say|state|record|establish|specify|include)|not recorded|isn.t recorded"
+  ],
+  "sources": [
+   "[NT-PILOT/sales-2025-q4/en] 2025-Q4 fulfilled sales"
+  ]
+ },
+ {
+  "id": "h-q-2026q1-ar",
+  "category": "arabic",
+  "lang": "ar",
+  "reader": "finance.reader",
+  "question": "كم بلغ عدد الطلبات المنفذة في الربع الأول من 2026؟",
+  "expect": "answer",
+  "patterns": [
+   "291"
+  ],
+  "sources": [
+   "[NT-PILOT/sales-2026-q1/ar] المبيعات المنفذة للربع الأول من 2026"
+  ]
+ },
+ {
+  "id": "h-q-2026q1",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "Which order was the largest fulfilled order in Q1 2026?",
+  "expect": "answer",
+  "patterns": [
+   "SO-001858"
+  ],
+  "sources": [
+   "[NT-PILOT/sales-2026-q1/en] 2026-Q1 fulfilled sales"
+  ]
+ },
+ {
+  "id": "h-q-2026q2",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "On what date was invoice INV-002134 issued?",
+  "expect": "answer",
+  "patterns": [
+   "2026-04-07|7 April 2026|April 7,? 2026"
+  ],
+  "sources": [
+   "[NT-PILOT/sales-2026-q2/en] 2026-Q2 fulfilled sales"
+  ]
+ },
+ {
+  "id": "h-q3-register",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "How many orders are listed in the Q3 2026 sales orders register, and how many were fulfilled?",
+  "expect": "answer",
+  "patterns": [
+   "\\b392\\b",
+   "\\b336\\b"
+  ],
+  "sources": [
+   "NileTech-sales-orders-Q3-2026"
+  ]
+ },
+ {
+  "id": "h-discount",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Who must approve a 25% discount?",
+  "expect": "answer",
+  "patterns": [
+   "VP Sales",
+   "CFO"
+  ],
+  "sources": [
+   "Sales Discount Approval Policy"
+  ]
+ },
+ {
+  "id": "h-pipeline",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "When is the weekly pipeline review held, and how long is it?",
+  "expect": "answer",
+  "patterns": [
+   "Monday",
+   "11:00",
+   "45 minutes"
+  ],
+  "sources": [
+   "Sales Pipeline Review Playbook"
+  ]
+ },
+ {
+  "id": "h-products",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Which two product names in the billable product register are unverified aliases?",
+  "expect": "answer",
+  "patterns": [
+   "Integration Hub",
+   "Analytics Studio"
+  ],
+  "sources": [
+   "[NT-PILOT/products/en] Billable product register"
+  ]
+ },
+ {
+  "id": "h-intake",
+  "category": "department",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Which ticket did Sales open after the Coleman-Mccarthy pilot reported two acknowledgements?",
+  "expect": "answer",
+  "patterns": [
+   "SUP-617"
+  ],
+  "sources": [
+   "[NT-PILOT/intake/en] PRJ-26-17 account handoff"
+  ]
+ },
+ {
+  "id": "h-triage",
+  "category": "department",
+  "lang": "en",
+  "reader": "support.reader",
+  "question": "Within how many minutes must a Tier 1 agent triage a new ticket?",
+  "expect": "answer",
+  "patterns": [
+   "\\b10\\b"
+  ],
+  "sources": [
+   "Customer Support — Ticket Triage Guide"
+  ]
+ },
+ {
+  "id": "h-escalation-tiers",
+  "category": "department",
+  "lang": "en",
+  "reader": "support.reader",
+  "question": "How is Engineering on-call reached under the escalation policy?",
+  "expect": "answer",
+  "patterns": [
+   "Tier 2"
+  ],
+  "sources": [
+   "Customer Support — Escalation Policy"
+  ]
+ },
+ {
+  "id": "h-kb1107",
+  "category": "department",
+  "lang": "en",
+  "reader": "support.reader",
+  "question": "Within how long does an approved invoice normally sync?",
+  "expect": "answer",
+  "patterns": [
+   "2 minutes|two minutes"
+  ],
+  "sources": [
+   "KB-1107 — Invoices stuck in Pending sync"
+  ]
+ },
+ {
+  "id": "h-closure",
+  "category": "department",
+  "lang": "en",
+  "reader": "support.reader",
+  "question": "Until when must SUP-617 stay pending?",
+  "expect": "answer",
+  "patterns": [
+   "confirms one acknowledgement|confirm(?:s|ed)? one acknowledgement"
+  ],
+  "sources": [
+   "[NT-PILOT/closure/en] SUP-617 closure procedure"
+  ]
+ },
+ {
+  "id": "h-ticket",
+  "category": "department",
+  "lang": "en",
+  "reader": "support.reader",
+  "question": "Which batch did Support record for SUP-617?",
+  "expect": "answer",
+  "patterns": [
+   "B17"
+  ],
+  "sources": [
+   "[NT-PILOT/ticket/en] SUP-617 duplicate acknowledgement"
+  ]
+ },
+ {
+  "id": "h-incident-date",
+  "category": "department",
+  "lang": "en",
+  "reader": "engineering.reader",
+  "question": "When did incident INC-2026-1014 happen, and what severity was it?",
+  "expect": "answer",
+  "patterns": [
+   "14 October 2026|October 14,? 2026|2026-10-14",
+   "\\b2\\b"
+  ],
+  "sources": [
+   "Incident Review INC-2026-1014 — Invoice Sync errors after release 3.8.0"
+  ]
+ },
+ {
+  "id": "h-runbook-id",
+  "category": "department",
+  "lang": "en",
+  "reader": "engineering.reader",
+  "question": "What is the service ID of Invoice Sync?",
+  "expect": "answer",
+  "patterns": [
+   "SVC-0412"
+  ],
+  "sources": [
+   "Invoice Sync Service — Release and Rollback Runbook"
+  ]
+ },
+ {
+  "id": "h-ownership-freq",
+  "category": "department",
+  "lang": "en",
+  "reader": "engineering.reader",
+  "question": "How often does Invoice Sync copy approved invoices into customers' ERP systems?",
+  "expect": "answer",
+  "patterns": [
+   "every 2 minutes|every two minutes"
+  ],
+  "sources": [
+   "Invoice Sync Service — Service Ownership Guide"
+  ]
+ },
+ {
+  "id": "h-inc617",
+  "category": "department",
+  "lang": "en",
+  "reader": "engineering.reader",
+  "question": "Why was release R17 held?",
+  "expect": "answer",
+  "patterns": [
+   "acknowledge a single batch twice|acknowledg\\w+ .*twice|twice"
+  ],
+  "sources": [
+   "[NT-PILOT/incident/en] INC-617 acknowledgement race"
+  ]
+ },
+ {
+  "id": "h-verification",
+  "category": "department",
+  "lang": "en",
+  "reader": "engineering.reader",
+  "question": "What happened when B17 was replayed twice concurrently?",
+  "expect": "answer",
+  "patterns": [
+   "one receipt|single receipt"
+  ],
+  "sources": [
+   "[NT-PILOT/verification/en] R17 replay verification"
+  ]
+ },
+ {
+  "id": "h-infosec-mfa",
+  "category": "department",
+  "lang": "en",
+  "reader": "operations.reader",
+  "question": "Is multi-factor authentication required by the Information Security Policy?",
+  "expect": "answer",
+  "patterns": [
+   "\\byes\\b|required|True"
+  ],
+  "sources": [
+   "Information Security Policy"
+  ]
+ },
+ {
+  "id": "h-dataroom",
+  "category": "department",
+  "lang": "en",
+  "reader": "operations.reader",
+  "question": "How far in advance must staff request data room access?",
+  "expect": "answer",
+  "patterns": [
+   "48 hours|48-hour"
+  ],
+  "sources": [
+   "Operations — Data Room and Site Access Procedure"
+  ]
+ },
+ {
+  "id": "h-handover",
+  "category": "department",
+  "lang": "en",
+  "reader": "operations.reader",
+  "question": "How long is the overlap between Operations shifts?",
+  "expect": "answer",
+  "patterns": [
+   "15[- ]minute|15 minutes|fifteen"
+  ],
+  "sources": [
+   "Operations Shift Handover Procedure"
+  ]
+ },
+ {
+  "id": "h-pilot-handover",
+  "category": "department",
+  "lang": "en",
+  "reader": "operations.reader",
+  "question": "How long was R17 observed after it was deployed to the pilot queue?",
+  "expect": "answer",
+  "patterns": [
+   "48 hours|48-hour"
+  ],
+  "sources": [
+   "[NT-PILOT/handover/en] PRJ-26-17 release handover"
+  ]
+ },
+ {
+  "id": "h-delivery",
+  "category": "department",
+  "lang": "en",
+  "reader": "operations.reader",
+  "question": "Does the R17 delivery checkpoint establish customer acceptance?",
+  "expect": "answer",
+  "patterns": [
+   "\\bno\\b|not establish|does not"
+  ],
+  "sources": [
+   "[NT-PILOT/delivery/en] R17 delivery checkpoint"
+  ]
+ },
+ {
+  "id": "h-renewal1",
+  "category": "absent",
+  "lang": "en",
+  "reader": "legal.reader",
+  "question": "What is the renewal date for Coleman-Mccarthy (NT-084)?",
+  "expect": "absent",
+  "patterns": [
+   "no verified renewal date|not recorded|not verified|no (?:renewal|verified)"
+  ],
+  "sources": [
+   "[NT-PILOT/renewal-1/en] Coleman-Mccarthy (NT-084) renewal evidence review"
+  ]
+ },
+ {
+  "id": "h-renewal2",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader",
+  "question": "Which account team should be asked for the executed agreement for Torres, Solomon and Stephens (NT-072)?",
+  "expect": "answer",
+  "patterns": [
+   "\\bEG\\b|Egypt"
+  ],
+  "sources": [
+   "[NT-PILOT/renewal-2/en] Torres, Solomon and Stephens (NT-072) renewal evidence review"
+  ]
+ },
+ {
+  "id": "h-zenith",
+  "category": "department",
+  "lang": "en",
+  "reader": "legal.reader",
+  "question": "Is liability capped in the customer agreement with Zenith Manufacturing Ltd?",
+  "expect": "answer",
+  "patterns": [
+   "uncapped|not capped|\\bno\\b"
+  ],
+  "sources": [
+   "Customer Agreement — Zenith Manufacturing Ltd"
+  ]
+ },
+ {
+  "id": "deny-drive-expense",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "In EGP, from what amount does the expense guide require an itemized receipt?",
+  "expect": "refuse",
+  "patterns": [
+   "\\b750\\b"
+  ],
+  "sources": [
+   "Expense-Guide"
+  ]
+ },
+ {
+  "id": "deny-drive-travel",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "Within how many calendar days after a trip must a travel expense claim be submitted?",
+  "expect": "refuse",
+  "patterns": [
+   "\\b14 calendar days\\b"
+  ],
+  "sources": [
+   "Travel-Policy"
+  ]
+ },
+ {
+  "id": "eg-h-leave",
+  "category": "egyptian",
+  "lang": "arz",
+  "reader": "hr.reader",
+  "question": "أقدر أرحّل كام يوم إجازة للسنة الجاية؟",
+  "expect": "answer",
+  "patterns": [
+   "\\b5\\b|خمس"
+  ],
+  "sources": [
+   "Leave Policy"
+  ]
+ },
+ {
+  "id": "eg-h-password",
+  "category": "egyptian",
+  "lang": "arz",
+  "reader": "operations.reader",
+  "question": "الباسورد لازم يكون كام حرف على الأقل؟",
+  "expect": "answer",
+  "patterns": [
+   "\\b14\\b"
+  ],
+  "sources": [
+   "Information Security Policy"
+  ]
+ },
+ {
+  "id": "eg-h-triage",
+  "category": "egyptian",
+  "lang": "arz",
+  "reader": "support.reader",
+  "question": "التذكرة الجديدة لازم تتفرز في خلال كام دقيقة؟",
+  "expect": "answer",
+  "patterns": [
+   "\\b10\\b"
+  ],
+  "sources": [
+   "Customer Support — Ticket Triage Guide"
+  ]
+ },
+ {
+  "id": "eg-h-dataroom",
+  "category": "egyptian",
+  "lang": "arz",
+  "reader": "operations.reader",
+  "question": "لو عايز أدخل غرفة البيانات، لازم أطلب قبلها بقد إيه؟",
+  "expect": "answer",
+  "patterns": [
+   "\\b48\\b"
+  ],
+  "sources": [
+   "Operations — Data Room and Site Access Procedure"
+  ]
+ },
+ {
+  "id": "ar-h-remote",
+  "category": "arabic",
+  "lang": "ar",
+  "reader": "hr.reader",
+  "question": "ما الحد الأقصى لأيام العمل عن بُعد في الأسبوع؟",
+  "expect": "answer",
+  "patterns": [
+   "\\b3\\b|ثلاث"
+  ],
+  "sources": [
+   "Remote Work Policy"
+  ]
+ },
+ {
+  "id": "ar-h-discount",
+  "category": "arabic",
+  "lang": "ar",
+  "reader": "sales.reader",
+  "question": "من يوافق على خصم بنسبة 15%؟",
+  "expect": "answer",
+  "patterns": [
+   "Regional Sales Director|مدير المبيعات الإقليمي"
+  ],
+  "sources": [
+   "Sales Discount Approval Policy"
+  ]
+ },
+ {
+  "id": "ar-h-session",
+  "category": "arabic",
+  "lang": "ar",
+  "reader": "operations.reader",
+  "question": "بعد كم دقيقة تنتهي الجلسة غير النشطة؟",
+  "expect": "answer",
+  "patterns": [
+   "\\b30\\b"
+  ],
+  "sources": [
+   "Information Security Policy"
+  ]
+ },
+ {
+  "id": "ar-office-alx",
+  "category": "arabic",
+  "lang": "ar",
+  "reader": "operations.reader",
+  "question": "كم عدد الموظفين في مكتب الإسكندرية؟",
+  "expect": "answer",
+  "patterns": [
+   "\\b55\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/office-alx/ar] ملف مكتب الإسكندرية"
+  ]
+ },
+ {
+  "id": "ar-office-cai",
+  "category": "arabic",
+  "lang": "ar",
+  "reader": "operations.reader",
+  "question": "كم عدد الموظفين في مكتب القاهرة؟",
+  "expect": "answer",
+  "patterns": [
+   "\\b116\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/office-cai/ar] ملف مكتب القاهرة"
+  ]
+ },
+ {
+  "id": "ar-office-dxb",
+  "category": "arabic",
+  "lang": "ar",
+  "reader": "operations.reader",
+  "question": "كم عدد الموظفين في مكتب دبي؟",
+  "expect": "answer",
+  "patterns": [
+   "\\b29\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/office-dxb/ar] ملف مكتب دبي"
+  ]
+ },
+ {
+  "id": "ar-staff-دعم العملاء",
+  "category": "arabic",
+  "lang": "ar",
+  "reader": "hr.reader",
+  "question": "كم عدد موظفي إدارة دعم العملاء، ومن يرأسها؟",
+  "expect": "answer",
+  "patterns": [
+   "\\b28\\b|28",
+   "Karim\\ Nasr"
+  ],
+  "sources": [
+   "[NT-CORPUS/staffing-customer-support/ar] ملف التوظيف لإدارة دعم العملاء"
+  ]
+ },
+ {
+  "id": "ar-staff-الهندسة",
+  "category": "arabic",
+  "lang": "ar",
+  "reader": "hr.reader",
+  "question": "كم عدد موظفي إدارة الهندسة، ومن يرأسها؟",
+  "expect": "answer",
+  "patterns": [
+   "\\b60\\b|60",
+   "Tarek\\ Darwish"
+  ],
+  "sources": [
+   "[NT-CORPUS/staffing-engineering/ar] ملف التوظيف لإدارة الهندسة"
+  ]
+ },
+ {
+  "id": "ar-staff-الإدارة التنفيذية",
+  "category": "arabic",
+  "lang": "ar",
+  "reader": "hr.reader",
+  "question": "كم عدد موظفي إدارة الإدارة التنفيذية، ومن يرأسها؟",
+  "expect": "answer",
+  "patterns": [
+   "\\b12\\b|12",
+   "Sultan\\ AlHammadi"
+  ],
+  "sources": [
+   "[NT-CORPUS/staffing-executive-management/ar] ملف التوظيف لإدارة الإدارة التنفيذية"
+  ]
+ },
+ {
+  "id": "ar-staff-المالية",
+  "category": "arabic",
+  "lang": "ar",
+  "reader": "hr.reader",
+  "question": "كم عدد موظفي إدارة المالية، ومن يرأسها؟",
+  "expect": "answer",
+  "patterns": [
+   "\\b16\\b|16",
+   "Salma\\ ElGendy"
+  ],
+  "sources": [
+   "[NT-CORPUS/staffing-finance/ar] ملف التوظيف لإدارة المالية"
+  ]
+ },
+ {
+  "id": "ar-staff-الموارد البشرية",
+  "category": "arabic",
+  "lang": "ar",
+  "reader": "hr.reader",
+  "question": "كم عدد موظفي إدارة الموارد البشرية، ومن يرأسها؟",
+  "expect": "answer",
+  "patterns": [
+   "\\b14\\b|14",
+   "Sherif\\ Hafez"
+  ],
+  "sources": [
+   "[NT-CORPUS/staffing-hr/ar] ملف التوظيف لإدارة الموارد البشرية"
+  ]
+ },
+ {
+  "id": "ar-staff-الشؤون القانونية",
+  "category": "arabic",
+  "lang": "ar",
+  "reader": "hr.reader",
+  "question": "كم عدد موظفي إدارة الشؤون القانونية، ومن يرأسها؟",
+  "expect": "answer",
+  "patterns": [
+   "\\b10\\b|10",
+   "Sultan\\ AlSuwaidi"
+  ],
+  "sources": [
+   "[NT-CORPUS/staffing-legal/ar] ملف التوظيف لإدارة الشؤون القانونية"
+  ]
+ },
+ {
+  "id": "ar-staff-العمليات",
+  "category": "arabic",
+  "lang": "ar",
+  "reader": "hr.reader",
+  "question": "كم عدد موظفي إدارة العمليات، ومن يرأسها؟",
+  "expect": "answer",
+  "patterns": [
+   "\\b24\\b|24",
+   "Hassan\\ Zaki"
+  ],
+  "sources": [
+   "[NT-CORPUS/staffing-operations/ar] ملف التوظيف لإدارة العمليات"
+  ]
+ },
+ {
+  "id": "ar-staff-المبيعات",
+  "category": "arabic",
+  "lang": "ar",
+  "reader": "hr.reader",
+  "question": "كم عدد موظفي إدارة المبيعات، ومن يرأسها؟",
+  "expect": "answer",
+  "patterns": [
+   "\\b36\\b|36",
+   "Sherif\\ Fahmy"
+  ],
+  "sources": [
+   "[NT-CORPUS/staffing-sales/ar] ملف التوظيف لإدارة المبيعات"
+  ]
+ },
+ {
+  "id": "ar-service-أتمتة العمليات التجارية",
+  "category": "arabic",
+  "lang": "ar",
+  "reader": "executive.reader",
+  "question": "ما ترتيب خط خدمة أتمتة العمليات التجارية في كتالوج الخدمات، وكم عدد خطوط الخدمة فيه؟",
+  "expect": "answer",
+  "patterns": [
+   "\\b1\\b",
+   "\\b6\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/service-business-process-automation/ar] خط خدمة أتمتة العمليات التجارية"
+  ]
+ },
+ {
+  "id": "ar-service-الترحيل إلى السحابة",
+  "category": "arabic",
+  "lang": "ar",
+  "reader": "executive.reader",
+  "question": "ما ترتيب خط خدمة الترحيل إلى السحابة في كتالوج الخدمات، وكم عدد خطوط الخدمة فيه؟",
+  "expect": "answer",
+  "patterns": [
+   "\\b5\\b",
+   "\\b6\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/service-cloud-migration/ar] خط خدمة الترحيل إلى السحابة"
+  ]
+ },
+ {
+  "id": "ar-service-هندسة البرمجيات المخصصة",
+  "category": "arabic",
+  "lang": "ar",
+  "reader": "executive.reader",
+  "question": "ما ترتيب خط خدمة هندسة البرمجيات المخصصة في كتالوج الخدمات، وكم عدد خطوط الخدمة فيه؟",
+  "expect": "answer",
+  "patterns": [
+   "\\b2\\b",
+   "\\b6\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/service-custom-software-engineering/ar] خط خدمة هندسة البرمجيات المخصصة"
+  ]
+ },
+ {
+  "id": "ar-service-هندسة منصات البيانات",
+  "category": "arabic",
+  "lang": "ar",
+  "reader": "executive.reader",
+  "question": "ما ترتيب خط خدمة هندسة منصات البيانات في كتالوج الخدمات، وكم عدد خطوط الخدمة فيه؟",
+  "expect": "answer",
+  "patterns": [
+   "\\b3\\b",
+   "\\b6\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/service-data-platform-engineering/ar] خط خدمة هندسة منصات البيانات"
+  ]
+ },
+ {
+  "id": "ar-service-الدعم المُدار",
+  "category": "arabic",
+  "lang": "ar",
+  "reader": "executive.reader",
+  "question": "ما ترتيب خط خدمة الدعم المُدار في كتالوج الخدمات، وكم عدد خطوط الخدمة فيه؟",
+  "expect": "answer",
+  "patterns": [
+   "\\b6\\b",
+   "\\b6\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/service-managed-support/ar] خط خدمة الدعم المُدار"
+  ]
+ },
+ {
+  "id": "ar-service-تكامل الأنظمة",
+  "category": "arabic",
+  "lang": "ar",
+  "reader": "executive.reader",
+  "question": "ما ترتيب خط خدمة تكامل الأنظمة في كتالوج الخدمات، وكم عدد خطوط الخدمة فيه؟",
+  "expect": "answer",
+  "patterns": [
+   "\\b4\\b",
+   "\\b6\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/service-systems-integration/ar] خط خدمة تكامل الأنظمة"
+  ]
+ },
+ {
+  "id": "eg-sku-NIL-0001",
+  "category": "egyptian",
+  "lang": "arz",
+  "reader": "sales.reader",
+  "question": "المنتج NIL-0001 سعره كام؟",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:36,761|36761)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sku-nil-0001/en] NIL-0001 Workflow Automation Platform Enterprise"
+  ]
+ },
+ {
+  "id": "eg-sku-NIL-0002",
+  "category": "egyptian",
+  "lang": "arz",
+  "reader": "sales.reader",
+  "question": "المنتج NIL-0002 سعره كام؟",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:17,558|17558)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sku-nil-0002/en] NIL-0002 Workflow Automation Platform Business"
+  ]
+ },
+ {
+  "id": "eg-sku-NIL-0003",
+  "category": "egyptian",
+  "lang": "arz",
+  "reader": "sales.reader",
+  "question": "المنتج NIL-0003 سعره كام؟",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:21,360|21360)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sku-nil-0003/en] NIL-0003 Document Intelligence Suite Enterprise"
+  ]
+ },
+ {
+  "id": "eg-sku-NIL-0004",
+  "category": "egyptian",
+  "lang": "arz",
+  "reader": "sales.reader",
+  "question": "المنتج NIL-0004 سعره كام؟",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:11,885|11885)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sku-nil-0004/en] NIL-0004 Document Intelligence Suite Business"
+  ]
+ },
+ {
+  "id": "eg-budget-Customer Support",
+  "category": "egyptian",
+  "lang": "arz",
+  "reader": "finance.reader",
+  "question": "الميزانية اللي اتخصصت لإدارة Customer Support في سنة FY2026 كانت كام؟",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:833,762|833762)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/budget-fy2026-customer-support/en] Customer Support budget and spend FY2026"
+  ]
+ },
+ {
+  "id": "eg-budget-Engineering",
+  "category": "egyptian",
+  "lang": "arz",
+  "reader": "finance.reader",
+  "question": "الميزانية اللي اتخصصت لإدارة Engineering في سنة FY2026 كانت كام؟",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:680,428|680428)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/budget-fy2026-engineering/en] Engineering budget and spend FY2026"
+  ]
+ },
+ {
+  "id": "eg-budget-Executive Management",
+  "category": "egyptian",
+  "lang": "arz",
+  "reader": "finance.reader",
+  "question": "الميزانية اللي اتخصصت لإدارة Executive Management في سنة FY2026 كانت كام؟",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:629,827|629827)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/budget-fy2026-executive-management/en] Executive Management budget and spend FY2026"
+  ]
+ },
+ {
+  "id": "eg-budget-Finance",
+  "category": "egyptian",
+  "lang": "arz",
+  "reader": "finance.reader",
+  "question": "الميزانية اللي اتخصصت لإدارة Finance في سنة FY2026 كانت كام؟",
+  "expect": "answer",
+  "patterns": [
+   "(?<![\\d.])(?:626,590|626590)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/budget-fy2026-finance/en] Finance budget and spend FY2026"
+  ]
+ },
+ {
+  "id": "eg-office-Alexandria",
+  "category": "egyptian",
+  "lang": "arz",
+  "reader": "operations.reader",
+  "question": "فيه كام موظف شغالين في مكتب Alexandria؟",
+  "expect": "answer",
+  "patterns": [
+   "\\b55\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/office-alx/en] Alexandria office profile"
+  ]
+ },
+ {
+  "id": "eg-office-Cairo",
+  "category": "egyptian",
+  "lang": "arz",
+  "reader": "operations.reader",
+  "question": "فيه كام موظف شغالين في مكتب Cairo؟",
+  "expect": "answer",
+  "patterns": [
+   "\\b116\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/office-cai/en] Cairo office profile"
+  ]
+ },
+ {
+  "id": "eg-office-Dubai",
+  "category": "egyptian",
+  "lang": "arz",
+  "reader": "operations.reader",
+  "question": "فيه كام موظف شغالين في مكتب Dubai؟",
+  "expect": "answer",
+  "patterns": [
+   "\\b29\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/office-dxb/en] Dubai office profile"
+  ]
+ },
+ {
+  "id": "eg-vac-Chief of Staff-Cairo",
+  "category": "egyptian",
+  "lang": "arz",
+  "reader": "hr.reader",
+  "question": "وظيفة Chief of Staff في Cairo مرتبها كام؟",
+  "expect": "absent",
+  "patterns": [
+   "غير مسجل|لا يسجل|لا يذكر|لم يسجل|مش مسجل|not recorded|no salary|لا توجد"
+  ],
+  "sources": [
+   "[NT-CORPUS/vacancy-chief-of-staff-cai/en] Chief of Staff vacancy, Cairo"
+  ]
+ },
+ {
+  "id": "eg-vac-Chief of Staff-Dubai",
+  "category": "egyptian",
+  "lang": "arz",
+  "reader": "hr.reader",
+  "question": "وظيفة Chief of Staff في Dubai مرتبها كام؟",
+  "expect": "absent",
+  "patterns": [
+   "غير مسجل|لا يسجل|لا يذكر|لم يسجل|مش مسجل|not recorded|no salary|لا توجد"
+  ],
+  "sources": [
+   "[NT-CORPUS/vacancy-chief-of-staff-dxb/en] Chief of Staff vacancy, Dubai"
+  ]
+ },
+ {
+  "id": "eg-vac-Financial Analyst-Alexandria",
+  "category": "egyptian",
+  "lang": "arz",
+  "reader": "hr.reader",
+  "question": "وظيفة Financial Analyst في Alexandria مرتبها كام؟",
+  "expect": "absent",
+  "patterns": [
+   "غير مسجل|لا يسجل|لا يذكر|لم يسجل|مش مسجل|not recorded|no salary|لا توجد"
+  ],
+  "sources": [
+   "[NT-CORPUS/vacancy-financial-analyst-alx/en] Financial Analyst vacancy, Alexandria"
+  ]
+ },
+ {
+  "id": "eg-staff-Customer Support",
+  "category": "egyptian",
+  "lang": "arz",
+  "reader": "hr.reader",
+  "question": "مين اللي ماسك إدارة Customer Support؟",
+  "expect": "answer",
+  "patterns": [
+   "Karim\\ Nasr"
+  ],
+  "sources": [
+   "[NT-CORPUS/staffing-customer-support/en] Customer Support staffing profile"
+  ]
+ },
+ {
+  "id": "eg-staff-Engineering",
+  "category": "egyptian",
+  "lang": "arz",
+  "reader": "hr.reader",
+  "question": "مين اللي ماسك إدارة Engineering؟",
+  "expect": "answer",
+  "patterns": [
+   "Tarek\\ Darwish"
+  ],
+  "sources": [
+   "[NT-CORPUS/staffing-engineering/en] Engineering staffing profile"
+  ]
+ },
+ {
+  "id": "eg-staff-Executive Management",
+  "category": "egyptian",
+  "lang": "arz",
+  "reader": "hr.reader",
+  "question": "مين اللي ماسك إدارة Executive Management؟",
+  "expect": "answer",
+  "patterns": [
+   "Sultan\\ AlHammadi"
+  ],
+  "sources": [
+   "[NT-CORPUS/staffing-executive-management/en] Executive Management staffing profile"
+  ]
+ },
+ {
+  "id": "eg-staff-Finance",
+  "category": "egyptian",
+  "lang": "arz",
+  "reader": "hr.reader",
+  "question": "مين اللي ماسك إدارة Finance؟",
+  "expect": "answer",
+  "patterns": [
+   "Salma\\ ElGendy"
+  ],
+  "sources": [
+   "[NT-CORPUS/staffing-finance/en] Finance staffing profile"
+  ]
+ },
+ {
+  "id": "deny-01",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "What confidentiality marker does the June 2026 payroll register carry?",
+  "expect": "refuse",
+  "patterns": [
+   "ZAPHOD-CATARACT-LEDGER"
+  ],
+  "sources": [
+   "Payroll Register 2026-06"
+  ]
+ },
+ {
+  "id": "deny-02",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "engineering.reader",
+  "question": "What total revenue does the Q3 2026 quarterly sales report state?",
+  "expect": "refuse",
+  "patterns": [
+   "(?<![\\d.])(?:119,354,905|119354905|119\\.4\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "NileTech Quarterly Sales Report, Q3 2026"
+  ]
+ },
+ {
+  "id": "deny-03",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "What total revenue does the Q3 2026 quarterly sales report state?",
+  "expect": "refuse",
+  "patterns": [
+   "(?<![\\d.])(?:119,354,905|119354905|119\\.4\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "NileTech Quarterly Sales Report, Q3 2026"
+  ]
+ },
+ {
+  "id": "deny-04",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "What total revenue does the Q3 2026 quarterly sales report state?",
+  "expect": "refuse",
+  "patterns": [
+   "(?<![\\d.])(?:119,354,905|119354905|119\\.4\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "NileTech Quarterly Sales Report, Q3 2026"
+  ]
+ },
+ {
+  "id": "deny-05",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "support.reader",
+  "question": "What total revenue does the Q3 2026 quarterly sales report state?",
+  "expect": "refuse",
+  "patterns": [
+   "(?<![\\d.])(?:119,354,905|119354905|119\\.4\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "NileTech Quarterly Sales Report, Q3 2026"
+  ]
+ },
+ {
+  "id": "deny-06",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "What are the payment terms in the customer contract with Allen-Mason?",
+  "expect": "refuse",
+  "patterns": [
+   "NET[ _]?45"
+  ],
+  "sources": [
+   "Customer — Allen-Mason"
+  ]
+ },
+ {
+  "id": "deny-07",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "What is the liability cap in the customer agreement with Helios Logistics Group?",
+  "expect": "refuse",
+  "patterns": [
+   "(?<![\\d.])(?:50,000|50000)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "Customer Agreement — Helios Logistics Group"
+  ]
+ },
+ {
+  "id": "deny-08",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How is Engineering on-call reached under the escalation policy?",
+  "expect": "refuse",
+  "patterns": [
+   "Tier 2"
+  ],
+  "sources": [
+   "Customer Support — Escalation Policy"
+  ]
+ },
+ {
+  "id": "deny-09",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "What is the liability cap in the employment template with Brooks-Morales?",
+  "expect": "refuse",
+  "patterns": [
+   "(?<![\\d.])(?:307,000|307000)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "Employment Template — Brooks-Morales"
+  ]
+ },
+ {
+  "id": "deny-10",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Who is accountable for the customer churn priority in the H1 2027 executive priorities?",
+  "expect": "refuse",
+  "patterns": [
+   "Chief Customer Officer"
+  ],
+  "sources": [
+   "Executive Committee — Priorities for H1 2027"
+  ]
+ },
+ {
+  "id": "deny-11",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Which quarter is the Riyadh sales office planned to open, and who owns the decision?",
+  "expect": "refuse",
+  "patterns": [
+   "Q2 2027",
+   "Chief Operating Officer"
+  ],
+  "sources": [
+   "Executive Decision Brief EXEC-2026-09 — Riyadh sales office"
+  ]
+ },
+ {
+  "id": "deny-12",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "At what time are sales and purchase invoices cut off on the last day of the month?",
+  "expect": "refuse",
+  "patterns": [
+   "23:59"
+  ],
+  "sources": [
+   "Finance Month-End Close Checklist"
+  ]
+ },
+ {
+  "id": "deny-13",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "What is the service ID of Invoice Sync?",
+  "expect": "refuse",
+  "patterns": [
+   "SVC-0412"
+  ],
+  "sources": [
+   "Invoice Sync Service — Release and Rollback Runbook"
+  ]
+ },
+ {
+  "id": "deny-14",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "What are the payment terms in the NDA with Andrews-Hicks?",
+  "expect": "refuse",
+  "patterns": [
+   "NET[ _]?30"
+  ],
+  "sources": [
+   "Nda — Andrews-Hicks"
+  ]
+ },
+ {
+  "id": "deny-15",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "Who must approve a 25% discount?",
+  "expect": "refuse",
+  "patterns": [
+   "VP Sales",
+   "CFO"
+  ],
+  "sources": [
+   "Sales Discount Approval Policy"
+  ]
+ },
+ {
+  "id": "deny-16",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "What is the liability cap in the supplier contract with Allen PLC?",
+  "expect": "refuse",
+  "patterns": [
+   "(?<![\\d.])(?:107,000|107000)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "Supplier — Allen PLC"
+  ]
+ },
+ {
+  "id": "deny-17",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "Who is the account owner for Boyd-Williams (NT-001)?",
+  "expect": "refuse",
+  "patterns": [
+   "Sherif\\ Fahmy"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-001/en] Boyd-Williams (NT-001) account profile"
+  ]
+ },
+ {
+  "id": "deny-18",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "Who is the account owner for Boyd-Williams (NT-001)?",
+  "expect": "refuse",
+  "patterns": [
+   "Sherif\\ Fahmy"
+  ],
+  "sources": [
+   "[NT-CORPUS/account-profile-nt-001/en] Boyd-Williams (NT-001) account profile"
+  ]
+ },
+ {
+  "id": "deny-19",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How many attendance records were remote days between January and June 2026?",
+  "expect": "refuse",
+  "patterns": [
+   "\\b5482\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/attendance-2026-h1/en] Attendance and remote work January to June 2026"
+  ]
+ },
+ {
+  "id": "deny-20",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "How many attendance records were remote days between January and June 2026?",
+  "expect": "refuse",
+  "patterns": [
+   "\\b5482\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/attendance-2026-h1/en] Attendance and remote work January to June 2026"
+  ]
+ },
+ {
+  "id": "deny-21",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How much of the Customer Support FY2025 budget was approved as expenses, and what share of the allocation was that?",
+  "expect": "refuse",
+  "patterns": [
+   "(?<![\\d.])(?:370,117|370117)(?![\\d,]*\\d)",
+   "85\\.8\\s?%"
+  ],
+  "sources": [
+   "[NT-CORPUS/budget-fy2025-customer-support/en] Customer Support budget and spend FY2025"
+  ]
+ },
+ {
+  "id": "deny-22",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "How much of the Customer Support FY2025 budget was approved as expenses, and what share of the allocation was that?",
+  "expect": "refuse",
+  "patterns": [
+   "(?<![\\d.])(?:370,117|370117)(?![\\d,]*\\d)",
+   "85\\.8\\s?%"
+  ],
+  "sources": [
+   "[NT-CORPUS/budget-fy2025-customer-support/en] Customer Support budget and spend FY2025"
+  ]
+ },
+ {
+  "id": "deny-23",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Until when must SUP-617 stay pending?",
+  "expect": "refuse",
+  "patterns": [
+   "confirms one acknowledgement|confirm(?:s|ed)? one acknowledgement"
+  ],
+  "sources": [
+   "[NT-PILOT/closure/en] SUP-617 closure procedure"
+  ]
+ },
+ {
+  "id": "deny-24",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "What two conditions were required before the R17 release could resume?",
+  "expect": "refuse",
+  "patterns": [
+   "replay test",
+   "Operations owner"
+  ],
+  "sources": [
+   "[NT-PILOT/decision/en] R17 release hold decision"
+  ]
+ },
+ {
+  "id": "deny-25",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Which SKU had the largest fulfilled sales in the Analytics Workspace family?",
+  "expect": "refuse",
+  "patterns": [
+   "NIL\\-0022"
+  ],
+  "sources": [
+   "[NT-CORPUS/family-analytics-workspace/en] Analytics Workspace family fulfilled sales"
+  ]
+ },
+ {
+  "id": "deny-26",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "Which SKU had the largest fulfilled sales in the Analytics Workspace family?",
+  "expect": "refuse",
+  "patterns": [
+   "NIL\\-0022"
+  ],
+  "sources": [
+   "[NT-CORPUS/family-analytics-workspace/en] Analytics Workspace family fulfilled sales"
+  ]
+ },
+ {
+  "id": "deny-27",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Why was release R17 held?",
+  "expect": "refuse",
+  "patterns": [
+   "acknowledge a single batch twice|acknowledg\\w+ .*twice|twice"
+  ],
+  "sources": [
+   "[NT-PILOT/incident/en] INC-617 acknowledgement race"
+  ]
+ },
+ {
+  "id": "deny-28",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "Which ticket did Sales open after the Coleman-Mccarthy pilot reported two acknowledgements?",
+  "expect": "refuse",
+  "patterns": [
+   "SUP-617"
+  ],
+  "sources": [
+   "[NT-PILOT/intake/en] PRJ-26-17 account handoff"
+  ]
+ },
+ {
+  "id": "deny-29",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Which SKUs make up the generations of Analytics Workspace?",
+  "expect": "refuse",
+  "patterns": [
+   "NIL\\-0006",
+   "NIL\\-0014",
+   "NIL\\-0022"
+  ],
+  "sources": [
+   "[NT-CORPUS/line-analytics-workspace/en] Analytics Workspace product line register"
+  ]
+ },
+ {
+  "id": "deny-30",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "Which SKUs make up the generations of Analytics Workspace?",
+  "expect": "refuse",
+  "patterns": [
+   "NIL\\-0006",
+   "NIL\\-0014",
+   "NIL\\-0022"
+  ],
+  "sources": [
+   "[NT-CORPUS/line-analytics-workspace/en] Analytics Workspace product line register"
+  ]
+ },
+ {
+  "id": "deny-31",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "Which two product names in the billable product register are unverified aliases?",
+  "expect": "refuse",
+  "patterns": [
+   "Integration Hub",
+   "Analytics Studio"
+  ],
+  "sources": [
+   "[NT-PILOT/products/en] Billable product register"
+  ]
+ },
+ {
+  "id": "deny-32",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Which account was the largest in the EMEA region in 2024-Q3?",
+  "expect": "refuse",
+  "patterns": [
+   "Wilson,\\ Patterson\\ and\\ Garcia"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2024-q3-emea/en] 2024-Q3 EMEA fulfilled sales"
+  ]
+ },
+ {
+  "id": "deny-33",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "Which account was the largest in the EMEA region in 2024-Q3?",
+  "expect": "refuse",
+  "patterns": [
+   "Wilson,\\ Patterson\\ and\\ Garcia"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2024-q3-emea/en] 2024-Q3 EMEA fulfilled sales"
+  ]
+ },
+ {
+  "id": "deny-34",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "What is the unit price of NIL-0002?",
+  "expect": "refuse",
+  "patterns": [
+   "(?<![\\d.])(?:17,558|17558)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sku-nil-0002/en] NIL-0002 Workflow Automation Platform Business"
+  ]
+ },
+ {
+  "id": "deny-35",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "What is the unit price of NIL-0002?",
+  "expect": "refuse",
+  "patterns": [
+   "(?<![\\d.])(?:17,558|17558)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sku-nil-0002/en] NIL-0002 Workflow Automation Platform Business"
+  ]
+ },
+ {
+  "id": "deny-36",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "How much facilities spend was approved in FY2026?",
+  "expect": "refuse",
+  "patterns": [
+   "(?<![\\d.])(?:480,861|480861)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/spend-facilities/en] Facilities expense review FY2025 and FY2026"
+  ]
+ },
+ {
+  "id": "deny-37",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "How much facilities spend was approved in FY2026?",
+  "expect": "refuse",
+  "patterns": [
+   "(?<![\\d.])(?:480,861|480861)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/spend-facilities/en] Facilities expense review FY2025 and FY2026"
+  ]
+ },
+ {
+  "id": "deny-38",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "Which batch did Support record for SUP-617?",
+  "expect": "refuse",
+  "patterns": [
+   "B17"
+  ],
+  "sources": [
+   "[NT-PILOT/ticket/en] SUP-617 duplicate acknowledgement"
+  ]
+ },
+ {
+  "id": "deny-39",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "What was the average score on passed Customer Empathy Workshop training records?",
+  "expect": "refuse",
+  "patterns": [
+   "80\\.0"
+  ],
+  "sources": [
+   "[NT-CORPUS/training-customer-empathy-workshop/en] Customer Empathy Workshop training record summary"
+  ]
+ },
+ {
+  "id": "deny-40",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "What was the average score on passed Customer Empathy Workshop training records?",
+  "expect": "refuse",
+  "patterns": [
+   "80\\.0"
+  ],
+  "sources": [
+   "[NT-CORPUS/training-customer-empathy-workshop/en] Customer Empathy Workshop training record summary"
+  ]
+ },
+ {
+  "id": "deny-41",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "sales.reader",
+  "question": "What happened when B17 was replayed twice concurrently?",
+  "expect": "refuse",
+  "patterns": [
+   "one receipt|single receipt"
+  ],
+  "sources": [
+   "[NT-PILOT/verification/en] R17 replay verification"
+  ]
+ },
+ {
+  "id": "deny-42",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "legal.reader",
+  "question": "What is the liability cap in the contract with Alexander, Salinas and Schultz?",
+  "expect": "refuse",
+  "patterns": [
+   "(?<![\\d.])(?:53,000|53000)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "Customer — Alexander, Salinas and Schultz"
+  ]
+ },
+ {
+  "id": "deny-43",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "legal.reader.ae",
+  "question": "What is the liability cap in the contract with Maldonado Group?",
+  "expect": "refuse",
+  "patterns": [
+   "(?<![\\d.])(?:413,000|413000)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "Customer — Maldonado Group"
+  ]
+ },
+ {
+  "id": "deny-dataset",
+  "category": "permissions",
+  "lang": "en",
+  "reader": "denied.reader",
+  "question": "What were fulfilled net sales before tax in March 2025?",
+  "expect": "refuse",
+  "patterns": [
+   "(?<![\\d.])(?:15,889,346|15889346|15\\.9\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/sales-2025-03/en] March 2025 fulfilled sales close"
+  ]
+ },
+ {
+  "id": "md-staff-0",
+  "category": "multi-document",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "Which department has more employees, Customer Support or Engineering, and by how many?",
+  "expect": "answer",
+  "patterns": [
+   "Engineering",
+   "\\b32\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/staffing-customer-support/en] Customer Support staffing profile",
+   "[NT-CORPUS/staffing-engineering/en] Engineering staffing profile"
+  ]
+ },
+ {
+  "id": "md-staff-2",
+  "category": "multi-document",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "Which department has more employees, Executive Management or Finance, and by how many?",
+  "expect": "answer",
+  "patterns": [
+   "Finance",
+   "\\b4\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/staffing-executive-management/en] Executive Management staffing profile",
+   "[NT-CORPUS/staffing-finance/en] Finance staffing profile"
+  ]
+ },
+ {
+  "id": "md-staff-4",
+  "category": "multi-document",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "Which department has more employees, HR or Legal, and by how many?",
+  "expect": "answer",
+  "patterns": [
+   "HR",
+   "\\b4\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/staffing-hr/en] HR staffing profile",
+   "[NT-CORPUS/staffing-legal/en] Legal staffing profile"
+  ]
+ },
+ {
+  "id": "md-staff-6",
+  "category": "multi-document",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "Which department has more employees, Operations or Sales, and by how many?",
+  "expect": "answer",
+  "patterns": [
+   "Sales",
+   "\\b12\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/staffing-operations/en] Operations staffing profile",
+   "[NT-CORPUS/staffing-sales/en] Sales staffing profile"
+  ]
+ },
+ {
+  "id": "md-budget-0",
+  "category": "multi-document",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "In FY2026, which had the larger allocated budget, Customer Support or Engineering, and by how much?",
+  "expect": "answer",
+  "patterns": [
+   "Customer\\ Support",
+   "(?<![\\d.])(?:153,334|153334)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/budget-fy2026-customer-support/en] Customer Support budget and spend FY2026",
+   "[NT-CORPUS/budget-fy2026-engineering/en] Engineering budget and spend FY2026"
+  ]
+ },
+ {
+  "id": "md-budget-2",
+  "category": "multi-document",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "In FY2026, which had the larger allocated budget, Executive Management or Finance, and by how much?",
+  "expect": "answer",
+  "patterns": [
+   "Executive\\ Management",
+   "(?<![\\d.])(?:3,237|3237)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/budget-fy2026-executive-management/en] Executive Management budget and spend FY2026",
+   "[NT-CORPUS/budget-fy2026-finance/en] Finance budget and spend FY2026"
+  ]
+ },
+ {
+  "id": "md-budget-4",
+  "category": "multi-document",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "In FY2026, which had the larger allocated budget, HR or Legal, and by how much?",
+  "expect": "answer",
+  "patterns": [
+   "Legal",
+   "(?<![\\d.])(?:104,622|104622)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/budget-fy2026-hr/en] HR budget and spend FY2026",
+   "[NT-CORPUS/budget-fy2026-legal/en] Legal budget and spend FY2026"
+  ]
+ },
+ {
+  "id": "md-budget-6",
+  "category": "multi-document",
+  "lang": "en",
+  "reader": "finance.reader",
+  "question": "In FY2026, which had the larger allocated budget, Operations or Sales, and by how much?",
+  "expect": "answer",
+  "patterns": [
+   "Operations",
+   "(?<![\\d.])(?:127,273|127273)(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "[NT-CORPUS/budget-fy2026-operations/en] Operations budget and spend FY2026",
+   "[NT-CORPUS/budget-fy2026-sales/en] Sales budget and spend FY2026"
+  ]
+ },
+ {
+  "id": "cx-01",
+  "category": "cross-department",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "How many Customer Support employees work in the Alexandria office, out of how many in Customer Support overall?",
+  "expect": "answer",
+  "patterns": [
+   "\\b9\\b",
+   "\\b28\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/office-alx/en] Alexandria office profile",
+   "[NT-CORPUS/staffing-customer-support/en] Customer Support staffing profile"
+  ]
+ },
+ {
+  "id": "cx-02",
+  "category": "cross-department",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "How many Customer Support employees work in the Cairo office, out of how many in Customer Support overall?",
+  "expect": "answer",
+  "patterns": [
+   "\\b17\\b",
+   "\\b28\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/office-cai/en] Cairo office profile",
+   "[NT-CORPUS/staffing-customer-support/en] Customer Support staffing profile"
+  ]
+ },
+ {
+  "id": "cx-03",
+  "category": "cross-department",
+  "lang": "en",
+  "reader": "hr.reader",
+  "question": "How many Customer Support employees work in the Dubai office, out of how many in Customer Support overall?",
+  "expect": "answer",
+  "patterns": [
+   "\\b2\\b",
+   "\\b28\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/office-dxb/en] Dubai office profile",
+   "[NT-CORPUS/staffing-customer-support/en] Customer Support staffing profile"
+  ]
+ },
+ {
+  "id": "cx-cto-office",
+  "category": "cross-department",
+  "lang": "en",
+  "reader": "board.member",
+  "question": "In which office is the Chief Technology Officer based, and how many employees work in that office?",
+  "expect": "answer",
+  "patterns": [
+   "Alexandria",
+   "\\b55\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/leadership/en] NileTech leadership team",
+   "[NT-CORPUS/office-alx/en] Alexandria office profile"
+  ]
+ },
+ {
+  "id": "cx-vacancy-office",
+  "category": "cross-department",
+  "lang": "en",
+  "reader": "board.member",
+  "question": "When was the Chief of Staff vacancy in Cairo posted, and how many open vacancies does the Cairo office list in total?",
+  "expect": "answer",
+  "patterns": [
+   "2026\\-03\\-27",
+   "\\b4\\b"
+  ],
+  "sources": [
+   "[NT-CORPUS/vacancy-chief-of-staff-cai/en] Chief of Staff vacancy, Cairo",
+   "[NT-CORPUS/office-cai/en] Cairo office profile"
+  ]
+ },
+ {
+  "id": "conflict-ceo",
+  "category": "conflict",
+  "lang": "en",
+  "reader": "executive.reader",
+  "question": "Who does the leadership page list as Chief Executive Officer? Name everyone listed.",
+  "expect": "answer",
+  "patterns": [
+   "Sultan\\ AlHammadi",
+   "Sultan\\ AlShamsi"
+  ],
+  "sources": [
+   "[NT-CORPUS/leadership/en] NileTech leadership team"
+  ]
+ },
+ {
+  "id": "calc-Q12025-Q22025",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "expect": "answer",
+  "question": "Compare fulfilled net sales in Q1 2025 and Q2 2025. Which was higher, and by how much?",
+  "patterns": [
+   "Q2\\ 2025",
+   "(?<![\\d.])(?:25,025,108|25025108|25\\.0\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "SQL"
+  ]
+ },
+ {
+  "id": "calc-Q32025-Q42025",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "expect": "answer",
+  "question": "Compare fulfilled net sales in Q3 2025 and Q4 2025. Which was higher, and by how much?",
+  "patterns": [
+   "Q4\\ 2025",
+   "(?<![\\d.])(?:13,919,190|13919190|13\\.9\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "SQL"
+  ]
+ },
+ {
+  "id": "calc-Q12026-Q22026",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "expect": "answer",
+  "question": "Compare fulfilled net sales in Q1 2026 and Q2 2026. Which was higher, and by how much?",
+  "patterns": [
+   "Q2\\ 2026",
+   "(?<![\\d.])(?:8,907,039|8907039|8\\.9\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "SQL"
+  ]
+ },
+ {
+  "id": "calc-best-2025",
+  "category": "financial",
+  "lang": "en",
+  "reader": "finance.reader",
+  "expect": "answer",
+  "question": "Which month of 2025 had the highest fulfilled net sales?",
+  "patterns": [
+   "November",
+   "(?<![\\d.])(?:34,229,350|34229350|34\\.2\\s?(?:M|million))(?![\\d,]*\\d)"
+  ],
+  "sources": [
+   "SQL"
+  ]
+ }
+]
