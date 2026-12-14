@@ -385,10 +385,7 @@ def test_the_end_of_the_data_is_not_told_without_access(
     with app as client:
         denied = login(client, report_db, "niletech/denied-reader")
         reply = chat(client, denied, "give me sales in last quarter")
-    # Without the sales data the question goes to the documents the reader may open, which
-    # do not answer it either: still a refusal, and nothing about the data's end.
-    assert reply.done["outcome"] == "abstained"
-    assert reply.done["abstention"]["code"] in ("no_accessible_data", "no_sources")
+    assert reply.done["abstention"]["code"] == "no_accessible_data"
     shown = json.dumps([f.data for f in reply.frames])
     assert "June" not in shown and "Q2" not in shown
 

@@ -207,6 +207,16 @@ def _read_documents(model: ModelClient, question: str) -> _Read:
         return _Read(None)
 
 
+# Only record-shaped requests are ambiguous between sales SQL and documents.
+# A denied report must reach report authorization so its denial is audited.
+_SALES_RECORD = re.compile(
+    r"\b(?:(?:account|customer|client) (?:profile|summary)|(?:sales |quarterly )?targets?|"
+    r"target attainment|price list|list price|unit price|"
+    r"how many orders did [\w.'\u2019&-]+(?: [\w.'\u2019&-]+){0,5} place)\b",
+    re.I,
+)
+
+
 def _sales_allowed(conn: Connection, ctx: AccessContext) -> bool:
     """Whether the caller may query the sales dataset now."""
 
@@ -222,9 +232,8 @@ def _choose(
     sales_allowed: Callable[[], bool] | None = None,
 ) -> tuple[ChatRoute, str, str]:
     """(handler, the question it gets, the reply when the handler is ``clarify``).
-    ``sales_allowed``: whether the caller may query the sales data; without it a sales-report
-    question goes to the documents the caller may read (an account profile, a targets
-    record), which check access to every source themselves."""
+    A reader without dataset access can still ask about a profile or a targets record.
+    Ordinary report requests always use the report handler and its authorization checks."""
 
     if read.english is None:
         return ChatRoute("clarify", "translation_failed"), typed, UNREADABLE_MESSAGE
@@ -240,6 +249,7 @@ def _choose(
     route = route_chat(english, enabled, reading)
     if (
         route.route == "report"
+        and _SALES_RECORD.search(english)
         and sales_allowed is not None
         and (enabled is None or RUN_KIND_PACK["documents"] in enabled)
         and not sales_allowed()
