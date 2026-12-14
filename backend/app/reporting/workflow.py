@@ -1302,7 +1302,8 @@ class ReportWorkflow:
                 self._token(state)
             ).summary()
         dataset = state["dataset"]
-        vocab = state.get("vocab") or self._vocab(state, [])
+        hints = an.question_customer_hints(state["question"])
+        vocab = state.get("vocab") or self._vocab(state, hints)
         answer = self.deps.model.chat(
             plan_messages(
                 state["question"],
@@ -1317,7 +1318,8 @@ class ReportWorkflow:
         )
         self._model_call(state, "plan", answer)
         if names := an.asked_customers(answer.text):
-            vocab = self._vocab(state, names)
+            merged = list(dict.fromkeys([*hints, *names]))
+            vocab = self._vocab(state, merged)
         try:
             if answer.finish_reason == "length":
                 raise an.PlanRejected(["the plan was cut off: reply with the JSON object only"])

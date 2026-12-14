@@ -204,6 +204,8 @@ def plan_messages(
         dim: ", ".join(show_value(dim, v) for v in vocab.values.get(dim, ()))
         for dim in ("region", "country", "tier", "order_status", "invoice_status")
     }
+    if matched_customers := vocab.values.get("customer"):
+        known["customer"] = ", ".join(matched_customers[:8])
     since = _day(first) if first else "the first order"
     relative = _relative(reference) + "\n"
     system = (

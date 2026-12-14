@@ -221,6 +221,8 @@ class Needs:
     tier_named: bool = False  # "give the tier": products named with their tier
     # Order statuses the question names ("including pending orders"): () means the default.
     statuses: tuple[str, ...] = ()
+    status_breakdown: bool = False  # asks both total/listed orders and a specific status count
+    order_identity: bool = False  # asks for an individual order/invoice ID or order date
 
     @property
     def beyond_totals(self) -> bool:
@@ -239,6 +241,8 @@ class Needs:
             or self.top
             or self.splits
             or self.statuses
+            or self.status_breakdown
+            or self.order_identity
             or len(self.periods) > 1
         )
 
@@ -255,9 +259,16 @@ def _entities(question: str, vocab: an.Vocab) -> list[tuple[str, str]]:
     out: list[tuple[int, str, str]] = []
     masked = question
     names: list[tuple[str, str, str]] = []
-    for dim in ("product", "region", "country", "tier"):
+    for dim in ("product", "region", "country", "tier", "customer"):
         for value in vocab.values.get(dim, ()):
-            for name in {an.show_value(dim, value), value.replace("_", " ")}:
+            candidates = {an.show_value(dim, value), value.replace("_", " ")}
+            if dim == "customer":
+                stripped = re.sub(r"\s*\([^)]+\)\s*$", "", value).strip()
+                if stripped:
+                    candidates.add(stripped)
+                for code in re.findall(r"\(([A-Z]{2,5}-\d{2,6})\)", value):
+                    candidates.add(code)
+            for name in candidates:
                 names.append((dim, value, name))
             for name in _AR_PLACES.get((dim, value), ()):
                 names.append((dim, value, name))
@@ -353,6 +364,9 @@ def read_needs(question: str, vocab: an.Vocab) -> Needs:
 
     splits = [d for d, pattern in _SPLIT_WORDS.items() if asked(pattern)]
     splits += [d for d, pattern in _CATEGORY_WORDS.items() if asked(pattern)]
+    status_breakdown = bool(_TOTAL_AND_STATUS.search(text))
+    if status_breakdown and "order_status" not in splits:
+        splits.append("order_status")
     return Needs(
         entities=tuple(_entities(text, vocab)),
         measures=tuple(dict.fromkeys(keys)),
@@ -361,7 +375,7 @@ def read_needs(question: str, vocab: an.Vocab) -> Needs:
         points=bool(_POINTS.search(text)),
         difference=bool(_DIFFERENCE.search(text)) and len(set(keys)) >= 2,
         overlap=bool(_OVERLAP.search(text)) and "customers" in keys,
-        overall=bool(_OVERALL.search(text)),
+        overall=bool(_OVERALL.search(text)) or status_breakdown,
         dependent_rank=bool(_DEPENDENT.search(text)),
         issue_date=bool(an._ISSUED.search(text)),
         customer_names=bool(_NAMES.search(text)),
@@ -373,6 +387,8 @@ def read_needs(question: str, vocab: an.Vocab) -> Needs:
         splits=tuple(dict.fromkeys(splits)),
         tier_named=bool(_TIER_WORD.search(text)),
         statuses=asked_statuses(text),
+        status_breakdown=status_breakdown,
+        order_identity=bool(_ORDER_IDENTITY.search(text)),
     )
 
 
@@ -394,13 +410,30 @@ _EVERY_STATUS = re.compile(
     r"\b(?:all|every|any)\s+(?:order\s+)?status(?:es)?\b|\bregardless of (?:order )?status\b",
     re.I,
 )
+# Asks for both total/listed/placed orders and a subset status count ("how many orders are
+# listed ... and how many were fulfilled?"): must count all statuses and break down by status.
+_TOTAL_AND_STATUS = re.compile(
+    r"\b(?:how\s+many|total|all|number\s+of)\s+(?:total\s+)?orders\b[^?]{0,100}"
+    r"\b(?:and\s+how\s+many|of\s+(?:them|which))\b[^?]{0,40}"
+    r"\b(?:fulfill?ed|cancell?ed|pending|completed)\b|"
+    r"\b(?:total|all)\s+orders\b[^?]{0,40}\b(?:vs\.?|versus|and|compared\s+(?:to|with))\b"
+    r"[^?]{0,30}\b(?:fulfill?ed|cancell?ed|pending)\b",
+    re.I,
+)
+# Individual order/invoice identity or placement date: aggregate SQL cannot identify one row.
+_ORDER_IDENTITY = re.compile(
+    r"\bwhich\s+(?:order|was\s+the\s+(?:largest|biggest|highest|smallest)\s+(?:\w+\s+){0,2}order)\b|"
+    r"\bwhich\s+invoice\b|"
+    r"\bon\s+what\s+date\s+was\s+the\s+(?:largest|biggest|highest|smallest)\s+(?:\w+\s+){0,2}order\b",
+    re.I,
+)
 _STATUS_NOT = re.compile(r"\b(?:exclud(?:e|es|ing)|without|not|except|no)\s+(?:the\s+)?$", re.I)
 
 
 def asked_statuses(text: str, default: tuple[str, ...] = ("FULFILLED",)) -> tuple[str, ...]:
     """The order statuses the question asks to count, or () when it names none."""
 
-    if _EVERY_STATUS.search(text):
+    if _EVERY_STATUS.search(text) or _TOTAL_AND_STATUS.search(text):
         return ("CANCELLED", "FULFILLED", "PENDING")
     named, added = set(), False
     for status, pattern in _STATUS_WORDS.items():
@@ -592,14 +625,23 @@ def complete(plan: an.Plan, needs: Needs) -> an.Plan:
             focus.append(an.show_value(dim, value))
     shares = plan_with_shares.shares if {"share_change", "share_gap"} & set(extras) else plan.shares
     statuses = plan.statuses
-    if (
+    dims = plan.dims
+    if needs.status_breakdown and plan.source != "invoices":
+        if "order_status" not in dims and len(dims) < 2:
+            dims = ("order_status", *dims)
+        if "order_status" in dims:
+            statuses = ()
+        add("total_row", True)
+    elif (
         needs.statuses
         and plan.statuses  # () already counts every status (split by status, a rate)
         and plan.source != "invoices"
-        and "order_status" not in plan.dims
+        and "order_status" not in dims
     ):
         statuses = needs.statuses  # "including pending orders": the rules set it
-    return replace(plan, extras=tuple(extras), focus=tuple(focus), shares=shares, statuses=statuses)
+    return replace(
+        plan, dims=dims, extras=tuple(extras), focus=tuple(focus), shares=shares, statuses=statuses
+    )
 
 
 def _covers_period(plan: an.Plan, period: Period) -> bool:
@@ -674,6 +716,13 @@ def unmet(plan: an.Plan, needs: Needs) -> list[str]:
         out.append("how far the highest is above the lowest")
     if needs.top and plan.top and needs.top != plan.top:
         out.append(f"the top {needs.top}")
+    if needs.status_breakdown and (
+        "order_status" not in plan.dims
+        or (plan.statuses and not {"CANCELLED", "FULFILLED", "PENDING"} <= set(plan.statuses))
+    ):
+        out.append("both total orders across all statuses and the breakdown by order status")
+    if needs.order_identity:
+        out.append("the specific order or invoice identifier and date")
     if needs.statuses and plan.statuses and not set(needs.statuses) <= set(plan.statuses):
         missing = [s.lower() for s in needs.statuses if s not in plan.statuses]
         out.append(f"counting {' and '.join(missing)} orders")
