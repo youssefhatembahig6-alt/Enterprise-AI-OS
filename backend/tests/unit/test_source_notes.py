@@ -140,3 +140,13 @@ def test_list_numbering_is_not_a_figure() -> None:
     assert unsupported_number(listed, passage, quote, "Which vacancies are open?") is None
     assert unsupported_number("There are 5 open vacancies.", passage, quote, "How many?") == "5"
     assert unsupported_number("Grade 3) is fine.", passage, quote, "Which grade?") == "3"
+
+
+def test_a_quote_with_other_dashes_or_quote_marks_is_found() -> None:
+    from app.documents.answers import locate_quote
+
+    source = "- 10:17 — The rollback trigger (5xx above 2% for 5 minutes) is met."
+    quote = "10:17 - The rollback trigger (5xx above 2% for 5 minutes) is met."
+    span = locate_quote(source, quote)
+    assert span is not None and source[span[0] : span[1]].startswith("10:17 —")
+    assert locate_quote("ask for the customer\u2019s ERP name", "the customer's ERP name")

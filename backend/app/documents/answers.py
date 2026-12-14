@@ -246,6 +246,19 @@ def locate_quote(span_text: str, quote: str) -> tuple[int, int] | None:
 
 
 _LOOSE = frozenset("*:|")
+# Typography a copied quote may change one character for another: dashes and quote marks.
+_TYPOGRAPHY = str.maketrans(
+    {
+        "\u2014": "-",
+        "\u2013": "-",
+        "\u2011": "-",
+        "\u2212": "-",
+        "\u2018": "'",
+        "\u2019": "'",
+        "\u201c": '"',
+        "\u201d": '"',
+    }
+)
 
 
 def _plain_span(span_text: str, quote: str) -> tuple[int, int] | None:
@@ -259,13 +272,17 @@ def _plain_span(span_text: str, quote: str) -> tuple[int, int] | None:
     for index, char in enumerate(span_text):
         if char == "*":
             continue  # bold marks are dropped: "more**;" is "more;"
-        mapped = " " if char in _LOOSE or char.isspace() else char
+        mapped = " " if char in _LOOSE or char.isspace() else char.translate(_TYPOGRAPHY)
         if mapped == " " and (not kept or kept[-1] == " "):
             continue
         kept.append(mapped)
         where.append(index)
     plain = "".join(kept)
-    wanted = " ".join("".join(" " if c in _LOOSE else c for c in quote.replace("*", "")).split())
+    wanted = " ".join(
+        "".join(
+            " " if c in _LOOSE else c for c in quote.replace("*", "").translate(_TYPOGRAPHY)
+        ).split()
+    )
     if len(wanted) < MIN_QUOTE_CHARS:
         return None
     position = plain.find(wanted)
