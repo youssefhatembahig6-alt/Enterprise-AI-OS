@@ -137,6 +137,12 @@ _NAMES = re.compile(
     r"|\bunknown\s+customers?\b",
     re.I,
 )
+# Two things set side by side: each one's figure is part of the answer, not only the gap.
+_COMPARE = re.compile(
+    r"\bcompar(?:e|ed|ing|ison)\b|\bversus\b|\bvs\.?(?=\s)"
+    r"|\bwhich\b[^.?!]*\b(?:higher|lower|more|less|bigger|smaller|larger)\b",
+    re.I,
+)
 _GROWTH_MOST = re.compile(
     r"\b(?:grew|growth|grown|increased?|rose|risen)\b[^.?!]*\b(?:most|largest|biggest|fastest)\b"
     r"|\b(?:most|largest|biggest|fastest)\b[^.?!]*\b(?:growth|increase|rise)\b",
@@ -207,6 +213,7 @@ class Needs:
     issue_date: bool = False
     customer_names: bool = False
     most_growth: bool = False
+    compare: bool = False  # "compare Q1 and Q2": each side's figure, not only the gap
     spread: bool = False  # how far the highest is above the lowest
     ranked_by: str | None = None  # "the month with the highest cancellation rate"
     top: int | None = None
@@ -359,6 +366,7 @@ def read_needs(question: str, vocab: an.Vocab) -> Needs:
         issue_date=bool(an._ISSUED.search(text)),
         customer_names=bool(_NAMES.search(text)),
         most_growth=bool(_GROWTH_MOST.search(text)),
+        compare=bool(_COMPARE.search(text)),
         spread=bool(_SPREAD.search(text)),
         ranked_by=ranked_by,
         top=top,

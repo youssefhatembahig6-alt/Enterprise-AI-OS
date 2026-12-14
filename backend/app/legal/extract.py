@@ -22,6 +22,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from datetime import date, timedelta
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 MONTHS = {
@@ -94,6 +95,12 @@ PAYMENT_DAYS_RE = re.compile(r"\bwithin\s+(?P<n>\d{1,3})\s+(?:calendar\s+)?days\
 LIABILITY_CAP_RE = re.compile(
     r"\b(?:shall\s+not\s+exceed|capped\s+at|limited\s+to|will\s+not\s+exceed|maximum\s+of)\s+"
     r"(?P<cap>[^.;]{3,160})",
+    re.I,
+)
+UNCAPPED_RE = re.compile(
+    r"\b(?:is|are|shall\s+be|will\s+be|remains?)\s+(?:uncapped|unlimited)\b"
+    r"|\bno\s+(?:cap|limit(?:ation)?)\s+(?:on|of)\s+(?:the\s+)?liability\b"
+    r"|\bliability\s+(?:is\s+)?not\s+(?:capped|limited)\b",
     re.I,
 )
 GOVERNING_LAW_RE = re.compile(r"\blaws?\s+of\s+(?P<law>(?:the\s+)?[A-Z][\w .'-]{1,60}?)(?=[.,;]|$)")
@@ -423,6 +430,8 @@ def attribute_in(kind: str, span: Span) -> Attribute | None:
     if kind == "liability" and (m := LIABILITY_CAP_RE.search(s)):
         cap = m.group("cap").strip().rstrip(",")
         return Attribute("liability_cap", cap, f"liability capped at {cap}", span)
+    if kind == "liability" and UNCAPPED_RE.search(s):
+        return Attribute("liability_cap", "uncapped", "liability is uncapped", span)
     if kind == "governing_law" and (m := GOVERNING_LAW_RE.search(s)):
         law = m.group("law").strip()
         return Attribute("governing_law", law, f"governed by the laws of {law}", span)
@@ -434,3 +443,15 @@ def attribute_in(kind: str, span: Span) -> Attribute | None:
 
 def numbers(value: str) -> set[str]:
     return {m.group(0).replace(",", "") for m in NUMBER_RE.finditer(value)}
+
+
+def values(value: str) -> set[Decimal]:
+    """The numbers of a text by value: "50,000" and "50000.00" are the same amount."""
+
+    found = set()
+    for number in numbers(value):
+        try:
+            found.add(Decimal(number.rstrip(".,")).normalize())
+        except InvalidOperation:
+            continue
+    return found

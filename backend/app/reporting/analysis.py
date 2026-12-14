@@ -3587,10 +3587,12 @@ def customer_names_fact(plan: Plan, row: Sequence[Any], evidence_index: int) -> 
 
 
 def required_facts(
-    found: Sequence[Fact], summary: Sequence[str], growth: bool = False
+    found: Sequence[Fact], summary: Sequence[str], growth: bool = False, compare: bool = False
 ) -> list[Fact]:
     """The asked-for calculations a drafted summary does not state in full: each must have
-    every one of its numbers written somewhere in the summary."""
+    every one of its numbers written somewhere in the summary. ``compare``: the question
+    sets two periods or groups side by side, so a change between exactly two states both
+    figures as well as the gap."""
 
     written = [w for sentence in summary for w in _written(sentence)]
 
@@ -3606,7 +3608,11 @@ def required_facts(
 
     out = []
     for fact in found:
-        wanted = fact.required or (growth and fact.kind == "change_rank")
+        wanted = (
+            fact.required
+            or (growth and fact.kind == "change_rank")
+            or (compare and fact.kind == "change" and len(fact.labels) == 2)
+        )
         if wanted and not stated(fact):
             out.append(fact)
     return out

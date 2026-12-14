@@ -1812,7 +1812,12 @@ class ReportWorkflow:
                 narrative.append({"text": sentence, "citations": ids})
             # Every asked-for calculation is stated: one the drafted summary left out is
             # added as its calculated sentence (it leads when it says what is covered).
-            asked = an.required_facts(found, summary, growth=bool(needs and needs.most_growth))
+            asked = an.required_facts(
+                found,
+                summary,
+                growth=bool(needs and needs.most_growth),
+                compare=bool(needs and needs.compare and len(needs.periods) == 2),
+            )
             for fact in asked:
                 ids = [built.cite_ids[c] for c in fact.cites if c in built.cite_ids]
                 item = {"text": fact.english, "citations": ids}
