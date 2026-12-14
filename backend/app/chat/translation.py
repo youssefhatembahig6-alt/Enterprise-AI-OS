@@ -40,6 +40,7 @@ SYSTEM_PROMPT = (
     "months and quarters exactly as asked, with the year after them ('March 2026', "
     "'Q1 2026'); never add a date that is not there. Copy names of people, companies and "
     "products as they are written. Translate 'our', 'we have' and 'the company' as such. "
+    "Keep which-day questions open. Translate أنهي يوم شغل as which business day. "
     "Business words: الإجازات = leave, سياسة = policy, المبيعات = sales, صافي المبيعات = "
     "net sales, الإيرادات = revenue, "
     "العقود = contracts, الموردين = suppliers, العملاء = customers, الطلب / الطلبات = "
@@ -142,6 +143,11 @@ def check_translation(original: str, english: str) -> str | None:
     arabic, latin = _letters(english)
     if latin == 0 or arabic > latin:
         return "not_english"
+    # An open day question must not turn into confirmation of an invented date.
+    if re.search(r"(?:انهي|اي) يوم (?:شغل|عمل)", _fold(original)) and re.match(
+        r"^(?:are|is|do|does|did|will|can|was|were)\b", english, re.I
+    ):
+        return "question_type_changed"
     # "ten years" may become "10 years", so only a new year counts as an added number.
     before = set(re.findall(r"\d{2,}", _fold(original)))
     after = set(re.findall(r"\d{2,}", english))

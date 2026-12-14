@@ -405,3 +405,28 @@ def test_each_currency_gets_its_own_total_never_one_sum(
     for cell in cells:
         currency = cell["display"].split(" ")[0]
         assert evidence[cell["ref"]["evidence_id"]]["currency"] == currency
+
+
+def test_fiscal_sales_cover_interior_months(client: TestClient, sales_db: DbHarness) -> None:
+    question = "Show fulfilled net sales for FY2025, October 2024 through September 2025"
+    stream = _chat(client, sales_db, question)
+    assert stream.done["outcome"] == "published", stream.raw
+    amount = _money(_fulfilled(sales_db, "2024-10-01", "2025-09-30"))
+    assert amount in " ".join(_sentences(stream)), stream.raw
+    token = login(client, sales_db, READER)
+    citations = stream.of("citation")
+    assert citations
+    for citation in citations:
+        evidence = client.get(
+            f"/api/v1/evidence/{citation.data['evidence_id']}", headers=auth(token)
+        )
+        assert evidence.status_code == 200
+        sql = evidence.json()["executed_sql"]
+        assert "2024-10-01" in sql and "2025-09-30" in sql
+    for unsupported in (
+        "Show fulfilled net sales for FY2025",
+        "Show fulfilled net sales for FY2026, October 2025 through September 2026",
+        "Show fulfilled net sales for FY2025, October 2024 through September 2025 in EMEA",
+    ):
+        refused = _chat(client, sales_db, unsupported)
+        assert refused.done["outcome"] == "abstained", refused.raw

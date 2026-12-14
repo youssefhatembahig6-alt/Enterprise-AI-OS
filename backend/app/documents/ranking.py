@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import date
 from uuid import UUID
 
-from app.documents import access, reconciliations, store
+from app.documents import access, reconciliations, record_facts, store
 from app.documents.evidence import requested_source
 from app.documents.identifiers import kind_identifiers
 from app.documents.qdrant import Hit
@@ -91,12 +91,23 @@ def rank(
     weights = {t: math.log1p(len(candidates) / (1 + freq[t])) for t in query}
     total = sum(weights[t] for t in sorted(query)) or 1
     scores = []
+    field_lookup = record_facts.needs_field(question)
     for c, match in zip(candidates, matches, strict=True):
         surface = c.title + " " + c.text
         lexical = sum(weights[t] for t in sorted(match)) / total
         exact = ids & set(re.findall(r"\b[a-z]+-\d+\b", surface.lower()))
         score = c.score + 0.22 * lexical + (0.24 if exact else 0)
         score += _period(question, c, bounds)
+        if field_lookup:
+            # A table of related deadlines can otherwise displace the named rule.
+            field = record_facts.field_pattern(question, c.title, c.bound)
+            if field and field.search(c.text):
+                score += 0.4
+        if re.search(r"\b(?:causes?|caused|why)\b", question, re.I) and match:
+            if re.search(r"\b(?:common|likely|root) cause\b", c.text, re.I):
+                score += 0.15
+            if re.search(r"<[a-z]+>", c.text, re.I):
+                score -= 0.15
         if any(f not in question for f in kind_identifiers(question, surface)):
             # "the support ticket number": a passage giving a SUP-... identifier.
             score += 0.15

@@ -171,3 +171,42 @@ def territory_plan(question: str, first: date, last: date, vocab: an.Vocab) -> a
         chart="table",
         customer_region=True,
     )
+
+
+FAMILY_RANK = re.compile(
+    r"\b(?:which|what|top|largest|best[- ]selling) (?:\w+ ){0,2}sku\b.*\bfamily\b", re.I
+)
+FISCAL = re.compile(r"\b(?:fiscal year|fy\s*\d{4})\b", re.I)
+_FISCAL_TOTAL = re.compile(
+    r"(?:(?:what (?:was|were)|show|give me) )?(?:the )?(?:total )?"
+    r"(?:fulfilled (?:net )?|net fulfilled )sales (?:in|for|during) (?:the )?"
+    r"(?:fiscal year |fy\s*)(\d{4})[, :]+(?:from )?([a-z]+ \d{4}) "
+    r"(?:to|through|until) ([a-z]+ \d{4})[?.]?",
+    re.I,
+)
+
+
+def fiscal_total(question: str, first: date, last: date) -> an.Plan | None:
+    """Only an explicit, fully covered year. Never compare the two boundary months."""
+    match = _FISCAL_TOTAL.fullmatch(" ".join(question.split()))
+    if not match:
+        return None
+    start, end = (an.read_period(label.title()) for label in match.groups()[1:])
+    if not start or not end or start.kind != "month" or end.kind != "month":
+        return None
+    months = (end.end.year - start.start.year) * 12 + end.end.month - start.start.month + 1
+    if months != 12 or int(match[1]) not in (start.start.year, end.end.year):
+        return None
+    if start.start < first or end.end > last:
+        return None
+    return an.Plan(
+        measures=("net_sales",),
+        dims=(),
+        periods=(day_period(start.start, end.end),),
+        filters=(),
+        statuses=("FULFILLED",),
+        source="orders",
+        top=None,
+        order=None,
+        chart="table",
+    )

@@ -41,12 +41,11 @@ from sqlalchemy import text
 
 from app.chat.arabic import to_arabic
 from app.config import ModelMode, RelevanceFilter, RetrievalMode
-from app.documents import access, evidence, quarterly, ranking, reconciliations, store
+from app.documents import access, evidence, quarterly, ranking, reconciliations, record_facts, store
 from app.documents import worked as wk
 from app.documents.identifiers import IDENTIFIER, asked_kinds, asks_identifier, of_kind
 from app.documents.qdrant import Hit, QdrantClient, SparseVector
 from app.reporting import store as runs
-from app.reporting.claims import _NUMBER as NUMBER_PATTERN
 from app.reporting.contracts import (
     STEP_LABELS,
     TERMINAL_STATUSES,
@@ -325,6 +324,13 @@ _NUMBER_WORDS = {
 }
 
 
+# Document prose uses compact time units and punctuation after amounts.
+NUMBER_PATTERN = re.compile(
+    r"(?<![\w.])(?<!\d,)-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
+    r"(?![.,]\d)(?=ms\b|s\b|\W|$)"
+)
+
+
 def stated_numbers(passage: dict[str, Any], quote: str) -> set[str]:
     """The numbers a sentence may use: those of its quote, also written as words ("ten"), and
     those of the document's own title and headings ("Q1 2026 Budget Variance")."""
@@ -360,7 +366,7 @@ def unsupported_number(
     known = stated_numbers(passage, quote)
     asked = {m.group(0).replace(",", "") for m in NUMBER_PATTERN.finditer(question)}
     cases = [m.span() for m in _OWN_CASE.finditer(sentence)]
-    worked = _worked_out(known)
+    worked = _worked_out(known) | {_decimal(n) for n in known}
     names = set().union(*(_numbered_names(question, p) for p in retrieved or [passage]))
     for m in NUMBER_PATTERN.finditer(sentence):
         number = m.group(0).replace(",", "")
@@ -1446,6 +1452,7 @@ def answer_messages(
         "total. When the question asks what applies on a day, at a time or in a case "
         '("what if it were a Friday?"), give the rule the sources state for that day, time or '
         "case. Each sentence must cite the source ids it uses and copy "
+        "facts from the record, skipping blank templates and placeholders. Provide "
         "an exact quote (a contiguous passage, at most 400 characters) from one cited source. "
         "Do not add numbers that are not in your quotes, except a worked-out result: a sentence "
         "may work something out from its own quote and the question (a sum, difference, "
@@ -2464,8 +2471,12 @@ class DocumentAnswerWorkflow(ReportWorkflow):
 
     def draft(self, state: DocState) -> dict[str, Any]:
         attempt = state.get("answer_attempt", 0) + 1
-        if attempt == 1 and self.kind == "documents" and self.deps.settings.document_rerank:
-            facts = reconciliations.aging_fact(state["question"], state["passages"])
+        if attempt == 1 and self.kind == "documents":
+            facts = record_facts.draft(state["question"], state["passages"])
+            if not facts and record_facts.needs_field(state["question"]):
+                return {"terminal": self._abstain(AbstentionCode.NO_SOURCES, "ambiguous_field")}
+            if not facts and self.deps.settings.document_rerank:
+                facts = reconciliations.aging_fact(state["question"], state["passages"])
             if facts:
                 self._status(state, Step.ANSWER_DRAFTING, "completed", attempt=attempt)
                 return {"answer_attempt": attempt, "sentences": facts, "answer_feedback": []}
@@ -2573,6 +2584,12 @@ class DocumentAnswerWorkflow(ReportWorkflow):
             self._stat(state, "identifiers_by_rule", len(held))
             worked = [*worked, *held]
         last = state.get("answer_attempt", 0) >= self.max_drafts
+        if self.kind == "documents" and (
+            issue := record_facts.problem(
+                state["question"], [*verified, *worked], state["passages"]
+            )
+        ):
+            return {"answer_feedback": [issue]}
         left_out = 0
         if feedback:
             for item in feedback:

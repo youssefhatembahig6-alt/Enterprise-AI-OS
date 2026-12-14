@@ -464,6 +464,28 @@ class ReportWorkflow:
 
     def _snapshot_route(self, state: RunState, reference: date) -> dict[str, Any] | None:
         question = state["question"]
+        if snapshot.FAMILY_RANK.search(question):
+            return {
+                "terminal": self._abstain(
+                    AbstentionCode.UNSUPPORTED_REQUEST, "family_ranking_requires_record"
+                )
+            }
+        if snapshot.FISCAL.search(question):
+            first = state["dataset"].get("first_date")
+            if (
+                first
+                and not state.get("fallback")
+                and self.deps.executor is not None
+                and (annual := snapshot.fiscal_total(question, first, reference))
+            ):
+                return self._direct_plan(state, annual)
+            terminal = self._abstain(AbstentionCode.CLARIFICATION_NEEDED, "fiscal_scope")
+            terminal["messages"] = (
+                "For a fiscal total, specify fulfilled net sales and all 12 covered months "
+                "with start and end years.",
+                "حدد صافي المبيعات المنفذة وفترة السنة المالية كاملة بشهر وسنة البداية والنهاية.",
+            )
+            return {"terminal": terminal}
         if reason := snapshot.limitation(question):
             terminal = self._abstain(AbstentionCode.CLARIFICATION_NEEDED, "missing_evidence")
             terminal["messages"] = reason
@@ -1038,6 +1060,8 @@ class ReportWorkflow:
 
         self._stat(state, "rejections", f"plan:{why}")
         question = state["question"]
+        if snapshot.FISCAL.search(question):
+            return {"terminal": self._abstain(AbstentionCode.VERIFICATION_FAILED, "fiscal_query")}
         last = an.no_split_reason(question) or reason or (state.get("plan_feedback") or [""])[-1]
         vocab = state.get("vocab") or self._vocab(state, [])
         needs = state.get("needs") or req.read_needs(question, vocab)
@@ -1694,6 +1718,7 @@ class ReportWorkflow:
         groups, totals, found = data["groups"], data["totals"], state["facts"]
         if (
             planned.uncovered
+            or snapshot.FISCAL.search(state["question"])
             or planned.invoice_snapshot
             or state.get("zero")
             or state.get("total_ask") is not None

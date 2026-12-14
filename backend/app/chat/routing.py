@@ -257,6 +257,16 @@ def _asks_sales_data(text: str) -> bool:
     return bool(_DATA_ASK.search(text)) or (period and bool(_AMOUNT_ASK.search(text)))
 
 
+# Catalogue and planning records describe facts outside the order totals.
+_RECORD_FACT = re.compile(
+    r"\b(?:list price|sales targets?|target attainment|(?:training|average) score|"
+    r"(?:allocated|allocation of the) budget|budget allocated)\b|"
+    r"\bunit price (?:for|of) (?:product |sku )?[a-z]{2,8}-\d+\b|"
+    r"\b(?:books|accounts) (?:are |be |do )?clos(?:e|ed)\b",
+    re.I,
+)
+
+
 def _company_handler(text: str) -> tuple[Handler, str] | None:
     """The company handler the question names, or None when it names none."""
 
@@ -266,6 +276,10 @@ def _company_handler(text: str) -> tuple[Handler, str] | None:
         return "documents", "contract_documents"
     if _CODE.search(text):
         return "code", "repository_terms"
+    if _RECORD_FACT.search(text) or snapshot.FAMILY_RANK.search(text):
+        return "documents", "record_fact"
+    if snapshot.FISCAL.search(text) and re.search(r"\b(?:fulfilled|net) sales\b", text, re.I):
+        return "report", "fiscal_sales"
     sales = bool(_TOPIC.search(text))
     documents = bool(_DOCUMENTS.search(text))
     if _REP_FIGURES.search(text) and not _WHY.search(text):
@@ -324,6 +338,8 @@ _READ_AS: dict[str, Handler] = {
 # (the report has none), and "send my manager a report for March".
 _RULES_DECIDE = frozenset(
     {
+        "record_fact",
+        "fiscal_sales",
         "contract_terms",
         "contract_documents",
         "explanation_of_figures",
@@ -370,7 +386,7 @@ def is_settled(question: str) -> bool:
     """Whether the rules alone are certain, so the model need not read the question."""
 
     route = route_chat(question, None)
-    if route.reason in ("empty", "greeting", "small_talk", "definition"):
+    if route.reason in ("empty", "greeting", "small_talk", "definition", "fiscal_sales"):
         return True
     periods = extract_periods(question)
     if route.route != "report" or len(periods) != 1 or unsupported_reason(question):
