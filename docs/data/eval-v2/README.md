@@ -1,6 +1,16 @@
 # Independent evaluation v2: draft for review
 
-**Status: draft, not run.** Nothing here has been asked of the application. It waits for your review.
+**Status: FROZEN on 14 December 2026, before the run** (`SHA256SUMS`). Approved by the owner with these decisions:
+
+- **Drive questions are excluded.**
+- **The denied sales account stays an expected refusal.** Verified live with a question outside this set: it abstains with `no_accessible_data`, gives no figure and cites nothing.
+- **Alternative citations are accepted** when they genuinely support the same fact. The "reviewed" score uses this rule and is reported separately from "strict"; the rule is in `score.py`.
+- **Ambiguities fixed before freezing:**
+  - cx-05 asks for both CFOs.
+  - exe-04 asks for both CEOs; the same document lists two.
+  - cx-06 and exe-05 expect both publication dates and the uncertainty.
+  - The remaining sources were scanned for duplicated labels and conflict notes; the notes found do not affect the asked facts.
+- **The answer key is not changed after the run.**
 
 ## What it covers
 
