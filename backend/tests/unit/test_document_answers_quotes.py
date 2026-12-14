@@ -69,6 +69,6 @@ def test_published_citations_include_every_source_of_a_repeated_sentence() -> No
     assert len(merged) == 1 and len(merged[0]["also"]) == 1
     stub: Any = SimpleNamespace(kind="documents", citation_fields=lambda *a: {})
     stub.citation = lambda *a: DocumentAnswerWorkflow.citation(stub, *a)
-    answer, cited = DocumentAnswerWorkflow.build_answer(stub, {"sentences": merged})  # type: ignore[arg-type]
+    answer, cited = DocumentAnswerWorkflow.build_answer(stub, {"sentences": merged})
     assert answer[0]["citations"] == ["c1", "c2"]
     assert {c["document_id"] for c in cited.values()} == {one["document_id"], two["document_id"]}

@@ -65,7 +65,9 @@ def test_a_negated_answer_to_a_yes_or_no_question_starts_with_no() -> None:
     from app.documents.answers import with_negative_verdict
 
     def first(question: str, text: str) -> str:
-        return with_negative_verdict(question, [{"text": text}])[0]["text"]
+        result = with_negative_verdict(question, [{"text": text}])[0]["text"]
+        assert isinstance(result, str)
+        return result
 
     assert first(
         "Do the trial accounts count as customers?", "Trial accounts do not count as customers."
