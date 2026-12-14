@@ -41,11 +41,11 @@ from sqlalchemy import text
 
 from app.chat.arabic import to_arabic
 from app.config import ModelMode, RelevanceFilter, RetrievalMode
-from app.documents import access, store
+from app.documents import access, evidence, quarterly, ranking, reconciliations, record_facts, store
 from app.documents import worked as wk
+from app.documents.identifiers import IDENTIFIER, asked_kinds, asks_identifier, of_kind
 from app.documents.qdrant import Hit, QdrantClient, SparseVector
 from app.reporting import store as runs
-from app.reporting.claims import _NUMBER as NUMBER_PATTERN
 from app.reporting.contracts import (
     STEP_LABELS,
     TERMINAL_STATUSES,
@@ -186,7 +186,9 @@ def significant_terms(text_: str) -> set[str]:
     candidate passage must share at least one significant term with the question."""
 
     return {
-        _stem(t.lower()) for t in _TERM.findall(text_) if len(t) > 2 and t.lower() not in STOPWORDS
+        _stem(t.lower())
+        for t in _TERM.findall(text_)
+        if (len(t) > 2 or t.upper() == "HR") and t.lower() not in STOPWORDS
     }
 
 
@@ -204,7 +206,21 @@ def relevance_filter(
         return list(passages)
     if mode is RelevanceFilter.DENSE_SCORE:
         return [p for p in passages if float(p["score"]) >= min_score]
-    return [p for p in passages if lexical_keep(question, p["prefix"] + p["span_text"])]
+    kept = [p for p in passages if lexical_keep(question, p["prefix"] + p["span_text"])]
+    if kept and len(kept) < len(passages) and _RELATES.search(question):
+        # "How long between the rollout and the closure?" The second record rarely
+        # repeats the question's words. Once one passage matches, the others retrieved
+        # for the question stay, and the checker still judges every sentence.
+        return list(passages)
+    return kept
+
+
+# A question that relates two records or events to each other.
+_RELATES = re.compile(
+    r"\b(?:compare[sd]?|comparison|between|separated?|differences?|differ|versus|vs\.?)\b"
+    r"|\bhow (?:long|many days|many weeks) (?:after|before|from)\b",
+    re.I,
+)
 
 
 def locate_quote(span_text: str, quote: str) -> tuple[int, int] | None:
@@ -308,6 +324,13 @@ _NUMBER_WORDS = {
 }
 
 
+# Document prose uses compact time units and punctuation after amounts.
+NUMBER_PATTERN = re.compile(
+    r"(?<![\w.])(?<!\d,)-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
+    r"(?![.,]\d)(?=ms\b|s\b|\W|$)"
+)
+
+
 def stated_numbers(passage: dict[str, Any], quote: str) -> set[str]:
     """The numbers a sentence may use: those of its quote, also written as words ("ten"), and
     those of the document's own title and headings ("Q1 2026 Budget Variance")."""
@@ -330,7 +353,11 @@ _OWN_CASE = re.compile(
 
 
 def unsupported_number(
-    sentence: str, passage: dict[str, Any], quote: str, question: str
+    sentence: str,
+    passage: dict[str, Any],
+    quote: str,
+    question: str,
+    retrieved: list[dict[str, Any]] | None = None,
 ) -> str | None:
     """The first number of the sentence that neither its quote nor its document's headings
     have. The question's own numbers may only repeat the employee's case, so an answer never
@@ -339,13 +366,36 @@ def unsupported_number(
     known = stated_numbers(passage, quote)
     asked = {m.group(0).replace(",", "") for m in NUMBER_PATTERN.finditer(question)}
     cases = [m.span() for m in _OWN_CASE.finditer(sentence)]
-    worked = _worked_out(known)
+    worked = _worked_out(known) | {_decimal(n) for n in known}
+    names = set().union(*(_numbered_names(question, p) for p in retrieved or [passage]))
     for m in NUMBER_PATTERN.finditer(sentence):
         number = m.group(0).replace(",", "")
         own = number in asked and any(a <= m.start() < b for a, b in cases)
-        if number not in known and not own and _decimal(number) not in worked:
+        named = any(sentence[: m.end()].endswith(name) for name in names)
+        if number not in known and not own and not named and _decimal(number) not in worked:
             return m.group(0)
     return None
+
+
+_NUMBERED_NAME = re.compile(r"\b[A-Z][\w-]*(?: [A-Z][\w-]*)* \d{1,3}\b")
+
+
+def _numbered_names(question: str, passage: dict[str, Any]) -> set[str]:
+    """Names ending in a number that the question and its source both give ("Workflow
+    Automation Platform 3"). The number is part of the name, not a figure the answer
+    states. A number the source does not attach to the same name is still checked."""
+
+    text = " ".join([str(passage.get("title", "")), str(passage.get("span_text", ""))])
+    names = set()
+    for m in _NUMBERED_NAME.finditer(question):
+        words = m.group(0).split()
+        # "Does Workflow Automation Platform 3": the longest ending the source has.
+        for start in range(len(words) - 1):
+            name = " ".join(words[start:])
+            if re.search(rf"(?<![\w-]){re.escape(name)}(?![\d.,]?\d)", text):
+                names.add(name)
+                break
+    return names
 
 
 def _decimal(number: str) -> Decimal | None:
@@ -397,6 +447,9 @@ _TESTS: dict[str, Callable[[int, int], bool]] = {
 _DAYS_IN = {"days": 1, "weeks": 7, "months": 30, "years": 365}
 _CASE = re.compile(rf"\b{_COUNT}\s+(?:[a-z-]+\s+)?{_UNIT}\b", re.I)
 _VERDICT = re.compile(r"^\W*(yes|no)\b", re.I)
+# A Yes or No said as a verdict ("No.", "Yes, ..."), not "No" opening a source sentence
+# ("No verified renewal date.").
+_BARE_VERDICT = re.compile(r"^\W*(yes|no)\b(?!\s+[^\W\d_])", re.I)
 
 
 def _unit(word: str) -> str:
@@ -1044,6 +1097,95 @@ def unaddressed_parts(question: str, verified: list[dict[str, Any]]) -> list[str
     return [p for p in parts if len(_content_words(p) & said) * 2 < len(_content_words(p))]
 
 
+def missing_identifier(
+    question: str, verified: list[dict[str, Any]], passages: list[dict[str, Any]]
+) -> str | None:
+    """Feedback when the question asks which record and no verified sentence names one,
+    although the retrieved passages give identifiers. When some of them read as the asked
+    kind (PRJ-... for a project), one of those must be named. Only identifiers already in
+    passages the employee may read are mentioned, so nothing new is disclosed."""
+
+    if not verified or not asks_identifier(question):
+        return None
+    # Identifiers the question already names ("the B17 case") are not what it asks for.
+    given = list(
+        dict.fromkeys(
+            found
+            for p in passages
+            for found in IDENTIFIER.findall(f"{p.get('title', '')} {p.get('span_text', '')}")
+            if found not in question
+        )
+    )
+    kinds = asked_kinds(question)
+    wanted = [g for g in given if any(of_kind(g, k) for k in kinds)] or given
+    said = {f for v in verified for f in IDENTIFIER.findall(v.get("text", ""))}
+    if not wanted or said & set(wanted) or (said and wanted is given):
+        return None
+    return (
+        "the question asks which record it is, but no sentence names its identifier; name the "
+        "identifier exactly as a source writes it (the sources mention "
+        + ", ".join(wanted[:6])
+        + ") in a sentence whose quote contains it, using the source's own words around it"
+    )
+
+
+_NOT_SUBJECT = frozenset(
+    _stem(w)
+    for w in ("identifier", "id", "key", "code", "number", "reference", "was", "is", "what")
+)
+
+
+def identifier_claim(question: str, sentence: dict[str, Any], passage: dict[str, Any]) -> bool:
+    """Whether a sentence naming the asked record ("The project identifier for the
+    acknowledgement race was PRJ-26-17.") holds by fixed rules, which stand in for the
+    checker: a checker reads "Fix PRJ-26-17 by reserving the batch key" as not saying which
+    project it is. The sentence names one identifier of the asked kind; its quote contains
+    it; it is the only identifier of that kind in the cited source; and that source (its
+    title, headings and text) mentions every other term of the question."""
+
+    if not asks_identifier(question):
+        return False
+    kinds = asked_kinds(question)
+    named = [f for f in IDENTIFIER.findall(sentence["text"]) if f not in question]
+    if len(named) != 1 or not any(of_kind(named[0], k) for k in kinds):
+        return False
+    source = " ".join(
+        [passage["span_text"], passage.get("title", ""), *passage.get("heading_path", [])]
+    )
+    of_kind_there = {f for f in IDENTIFIER.findall(source) if any(of_kind(f, k) for k in kinds)}
+    if of_kind_there != {named[0]} or named[0] not in sentence["quote"]:
+        return False
+    subject = significant_terms(question) - _NOT_SUBJECT - {_stem(k) for k in kinds}
+    return bool(subject) and subject <= significant_terms(source)
+
+
+_SALES_REPORT_TITLE = re.compile(r"\b(?:sales|revenue)\b.*\breport\b", re.I)
+_SALES_FIGURE = re.compile(
+    r"\b(?:USD|EGP|AED|SAR|EUR)\s?[\d,.]+|\$\s?[\d,.]+|\b\d[\d,]*\s+orders\b", re.I
+)
+
+
+def report_figure_note(sentences: list[dict[str, Any]]) -> str | None:
+    """A note when an answer quotes a sales figure from a separately authored sales report
+    (not a sales register or a summary bound to the sales data): its figures are the
+    report's own and may use other definitions than the company's sales records."""
+
+    for sentence in sentences:
+        passage = sentence.get("passage") or {}
+        title = str(passage.get("title", "")).split("] ", 1)[-1]
+        if (
+            not passage.get("dataset_bound")
+            and _SALES_REPORT_TITLE.search(title)
+            and _SALES_FIGURE.search(sentence.get("text", ""))
+        ):
+            return (
+                f'These figures are quoted from "{title}" as that report states them. They are '
+                "not the company's sales records; ask for fulfilled sales for the period to see "
+                "the authoritative figures."
+            )
+    return None
+
+
 def partial_sentence(parts: list[str]) -> str:
     """Said when verification left part of the answer out (no citation: nothing verified)."""
 
@@ -1186,7 +1328,7 @@ def wrong_verdict(sentence: str, quote: str, question: str) -> str | None:
     """The right answer with its reason, when the sentence's "Yes" or "No" is wrong, or the
     question does not ask yes or no."""
 
-    if _VERDICT.match(sentence) and not yes_or_no(question):
+    if _BARE_VERDICT.match(sentence) and not yes_or_no(question):
         return "not Yes or No: the question does not ask that, so do not start with either"
     found = _verdict(sentence, quote, question)
     return found[1] if found and not found[0] else None
@@ -1207,6 +1349,32 @@ def decided(sentence: str, quote: str, question: str) -> str | None:
     if verdict and (verdict.group(1).lower() == "yes") != found.meets:
         return None
     return f"{'Yes' if found.meets else 'No'}. {quote}"
+
+
+_MAIN_NEGATION = re.compile(
+    r"^[^,;:]*?\b(?:(?:do|does|did|is|are|was|were|can|could|may|might|must|shall|should|"
+    r"will|would|has|have|had)\s+not|cannot|can't|doesn't|don't|didn't|isn't|aren't|wasn't|"
+    r"weren't|won't|shouldn't|mustn't|is\s+never|are\s+never|never)\b",
+    re.I,
+)
+_CONDITION_WORD = re.compile(r"\b(?:unless|if|except|only|until|when|whether)\b", re.I)
+
+
+def with_negative_verdict(question: str, verified: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """ "Do the demo logins represent the employee count?" answered "The demo logins do not
+    represent the employee count." starts with "No.", as the answer instructions ask. Only
+    when the first sentence's own main clause is negated, with no condition before it."""
+
+    if not verified or not yes_or_no(question):
+        return verified
+    first = verified[0]
+    text_ = first.get("text", "")
+    if _VERDICT.match(text_) or first.get("worked"):
+        return verified
+    head = _MAIN_NEGATION.match(text_)
+    if head is None or _CONDITION_WORD.search(head.group(0)):
+        return verified
+    return [{**first, "text": f"No. {text_}"}, *verified[1:]]
 
 
 def checked_claim(sentence: str, quote: str, question: str) -> str:
@@ -1284,18 +1452,22 @@ def answer_messages(
         "total. When the question asks what applies on a day, at a time or in a case "
         '("what if it were a Friday?"), give the rule the sources state for that day, time or '
         "case. Each sentence must cite the source ids it uses and copy "
+        "facts from the record, skipping blank templates and placeholders. Provide "
         "an exact quote (a contiguous passage, at most 400 characters) from one cited source. "
         "Do not add numbers that are not in your quotes, except a worked-out result: a sentence "
         "may work something out from its own quote and the question (a sum, difference, "
         "product or ratio of amounts; the Nth business day after a date; the next allowed day "
         'and time). Then give it a "calc" with op add, subtract, multiply, divide, '
-        "business_day or next_allowed, the arguments copied from the quote or the question, "
+        "business_day, next_allowed or days_between (days from one date to a later one, each "
+        "date from a source the sentence cites), the arguments copied from the quote or the "
+        "question, "
         "and the result, and write the arguments and the result in the sentence. Examples: "
         '{"op": "divide", "args": ["USD 1.8 million", "18"], "result": "100,000"} for '
         '"USD 1.8 million over 18 months is USD 100,000 a month."; {"op": "business_day", '
         '"args": ["31 December 2026", "5", "Sunday-Thursday"], "result": "7 January 2027"}; '
         '{"op": "next_allowed", "args": ["Friday 11 December 2026 14:00", "Sunday-Thursday", '
-        '"10:00-15:00"], "result": "Sunday 13 December 2026 10:00"}; {"op": "add", "args": '
+        '"10:00-15:00"], "result": "Sunday 13 December 2026 10:00"}; {"op": "days_between", '
+        '"args": ["May 3", "May 7"], "result": "4"}; {"op": "add", "args": '
         '["12%", "8.3%"], "result": "20.3%"}. If the question asks whether the '
         "asker's own case meets a rule (their years, days or characters) and can be "
         "answered yes or no, compare their number with the rule's condition first and start "
@@ -1458,11 +1630,43 @@ def _located(
     first, then one copied with a slip."""
 
     quote = sentence["quote"].strip()
+    pieces = [p.strip() for p in _ELLIPSIS.split(quote) if p.strip()]
+    if len(pieces) > 1 or (pieces and pieces[0] != quote):
+        return _located_pieces(pieces, sentence["cites"], by_id)
     for find in (locate_quote, near_quote):
         for cite in sentence["cites"]:
             span = find(by_id[cite]["span_text"], quote)
             if span is not None:
                 return by_id[cite], span
+    return None
+
+
+_ELLIPSIS = re.compile(r"\.{3}|\u2026")
+
+
+def _located_pieces(
+    pieces: list[str], cites: list[str], by_id: dict[str, dict[str, Any]]
+) -> tuple[dict[str, Any], tuple[int, int]] | None:
+    """A quote the model shortened with "..." ("Operations deployed R17... Observe for 48
+    hours."): every piece is the exact text of one cited source, in the source's order, and
+    the citation spans the source's own text from the first piece to the last."""
+
+    for cite in cites:
+        text = by_id[cite]["span_text"]
+        start = end = None
+        offset = 0
+        for piece in pieces:
+            if len(piece) < MIN_QUOTE_CHARS and len(pieces) > 1:
+                break
+            span = locate_quote(text[offset:], piece)
+            if span is None:
+                break
+            start = offset + span[0] if start is None else start
+            end = offset + span[1]
+            offset = end
+        else:
+            if start is not None and end is not None and end - start <= 2 * MAX_QUOTE_CHARS:
+                return by_id[cite], (start, end)
     return None
 
 
@@ -1622,16 +1826,36 @@ incident ticket policy manager director head chief
 _NOT_NAMES = frozenset(_NOT_NAME_WORDS.split())
 
 
+_WHEN_DID = re.compile(r"^\s*when\s+(?:did|was|were)\b", re.I)
+_DATE_WORDS = re.compile(
+    r"\b(?:january|february|march|april|may|june|july|august|september|october|november"
+    r"|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|monday|tuesday|wednesday"
+    r"|thursday|friday|saturday|sunday|yesterday|today)\b|\b\d{4}-\d{2}-\d{2}\b"
+    r"|\b(?:19|20)\d{2}\b|\bQ[1-4]\b",
+    re.I,
+)
+
+
+def undated_event(question: str, sentences: list[str]) -> bool:
+    """A question about when something happened ("When did the client confirm?") whose
+    answer gives no date or period. The sources then describe the step, not when it
+    occurred, and the answer is that they do not say."""
+
+    return bool(_WHEN_DID.match(question)) and not any(_DATE_WORDS.search(s) for s in sentences)
+
+
 def unnamed_subject(question: str, passages: list[dict[str, Any]]) -> str | None:
     """A name the question gives ("the Riyadh office") that no retrieved source mentions in
     its text, title or headings. The sources are then about something else ("the training
     budget"), and an answer from them would not be about what was asked. A word that starts
     a sentence is not taken as a name."""
 
-    haystack = " ".join(
+    text = " ".join(
         " ".join([p["span_text"], p["title"], p.get("prefix") or "", *p.get("heading_path", [])])
         for p in passages
-    ).lower()
+    )
+    haystack = text.lower()
+    codes = set(re.findall(r"(?<![\w-])[A-Z]{2}(?![\w-])", text))
     for m in _NAME.finditer(question):
         before = question[: m.start()].rstrip()
         if not before or before[-1] in ".?!:;\"'\u201c(":
@@ -1639,9 +1863,13 @@ def unnamed_subject(question: str, passages: list[dict[str, Any]]) -> str | None
         word = re.sub(r"['\u2019]s$", "", m.group(1)).lower()
         if word in _NOT_NAMES:
             continue
-        if word not in haystack:
+        if word not in haystack and _COUNTRY_CODES.get(word) not in codes:
             return m.group(1)
     return None
+
+
+# Sources record countries by ISO code ("Country EG", "the AE account team").
+_COUNTRY_CODES = {"egypt": "EG", "egyptian": "EG", "emirates": "AE", "emirati": "AE"}
 
 
 def _check_worked(
@@ -1663,7 +1891,8 @@ def _check_worked(
     if reason := _quote_problem(sentence["text"], question, quote, passage):
         return reason
     try:
-        done, said = wk.check(sentence["calc"], sentence["text"], quote, question)
+        cited = tuple(by_id[c]["span_text"] for c in sentence["cites"])
+        done, said = wk.check(sentence["calc"], sentence["text"], quote, question, cited)
     except wk.NotWorked as exc:
         return f"the calculation is not right: {exc} (fix the calc, or leave it out)"
     return {
@@ -1776,6 +2005,14 @@ def _subject_problem(claim: str, question: str, passage: dict[str, Any]) -> str 
 def _quote_problem(claim: str, question: str, quote: str, passage: dict[str, Any]) -> str | None:
     if reason := _subject_problem(claim, question, passage):
         return reason
+    if reconciliations.tax_mismatch(claim, quote):
+        return "the claim and its quoted amount have different tax bases"
+    if reconciliations.wrong_measure(question, claim, quote):
+        return (
+            "that number counts invoices by their stored status, and the question asks how"
+            " many were past due by date (quote the total past-due count, which covers every"
+            " stored status)"
+        )
     if instruction_text(quote):
         return _INSTRUCTION_QUOTE
     return None
@@ -1865,6 +2102,7 @@ def _check_sentence(
             passage,
             " ".join([quote, *(f"{d.normalize():f}%" for d in derived)]),
             question,
+            list(by_id.values()),
         )
     )
     if number is not None:
@@ -1904,6 +2142,36 @@ def _check_sentence(
         "char_start": passage["char_start"] + start,
         "char_end": passage["char_start"] + end,
     }
+
+
+def merged_repeats(sentences: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The same verified sentence drafted once per source ("No verified renewal date." for
+    each of two accounts) is said once, with every source that verified it: each further
+    source's span is kept under ``also`` and becomes one more citation of that sentence."""
+
+    merged: list[dict[str, Any]] = []
+    first: dict[str, dict[str, Any]] = {}
+    for sentence in sentences:
+        text = sentence["text"].strip()
+        if text not in first or "passage" not in sentence or "passage" not in first[text]:
+            if text not in first:
+                first[text] = dict(sentence)
+                merged.append(first[text])
+            continue
+        kept = first[text]
+        spans = [(kept["passage"]["source_id"], kept["char_start"], kept["char_end"])]
+        spans += [
+            (a["passage"]["source_id"], a["char_start"], a["char_end"])
+            for a in kept.get("also", [])
+        ]
+        span = (sentence["passage"]["source_id"], sentence["char_start"], sentence["char_end"])
+        if span not in spans:
+            extra = {k: sentence[k] for k in ("passage", "char_start", "char_end")}
+            kept["also"] = [*kept.get("also", []), extra]
+            kept["cites"] = list(
+                dict.fromkeys([*kept.get("cites", []), *sentence.get("cites", [])])
+            )
+    return merged
 
 
 class DocumentAnswerWorkflow(ReportWorkflow):
@@ -1989,29 +2257,61 @@ class DocumentAnswerWorkflow(ReportWorkflow):
             run = runs.load_run(conn, state["run_id"])
             scope = run.source_scope if run is not None else "company"
             elig = access.eligible(conn, user_id, self.kind, scope)
+        rerank = self.kind == "documents" and settings.document_rerank
+        limit = settings.retrieval_top_k
+        if rerank:
+            limit = max(limit, settings.retrieval_prefetch)
         hits = []
+        fused: list[Hit] = []
         if elig.point_ids:
             vector = self.deps.model.embed_text([state["question"]], cancel=self._token(state))[0]
             flt = access.search_filter(tenant_id, elig.point_ids)
-            if settings.retrieval_mode is RetrievalMode.HYBRID:
-                hits = self.qdrant.query_hybrid(
+            if settings.retrieval_mode is RetrievalMode.HYBRID or (rerank and vector.sparse):
+                fused = self.qdrant.query_hybrid(
                     self.collection(),
                     vector.dense,
                     SparseVector(list(vector.sparse), list(vector.sparse.values())),
                     flt,
-                    settings.retrieval_top_k,
-                    settings.retrieval_prefetch,
+                    limit,
+                    max(limit + 20, settings.retrieval_prefetch)
+                    if rerank
+                    else settings.retrieval_prefetch,
                 )
+            if settings.retrieval_mode is RetrievalMode.HYBRID and not rerank:
+                hits = fused
             else:
-                hits = self.qdrant.query_dense(
-                    self.collection(), vector.dense, flt, settings.retrieval_top_k
-                )
+                hits = self.qdrant.query_dense(self.collection(), vector.dense, flt, limit)
         passages: list[dict[str, Any]] = []
         dropped: dict[str, int] = {}
+        period = quarterly.total_period(state["question"]) if rerank else None
+        headers: set[UUID] = set()
         if hits:
             wanted = [UUID(h.point_id) for h in hits]
             with self._tx(state) as conn:
+                if period:
+                    headers = quarterly.register_headers(conn, period, elig.point_ids)
+                    wanted.extend(headers.difference(wanted))
                 chunks = store.load_chunks(conn, wanted)
+                if rerank:
+                    bounds = None
+                    if reconciliations.compares_bounds(state["question"]):
+                        info = runs.dataset_info(conn, user_id)
+                        if info and info.get("first_date"):
+                            bounds = (info["first_date"], info["invoice_snapshot"])
+                    hits = ranking.select(
+                        state["question"],
+                        hits,
+                        chunks,
+                        elig,
+                        significant_terms,
+                        bounds,
+                        settings.retrieval_top_k,
+                        fused,
+                    )
+                    # A metadata match has no embedding score. Keep score thresholds.
+                    if headers and settings.relevance_filter is not RelevanceFilter.DENSE_SCORE:
+                        hits = [Hit(str(pid), 0.0, {}) for pid in headers if pid in chunks]
+                    chunks = {UUID(h.point_id): chunks[UUID(h.point_id)] for h in hits}
                 # The rest of a table that was split over chunks, read with its found part
                 # (only chunks the user may search: the same eligibility as the search).
                 allowed = set(elig.point_ids)
@@ -2058,6 +2358,7 @@ class DocumentAnswerWorkflow(ReportWorkflow):
                             "point_id": str(chunk.point_id),
                             "document_id": str(chunk.document_id),
                             "title": doc.title,
+                            "dataset_bound": doc.required_dataset_id is not None,
                             "version": chunk.version,
                             "generation": chunk.generation,
                             "char_start": chunk.char_start,
@@ -2086,8 +2387,34 @@ class DocumentAnswerWorkflow(ReportWorkflow):
         relevant = relevance_filter(
             settings.relevance_filter, settings.relevance_min_score, state["question"], passages
         )
+        if rerank:
+            relevant = [
+                p
+                for p in relevant
+                if evidence.requested_source(state["question"], p["title"])
+                and evidence.matches_field(
+                    state["question"], p["title"] + " " + p["prefix"] + p["span_text"]
+                )
+            ]
         if len(relevant) < len(passages):
             dropped[f"relevance_{settings.relevance_filter.value}"] = len(passages) - len(relevant)
+        if period and (headers or any(p["dataset_bound"] for p in relevant)):
+            relevant = quarterly.summaries(period, headers, relevant)
+        if self.kind == "documents" and any(p["dataset_bound"] for p in relevant):
+            question = state["question"]
+            if reconciliations.cash_question(question):
+                # Order and invoice summaries contain no bank ledger.
+                relevant = [p for p in relevant if not p["dataset_bound"]]
+            elif reconciliations.compares_bounds(question):
+                with self._tx(state) as conn:
+                    info = runs.dataset_info(conn, user_id)
+                relevant = (
+                    reconciliations.bookends(relevant, info["first_date"], info["invoice_snapshot"])
+                    if info and info.get("first_date")
+                    else []
+                )
+            else:
+                relevant = reconciliations.aging_excerpt(question, relevant)
         for i, p in enumerate(relevant, start=1):
             p["source_id"] = f"s{i}"
         stats = self._stats_for(state)
@@ -2144,6 +2471,15 @@ class DocumentAnswerWorkflow(ReportWorkflow):
 
     def draft(self, state: DocState) -> dict[str, Any]:
         attempt = state.get("answer_attempt", 0) + 1
+        if attempt == 1 and self.kind == "documents":
+            facts = record_facts.draft(state["question"], state["passages"])
+            if not facts and record_facts.needs_field(state["question"]):
+                return {"terminal": self._abstain(AbstentionCode.NO_SOURCES, "ambiguous_field")}
+            if not facts and self.deps.settings.document_rerank:
+                facts = reconciliations.aging_fact(state["question"], state["passages"])
+            if facts:
+                self._status(state, Step.ANSWER_DRAFTING, "completed", attempt=attempt)
+                return {"answer_attempt": attempt, "sentences": facts, "answer_feedback": []}
         if attempt > 1:
             self._status(
                 state,
@@ -2202,12 +2538,13 @@ class DocumentAnswerWorkflow(ReportWorkflow):
         if self.kind == "documents" and unnamed_subject(state["question"], state["passages"]):
             # Answered the same as when the employee may not open a document about it.
             return {"terminal": self._abstain(AbstentionCode.NO_SOURCES, "named_subject_absent")}
-        seen: set[str] = set()
+        seen: set[tuple[str, tuple[str, ...]]] = set()
         drafted: list[tuple[int, dict[str, Any]]] = []
         for index, sentence in enumerate(state["sentences"], start=1):
-            if sentence["text"].strip() in seen:
-                continue  # the same sentence twice is said once
-            seen.add(sentence["text"].strip())
+            key = (sentence["text"].strip(), tuple(sorted(sentence.get("cites") or [])))
+            if key in seen:
+                continue  # the same sentence from the same sources twice is checked once
+            seen.add(key)
             drafted.append((index, sentence))
         # Worked-out sentences first: a percentage they work out ("12% and a free month is
         # 20.3%") is what picks a table row in the sentences after them.
@@ -2221,6 +2558,7 @@ class DocumentAnswerWorkflow(ReportWorkflow):
             else:
                 worked.append({**done, "order": index})
         derived = frozenset(d for d in (_derived_percent(w) for w in worked) if d is not None)
+        held: list[dict[str, Any]] = []
         for index, sentence in drafted:
             if sentence.get("calc"):
                 continue
@@ -2230,10 +2568,28 @@ class DocumentAnswerWorkflow(ReportWorkflow):
             if isinstance(checked, str):
                 feedback.append(f"sentence {index}: {checked}")
             elif checked is not None:
+                if (
+                    self.kind == "documents"
+                    and not checked.get("compared")
+                    and len(checked["cites"]) == 1
+                    and identifier_claim(state["question"], checked, by_id[checked["cites"][0]])
+                ):
+                    # Held by fixed rules, which stand in for the checker like a worked step.
+                    held.append({**checked, "order": index})
+                    continue
                 verified.append({**checked, "order": index})
         if worked:
             self._stat(state, "worked_out", len(worked))
+        if held:
+            self._stat(state, "identifiers_by_rule", len(held))
+            worked = [*worked, *held]
         last = state.get("answer_attempt", 0) >= self.max_drafts
+        if self.kind == "documents" and (
+            issue := record_facts.problem(
+                state["question"], [*verified, *worked], state["passages"]
+            )
+        ):
+            return {"answer_feedback": [issue]}
         left_out = 0
         if feedback:
             for item in feedback:
@@ -2283,13 +2639,27 @@ class DocumentAnswerWorkflow(ReportWorkflow):
                 ],
                 "checker_scores": values,
             }
+        if self.kind == "documents" and not last:
+            unnamed = missing_identifier(state["question"], [*verified, *worked], state["passages"])
+            if unnamed:
+                # One more draft; on the last one the checked sentences stand as they are.
+                self._stat(state, "rejections", "answer:identifier_not_named")
+                return {"answer_feedback": [unnamed], "checker_scores": values}
+        if self.kind == "documents" and undated_event(
+            state["question"], [v["text"] for v in [*verified, *worked]]
+        ):
+            # "When did the client confirm?" A procedure for confirming is not a date.
+            return {"terminal": self._abstain(AbstentionCode.NO_SOURCES, "event_date_absent")}
         self._status(state, Step.ANSWER_VERIFICATION, "completed")
         # Checked sentences and worked-out ones, in the order the answer gave them.
         verified = [
             {k: v for k, v in s.items() if k != "order"}
             for s in sorted([*verified, *worked], key=lambda s: s["order"])
         ]
+        verified = merged_repeats(verified)
         verified = with_window_verdict(state["question"], verified)
+        if self.kind == "documents":
+            verified = with_negative_verdict(state["question"], verified)
         # A service no verified sentence addresses is said to be unverified, never denied:
         # not finding it in the documents checked does not show the company lacks it.
         unverified = unverified_services(state["question"], verified) if services else []
@@ -2391,7 +2761,16 @@ class DocumentAnswerWorkflow(ReportWorkflow):
             cid = f"c{len(cited) + 1}"
             passage = sentence["passage"]
             cited[cid] = self.citation(cid, passage, sentence["char_start"], sentence["char_end"])
-            answer.append({"text": sentence["text"], "citations": [cid]})
+            ids = [cid]
+            for also in sentence.get("also", []):
+                extra = f"c{len(cited) + 1}"
+                cited[extra] = self.citation(
+                    extra, also["passage"], also["char_start"], also["char_end"]
+                )
+                ids.append(extra)
+            answer.append({"text": sentence["text"], "citations": ids})
+        if self.kind == "documents" and (note := report_figure_note(state["sentences"])):
+            answer.append({"text": note, "citations": []})
         for item in state.get("unverified") or []:
             answer.append({"text": not_verified_sentence(item), "citations": []})
         for said in state.get("unstated") or []:

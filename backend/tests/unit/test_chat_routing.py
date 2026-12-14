@@ -52,8 +52,6 @@ def test_ordinary_questions_go_to_general(question: str) -> None:
         "What is the method for expense claims?",
         "What is the notice period for leave?",
         "What does the IT security handbook say about passwords?",
-        # Company finance records (the finance commentary), not general knowledge.
-        "How many invoices were overdue at the reference date?",
         # Explanations of figures come from commentary and memos, not the SQL report.
         "Why did collections lag revenue in Q1 2026?",
     ],
@@ -297,6 +295,7 @@ def test_final_hard_test_routes(question: str, route: str, reason: str) -> None:
 @pytest.mark.parametrize(
     "question",
     [
+        "How many invoices were overdue at the reference date?",
         "Who were our top 3 customers in 2025?",
         "How much was invoiced and overdue in 2025?",
         "Which product sold the most units in Q1 2026?",

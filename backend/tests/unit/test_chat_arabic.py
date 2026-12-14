@@ -82,3 +82,43 @@ def test_fixed_text_covers_every_refusal_and_names_the_period() -> None:
     assert "فبراير 2026" in sales_summary(february, shown)
     second = Period(kind="quarter", start=date(2026, 4, 1), end=date(2026, 6, 30), label="Q2 2026")
     assert "الربع الثاني من 2026" in sales_summary(second, shown)
+
+
+def test_net_sales_and_network_sales_are_distinct() -> None:
+    sentence = "بلغت مبيعات الشبكة المحققة 50 دولارًا."
+    response = json.dumps({"arabic": [sentence]})
+    model = FakeModelClient({"translate": [response, response]})
+    assert to_arabic(model, ["Net fulfilled sales were 50 dollars."]) == [
+        "بلغ صافي المبيعات المنفذة 50 دولارًا."
+    ]
+    assert to_arabic(model, ["Network sales were 50 dollars."]) == [sentence]
+
+
+def test_arabic_number_words_and_ordinals_count_as_the_figure() -> None:
+    from app.chat.arabic import check_arabic
+
+    assert (
+        check_arabic(
+            "HR schedules an access review on day five.",
+            "تجدول الموارد البشرية مراجعة الوصول في اليوم الخامس.",
+        )
+        is None
+    )
+    assert (
+        check_arabic("No match in the 60-contract register.", "لا يوجد تطابق في سجل العقود الستين.")
+        is None
+    )
+    # A different number is still refused.
+    assert (
+        check_arabic(
+            "No match in the 60-contract register.", "لا يوجد تطابق في سجل العقود الخمسين."
+        )
+        == "numbers_changed"
+    )
+
+
+def test_glossary_is_only_for_terms_the_sentence_contains() -> None:
+    from app.chat.arabic import SYSTEM_PROMPT
+
+    assert "only where the English sentence contains the term" in SYSTEM_PROMPT
+    assert "employees receive leave" not in SYSTEM_PROMPT

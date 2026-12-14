@@ -1,0 +1,24 @@
+# The unified NileTech application: the same services, run on copies of the original
+# volumes. `scripts/niletech_unify.py clone` makes the copies; the original `eaios_*`
+# volumes are never mounted by this file, so they stay as they were, as the backup.
+#
+# Activate by naming this file after compose.yaml (and compose.override.yaml, if the
+# checkout has one) in COMPOSE_FILE in .env. Remove that line to return to the originals.
+# The volumes are external: Compose refuses to start, rather than creating empty
+# volumes, when the clone step has not run.
+volumes:
+  postgres-data:
+    external: true
+    name: ${NILETECH_VOLUME_PREFIX:-eaios-nt}_postgres-data
+  redis-data:
+    external: true
+    name: ${NILETECH_VOLUME_PREFIX:-eaios-nt}_redis-data
+  qdrant-data:
+    external: true
+    name: ${NILETECH_VOLUME_PREFIX:-eaios-nt}_qdrant-data
+  storage-data:
+    external: true
+    name: ${NILETECH_VOLUME_PREFIX:-eaios-nt}_storage-data
+  mailpit-data:
+    external: true
+    name: ${NILETECH_VOLUME_PREFIX:-eaios-nt}_mailpit-data

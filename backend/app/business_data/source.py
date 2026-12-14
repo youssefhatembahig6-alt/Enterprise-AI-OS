@@ -25,7 +25,7 @@ import json
 import zipfile
 from collections import Counter
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -82,6 +82,8 @@ class VerifiedSource:
     manifest_sha256: str
     tables: dict[str, bytes]
     form: str  # "zip" | "vendored"
+    # Verified document files by archive path, from the ZIP only.
+    files: dict[str, bytes] = field(default_factory=dict)
 
     def records(self, table: str) -> list[dict[str, Any]]:
         return [json.loads(line) for line in self.tables[table].splitlines() if line.strip()]
@@ -158,7 +160,10 @@ def verify_zip(path: Path, tables: Iterable[str] = SALES_TABLES) -> VerifiedSour
         if _count_rows(contents[f"tables/{table}.jsonl"]) != count:
             raise SourceVerificationError(f"tables/{table}.jsonl: row count mismatch")
     selected = {t: contents[f"tables/{t}.jsonl"] for t in tables}
-    return VerifiedSource(manifest=manifest, manifest_sha256=digest, tables=selected, form="zip")
+    documents = {n: data for n, data in contents.items() if n.startswith("documents/")}
+    return VerifiedSource(
+        manifest=manifest, manifest_sha256=digest, tables=selected, form="zip", files=documents
+    )
 
 
 def verify_vendored(directory: Path = VENDORED_DIR) -> VerifiedSource:

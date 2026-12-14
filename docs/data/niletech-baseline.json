@@ -1,0 +1,127 @@
+{
+  "content_fingerprint": "36c7784f6754f44a17d08c96018f3bbea1512490079167a33df55a1f311122f0",
+  "currency": "USD",
+  "due_date": [
+    "2024-08-02",
+    "2026-07-30"
+  ],
+  "export_counts": {
+    "attendance_records": 23123,
+    "audit_logs": 1,
+    "budgets": 64,
+    "companies": 1,
+    "contracts": 60,
+    "customers": 120,
+    "departments": 8,
+    "document_acl": 2,
+    "documents": 70,
+    "employee_profiles": 200,
+    "expenses": 2000,
+    "invoices": 2400,
+    "leadership_profiles": 6,
+    "leave_balances": 400,
+    "leave_requests": 1200,
+    "monthly_revenue": 96,
+    "news_items": 11,
+    "offices": 3,
+    "order_lines": 6067,
+    "orders": 2400,
+    "performance_reviews": 689,
+    "permissions": 17,
+    "policy_documents": 8,
+    "products": 25,
+    "public_products": 4,
+    "role_permissions": 31,
+    "roles": 7,
+    "sales_targets": 288,
+    "services": 6,
+    "training_records": 400,
+    "user_roles": 231,
+    "users": 200,
+    "vacancies": 11
+  },
+  "fulfilled": {
+    "2024-Q3": {
+      "net": "36414720.00",
+      "orders": 134
+    },
+    "2024-Q4": {
+      "net": "60252305.00",
+      "orders": 189
+    },
+    "2025-Q1": {
+      "net": "47720077.00",
+      "orders": 166
+    },
+    "2025-Q2": {
+      "net": "72745185.00",
+      "orders": 248
+    },
+    "2025-Q3": {
+      "net": "66567980.00",
+      "orders": 238
+    },
+    "2025-Q4": {
+      "net": "80487170.00",
+      "orders": 298
+    },
+    "2026-Q1": {
+      "net": "80934385.00",
+      "orders": 291
+    },
+    "2026-Q2": {
+      "net": "89841424.00",
+      "orders": 313
+    }
+  },
+  "gross_all_orders": "782841352.74",
+  "issue_date": [
+    "2024-07-03",
+    "2026-06-30"
+  ],
+  "manifest_sha256": "885acf8aa2ccf5006a7e168cc8a52f4cbd81e3637052beb5cd815151c79ad99f",
+  "normalized_fingerprint": "e5715a94f93ed42dd31b3f00337af4bb591495a0cfd96f7a5a8ca90555bef127",
+  "order_date": [
+    "2024-07-01",
+    "2026-06-30"
+  ],
+  "past_due_all_order_statuses": "178299557.94",
+  "sales_sha256": {
+    "companies": "0e3277a6b77d51aefb9b7a96c58ddadfa0cebb5f06020ec914873d9f966d137c",
+    "customers": "701f78a21d4263f66669a20fa1fca4b59df03a63454379e2f754fddc91ebe32c",
+    "invoices": "6d070d8cb582bd43ed6b5760bd7dc349f116723e2d4521e868598d9ca535a13f",
+    "order_lines": "9c5f57d9eae73ef3f7ff661d92c483b7612ccd97f8f6a7c24e2e4f01d561b53e",
+    "orders": "577caa99f7874b43743b5549469126613d372471a4988ea63d8d437be1bb0a3d",
+    "products": "aa397e0fa3a8216421770efd839e31389bf0903a535f9b02e46f4c4fd93c7ba6"
+  },
+  "snapshot": "2026-06-30",
+  "source_anomalies": {
+    "CANCELLED_ORDER_INVOICE_OUTSTANDING": 57,
+    "CANCELLED_ORDER_INVOICE_PAID": 196,
+    "CUSTOMER_REGION_COUNTRY_MISMATCH": 59,
+    "INVOICE_OPEN_PAST_DUE_DATE": 370,
+    "INVOICE_OVERDUE_BEFORE_DUE_DATE": 11,
+    "PENDING_ORDER_INVOICE_PAID": 208
+  },
+  "stored_by_aging": {
+    "OPEN": {
+      "current": 24,
+      "past_due": 370
+    },
+    "OVERDUE": {
+      "current": 11,
+      "past_due": 178
+    },
+    "PAID": {
+      "paid": 1817
+    }
+  },
+  "verified_sales_rows": {
+    "companies": 1,
+    "customers": 120,
+    "invoices": 2400,
+    "order_lines": 6067,
+    "orders": 2400,
+    "products": 25
+  }
+}

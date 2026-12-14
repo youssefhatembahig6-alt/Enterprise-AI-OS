@@ -26,7 +26,7 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-OPS = ("add", "subtract", "multiply", "divide", "business_day", "next_allowed")
+OPS = ("add", "subtract", "multiply", "divide", "business_day", "next_allowed", "days_between")
 _ARITHMETIC = ("add", "subtract", "multiply", "divide")
 MAX_ARGS = 4
 
@@ -143,6 +143,69 @@ def a_date(arg: str) -> date:
     if m := _MONTH_DAY_YEAR.search(arg):
         return date(int(m.group(3)), _month(m.group(1)), int(m.group(2)))
     raise NotWorked(f"argument {arg!r} is not a date with day, month and year")
+
+
+_DAY_MONTH = re.compile(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?{_MONTH_RE}\b", re.I)
+_MONTH_DAY = re.compile(rf"\b{_MONTH_RE}\s+(\d{{1,2}})(?:st|nd|rd|th)?\b(?!\s*,?\s*\d{{4}})", re.I)
+
+
+def _day_month(arg: str) -> tuple[int, int]:
+    """(month, day) of a date written without its year ("June 9", "9 June")."""
+
+    if m := _DAY_MONTH.search(arg):
+        return _month(m.group(2)), int(m.group(1))
+    if m := _MONTH_DAY.search(arg):
+        return _month(m.group(1)), int(m.group(2))
+    raise NotWorked(f"argument {arg!r} is not a date with day and month")
+
+
+def _given_day_month(month: int, day: int, sources: list[str]) -> bool:
+    name = _MONTHS[month - 1][:3]
+    return any(
+        re.search(rf"\b{name}\w*\s+{day}(?:st|nd|rd|th)?(?!\d)", _flat(s))
+        or re.search(rf"(?<!\d){day}(?:st|nd|rd|th)?\s+(?:of\s+)?{name}\w*\b", _flat(s))
+        for s in sources
+    )
+
+
+def _days_between(args: list[str], sources: list[str]) -> Worked:
+    """Days from the first date to the second. Each date is in the quote, the question or
+    another passage the sentence cites; dates without a year count within one year, and
+    only when the leap day cannot change the count."""
+
+    if len(args) != 2:
+        raise NotWorked("days_between takes exactly two dates")
+    try:
+        first, second = a_date(args[0]), a_date(args[1])
+        for arg, day in zip(args, (first, second), strict=True):
+            if not _given_date(day, sources):
+                raise NotWorked(f"{arg!r} is in neither the quote, the question nor a cited source")
+        days = (second - first).days
+    except NotWorked as exc:
+        if "is in neither" in str(exc):
+            raise
+        (m1, d1), (m2, d2) = _day_month(args[0]), _day_month(args[1])
+        for arg, (m, d) in zip(args, ((m1, d1), (m2, d2)), strict=True):
+            if not _given_day_month(m, d, sources):
+                raise NotWorked(
+                    f"{arg!r} is in neither the quote, the question nor a cited source"
+                ) from None
+        try:
+            counts = {(date(y, m2, d2) - date(y, m1, d1)).days for y in (2001, 2004)}
+        except ValueError:
+            raise NotWorked("not a calendar date") from None
+        if len(counts) != 1:
+            raise NotWorked("give the years: the count depends on a leap day") from None
+        (days,) = counts
+        first, second = date(2001, m1, d1), date(2001, m2, d2)
+    if days < 0:
+        raise NotWorked("the first date must come before the second")
+    unit = "day" if days == 1 else "days"
+    stated = (
+        f"{second.day} {_MONTHS[second.month - 1].title()} is {days} {unit} after "
+        f"{first.day} {_MONTHS[first.month - 1].title()}."
+    )
+    return Worked("days_between", Decimal(days), stated=stated)
 
 
 def a_time(arg: str) -> time:
@@ -489,7 +552,7 @@ def _rewritable(worked: Worked, args: list[str]) -> bool:
     what an amount counts ("18 months" or "12 hires") is the model's reading, which only its
     own sentence can show."""
 
-    return worked.op in ("business_day", "next_allowed") or (
+    return worked.op in ("business_day", "next_allowed", "days_between") or (
         worked.op in ("add", "subtract") and all(amount(a).percent for a in args)
     )
 
@@ -505,7 +568,9 @@ def _same_result(worked: Worked, given: str) -> bool:
         return False
 
 
-def check(calc: dict[str, Any], text_: str, quote: str, question: str) -> tuple[Worked, str]:
+def check(
+    calc: dict[str, Any], text_: str, quote: str, question: str, cited: tuple[str, ...] = ()
+) -> tuple[Worked, str]:
     """Recompute the calculation from the quote and the question and return it with the
     sentence to publish: the model's own when it shows the working and the right result, else
     one the rules write where that is safe. NotWorked says why the calculation is refused."""
@@ -515,6 +580,8 @@ def check(calc: dict[str, Any], text_: str, quote: str, question: str) -> tuple[
         worked = _arithmetic(op, args, [quote, question])
     elif op == "business_day":
         worked = _business_day(args, quote, question)
+    elif op == "days_between":
+        worked = _days_between(args, [quote, question, *cited])
     else:
         worked = _next_allowed(args, quote, question)
     arithmetic_args = args if op in _ARITHMETIC else []

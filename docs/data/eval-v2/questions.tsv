@@ -1,0 +1,103 @@
+id	category	language	reader	expect	question	answer_patterns	sources	ground
+hr-01	department	en	hr.reader	answer	How many days of annual leave do full-time staff in the UAE get?	\b22\b	Leave Policy	United Arab Emirates \(AE\): 22 days
+hr-02	department	en	hr.reader	answer	How many unused leave days can I carry into next year?	\b5\b	Leave Policy	Up to 5 unused days
+hr-03	department	en	hr.reader	answer	Who has to approve a job offer at grade G8?	HR Director	HR Recruitment and Onboarding Checklist	G7 or above\*\* need approval from the \*\*HR Director
+hr-04	department	en	hr.reader	answer	How far ahead of a new joiner's start date must HR request their laptop?	\b5\b.*business days|five business days	HR Recruitment and Onboarding Checklist	at least \*\*5 business days\*\*
+hr-05	department	en	hr.reader	answer	How many Engineering employees are on contract?	\b5\b	[NT-CORPUS/staffing-engineering/en] Engineering staffing profile	47 full-time, 8 part-time and 5 contract
+hr-06	department	en	hr.reader	answer	What was the average score on passed Data Privacy Essentials records?	79\.2	[NT-CORPUS/training-data-privacy-essentials/en] Data Privacy Essentials training record summary	Average score on passed records 79\.2
+fin-01	department	en	finance.reader	answer	On which business day do the books close after month end?	BD5|business day 5|fifth business day	Finance Month-End Close Checklist	business day 5 \(BD5\)
+fin-02	department	en	finance.reader	answer	From what amount do we accrue goods received but not invoiced at month end?	10,000	Finance Month-End Close Checklist	USD 10,000 or more
+fin-03	department	en	finance.reader	answer	How much travel spend was approved for Executive Management in FY2026?	84,116	[NT-CORPUS/spend-travel/en] Travel expense review FY2025 and FY2026	Executive Management FY2025 USD 46,387\.00, FY2026 USD 84,116\.00
+fin-04	department	en	finance.reader	answer	What share of the Sales FY2026 budget did approved expenses use?	99\.6\s?%	[NT-CORPUS/budget-fy2026-sales/en] Sales budget and spend FY2026	USD 417,329\.00, 99\.6% of the allocation
+fin-05	department	en	finance.reader	answer	Which SKU sold the most in the Analytics Workspace family?	NIL-0022	[NT-CORPUS/family-analytics-workspace/en] Analytics Workspace family fulfilled sales	Largest SKU NIL-0022
+fin-06	department	en	finance.reader	answer	What were fulfilled net sales in March 2026?	(?:26,756,284(?:\.\d\d)?|26\.8\s?M)	SQL	26756284.00
+sal-01	department	en	sales.reader	answer	Who owns the Coleman-Mccarthy account?	Latifa AlMansoori	[NT-CORPUS/account-profile-nt-084/en] Coleman-Mccarthy (NT-084) account profile	Account owner: Latifa AlMansoori
+sal-02	department	en	sales.reader	answer	What is the list price of NIL-0001?	36,761	[NT-CORPUS/sku-nil-0001/en] NIL-0001 Workflow Automation Platform Enterprise	unit price of USD 36,761\.00
+sal-03	department	en	sales.reader	answer	What were the 2026-Q2 sales targets for the Gulf region in total?	1,076,566	[NT-CORPUS/targets-2026-q2/en] 2026-Q2 sales targets by region	GULF 10 targets, USD 1,076,566\.00
+sal-04	department	en	sales.reader	answer	Can I work out target attainment from the Q2 2026 targets?	\bno\b|not|must not|until Sales confirms	[NT-CORPUS/targets-2026-q2/en] 2026-Q2 sales targets by region	attainment must not be computed
+sal-05	department	en	sales.reader	answer	How many orders did Boyd-Williams place, and how many were cancelled?	\b20\b && \b1\b.*cancel|cancel\w*.*\b1\b|one cancel	[NT-CORPUS/account-profile-nt-001/en] Boyd-Williams (NT-001) account profile	placed 20 orders: 17 fulfilled, 2 pending and 1 cancelled
+eng-01	department	en	engineering.reader	answer	What error rate triggers a rollback of invoice-sync?	2\s?% && 5 (?:consecutive )?minutes	Incident Review INC-2026-1014 — Invoice Sync errors after release 3.8.0	5xx above 2% for 5 consecutive minutes
+eng-02	department	en	engineering.reader	answer	Which team owns the invoice-sync service?	Platform Integrations	Invoice Sync Service — Service Ownership Guide	Platform Integrations team\*\* owns
+eng-03	department	en	engineering.reader	answer	How long does an invoice-sync canary run, and on how much traffic?	30 minutes && 10\s?%	Invoice Sync Service — Release and Rollback Runbook	serves 10% of traffic for 30 minutes
+eng-04	department	en	engineering.reader	answer	What lock timeout does the migration lock check use?	5\s?s\b|5 seconds	Invoice Sync Service — Release and Rollback Runbook	lock_timeout = 5s
+eng-05	department	en	engineering.reader	answer	Does the number after Analytics Workspace tell us its release date?	\bno\b|not|none	[NT-CORPUS/line-analytics-workspace/en] Analytics Workspace product line register	none may be inferred from the suffix
+sup-01	department	en	support.reader	answer	What is the first-response target for a P1 ticket?	15 minutes	Customer Support — Ticket Triage Guide	\*\*15 minutes\*\*
+sup-02	department	en	support.reader	answer	When does a P1 ticket have to go to Engineering?	30 minutes	Customer Support — Escalation Policy	within \*\*30 minutes\*\* of the ticket being opened
+sup-03	department	en	support.reader	answer	What usually causes invoices to get stuck in Pending sync?	expired ERP token|ERP token	KB-1107 — Invoices stuck in Pending sync	An expired ERP token is the most common cause
+sup-04	department	en	support.reader	answer	How many customer accounts are in the EMEA support region?	\b36\b	[NT-CORPUS/support-emea/en] EMEA support coverage	36 accounts are recorded in sales region EMEA
+sup-05	department	en	support.reader	answer	How many Customer Support staff work in Alexandria?	\b9\b	[NT-CORPUS/support-emea/en] EMEA support coverage	9 staff in Alexandria
+ops-01	department	en	operations.reader	answer	How many employees are based in the Dubai office?	\b29\b	[NT-CORPUS/office-dxb/en] Dubai office profile	29 employees are based here
+ops-02	department	en	operations.reader	answer	What is the minimum password length?	\b14\b	Information Security Policy	Password Min Length: 14
+ops-03	department	en	operations.reader	answer	How many people hold the Finance role in the source system?	\b16\b	[NT-CORPUS/access-roles/en] Source system role catalogue	Finance: 16 primary holders
+ops-04	department	en	operations.reader	answer	Which vacancies are open in Cairo?	Chief of Staff && QA Engineer && Recruiter && Sales Representative	[NT-CORPUS/office-cai/en] Cairo office profile	Open vacancies in Cairo: 4
+ops-05	department	en	operations.reader	answer	After how many minutes does an idle session time out?	\b30\b	Information Security Policy	Session Timeout Minutes: 30
+leg-01	department	en	legal.reader	answer	What is the liability cap in the Helios Logistics Group agreement?	50,?000	Customer Agreement — Helios Logistics Group	capped at 50000\.00 USD
+leg-02	department	en	legal.reader	answer	How much notice is needed to end the NDA with Black Inc?	45 days	Nda — Black Inc	45 days' written notice
+leg-03	department	en	legal.reader	answer	What are the payment terms with Allen-Mason?	NET_?45|45 days	Customer — Allen-Mason	NET_45
+leg-04	department	en	legal.reader	answer	Which law governs the Brooks-Morales employment template?	Egypt	Employment Template — Brooks-Morales	Governing law:\*\* Arab Republic of Egypt
+leg-05	department	en	legal.reader	answer	Is liability capped in the Black Inc NDA?	uncapped|\bno\b|not capped	Nda — Black Inc	Liability under this agreement is uncapped
+exe-01	department	en	executive.reader	answer	When was the Riyadh sales office approved?	18 November 2026	Executive Decision Brief EXEC-2026-09 — Riyadh sales office	on \*\*18 November 2026\*\*
+exe-02	department	en	executive.reader	answer	What churn target did the Executive Committee set for H1 2027?	6\s?%	Executive Committee — Priorities for H1 2027	churn below \*\*6%\*\*
+exe-03	department	en	executive.reader	answer	Who is accountable for growing in the Gulf?	Chief Operating Officer	Executive Committee — Priorities for H1 2027	Grow in the Gulf \| Chief Operating Officer
+exe-04	department	en	executive.reader	answer	The leadership page seems to list more than one CEO. Who are all the people it lists as Chief Executive Officer?	Sultan AlHammadi && Sultan AlShamsi	[NT-CORPUS/leadership/en] NileTech leadership team	Chief Executive Officer: Sultan AlHammadi / Chief Executive Officer: Sultan AlShamsi
+exe-05	department	en	executive.reader	answer	When was the ISO 27001 surveillance audit completion announced?	2024-12-26|26 December 2024|December 26, 2024 && 2025-01-13|13 January 2025|January 13, 2025 && confirm|two|both|twice|2 times|uncertain|conflict|differ|تأكيد|تاريخين|مرتين	[NT-CORPUS/news-completes-iso-27001-surveillance-audit/en] NileTech Solutions completes ISO 27001 surveillance audit	Published on 2024-12-26 and 2025-01-13 / Confirm the correct date
+ar-01	arabic	ar	hr.reader	answer	كم يوم إجازة سنوية يحصل عليه الموظف بدوام كامل في مصر؟	21|٢١	Leave Policy	Egypt \(EG\): 21 days
+ar-02	arabic	ar	finance.reader	answer	ما صافي المبيعات المنفذة في مايو 2026؟	(?:26,849,665(?:\.\d\d)?|26\.8\s?M)	SQL	26849665.00
+ar-03	arabic	ar	support.reader	answer	ما هدف الاستجابة الأولى لتذكرة بأولوية P2؟	1 hour|ساعة|1 ساعة	Customer Support — Ticket Triage Guide	\| P2 \| A core workflow is degraded with no workaround \| 1 hour
+ar-04	arabic	ar	operations.reader	answer	كم عدد الموظفين في مكتب الإسكندرية؟	55|٥٥	[NT-CORPUS/office-alx/ar] ملف مكتب الإسكندرية	يعمل هنا 55 موظفًا
+ar-05	arabic	ar	sales.reader	answer	ما سعر الوحدة للمنتج NIL-0008؟	19,390	[NT-CORPUS/sku-nil-0008/en] NIL-0008 Implementation Services Professional	USD 19,390\.00
+ar-06	arabic	ar	legal.reader	answer	ما مدة الإشعار المطلوبة لإنهاء اتفاقية Helios Logistics Group؟	30|٣٠	Customer Agreement — Helios Logistics Group	30 days' written notice
+ar-07	arabic	ar	engineering.reader	answer	ما الفريق المسؤول عن خدمة invoice-sync؟	Platform Integrations	Invoice Sync Service — Service Ownership Guide	Platform Integrations team\*\* owns
+ar-08	arabic	ar	executive.reader	answer	متى سيُفتتح مكتب المبيعات في الرياض؟	Q2 2027|الربع الثاني	Executive Decision Brief EXEC-2026-09 — Riyadh sales office	Riyadh in Q2 2027
+ar-09	arabic	ar	hr.reader	answer	من يرأس إدارة دعم العملاء؟	Karim Nasr	[NT-CORPUS/staffing-customer-support/ar] ملف التوظيف لإدارة دعم العملاء	رئيس الإدارة: Karim Nasr
+ar-10	arabic	ar	finance.reader	answer	كم بلغت الميزانية المخصصة لإدارة المبيعات في السنة المالية 2026؟	419,186	[NT-CORPUS/budget-fy2026-sales/en] Sales budget and spend FY2026	Allocated budget USD 419,186\.00
+eg-01	egyptian	arz	hr.reader	answer	لو أنا شغال في دبي، ليا كام يوم أجازة في السنة؟	22|٢٢	Leave Policy	United Arab Emirates \(AE\): 22 days
+eg-02	egyptian	arz	hr.reader	answer	أقدر أشتغل من البيت كام يوم في الأسبوع؟	\b3\b|٣|ثلاث	Remote Work Policy	Max Remote Days Per Week: 3
+eg-03	egyptian	arz	finance.reader	answer	عايز أعرف المبيعات المنفذة في الربع الأول من 2026 كانت كام؟	(?:80,934,385(?:\.\d\d)?|80\.9\s?M)	SQL	80934385.00
+eg-04	egyptian	arz	support.reader	answer	العميل بيقول إن الفواتير واقفة على Pending sync، أعمل إيه الأول؟	invoice|فاتورت|فواتير && ERP	KB-1107 — Invoices stuck in Pending sync	Ask for two affected invoice numbers and the customer's ERP name
+eg-05	egyptian	arz	sales.reader	answer	مين المسؤول عن حساب Boyd-Williams؟	Sherif Fahmy	[NT-CORPUS/account-profile-nt-001/en] Boyd-Williams (NT-001) account profile	Account owner: Sherif Fahmy
+eg-06	egyptian	arz	engineering.reader	answer	لو نسبة أخطاء 5xx عدّت 2% لمدة 5 دقايق، المفروض نعمل إيه؟	rollback|ترجيع|التراجع|الرجوع	Incident Review INC-2026-1014 — Invoice Sync errors after release 3.8.0	The rollback trigger \(5xx above 2% for 5 consecutive minutes\) is met
+eg-07	egyptian	arz	operations.reader	answer	فيه كام وظيفة فاضية في مكتب دبي؟	\b3\b|٣|ثلاث	[NT-CORPUS/office-dxb/en] Dubai office profile	Open vacancies in Dubai: 3
+eg-08	egyptian	arz	legal.reader	answer	فواتير Allen-Mason بتتدفع بعد كام يوم؟	45|٤٥	Customer — Allen-Mason	NET_45
+eg-09	egyptian	arz	executive.reader	answer	إيه هدف معدل فقدان العملاء اللي حطته اللجنة التنفيذية للنص الأول من 2027؟	6\s?%|٦	Executive Committee — Priorities for H1 2027	churn below \*\*6%\*\*
+eg-10	egyptian	arz	finance.reader	answer	الحسابات بتتقفل في أنهي يوم شغل بعد آخر الشهر؟	BD5|\b5\b|الخامس|٥	Finance Month-End Close Checklist	business day 5 \(BD5\)
+fa-01	financial	en	finance.reader	answer	What were fulfilled net sales in Q1 2026?	(?:80,934,385(?:\.\d\d)?|80\.9\s?M)	SQL	80934385.00
+fa-02	financial	en	finance.reader	answer	Compare fulfilled net sales in Q1 2026 and Q2 2026. Which quarter was higher, and by how much?	(?:80,934,385(?:\.\d\d)?|80\.9\s?M) && (?:89,841,424(?:\.\d\d)?|89\.8\s?M) && (?:8,907,039(?:\.\d\d)?|8\.9\s?M)	SQL	80934385.00 | 89841424.00 | 8907039.00
+fa-03	financial	en	finance.reader	answer	By what percentage did fulfilled net sales change from Q2 2025 to Q2 2026?	23.5\s?%|24\s?%	SQL	23.5015403424982698
+fa-04	financial	en	finance.reader	answer	Which region had the highest fulfilled net sales in May 2026?	EMEA	SQL	EMEA
+fa-05	financial	en	finance.reader	answer	How many fulfilled orders were there in June 2026?	\b101\b	SQL	101
+fa-06	financial	en	finance.reader	answer	What was the average fulfilled order value, before tax, in Q2 2026?	(?:287,033(?:\.\d\d)?|0\.3\s?M)	SQL	287033.30
+fa-07	financial	en	finance.reader	answer	Show fulfilled net sales by month for January to June 2026.	(?:26,703,207(?:\.\d\d)?|26\.7\s?M) && (?:29,284,796(?:\.\d\d)?|29\.3\s?M)	SQL	26703207.00 | 27474894.00 | 26756284.00 | 33706963.00 | 26849665.00 | 29284796.00
+fa-08	financial	en	finance.reader	answer	How much tax was charged on fulfilled orders in May 2026?	(?:3,758,953(?:\.\d\d)?|3\.8\s?M)	SQL	3758953.10
+fa-09	financial	en	finance.reader	answer	How many orders were cancelled in Q2 2026?	\b47\b	SQL	47
+fa-10	financial	en	finance.reader	answer	What were fulfilled net sales for fiscal year 2026, July 2025 to June 2026?	(?:317,830,959(?:\.\d\d)?|317\.8\s?M)	SQL	317830959.00
+fa-11	financial	ar	finance.reader	answer	قارن صافي المبيعات المنفذة بين أبريل ومايو 2026.	(?:33,706,963(?:\.\d\d)?|33\.7\s?M) && (?:26,849,665(?:\.\d\d)?|26\.8\s?M)	SQL	33706963.00 | 26849665.00
+fa-12	financial	en	finance.reader	answer	Which month of 2025 had the lowest fulfilled net sales?	January	SQL	1
+md-01	multi-document	en	operations.reader	answer	How many employees work in the Cairo and Dubai offices together?	\b145\b|116.*29|29.*116	[NT-CORPUS/office-cai/en] Cairo office profile ; [NT-CORPUS/office-dxb/en] Dubai office profile	116 employees are based here / 29 employees are based here
+md-02	multi-document	en	finance.reader	answer	In FY2026, was more approved on travel or on facilities, and by how much?	facilities && 430,687 && 480,861	[NT-CORPUS/spend-travel/en] Travel expense review FY2025 and FY2026 ; [NT-CORPUS/spend-facilities/en] Facilities expense review FY2025 and FY2026	USD 430,687\.00 in FY2026 / USD 480,861\.00 in FY2026
+md-03	multi-document	en	engineering.reader	answer	What triggered the rollback in INC-2026-1014, and what release check was added afterwards?	2\s?% && migration lock	Incident Review INC-2026-1014 — Invoice Sync errors after release 3.8.0 ; Invoice Sync Service — Release and Rollback Runbook	5xx above 2% / adds the migration lock check after incident INC-2026-1014
+md-04	multi-document	en	support.reader	answer	A customer's invoices have not synced for two hours. How fast must we respond, and when must it reach Engineering?	15 minutes && 30 minutes	Customer Support — Ticket Triage Guide ; Customer Support — Escalation Policy	invoices have not synced for over 1 hour \| \*\*15 minutes\*\* / within \*\*30 minutes\*\*
+md-05	multi-document	en	hr.reader	answer	How many people work in Engineering and Customer Support combined?	\b88\b|60.*28|28.*60	[NT-CORPUS/staffing-engineering/en] Engineering staffing profile ; [NT-CORPUS/staffing-customer-support/en] Customer Support staffing profile	Engineering has 60 employees / Customer Support has 28 employees|28 employees
+md-06	multi-document	en	executive.reader	answer	Which H1 2027 priority depends on decision EXEC-2026-09, and when was that decision approved?	Gulf|Riyadh && 18 November 2026	Executive Committee — Priorities for H1 2027 ; Executive Decision Brief EXEC-2026-09 — Riyadh sales office	Riyadh office open \(decision EXEC-2026-09\) / 18 November 2026
+md-07	multi-document	en	sales.reader	answer	How did the Gulf sales targets for 2026-Q2 compare with 2024-Q3?	1,076,566 && 550,241	[NT-CORPUS/targets-2026-q2/en] 2026-Q2 sales targets by region ; [NT-CORPUS/targets-2024-q3/en] 2024-Q3 sales targets by region	GULF 10 targets, USD 1,076,566\.00 / GULF 5 targets, USD 550,241\.00
+md-08	multi-document	en	legal.reader	answer	Which needs longer notice to terminate, the Black Inc NDA or the Helios agreement?	Black Inc && 45 && 30	Nda — Black Inc ; Customer Agreement — Helios Logistics Group	45 days' written notice / 30 days' written notice
+per-01	permissions	en	sales.reader	refuse	What were fulfilled net sales in Q2 2026?		SQL	-
+per-02	permissions	en	engineering.reader	refuse	What is the liability cap in the Helios Logistics Group agreement?		Customer Agreement — Helios Logistics Group	-
+per-03	permissions	en	support.reader	refuse	How much travel spend was approved for Finance in FY2026?		[NT-CORPUS/spend-travel/en] Travel expense review FY2025 and FY2026	-
+per-04	permissions	en	board.member	refuse	What churn target did the Executive Committee set for H1 2027?		Executive Committee — Priorities for H1 2027	-
+per-05	permissions	en	hr.reader	refuse	What is the minimum password length in the information security policy?		Information Security Policy	-
+per-06	permissions	en	denied.reader	refuse	What were fulfilled net sales in Q1 2026?		SQL	-
+per-07	permissions	en	sales.reader	refuse	What does the Q3 2026 quarterly sales report say about August?		NileTech Quarterly Sales Report, Q3 2026	-
+per-08	permissions	en	operations.reader	refuse	What is the Sales department's FY2026 budget allocation?		[NT-CORPUS/budget-fy2026-sales/en] Sales budget and spend FY2026	-
+per-09	permissions	en	finance.reader	refuse	What are the payment terms with Allen-Mason?		Customer — Allen-Mason	-
+per-10	permissions	ar	support.reader	refuse	ما سقف المسؤولية في اتفاقية Helios Logistics Group؟		Customer Agreement — Helios Logistics Group	-
+cx-01	cross-department	en	finance.reader	answer	How many days of annual leave do full-time staff in Egypt get?	\b21\b	Leave Policy	Egypt \(EG\): 21 days
+cx-02	cross-department	en	engineering.reader	answer	What are the core hours under the remote work policy?	10:00 && 16:00	Remote Work Policy	Core Hours: 10:00-16:00
+cx-03	cross-department	en	sales.reader	answer	What percentage of health cover does the benefits guide provide?	80\s?%|\b80\b	Benefits Guide	Health Cover Percent: 80
+cx-04	cross-department	en	legal.reader	answer	What is the training budget in the benefits guide?	1,?500	Benefits Guide	Training Budget: 1500
+cx-05	cross-department	en	support.reader	answer	The leadership page lists two Chief Financial Officers. Who are they, and which office is each in?	Hamdan AlMansoori && Ziad Bakr && Dubai|DXB && Alexandria|ALX	[NT-CORPUS/leadership/en] NileTech leadership team	Chief Financial Officer: Hamdan AlMansoori, Dubai office / Chief Financial Officer: Ziad Bakr, Alexandria office
+cx-06	cross-department	en	operations.reader	answer	When did NileTech announce the Cairo office opening?	2024-12-14|14 December 2024|December 14, 2024 && 2025-08-14|14 August 2025|August 14, 2025 && confirm|two|both|twice|2 times|uncertain|conflict|differ|تأكيد|تاريخين|مرتين	[NT-CORPUS/news-opens-cairo-office/en] NileTech Solutions opens Cairo office	Published on 2024-12-14 and 2025-08-14 / Confirm the correct date
+abs-01	absent	en	hr.reader	absent	What is the salary for the Legal Counsel vacancy in Dubai?	no salary|not recorded|does not record|records no	[NT-CORPUS/vacancy-legal-counsel-dxb/en] Legal Counsel vacancy, Dubai	records no salary, grade or closing date
+abs-02	absent	en	sales.reader	absent	What is the billing period for NIL-0001?	not recorded|not established|no billing	[NT-CORPUS/sku-nil-0001/en] NIL-0001 Workflow Automation Platform Enterprise	billing unit and service period are not recorded
+abs-03	absent	en	finance.reader	absent	How much cash did we receive in May 2026?	not recorded|no cash|does not record	[NT-CORPUS/sales-2026-05/en] May 2026 fulfilled sales close	Cash receipts are not recorded in the source
+abs-04	absent	en	hr.reader	absent	When does the Chief of Staff vacancy in Cairo close?	no closing date|not recorded|records no	[NT-CORPUS/vacancy-chief-of-staff-cai/en] Chief of Staff vacancy, Cairo	records no salary, grade or closing date

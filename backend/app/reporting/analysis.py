@@ -218,6 +218,7 @@ CATEGORY_DIMS: dict[str, Dim] = {
         Dim("region", "o.region", None, "region"),
         Dim("country", "c.country", "customers", "country"),
         Dim("customer", "c.name", "customers", "customer"),
+        Dim("sku", "p.sku", "products", "SKU"),
         Dim("product", "p.name", "products", "product"),
         Dim("tier", "p.tier", "products", "product tier"),
         Dim("order_status", "o.status", None, "order status"),
@@ -330,6 +331,20 @@ class Plan:
     # Orders in this currency only: data in more than one currency is reported one currency
     # at a time (no verified conversion rule), never added into one total.
     currency: str | None = None
+    invoice_snapshot: date | None = None
+    past_due: bool = False
+    customer_region: bool = False
+
+    def invoice_scope(self) -> tuple[str, str]:
+        if not self.invoice_snapshot:
+            return "", ""
+        en, ar = "Stored OVERDUE label", "التصنيف المسجل OVERDUE"
+        if self.past_due:
+            en, ar = "Unpaid and past due", "غير مدفوعة ومتأخرة"
+            if dict(self.filters).get("invoice_status") == ("OPEN",):
+                en, ar = "OPEN and past due", "مفتوحة ومتأخرة"
+        day = self.invoice_snapshot.isoformat()
+        return (f"{en} as of {day}, all order statuses", f"{ar} في {day}، جميع حالات الطلبات")
 
     @property
     def compared(self) -> bool:
@@ -437,6 +452,14 @@ class Plan:
     def describe(self) -> str:  # noqa: PLR0915 - one pass over the plan's parts
         """The plan in words, written by rules (shown to the employee and to the checker)."""
 
+        if self.customer_region:
+            filters = dict(self.filters)
+            return (
+                f"Customers with orders in {self.whole.label}, country {filters['country'][0]}, "
+                f"recorded sales region {filters['region'][0]}, all order statuses"
+            )
+        if self.invoice_snapshot:
+            return f"{self.invoice_scope()[0]} — invoice count and amount issued {self.whole.label}"
         statuses = dict(self.filters).get("invoice_status", ())
         kind = _join([show_value("invoice_status", v).lower() for v in statuses], "or")
 
@@ -857,7 +880,9 @@ def read_plan(  # noqa: PLR0915 - one checking pass over the plan
                 break
 
     used = set(dims) | set(filters)
-    lines = "units" in measures or "order_value" in measures or bool(used & {"product", "tier"})
+    lines = (
+        "units" in measures or "order_value" in measures or bool(used & {"product", "tier", "sku"})
+    )
     invoices = "invoiced" in measures or "invoice_status" in used
     source: Source = "orders"
     if lines and invoices:
@@ -1122,12 +1147,17 @@ def _between(period: Period, column: str = "o.order_date") -> str:
 
 def _filters(plan: Plan) -> list[str]:
     clauses = []
+    if plan.past_due:
+        if plan.source != "invoices" or not plan.invoice_snapshot:
+            raise ValueError("Aging requires a dated invoice snapshot")
+        clauses.append(f"i.due_date < DATE '{plan.invoice_snapshot.isoformat()}'")
     if plan.statuses:
         clauses.append(f"o.status IN ({', '.join(_literal(s) for s in plan.statuses)})")
     if plan.currency:
         clauses.append(f"o.currency = {_literal(plan.currency)}")
     for dim, values in plan.filters:
-        clauses.append(f"{CATEGORY_DIMS[dim].sql} IN ({', '.join(_literal(v) for v in values)})")
+        field = "c.region" if plan.customer_region and dim == "region" else CATEGORY_DIMS[dim].sql
+        clauses.append(f"{field} IN ({', '.join(_literal(v) for v in values)})")
     return clauses
 
 
@@ -1680,6 +1710,11 @@ def facts(
     table rows, so the sentences about the others are cited past them."""
 
     found = _facts(plan, groups, totals, currency)
+    if plan.invoice_snapshot:
+        en, ar = plan.invoice_scope()
+        found = [
+            replace(f, english=f"{en}. {f.english}", arabic=f"{ar}. {f.arabic}") for f in found
+        ]
     kept = list(groups)
     if plan.group_dims:
         if missing := undefined(plan, kept):
@@ -3307,6 +3342,7 @@ def vocab_sql() -> str:
         "SELECT 'region' AS dim, o.region AS value FROM reporting.sales_orders o GROUP BY 2",
         "SELECT 'country', c.country FROM reporting.sales_customers c GROUP BY 2",
         "SELECT 'product', p.name FROM reporting.sales_products p GROUP BY 2",
+        "SELECT 'sku', p.sku FROM reporting.sales_products p GROUP BY 2",
         "SELECT 'tier', p.tier FROM reporting.sales_products p GROUP BY 2",
         "SELECT 'order_status', o.status FROM reporting.sales_orders o GROUP BY 2",
         "SELECT 'invoice_status', i.status FROM reporting.sales_invoices i GROUP BY 2",
@@ -3439,6 +3475,33 @@ def all_data_fact(
         (days.label,),
         ((0, first),),
         "coverage",
+    )
+
+
+# "Revenue" (or "turnover") is answered with the register's net sales of fulfilled orders.
+# Said once, so the figure is not read as a reported, gross or cash-received amount.
+_REVENUE_WORD = re.compile(r"\b(?:revenues?|turnover)\b|[اإ]يراد|العائدات", re.I)
+
+
+def basis_fact(question: str, plan: Plan) -> Fact | None:
+    """What a revenue figure is, when the question says "revenue" and the answer gives the
+    register's net sales of fulfilled orders (the default basis): before tax, pending and
+    cancelled orders left out, and not money received."""
+
+    if not _REVENUE_WORD.search(question) or "net_sales" not in plan.measures:
+        return None
+    if plan.statuses != ("FULFILLED",) or plan.invoice_snapshot:
+        return None
+    return Fact(
+        "Revenue here means net sales before tax of fulfilled orders in the sales register; "
+        "pending and cancelled orders are left out, and it is not cash received from customers.",
+        "الإيرادات هنا تعني صافي المبيعات قبل الضريبة للطلبات المنفذة في سجل المبيعات، دون "
+        "الطلبات المعلقة أو الملغاة، وهي ليست النقد المحصل من العملاء.",
+        (),
+        (),
+        (),
+        (),
+        "basis",
     )
 
 

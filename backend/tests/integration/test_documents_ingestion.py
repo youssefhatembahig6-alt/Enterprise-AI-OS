@@ -49,7 +49,7 @@ from tests.integration.document_support import (
     upload_body,
     wait_status,
 )
-from tests.integration.report_support import ask
+from tests.integration.report_support import ask, replay
 
 QUESTION = "How many invoices were overdue at the reference date?"
 
@@ -1646,3 +1646,120 @@ def test_a_malformed_docling_result_falls_back_instead_of_failing(
         ingestion._model = real
     row = version_row(ingest_db, document_id)
     assert row.parse_notes["docling"] == "unavailable: malformed_parse_result"
+
+
+def test_dataset_revocation_hides_derived_upload(
+    app_client: TestClient, ingest_db: DbHarness
+) -> None:
+    admin = login(app_client, ingest_db, "niletech/finance-admin")
+    reader = login(app_client, ingest_db, "niletech/finance-reader")
+    body = upload_body(ingest_db, corpus_doc("finance-q1-commentary"))
+    body["required_report_key"] = "sales.fulfilled"
+    response = app_client.post("/api/v1/documents", headers=auth(admin), json=body)
+    assert response.status_code == 202
+    doc_id = response.json()["document_id"]
+    wait_status(ingest_db, doc_id, {"ready"})
+    visible = listed(app_client, reader, doc_id)
+    assert visible and visible["requires_dataset"]
+    answer = ask(app_client, reader, QUESTION, mode="documents")
+    assert answer.done["outcome"] == "published"
+    citation = answer.of("citation")[0].data
+    assert citation["document_id"] == doc_id
+    run_path = f"/api/v1/runs/{answer.run_id}"
+    path = f"{run_path}/citations/{citation['citation_id']}"
+    assert app_client.get(path, headers=auth(reader)).status_code == 200
+    tenant = ingest_db.foundation.tenants["niletech"]
+    params = {
+        "t": tenant.id,
+        "r": tenant.resources["sales-reporting"].id,
+        "u": tenant.users["finance-reader"].id,
+    }
+    owner_exec(
+        ingest_db,
+        "INSERT INTO resource_grants (tenant_id, resource_id, user_id, effect, action)"
+        " VALUES (:t, :r, :u, 'deny', 'dataset.query')",
+        params,
+    )
+    try:
+        assert listed(app_client, reader, doc_id) is None
+        assert (
+            app_client.get(f"/api/v1/documents/{doc_id}", headers=auth(reader)).status_code == 404
+        )
+        assert listed(app_client, admin, doc_id) is not None
+        for suffix in ("", "?whole=true", "/file"):
+            assert app_client.get(path + suffix, headers=auth(reader)).status_code == 404
+        again = replay(app_client, reader, str(answer.run_id))
+        assert not again.of("token") and not again.of("citation")
+        assert again.of("error")[-1].data["code"] == "access_revoked"
+        cached = app_client.get(run_path, headers=auth(reader))
+        assert cached.json()["result"] is None
+        second = ask(app_client, reader, QUESTION, mode="documents")
+        assert second.done["abstention"]["code"] == "no_sources"
+        for marker in (citation["quote"], body["filename"], doc_id):
+            assert marker not in again.raw + cached.text + second.raw
+    finally:
+        owner_exec(
+            ingest_db,
+            "DELETE FROM resource_grants WHERE tenant_id=:t AND resource_id=:r AND user_id=:u "
+            "AND effect='deny' AND action='dataset.query'",
+            params,
+        )
+    assert listed(app_client, reader, doc_id)
+
+
+def test_dataset_binding_survives_retirement_and_blocks_downgrade() -> None:
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy.exc import IntegrityError
+
+    from tests.integration.conftest import migrate
+
+    with disposable_database(revision="0027_google_connections") as db:
+        migrate(db)
+        tenant = db.foundation.tenants["niletech"]
+        dataset = tenant.resources["sales-reporting"].id
+        assert not owner_exec(
+            db,
+            "SELECT has_column_privilege(:role, 'documents', 'required_dataset_id', 'UPDATE')",
+            {"role": db.app_role},
+        ).scalar_one()
+        with db.owner_engine.begin() as conn:
+            doc, _, _ = store.create_document(
+                conn,
+                tenant_id=tenant.id,
+                title="Retired analysis",
+                filename="retired.md",
+                media_type="text/markdown",
+                byte_size=1,
+                byte_sha256=hashlib.sha256(b"x").hexdigest(),
+                storage_key_for=lambda doc_id, version: f"{doc_id}/{version}",
+                permissions=None,
+                unknown_department="finance",
+                created_by=tenant.users["finance-admin"].id,
+                required_dataset_id=dataset,
+            )
+        with pytest.raises(IntegrityError, match="documents_dataset_fk"):
+            owner_exec(
+                db,
+                "UPDATE documents SET required_dataset_id=:other WHERE id=:doc",
+                {
+                    "doc": doc,
+                    "other": db.foundation.tenants["isolation-test"]
+                    .resources["sales-reporting"]
+                    .id,
+                },
+            )
+        owner_exec(db, "UPDATE documents SET deleted_at=now() WHERE id=:doc", {"doc": doc})
+        config = Config("alembic.ini")
+        config.attributes["url"] = db.owner_url
+        with pytest.raises(IntegrityError, match="documents_unbound"):
+            command.downgrade(config, "0027_google_connections")
+        assert owner_exec(db, "SELECT version_num FROM alembic_version").scalar_one() == (
+            "0028_document_dataset"
+        )
+        assert (
+            owner_exec(
+                db, "SELECT required_dataset_id FROM documents WHERE id=:doc", {"doc": doc}
+            ).scalar_one()
+            == dataset
+        )

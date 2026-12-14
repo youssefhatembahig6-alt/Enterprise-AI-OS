@@ -172,6 +172,7 @@ class Settings(BaseSettings):
     )
     # Start dense (roadmap); switch to hybrid only after the recorded comparison.
     retrieval_mode: RetrievalMode = Field(default=RetrievalMode.DENSE, alias="RETRIEVAL_MODE")
+    document_rerank: bool = Field(default=False, alias="DOCUMENT_RERANK")
     retrieval_top_k: int = Field(default=5, alias="RETRIEVAL_TOP_K", ge=1, le=10)
     retrieval_prefetch: int = Field(default=20, alias="RETRIEVAL_PREFETCH", ge=5, le=100)
     relevance_filter: RelevanceFilter = Field(
@@ -245,6 +246,12 @@ class Settings(BaseSettings):
     google_fake_base_url: str | None = Field(default=None, alias="GOOGLE_FAKE_BASE_URL")
     # The fake's address as the browser reaches it (consent page), if it differs.
     google_fake_auth_base_url: str | None = Field(default=None, alias="GOOGLE_FAKE_AUTH_BASE_URL")
+
+    @field_validator("google_drive_allowed_root", mode="before")
+    @classmethod
+    def _optional_drive_root(cls, value: object) -> object:
+        # Compose passes the unset optional folder as an empty string.
+        return None if value == "" else value
 
     @field_validator("gmail_demo_recipients", mode="before")
     @classmethod

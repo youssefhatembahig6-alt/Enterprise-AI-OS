@@ -750,3 +750,20 @@ def test_the_hint_leaves_room_for_the_answer() -> None:
     for prompt in gateway.SPEECH_PROMPTS.values():
         # Whisper's tokenizer needs at most ~3 tokens per Arabic word here; 448 positions.
         assert len(prompt.split()) * 3 < gateway.WHISPER_TARGET_POSITIONS - 200
+
+
+def test_t4_profile_is_explicit_and_model_specific(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GATEWAY_PROFILE", "t4")
+    monkeypatch.setenv("GATEWAY_CHAT_MODEL", "Qwen/Qwen3-8B-AWQ")
+    gateway = load_gateway()
+    command = gateway.vllm_command("/models/qwen", 8000, "key")
+    assert "--enforce-eager" in command
+    assert command[command.index("--gpu-memory-utilization") + 1] == "0.65"
+    assert gateway.VLLM_ARGS["enforce_eager"]
+    monkeypatch.setenv("GATEWAY_CHAT_MODEL", "Qwen/Qwen3-14B-AWQ")
+    with pytest.raises(ValueError, match="T4 profile"):
+        load_gateway()
+    monkeypatch.delenv("GATEWAY_PROFILE")
+    gateway = load_gateway()
+    assert "--enforce-eager" not in gateway.vllm_command("/models/qwen", 8000, "key")
+    assert gateway.VLLM_ARGS["gpu_memory_utilization"] == 0.75

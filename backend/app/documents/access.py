@@ -50,7 +50,26 @@ class Eligibility:
     policy_epoch: int
     document_ids: tuple[UUID, ...]
     point_ids: tuple[UUID, ...]
+    candidates: dict[UUID, store.DocumentRow]
     denied: dict[UUID, str]  # private reasons, for the audit log only
+
+
+def document_decision(
+    subject: Subject | None,
+    meta: ResourceMeta | None,
+    required: UUID | None,
+    resources: dict[UUID, ResourceMeta],
+) -> Decision:
+    """Both grants must still hold, even when reading an old citation."""
+    if subject is None or meta is None:
+        return Decision.deny(Reason.NOT_FOUND)
+    read = evaluate(subject, Action.RESOURCE_READ.value, meta)
+    if not read.allowed or required is None:
+        return read
+    dataset = resources.get(required)
+    if not dataset:
+        return Decision.deny(Reason.NOT_FOUND)
+    return evaluate(subject, Action.DATASET_QUERY.value, dataset)
 
 
 def eligible(
@@ -82,23 +101,23 @@ def eligible(
             ).scalars()
         )
         docs = [d for d in docs if d.id in connected]
-    metas = load_resource_metas(conn, [d.id for d in docs])
+    required = {d.required_dataset_id for d in docs if d.required_dataset_id is not None}
+    metas = load_resource_metas(conn, [d.id for d in docs] + list(required))
     allowed: list[UUID] = []
+    candidates: dict[UUID, store.DocumentRow] = {}
     denied: dict[UUID, str] = {}
     for doc in docs:
         meta = metas.get(doc.id)
-        decision = (
-            evaluate(subject, Action.RESOURCE_READ.value, meta)
-            if subject is not None and meta is not None
-            else Decision.deny(Reason.NOT_FOUND)
-        )
+        decision = document_decision(subject, meta, doc.required_dataset_id, metas)
         if decision.allowed:
             allowed.append(doc.id)
+            candidates[doc.id] = doc
         else:
             denied[doc.id] = decision.reason.value
     return Eligibility(
         policy_epoch=epoch,
         document_ids=tuple(allowed),
+        candidates=candidates,
         point_ids=tuple(store.active_point_ids(conn, allowed)),
         denied=denied,
     )
@@ -117,10 +136,16 @@ def search_filter(tenant_id: UUID, point_ids: tuple[UUID, ...]) -> dict[str, Any
 
 def can_read(conn: Connection, user_id: UUID, document_id: UUID) -> Decision:
     subject = load_subject(conn, user_id)
-    meta = load_resource_meta(conn, document_id)
-    if subject is None or meta is None:
-        return Decision.deny(Reason.NOT_FOUND)
-    return evaluate(subject, Action.RESOURCE_READ.value, meta)
+    # A resource may exist before document creation (e.g. during an upgrade).
+    # Preserve its base decision. A missing resource still fails closed.
+    required = conn.execute(
+        text("SELECT required_dataset_id FROM documents WHERE id = :id"),
+        {"id": document_id},
+    ).scalar_one_or_none()
+    if required is None:
+        return document_decision(subject, load_resource_meta(conn, document_id), None, {})
+    metas = load_resource_metas(conn, [document_id, required])
+    return document_decision(subject, metas.get(document_id), required, metas)
 
 
 def can_administer(subject: Subject, tenant_id: UUID, department: str) -> Decision:

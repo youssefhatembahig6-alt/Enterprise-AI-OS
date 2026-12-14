@@ -40,6 +40,7 @@ SYSTEM_PROMPT = (
     "months and quarters exactly as asked, with the year after them ('March 2026', "
     "'Q1 2026'); never add a date that is not there. Copy names of people, companies and "
     "products as they are written. Translate 'our', 'we have' and 'the company' as such. "
+    "Keep which-day questions open. Translate أنهي يوم شغل as which business day. "
     "Business words: الإجازات = leave, سياسة = policy, المبيعات = sales, صافي المبيعات = "
     "net sales, الإيرادات = revenue, "
     "العقود = contracts, الموردين = suppliers, العملاء = customers, الطلب / الطلبات = "
@@ -142,6 +143,11 @@ def check_translation(original: str, english: str) -> str | None:
     arabic, latin = _letters(english)
     if latin == 0 or arabic > latin:
         return "not_english"
+    # An open day question must not turn into confirmation of an invented date.
+    if re.search(r"(?:انهي|اي) يوم (?:شغل|عمل)", _fold(original)) and re.match(
+        r"^(?:are|is|do|does|did|will|can|was|were)\b", english, re.I
+    ):
+        return "question_type_changed"
     # "ten years" may become "10 years", so only a new year counts as an added number.
     before = set(re.findall(r"\d{2,}", _fold(original)))
     after = set(re.findall(r"\d{2,}", english))
@@ -206,8 +212,24 @@ def sales_words(question: str, english: str) -> str:
     folded = _fold(question)
     if _AVERAGE_ORDER.search(folded):
         english = _AVERAGE_DEMAND.sub("average order value", english)
-    if _NET.search(folded) and not _GROSS_ASKED.search(folded):
+    pre_tax = re.search(r"(?:قبل|دون|بدون)\s+(?:ال)?ضريب", folded)
+    if (_NET.search(folded) or pre_tax) and not _GROSS_ASKED.search(folded):
         english = _GROSS.sub("net", english)
+        if pre_tax:
+            english = re.sub(r"\b(?:after|including) tax\b", "before tax", english, flags=re.I)
+    # A fulfilled order is a narrower scope than all orders, particularly
+    # after uploads introduce pending and cancelled rows.
+    if re.search(r"المبيعات المنفذه\b", folded):
+        english = re.sub(
+            r"\b(?:executed sales|sales(?: revenue)? executed|sales fulfilled)\b",
+            "fulfilled sales",
+            english,
+            flags=re.I,
+        )
+    if re.search(r"(?:المبيعات|الطلبات) المنفذه\b", folded) and not re.search(
+        r"\b(?:fulfilled|completed|executed|unfulfilled)\b", english, re.I
+    ):
+        english = re.sub(r"\b(sales|orders)\b", r"fulfilled \1", english, count=1, flags=re.I)
     return english
 
 

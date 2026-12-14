@@ -290,6 +290,11 @@ def connect(url: str, new_token: bool = False) -> None:
         sys.exit(
             f"gateway /health is not serving a known pinned chat model (HTTP {status}, chat {chat})"
         )
+    # Only the two measured GPU profiles are valid. Never copy arbitrary
+    # gateway settings into .env. Reset the share when switching back to L4.
+    share = (health.get("engine") or {}).get("gpu_memory_utilization", 0.75)
+    if share != 0.75 and not (share == 0.65 and name == "Qwen/Qwen3-8B-AWQ"):
+        sys.exit("unsupported gateway GPU share for this model")
     status, ready = http("GET", f"{root}/ready", token, timeout=30)
     if status in (401, 403):
         sys.exit(
@@ -311,6 +316,7 @@ def connect(url: str, new_token: bool = False) -> None:
             "MODEL_GATEWAY_TOKEN": token,
             "MODEL_CHAT_NAME": name,
             "MODEL_CHAT_REVISION": revision,
+            "MODEL_EXPECTED_GPU_MEMORY_UTILIZATION": str(share),
             **REMOTE_TIMEOUTS,
         }
     )

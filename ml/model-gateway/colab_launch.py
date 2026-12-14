@@ -9,7 +9,7 @@ notebook does (ml/gpu-feasibility/vllm-env-pins.txt in /content/vllm-env):
 
 It downloads the four models (chat, embeddings, checker, Whisper for voice questions) at
 their pinned revisions, starts vLLM on 127.0.0.1 with
-the measured flags (gpu_memory_utilization 0.75, max_model_len 4096), loads BGE-M3,
+the selected flags (GPU share 0.75 by default or 0.65 for T4, max_model_len 4096), loads BGE-M3,
 the DeBERTa development checker and Whisper in this kernel, and serves the gateway on
 127.0.0.1:8100. M3: set ``DOCLING_PYTHON`` to the Docling venv's interpreter (M1
 pins, ``ml/parser-benchmark/colab-docling-pins.txt``) to enable ``POST /parse``;

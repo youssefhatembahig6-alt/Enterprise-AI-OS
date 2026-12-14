@@ -41,11 +41,12 @@ SYSTEM_PROMPT = (
     "0-9, also numbers spelled as words ('five' = 5), with the same separators as the "
     "English. Write months as يناير, فبراير, مارس, أبريل, مايو, يونيو, يوليو, أغسطس, سبتمبر, "
     "أكتوبر, نوفمبر, ديسمبر. Copy names of people, products, files, code and currency codes "
-    "as they are written. Use natural business Arabic with correct verb agreement: employees "
-    "receive leave = يحصل الموظفون على إجازة, the board = مجلس الإدارة, collections = تحصيل "
-    "المستحقات, lagged = تأخر عن, overdue = تجاوزت تاريخ الاستحقاق, reference date = التاريخ "
-    "المرجعي, line manager = المدير المباشر, carried over = ترحيل, unused = غير مستخدمة, "
-    "subject to = بشرط, cloud hosting = الاستضافة السحابية. "
+    "as they are written. Use natural business Arabic with correct verb agreement. Use these "
+    "words only where the English sentence contains the term (never add a term it does not "
+    "contain): receive leave: يحصل على إجازة; the board: مجلس الإدارة; collections: تحصيل "
+    "المستحقات; lagged: تأخر عن; overdue: تجاوزت تاريخ الاستحقاق; reference date: التاريخ "
+    "المرجعي; line manager: المدير المباشر; carried over: ترحيل; unused: غير مستخدمة; subject "
+    "to: بشرط; cloud hosting: الاستضافة السحابية. "
     "Return only JSON with one Arabic string per sentence, in the same "
     'order: {"arabic": ["..."]}'
 )
@@ -58,12 +59,24 @@ _NUMBER_WORDS = {
 }
 _OPTIONAL_WORDS = frozenset({"one", "two"})
 # The same numbers written as Arabic words, after ``_fold``. The teens are two words.
+_ORDINALS_AR = {
+    "ثالث": "3",
+    "رابع": "4",
+    "خامس": "5",
+    "سادس": "6",
+    "سابع": "7",
+    "ثامن": "8",
+    "تاسع": "9",
+    "عاشر": "10",
+}
 _UNITS_AR = {"3": "ثلاث", "4": "اربع", "5": "خمس", "6": "ست", "7": "سبع", "8": "ثمان", "9": "تسع"}
 _WORDS_AR = {
     **{form: n for n, stem in _UNITS_AR.items() for form in (stem, stem + "\u0647")},
     **{"ثماني": "8", "ثمانيه": "8", "عشر": "10", "عشره": "10"},
     **{"عشرون": "20", "عشرين": "20", "ثلاثون": "30", "ثلاثين": "30", "اربعون": "40"},
     **{"اربعين": "40", "خمسون": "50", "خمسين": "50", "ستون": "60", "ستين": "60"},
+    # Ordinals: "on day five" is "في اليوم الخامس".
+    **{form: n for stem, n in _ORDINALS_AR.items() for form in (stem, stem + "\u0647")},
 }
 _TEENS_AR = {**_WORDS_AR, "احد": "1", "احدي": "1", "اثنا": "2", "اثني": "2", "اثنتا": "2"}
 # Not "Q1" or "v2": a digit joined to a letter is part of a name.
@@ -105,6 +118,27 @@ def _number_words(arabic: str) -> set[str]:
     return found
 
 
+def _sales_terms(english: str, arabic: str) -> str:
+    """Resolve the financial sense of net only when the source is unambiguous."""
+    if re.search(r"\b(?:network|internet|web)\b", english, re.I):
+        return arabic
+    if re.search(r"\bnet (?:value of )?fulfilled sales\b", english, re.I):
+        arabic = re.sub(
+            r"\b(?:مبيعات )?المبيعات الصافية (?:المستوفاة|المحققة)\b",
+            "صافي المبيعات المنفذة",
+            arabic,
+        )
+        arabic = re.sub(
+            r"\b(?:ال)?مبيعات الشبكة(?: المحققة| المنفذة)?\b", "صافي المبيعات المنفذة", arabic
+        )
+    elif re.search(r"\bnet sales\b", english, re.I):
+        arabic = re.sub(r"\b(?:ال)?مبيعات الشبكة\b", "صافي المبيعات", arabic)
+    arabic = arabic.replace("بلغت صافي المبيعات", "بلغ صافي المبيعات").replace(
+        "تبلغ صافي المبيعات", "يبلغ صافي المبيعات"
+    )
+    return arabic
+
+
 def check_arabic(english: str, arabic: str) -> str | None:
     """Why the Arabic sentence cannot stand for the English one, or None. Fixed rules."""
 
@@ -117,7 +151,9 @@ def check_arabic(english: str, arabic: str) -> str | None:
     words = set(re.findall(r"[a-z]+", english.lower())) & _NUMBER_WORDS.keys()
     spelled = {_NUMBER_WORDS[w] for w in words}
     required = {_NUMBER_WORDS[w] for w in words - _OPTIONAL_WORDS}
-    missing = (digits - found) | (required - found - _number_words(arabic))
+    said = _number_words(arabic)
+    # A figure in digits may be written as the Arabic word for it ("60" as "الستين").
+    missing = (digits - found - said) | (required - found - said)
     if missing or found - digits - spelled:
         return "numbers_changed"
     periods = named_periods(arabic)
@@ -139,7 +175,7 @@ def _parse(text: str, sentences: Sequence[str]) -> list[str]:
     for english, item in zip(sentences, value, strict=True):
         if not isinstance(item, str) or not item.strip() or len(item) > MAX_SENTENCE:
             raise MalformedOutput("invalid_sentence")
-        arabic = " ".join(item.split())
+        arabic = _sales_terms(english, " ".join(item.split()))
         problem = check_arabic(english, arabic)
         if problem is not None:
             raise MalformedOutput(problem)

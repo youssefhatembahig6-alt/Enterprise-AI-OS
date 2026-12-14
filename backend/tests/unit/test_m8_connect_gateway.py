@@ -405,3 +405,29 @@ def test_each_stack_restarts_only_its_own_services(
     monkeypatch.setattr(connect, "STACK", connect.STACKS["acceptance"])
     command = connect.restart_command()
     assert command[1].endswith("m7_acceptance.py") and command[2:] == ["compose", "--", *tail]
+
+
+def test_t4_gpu_share_is_pinned_and_reset_on_l4(
+    connect: ModuleType, local_app: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env, _, served = local_app
+    original = connect.http
+    share = 0.65
+
+    def http(method: str, url: str, *args: Any, **kwargs: Any) -> Any:
+        code, data = original(method, url, *args, **kwargs)
+        if url.endswith("/health"):
+            data["engine"] = {"gpu_memory_utilization": share}
+        return code, data
+
+    monkeypatch.setenv("EAIOS_GATEWAY_TOKEN", "GOOD-" + "z" * 24)
+    monkeypatch.setattr(connect, "http", http)
+    for size in ("8B", "14B"):
+        served["model"] = f"Qwen/Qwen3-{size}-AWQ"
+        served["revision"] = connect.CHAT_MODELS[served["model"]]
+        if size == "14B":
+            with pytest.raises(SystemExit, match="unsupported gateway GPU share"):
+                connect.connect("https://test.example")
+            share = 0.75
+        connect.connect("https://test.example")
+        assert f"MODEL_EXPECTED_GPU_MEMORY_UTILIZATION={share}" in env.read_text()

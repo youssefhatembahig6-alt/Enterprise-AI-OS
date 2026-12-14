@@ -259,8 +259,7 @@ export function App() {
               title="Files and sources"
               lead={
                 <>
-                  Documents and data the assistant can read for you. Only what your access allows is listed, and nothing
-                  outside it is ever used in your answers.
+                  The assistant only uses files you can read. You may also see files you manage without read access.
                   {canUpload ? null : " Uploading needs document administrator rights."}
                 </>
               }

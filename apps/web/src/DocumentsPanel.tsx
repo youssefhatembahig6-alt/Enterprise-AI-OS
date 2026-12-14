@@ -13,6 +13,7 @@ import {
   groupOptions,
   groupsSummary,
   salesImportNote,
+  readyFileLabel,
   uploadDepartments,
   type GroupOption,
   UPLOAD_EXTENSIONS,
@@ -29,14 +30,14 @@ interface UploadResult {
 const IN_PROGRESS = new Set(["queued", "parsing", "indexing"]);
 
 function statusTone(doc: DocumentSummary): StatusTone {
-  if (doc.status === "ready") return doc.searchable ? "ok" : "warn";
+  if (doc.status === "ready") return doc.searchable && doc.can_read ? "ok" : "warn";
   if (IN_PROGRESS.has(doc.status)) return "unknown";
   return "error";
 }
 
 function statusLabel(doc: DocumentSummary): string {
   if (doc.status === "ready" && doc.permission_state === "unknown") return "Indexed · sharing not set";
-  if (doc.status === "ready") return doc.searchable ? "Searchable" : "Not searchable";
+  if (doc.status === "ready") return readyFileLabel(doc);
   if (doc.status === "needs_ocr") return "Needs OCR";
   if (IN_PROGRESS.has(doc.status)) return `Ingesting (${doc.status})`;
   return doc.status === "failed" ? "Failed" : doc.status;

@@ -45,7 +45,7 @@ from app.db.engine import tenant_transaction
 from app.reporting import analysis as an
 from app.reporting import coverage as cov
 from app.reporting import requirements as req
-from app.reporting import store
+from app.reporting import snapshot, store
 from app.reporting.access import authorize_dataset
 from app.reporting.analysis_prompts import (
     CHECK_MAX_TOKENS,
@@ -449,9 +449,93 @@ class ReportWorkflow:
         stats["profile_version"] = profile.version
         return {"profile": profile, "dataset": dataset, "sql_attempt": 0, "report_attempt": 0}
 
+    def _direct_plan(self, state: RunState, planned: an.Plan) -> dict[str, Any]:
+        self._stats_for(state)["plan"] = planned.describe()
+        self._status(state, Step.PLANNING, "completed", label=planned.describe())
+        return {
+            "planning": True,
+            "plan": planned,
+            "plan_attempt": 1,
+            "ruled": True,
+            "plan_feedback": [],
+            "unmet": [],
+            "analysis": None,
+        }
+
+    def _snapshot_route(self, state: RunState, reference: date) -> dict[str, Any] | None:
+        question = state["question"]
+        if snapshot.FAMILY_RANK.search(question):
+            return {
+                "terminal": self._abstain(
+                    AbstentionCode.UNSUPPORTED_REQUEST, "family_ranking_requires_record"
+                )
+            }
+        if snapshot.FISCAL.search(question):
+            first = state["dataset"].get("first_date")
+            if (
+                first
+                and not state.get("fallback")
+                and self.deps.executor is not None
+                and (annual := snapshot.fiscal_total(question, first, reference))
+            ):
+                return self._direct_plan(state, annual)
+            terminal = self._abstain(AbstentionCode.CLARIFICATION_NEEDED, "fiscal_scope")
+            terminal["messages"] = (
+                "For a fiscal total, specify fulfilled net sales and all 12 covered months "
+                "with start and end years.",
+                "حدد صافي المبيعات المنفذة وفترة السنة المالية كاملة بشهر وسنة البداية والنهاية.",
+            )
+            return {"terminal": terminal}
+        if reason := snapshot.limitation(question):
+            terminal = self._abstain(AbstentionCode.CLARIFICATION_NEEDED, "missing_evidence")
+            terminal["messages"] = reason
+            return {"terminal": terminal}
+        territory = snapshot.TERRITORY.fullmatch(question.strip())
+        if territory or (snapshot.CATALOGUE.search(question) and "sales" in question.lower()):
+            first_day = state["dataset"].get("first_date")
+            if first_day and self.deps.executor is not None and not state.get("fallback"):
+                planner = snapshot.territory_plan if territory else snapshot.catalogue_plan
+                catalogue = planner(question, first_day, reference, self._vocab(state, []))
+                if catalogue:
+                    return self._direct_plan(state, catalogue)
+            if territory:
+                return {
+                    "terminal": self._abstain(
+                        AbstentionCode.CLARIFICATION_NEEDED, "unknown_territory"
+                    )
+                }
+            terminal = self._abstain(AbstentionCode.CLARIFICATION_NEEDED, "catalogue_scope")
+            terminal["messages"] = (
+                "Specify net sales for one exact SKU or one product family and a covered period.",
+                "حدد رمز منتج واحد أو عائلة منتجات وفترة متاحة لحساب صافي المبيعات.",
+            )
+            return {"terminal": terminal}
+        if snapshot.AGING.search(question):
+            dataset = state["dataset"]
+            as_of = dataset.get("invoice_snapshot", reference)
+            first = dataset.get("first_date")
+            if (
+                first
+                and as_of <= reference
+                and self.deps.executor is not None
+                and not state.get("fallback")
+                and (invoice := snapshot.invoice_plan(question, first, as_of))
+            ):
+                return self._direct_plan(state, invoice)
+            terminal = self._abstain(AbstentionCode.CLARIFICATION_NEEDED, "aging_scope")
+            terminal["messages"] = (
+                "Ask for invoices past due at the reference date, optionally by issue quarter. "
+                "Historical balances require payment history.",
+                "حدد الفواتير المتأخرة في التاريخ المرجعي. الأرصدة السابقة تتطلب سجل المدفوعات.",
+            )
+            return {"terminal": terminal}
+        return None
+
     def route(self, state: RunState) -> dict[str, Any]:
         profile = state["profile"]
         reference: date = state["dataset"]["reference_date"]
+        if direct := self._snapshot_route(state, reference):
+            return direct
         fixed = read_fixed(state["question"])
         if req.asks_sales_reps(state["question"]):
             terminal = self._abstain(AbstentionCode.UNSUPPORTED_REQUEST, "no_sales_rep_field")
@@ -976,6 +1060,8 @@ class ReportWorkflow:
 
         self._stat(state, "rejections", f"plan:{why}")
         question = state["question"]
+        if snapshot.FISCAL.search(question):
+            return {"terminal": self._abstain(AbstentionCode.VERIFICATION_FAILED, "fiscal_query")}
         last = an.no_split_reason(question) or reason or (state.get("plan_feedback") or [""])[-1]
         vocab = state.get("vocab") or self._vocab(state, [])
         needs = state.get("needs") or req.read_needs(question, vocab)
@@ -1632,6 +1718,8 @@ class ReportWorkflow:
         groups, totals, found = data["groups"], data["totals"], state["facts"]
         if (
             planned.uncovered
+            or snapshot.FISCAL.search(state["question"])
+            or planned.invoice_snapshot
             or state.get("zero")
             or state.get("total_ask") is not None
             or data.get("by_currency")
@@ -1737,18 +1825,7 @@ class ReportWorkflow:
             for fact in found if state.get("trend") else an.lead_facts(found):
                 ids = [built.cite_ids[c] for c in fact.cites if c in built.cite_ids]
                 narrative.append({"text": fact.english, "citations": ids})
-        missing = list(state.get("unmet") or [])
-        if needs is not None:
-            missing = list(dict.fromkeys([*missing, *req.unmet(planned, needs)]))
-        if missing:
-            narrative.append(
-                {
-                    "text": "Not answered here: "
-                    + "; ".join(missing)
-                    + ". The figures above cover the rest of the question.",
-                    "citations": [],
-                }
-            )
+        missing = self._closing_lines(state, planned, needs, narrative)
         included = planned.statuses or tuple(profile.status_domain)
         mode = state["inference_mode"]
         verification: dict[str, Any] = {
@@ -1798,7 +1875,9 @@ class ReportWorkflow:
                 "covered": [p.model_dump(mode="json") for p in planned.periods],
                 "unavailable": [p.model_dump(mode="json") for p in planned.uncovered],
                 "partial": bool(planned.uncovered),
-                "cutoff": state["dataset"]["reference_date"].isoformat(),
+                "cutoff": (
+                    planned.invoice_snapshot or state["dataset"]["reference_date"]
+                ).isoformat(),
                 "verified_zero": bool(state.get("zero")),
             },
             "table": {
@@ -1826,6 +1905,29 @@ class ReportWorkflow:
             "chart": chart,
         }
         return result, built.citations
+
+    @staticmethod
+    def _closing_lines(
+        state: RunState, planned: an.Plan, needs: req.Needs | None, narrative: list[dict[str, Any]]
+    ) -> list[str]:
+        """After the figures: what "revenue" means here, then any part not answered.
+        Returns the unanswered parts."""
+
+        if (basis := an.basis_fact(state["question"], planned)) is not None:
+            narrative.append({"text": basis.english, "citations": []})
+        missing = list(state.get("unmet") or [])
+        if needs is not None:
+            missing = list(dict.fromkeys([*missing, *req.unmet(planned, needs)]))
+        if missing:
+            narrative.append(
+                {
+                    "text": "Not answered here: "
+                    + "; ".join(missing)
+                    + ". The figures above cover the rest of the question.",
+                    "citations": [],
+                }
+            )
+        return missing
 
     @staticmethod
     def _currency_tables(
@@ -2005,7 +2107,11 @@ class ReportWorkflow:
         if not store.asked_in_arabic(conn, state["run_id"]):
             return {}
         if state.get("plan") is not None and state.get("analysis"):
-            return {"arabic": " ".join(f.arabic for f in an.lead_facts(state.get("facts") or []))}
+            lead = [f.arabic for f in an.lead_facts(state.get("facts") or [])]
+            planned = state["plan"]
+            if planned and (basis := an.basis_fact(state["question"], planned)) is not None:
+                lead.append(basis.arabic)
+            return {"arabic": " ".join(lead)}
         sections = state["sections"]
         answer = calculated_summary(state["form"], state["claim"], sections)
         lines = [

@@ -182,6 +182,7 @@ class DocumentService:
         permissions: PermissionSpec | None,
         title: str | None = None,
         source: str = "upload",
+        required_report_key: str | None = None,
     ) -> UUID:
         if not access.can_administer(ctx.subject, ctx.tenant_id, department).allowed:
             raise DocumentForbidden
@@ -200,8 +201,20 @@ class DocumentService:
         try:
             with tenant_transaction(self._engine, ctx.tenant_id, ctx.user_id) as conn:
                 perms = self._resolve(conn, permissions, department) if permissions else None
+                required_dataset_id = None
+                if required_report_key is not None:
+                    required_dataset_id = conn.execute(
+                        text(
+                            "SELECT resource_id FROM tenant_report_profiles "
+                            "WHERE tenant_id = :tenant AND report_key = :key"
+                        ),
+                        {"tenant": ctx.tenant_id, "key": required_report_key},
+                    ).scalar_one_or_none()
+                    if required_dataset_id is None:
+                        raise InvalidRequest("invalid_report", "Unknown report dependency.")
                 _, job_id, _ = store.create_document(
                     conn,
+                    required_dataset_id=required_dataset_id,
                     tenant_id=ctx.tenant_id,
                     title=(title or _title_from(filename))[:300],
                     filename=filename[:255],
@@ -490,6 +503,7 @@ class DocumentService:
                 else None
             ),
             "can_administer": admin,
+            "requires_dataset": doc.required_dataset_id is not None,
             "can_read": reader,
             "sales_orders": store.uploaded_orders_status(conn, doc.id) if admin else None,
             "versions": [
