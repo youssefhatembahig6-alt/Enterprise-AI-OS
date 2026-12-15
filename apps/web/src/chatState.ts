@@ -23,7 +23,7 @@ export interface Turn {
   reopening?: boolean;
   /** ISO timestamp when the question was sent (from live send or server history). */
   createdAt?: string | null;
-  /** Epoch ms when a live turn started (used only for the live elapsed timer). */
+  /** Monotonic ms when a live turn started (used only for the live elapsed timer). */
   startedAtMs?: number | null;
   /** ISO timestamp when the assistant reply completed, if recorded. */
   finishedAt?: string | null;
@@ -164,8 +164,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         running: false,
         reopening: false,
         startedAtMs: null,
-        finishedAt: action.finishedAt !== undefined ? action.finishedAt : (t.finishedAt ?? null),
-        durationMs: action.durationMs !== undefined ? action.durationMs : (t.durationMs ?? null),
+        finishedAt: t.view.done?.finished_at ?? t.finishedAt ?? action.finishedAt ?? null,
+        durationMs: t.view.done?.duration_ms ?? t.durationMs ?? action.durationMs ?? null,
       }));
     case "bind":
       return {

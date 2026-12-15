@@ -92,23 +92,31 @@ NOTICE_DAYS_RE = re.compile(
     re.I,
 )
 PAYMENT_DAYS_RE = re.compile(
-    r"\b(?:within\s+(?P<n>\d{1,3})\s+(?:calendar\s+)?days|net[\s_-]+(?P<n2>\d{1,3}))\b",
+    r"\b(?:within\s+(?P<n>\d{1,3})\s+(?:(?P<unit>calendar|business)\s+)?days?"
+    r"|net[\s_-]+(?P<n2>\d{1,3}))\b",
     re.I,
 )
 LIABILITY_CAP_RE = re.compile(
-    r"\b(?:shall\s+not\s+exceed|capped\s+at|limited\s+to|will\s+not\s+exceed|maximum\s+of)\s+"
-    r"(?P<cap>[^.;]{3,160})",
+    r"\bliability(?:\s+under\s+this\s+(?:agreement|contract))?\s+"
+    r"(?:(?:shall|will|must)\s+not\s+exceed|"
+    r"(?:(?:is|remains|shall be|will be)\s+)?(?:capped at|limited to))\s+"
+    r"(?P<cap>[^;\n]+)",
     re.I,
 )
 UNCAPPED_RE = re.compile(
-    r"\b(?:is|are|shall\s+be|will\s+be|remains?)\s+(?:uncapped|unlimited)\b"
-    r"|\bno\s+(?:cap|limit(?:ation)?)\s+(?:on|of)\s+(?:the\s+)?liability\b"
-    r"|\bliability\s+(?:is\s+)?not\s+(?:capped|limited)\b",
+    r"\bliability(?:\s+under\s+this\s+(?:agreement|contract))?\s+"
+    r"(?:(?:is|shall be|will be|remains)\s+(?:uncapped|unlimited)|"
+    r"(?:is\s+)?not\s+(?:capped|limited))"
+    r"|\bno\s+(?:cap|limitation|limit)\s+(?:on|of)\s+(?:the\s+)?liability",
     re.I,
 )
 GOVERNING_LAW_RE = re.compile(
-    r"\blaws?\s+of\s+(?P<law>(?:the\s+)?[A-Z][\w .'-]{1,60}?)(?=[.,;\n]|$)"
-    r"|\bgoverning\s+law\s*:?\*{0,2}\s*:?\s*(?P<law2>(?:the\s+)?[A-Z][\w .'-]{1,60}?)(?=[.,;\n]|$)",
+    r"(?i:\b(?:governed by (?:the )?laws? of|governing law\s*\**\s*(?::|is)\s*\**))\s*"
+    r"(?P<law>(?:the )?[A-Z][a-zA-Z'-]+(?: (?:of|the|and|[A-Z][a-zA-Z'-]+))*)[.]?$"
+)
+_QUALIFIER = re.compile(
+    r"\b(?:except|excluding|unless|subject to|if|provided|however|but|carve.out|"
+    r"notwithstanding|fraud|does not apply|shall not apply|other than)\b",
     re.I,
 )
 SURVIVAL_RE = re.compile(r"\b(?P<n>\d{1,2})\s*\(?\w*\)?\s*years?\s+(?:after|following)\b", re.I)
@@ -154,7 +162,7 @@ CONTRACT_SIGNAL = re.compile(
     r"\band\b)",
     re.I | re.S,
 )
-_SENTENCE_END = re.compile(r"(?<=[.;:])\s+|\n+")
+_SENTENCE_END = re.compile(r"(?<=[.;])\s+|\n+")
 
 
 @dataclass(frozen=True, slots=True)
@@ -195,7 +203,8 @@ class ContractFacts:
     clauses: list[Clause] = field(default_factory=list)
 
     def clause(self, kind: str) -> Clause | None:
-        return next((c for c in self.clauses if c.kind == kind), None)
+        matches = [c for c in self.clauses if c.kind == kind]
+        return matches[0] if len(matches) == 1 else None
 
 
 # -- small parsers -------------------------------------------------------------------------
@@ -325,7 +334,7 @@ def find_clauses(text: str, elements: list[dict[str, Any]] | None) -> list[Claus
                 start, end = int(body[0]["start"]), int(body[-1]["end"])
                 clauses.append(Clause(kind, title, Span(start, end, text[start:end])))
         if clauses:
-            return _first_per_kind(clauses)
+            return clauses
     heading_lines = list(re.finditer(r"(?m)^(\d+(?:\.\d+)*[.)]?\s+[A-Z][^\n]{2,80})$", text))
     for index, match in enumerate(heading_lines):
         kind = clause_kind(re.sub(r"^\d+(?:\.\d+)*[.)]?\s*", "", match.group(1)))
@@ -336,17 +345,7 @@ def find_clauses(text: str, elements: list[dict[str, Any]] | None) -> list[Claus
         span = _trim(text, start, end)
         if span.text:
             clauses.append(Clause(kind, match.group(1).strip(), span))
-    return _first_per_kind(clauses)
-
-
-def _first_per_kind(clauses: list[Clause]) -> list[Clause]:
-    seen: set[str] = set()
-    out = []
-    for clause in clauses:
-        if clause.kind not in seen:
-            seen.add(clause.kind)
-            out.append(clause)
-    return out
+    return clauses
 
 
 # -- facts ---------------------------------------------------------------------------------
@@ -387,7 +386,7 @@ def sentence_facts(span: Span) -> dict[str, Any]:
 
 def analyse(text: str, elements: list[dict[str, Any]] | None) -> ContractFacts:
     clauses = find_clauses(text, elements)
-    is_contract = bool(CONTRACT_SIGNAL.search(text[:4000])) and len(clauses) >= 2
+    is_contract = bool(CONTRACT_SIGNAL.search(text[:4000])) and len({c.kind for c in clauses}) >= 2
     facts: dict[str, Fact] = {}
     if is_contract:
         for span in sentences(text, 0, len(text)):
@@ -418,35 +417,77 @@ def expiry_of(contract: ContractFacts) -> dict[str, Any] | None:
 def clause_attribute(text: str, clause: Clause) -> Attribute | None:
     """One comparable value per clause kind, with the exact sentence it came from."""
 
-    for span in sentences(text, clause.span.start, clause.span.end):
-        value = attribute_in(clause.kind, span)
-        if value is not None:
-            return value
-    return None
+    # Do not discard a later exception or competing term by citing only the first sentence.
+    if kind_needs_full_context(clause.kind, clause.span.text):
+        return None
+    found = [
+        attr
+        for span in sentences(text, clause.span.start, clause.span.end)
+        if (attr := attribute_in(clause.kind, span)) is not None
+    ]
+    return found[0] if len({(a.name, a.value) for a in found}) == 1 else None
+
+
+def kind_needs_full_context(kind: str, text: str) -> bool:
+    if kind not in ("payment", "liability", "governing_law"):
+        return False
+    if _QUALIFIER.search(text):
+        return True
+    if kind == "liability":
+        return (
+            bool(re.search(r"\bnot\s+(?:capped at|limited to)\b", text, re.I))
+            or len(re.findall(r"\b(?:capped|limited|exceed|uncapped|unlimited)\b", text, re.I)) > 1
+        )
+    if kind == "payment":
+        return len(PAYMENT_DAYS_RE.findall(text)) > 1
+    return False
 
 
 def attribute_in(kind: str, span: Span) -> Attribute | None:
     s = span.text
+    if kind_needs_full_context(kind, s):
+        return None
     if kind == "termination" and (m := NOTICE_DAYS_RE.search(s)):
         days = _quantity(m)
         if days is not None:
-            return Attribute("notice_days", days, f"{days} days' notice", span)
+            business = "business" in m[0].lower()
+            unit = "business days" if business else "days"
+            return Attribute(
+                "notice_business_days" if business else "notice_days",
+                days,
+                f"{days} {unit}' notice",
+                span,
+            )
     if kind == "payment" and (m := PAYMENT_DAYS_RE.search(s)):
-        raw_n = m.group("n") or m.group("n2")
-        days = int(raw_n)
-        display = (
-            f"NET_{days} (payment due within {days} days)"
-            if m.group("n2")
-            else f"payment due within {days} days"
-        )
-        return Attribute("payment_days", days, display, span)
-    if kind == "liability" and (m := LIABILITY_CAP_RE.search(s)):
-        cap = m.group("cap").strip().rstrip(",")
-        return Attribute("liability_cap", cap, f"liability capped at {cap}", span)
-    if kind == "liability" and UNCAPPED_RE.search(s):
-        return Attribute("liability_cap", "uncapped", "liability is uncapped", span)
+        if re.search(r"\b(?:not|never)\b", s, re.I):
+            return None
+        if m["n"] and not re.search(r"\b(?:pay|payable|paid|payment|due)\b", s[: m.start()], re.I):
+            return None
+        days = int(m["n"] or m["n2"])
+        unit = (m["unit"] or "").lower()
+        display = f"payment due within {days} {unit + ' ' if unit else ''}days"
+        if m["n2"]:
+            display = f"{m[0]} ({display})"
+        name = "payment_business_days" if unit == "business" else "payment_days"
+        return Attribute(name, days, display, span)
+    if kind == "liability":
+        if re.search(r"\b(?:no|not)\b.*\bliability\b", s, re.I) and not UNCAPPED_RE.fullmatch(
+            s.rstrip(".")
+        ):
+            return None
+        if m := LIABILITY_CAP_RE.search(s):
+            cap = m["cap"].strip().rstrip(".,")
+            if not re.search(r"\d|\bfees?\b", cap, re.I):
+                return None
+            return Attribute("liability_cap", cap, f"liability capped at {cap}", span)
+        if (m := UNCAPPED_RE.search(s)) and not s[m.end() :].strip(" ."):
+            return Attribute("liability_cap", "uncapped", "liability is uncapped", span)
     if kind == "governing_law" and (m := GOVERNING_LAW_RE.search(s)):
-        law = (m.group("law") or m.group("law2")).strip()
+        law = m["law"]
+        if re.search(
+            r"\b(?:not|appendix|schedule|section|exhibit|specified|see|TBD|or)\b", s, re.I
+        ):
+            return None
         return Attribute("governing_law", law, f"governed by the laws of {law}", span)
     if kind == "confidentiality" and (m := SURVIVAL_RE.search(s)):
         years = int(m.group("n"))

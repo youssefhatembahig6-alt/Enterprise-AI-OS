@@ -219,6 +219,7 @@ class Settings(BaseSettings):
     # ADR 0604: one Google account per demo tenant (OAuth in the system browser). Every
     # value is optional: without the client file and key, Google stays unavailable and
     # the app (Mailpit, uploads, legacy Drive) works as before.
+    google_signin_client_file: str | None = Field(default=None, alias="GOOGLE_SIGNIN_CLIENT_FILE")
     google_oauth_client_file: str | None = Field(default=None, alias="GOOGLE_OAUTH_CLIENT_FILE")
     google_token_key_file: str | None = Field(default=None, alias="GOOGLE_TOKEN_KEY_FILE")
     google_redirect_uri: str = Field(

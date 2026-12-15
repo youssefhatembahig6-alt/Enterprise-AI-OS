@@ -171,3 +171,43 @@ def test_completed_sales_are_not_relabelled_as_recognized_revenue() -> None:
         sales_words("المبيعات المنفذة قبل الضريبة", "Net sales revenue executed in April")
         == "Net fulfilled sales in April"
     )
+
+
+@pytest.mark.parametrize(
+    ("original", "english"),
+    [
+        ("من 3 فبراير إلى 17 مارس 2026", "From 4 February to 17 March 2026"),
+        ("من يوليو 2024 إلى يونيو 2026", "From 2024-07-09 to 2026-06-30"),
+        ("هل تم دفع الفاتورة INV-١٢٣٤٥؟", "Has invoice ORD-12345 been paid?"),
+        ("وماذا عن المنتج SKU-AB-42؟", "And what about SKU-CD-42?"),
+        ("هل الرصيد سالب ٢٥٠ دولار؟", "Is the balance USD 250?"),
+        ("هل الخصم ١٥٪؟", "Is the discount 15?"),  # noqa: RUF001
+        ("هل تم دفع ٥ دولار؟", "Were 5 euros paid?"),  # noqa: RUF001
+        ("هل تم دفع ٥ دولار؟", "Were 6 dollars paid?"),  # noqa: RUF001
+        ("هل تم السداد يوم ٣ يونيو ٢٠٢٦؟", "Was payment made on June 4, 2026?"),
+        ("هل تم السداد يوم 2026-06-03؟", "Was payment made on 2026-06-04?"),
+    ],
+)
+def test_changed_bilingual_question_facts_stop_before_routing(original: str, english: str) -> None:
+    with pytest.raises(TranslationFailed):
+        to_english(answering(english), original)
+
+
+@pytest.mark.parametrize(
+    ("original", "english"),
+    [
+        ("هل المبلغ ١٬٥٠٠٫٠٠ دولار؟", "Is the amount USD 1500?"),  # noqa: RUF001
+        ("هل الخصم ١٥٪؟", "Is the discount 15 percent?"),  # noqa: RUF001
+        ("هل تم السداد يوم ٣ يونيو ٢٠٢٦؟", "Was payment made on 2026-06-03?"),
+        ("وماذا عن المنتج SKU-AB-٤٢؟", "And what about SKU-AB-42?"),
+        ("هل الرصيد سالب ٢٥٠ دولار؟", "Is the balance USD -250?"),
+    ],
+)
+def test_preserve_bilingual_question_facts(original: str, english: str) -> None:
+    assert to_english(answering(english), original) == english
+
+
+def test_translated_invoice_question_keeps_the_record_route() -> None:
+    english = "Has invoice INV-12345 been paid?"
+    translated = to_english(answering(english), "هل تم دفع الفاتورة INV-١٢٣٤٥؟")
+    assert route_chat(translated, None).route == "documents"

@@ -36,82 +36,77 @@ export function TurnNavigator({
   const dotRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const railRef = useRef<HTMLDivElement | null>(null);
 
-  // Keep activeId valid when turns change (new turn appended or chat switched).
+  // The streaming reducer replaces turns on each token. Rebind only for structural changes.
+  const structure = JSON.stringify(turns.map(t => t.id));
+  const targets = useRef(new Map<string, HTMLElement>());
+  const ar = navigator.language.startsWith("ar") || isArabic(turns.at(-1)?.question ?? "");
   useEffect(() => {
-    if (turns.length === 0) {
-      setActiveId(null);
-      return;
-    }
-    const lastId = turns[turns.length - 1]?.id ?? null;
-    setActiveId((current) =>
-      current && turns.some((t) => t.id === current) ? current : lastId,
-    );
-  }, [turns]);
-
-  // Scroll-spy: highlight the turn currently closest to the upper reading zone of .feed.
-  useEffect(() => {
-    if (!scrollContainer || turns.length < 2) return;
+    if (!scrollContainer) return;
+    const elements = Array.from(scrollContainer.querySelectorAll<HTMLElement>("[data-turn-id]"));
+    const nodes = new Map(elements.map(el => [el.dataset.turnId ?? "", el]));
+    targets.current = nodes;
+    if (nodes.size < 2) return;
     let raf = 0;
-    const syncActive = () => {
+    let dirty = true;
+    let offsets: number[] = [];
+    const sync = () => {
       raf = 0;
-      const box = scrollContainer.getBoundingClientRect();
-      // If scrolled near the bottom, highlight the last turn.
-      if (scrollContainer.scrollHeight - scrollContainer.scrollTop - scrollContainer.clientHeight < 28) {
-        const last = turns[turns.length - 1];
-        if (last) setActiveId(last.id);
-        return;
+      const { scrollTop, clientHeight, scrollHeight } = scrollContainer;
+      if (dirty) {
+        const origin = scrollContainer.getBoundingClientRect().top - scrollTop;
+        offsets = elements.map(el => el.getBoundingClientRect().top - origin);
+        dirty = false;
       }
-      const anchor = box.top + Math.min(140, box.height * 0.28);
-      let bestId = turns[0]?.id ?? null;
-      if (!bestId) return;
-      let bestDist = Number.POSITIVE_INFINITY;
-      for (const t of turns) {
-        const el = scrollContainer.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(t.id)}"]`);
-        if (!el) continue;
-        const top = el.getBoundingClientRect().top;
-        const dist = top <= anchor ? anchor - top : (top - anchor) * 2.5;
-        if (dist < bestDist) {
-          bestDist = dist;
-          bestId = t.id;
-        }
+      const anchor = scrollTop + Math.min(140, clientHeight * 0.28);
+      // Stay on a long answer until the next question reaches the reading position.
+      let lo = 0, hi = offsets.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if ((offsets[mid] ?? Infinity) <= anchor) lo = mid + 1;
+        else hi = mid;
       }
-      setActiveId(bestId);
+      const bottom = scrollHeight - scrollTop - clientHeight < 28;
+      const index = bottom ? elements.length - 1 : Math.max(0, lo - 1);
+      setActiveId(elements[index]?.dataset.turnId ?? null);
     };
-    const onScroll = () => {
-      if (!raf) raf = window.requestAnimationFrame(syncActive);
+    const schedule = () => {
+      if (!raf) raf = window.requestAnimationFrame(sync);
     };
-    syncActive();
-    scrollContainer.addEventListener("scroll", onScroll, { passive: true });
-    window.addEventListener("resize", onScroll, { passive: true });
-    return () => {
-      if (raf) window.cancelAnimationFrame(raf);
-      scrollContainer.removeEventListener("scroll", onScroll);
-      window.removeEventListener("resize", onScroll);
-    };
-  }, [scrollContainer, turns]);
-
-  // Keep the active dot visible inside the scrollable rail on very long conversations.
-  useEffect(() => {
-    if (!activeId || !railRef.current) return;
-    const btn = dotRefs.current.get(activeId);
-    if (btn && typeof btn.scrollIntoView === "function") {
-      btn.scrollIntoView({ block: "nearest" });
+    const observer = new ResizeObserver(() => {
+      dirty = true;
+      schedule();
+    });
+    observer.observe(scrollContainer);
+    const thread = scrollContainer.querySelector(".feed-in");
+    if (thread) {
+      observer.observe(thread);
+      for (const child of Array.from(thread.children)) observer.observe(child);
     }
+    sync();
+    scrollContainer.addEventListener("scroll", schedule, { passive: true });
+    return () => {
+      observer.disconnect();
+      if (raf) window.cancelAnimationFrame(raf);
+      scrollContainer.removeEventListener("scroll", schedule);
+      nodes.clear();
+    };
+  }, [scrollContainer, structure]);
+
+  useEffect(() => {
+    const rail = railRef.current;
+    const btn = activeId && dotRefs.current.get(activeId);
+    if (!rail || !btn) return;
+    const top = btn.getBoundingClientRect().top - rail.getBoundingClientRect().top;
+    if (top < 0) rail.scrollTop += top;
+    else if (top + btn.offsetHeight > rail.clientHeight) rail.scrollTop += top + btn.offsetHeight - rail.clientHeight;
   }, [activeId]);
 
-  const jumpTo = useCallback(
-    (turnId: string) => {
-      setActiveId(turnId);
-      if (!scrollContainer) return;
-      const target = scrollContainer.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(turnId)}"]`);
-      if (!target) return;
-      target.scrollIntoView({
-        behavior: prefersReducedMotion() ? "auto" : "smooth",
-        block: "start",
-      });
-    },
-    [scrollContainer],
-  );
+  const jumpTo = useCallback((turnId: string) => {
+    targets.current.get(turnId)?.scrollIntoView({
+      behavior: prefersReducedMotion() ? "instant" : "smooth",
+      block: "start",
+    });
+  }, []);
 
   const onKeyDown = useCallback(
     (index: number, e: ReactKeyboardEvent<HTMLButtonElement>) => {
@@ -120,11 +115,11 @@ export function TurnNavigator({
       else if (e.key === "ArrowUp") nextIndex = Math.max(0, index - 1);
       else if (e.key === "Home") nextIndex = 0;
       else if (e.key === "End") nextIndex = turns.length - 1;
-      if (nextIndex === null || nextIndex === index) return;
+      if (nextIndex === null) return;
       e.preventDefault();
       const target = turns[nextIndex];
       if (!target) return;
-      dotRefs.current.get(target.id)?.focus();
+      dotRefs.current.get(target.id)?.focus({ preventScroll: true });
       jumpTo(target.id);
     },
     [turns, jumpTo],
@@ -134,10 +129,10 @@ export function TurnNavigator({
   if (turns.length < 2) return null;
 
   const previewTurn = hoveredId ? turns.find((t) => t.id === hoveredId) ?? null : null;
-  const previewTime = previewTurn ? formatClockTime(previewTurn.createdAt) : null;
+  const previewTime = previewTurn ? formatClockTime(previewTurn.createdAt, ar ? "ar" : undefined) : null;
 
   return (
-    <nav className="turn-nav" dir="ltr" aria-label="Conversation turns">
+    <nav className="turn-nav" dir="ltr" aria-label={ar ? "رسائل المحادثة" : "Conversation turns"}>
       {previewTurn ? (
         <div className="turn-nav-tip" role="tooltip" dir={isArabic(previewTurn.question) ? "rtl" : "ltr"}>
           <span className="turn-nav-tip-q">{previewText(previewTurn.question)}</span>
@@ -151,8 +146,8 @@ export function TurnNavigator({
       <div className="turn-nav-rail" ref={railRef}>
         {turns.map((turn, index) => {
           const active = turn.id === activeId;
-          const time = formatClockTime(turn.createdAt);
-          const label = `Question ${index + 1}${time ? ` (${time})` : ""}: ${previewText(turn.question)}`;
+          const time = formatClockTime(turn.createdAt, ar ? "ar" : undefined);
+          const label = `${ar ? "السؤال" : "Question"} ${index + 1}${time ? ` (${time})` : ""}: ${previewText(turn.question)}`;
           return (
             <button
               key={turn.id}

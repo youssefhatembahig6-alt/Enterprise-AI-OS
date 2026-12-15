@@ -136,6 +136,25 @@
         "title": "CapabilityOut",
         "type": "object"
       },
+      "Challenge": {
+        "additionalProperties": false,
+        "properties": {
+          "proof": {
+            "title": "Proof",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "proof"
+        ],
+        "title": "Challenge",
+        "type": "object"
+      },
       "ChatRequest": {
         "additionalProperties": false,
         "properties": {
@@ -1128,6 +1147,27 @@
         "title": "ExternalAccountsIn",
         "type": "object"
       },
+      "Finish": {
+        "additionalProperties": false,
+        "properties": {
+          "proof": {
+            "pattern": "^[A-Za-z0-9_-]{43}$",
+            "title": "Proof",
+            "type": "string"
+          },
+          "ticket": {
+            "pattern": "^[A-Za-z0-9_-]{22}$",
+            "title": "Ticket",
+            "type": "string"
+          }
+        },
+        "required": [
+          "proof",
+          "ticket"
+        ],
+        "title": "Finish",
+        "type": "object"
+      },
       "FolderIn": {
         "additionalProperties": false,
         "properties": {
@@ -1366,37 +1406,6 @@
           "status"
         ],
         "title": "LivenessResponse",
-        "type": "object"
-      },
-      "LoginRequest": {
-        "additionalProperties": false,
-        "properties": {
-          "email": {
-            "maxLength": 320,
-            "minLength": 3,
-            "title": "Email",
-            "type": "string"
-          },
-          "password": {
-            "maxLength": 1024,
-            "minLength": 1,
-            "title": "Password",
-            "type": "string"
-          },
-          "tenant": {
-            "description": "Tenant slug",
-            "maxLength": 63,
-            "minLength": 2,
-            "title": "Tenant",
-            "type": "string"
-          }
-        },
-        "required": [
-          "tenant",
-          "email",
-          "password"
-        ],
-        "title": "LoginRequest",
         "type": "object"
       },
       "ModelStatus": {
@@ -2535,6 +2544,18 @@
           }
         },
         "title": "SourcePatchIn",
+        "type": "object"
+      },
+      "Start": {
+        "additionalProperties": false,
+        "properties": {
+          "desktop": {
+            "default": false,
+            "title": "Desktop",
+            "type": "boolean"
+          }
+        },
+        "title": "Start",
         "type": "object"
       },
       "StartIn": {
@@ -5950,14 +5971,67 @@
         ]
       }
     },
-    "/api/v1/auth/login": {
+    "/api/v1/auth/google/callback": {
+      "get": {
+        "operationId": "callback_api_v1_auth_google_callback_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "State",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "code",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Callback",
+        "tags": [
+          "identity"
+        ]
+      }
+    },
+    "/api/v1/auth/google/finish": {
       "post": {
-        "operationId": "login_api_v1_auth_login_post",
+        "operationId": "finish_api_v1_auth_google_finish_post",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/LoginRequest"
+                "$ref": "#/components/schemas/Finish"
               }
             }
           },
@@ -5974,48 +6048,59 @@
             },
             "description": "Successful Response"
           },
-          "401": {
+          "422": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             },
-            "description": "Unauthorized"
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Finish",
+        "tags": [
+          "identity"
+        ]
+      }
+    },
+    "/api/v1/auth/google/start": {
+      "post": {
+        "operationId": "start_api_v1_auth_google_start_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Start"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Challenge"
+                }
+              }
+            },
+            "description": "Successful Response"
           },
           "422": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             },
-            "description": "Unprocessable Content"
-          },
-          "429": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Too Many Requests"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Service Unavailable"
+            "description": "Validation Error"
           }
         },
-        "summary": "Login",
+        "summary": "Start",
         "tags": [
           "identity"
         ]

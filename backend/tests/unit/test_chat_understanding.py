@@ -475,9 +475,9 @@ def test_an_unfinished_month_or_quarter_is_not_the_latest() -> None:
     [
         ("sales in the last quarter of 2026", {"Q4 2026"}),
         ("give me q 2 2026 turnover", {"Q2 2026"}),
-        ("sales between July and September 2025", {"July 2025", "September 2025"}),
+        ("sales between July and September 2025", {"Q3 2025"}),
         ("Jan, Feb and March 2026 sales", {"January 2026", "February 2026", "March 2026"}),
-        ("sales from Q1 to Q2 2026", {"Q1 2026", "Q2 2026"}),
+        ("sales from Q1 to Q2 2026", {"January to June 2026"}),
         ("first and second quarter of 2026", {"Q1 2026", "Q2 2026"}),
     ],
 )

@@ -50,14 +50,14 @@ function firstSentence(text: string): string {
 }
 
 /** Isolated 1s live elapsed timer so only this tiny span re-renders while streaming. */
-function LiveElapsed({ startedAtMs }: { startedAtMs: number }) {
-  const [now, setNow] = useState(() => Date.now());
+function LiveElapsed({ startedAtMs, ar }: { startedAtMs: number; ar: boolean }) {
+  const [now, setNow] = useState(() => performance.now());
   useEffect(() => {
-    setNow(Date.now());
-    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    setNow(performance.now());
+    const id = window.setInterval(() => setNow(performance.now()), 1000);
     return () => window.clearInterval(id);
   }, [startedAtMs]);
-  return <span className="live-elapsed">· {formatLiveElapsed(now - startedAtMs)}</span>;
+  return <span className="live-elapsed">· {formatLiveElapsed(now - startedAtMs, ar)}</span>;
 }
 
 /** The report's chart, drawn by the server from the verified table above it. */
@@ -367,6 +367,8 @@ export function Answer({
   ));
   const calculated = ["calculated", "numbers_checked"].includes(String(view.done?.verification?.narrative));
   const arabic = view.sentences.length > 0 && view.sentences.every((s) => s.arabic);
+  const ar = isArabic(turn.question) || navigator.language.startsWith("ar");
+  const locale = ar ? "ar" : undefined;
   const askedInArabic = view.steps.some((s) => s.step === "translation");
   const finished = kind !== "running";
   const live = turn.running && !view.done;
@@ -405,11 +407,13 @@ export function Answer({
         <div className="now">
           <span className="dot" />
           <span>
-            {view.reconnecting ? "Reconnecting…" : turn.reopening ? "Re-checking your access…" : "Thinking"}
+            {view.reconnecting ? (ar ? "جارٍ إعادة الاتصال…" : "Reconnecting…")
+              : turn.reopening ? (ar ? "جارٍ التحقق من صلاحياتك…" : "Re-checking your access…")
+              : ar ? "جارٍ التفكير" : "Thinking"}
             {!turn.reopening && turn.startedAtMs != null ? (
               <>
                 {" "}
-                <LiveElapsed startedAtMs={turn.startedAtMs} />
+                <LiveElapsed startedAtMs={turn.startedAtMs} ar={ar} />
               </>
             ) : null}
           </span>
@@ -423,21 +427,21 @@ export function Answer({
     </div>
   );
 
-  const questionTime = formatClockTime(turn.createdAt);
-  const questionFullTime = formatFullDateTime(turn.createdAt);
-  const answerTime = formatClockTime(turn.finishedAt);
-  const answerFullTime = formatFullDateTime(turn.finishedAt);
-  const answerDuration = formatCompletedDuration(turn.durationMs);
+  const questionTime = formatClockTime(turn.createdAt, locale);
+  const questionFullTime = formatFullDateTime(turn.createdAt, locale);
+  const answerTime = formatClockTime(turn.finishedAt, locale);
+  const answerFullTime = formatFullDateTime(turn.finishedAt, locale);
+  const answerDuration = formatCompletedDuration(turn.durationMs, ar);
   const answerMeta =
     finished && (answerTime || answerDuration) ? (
-      <span className="ans-meta" dir="ltr">
+      <span className="ans-meta" dir={ar ? "rtl" : "ltr"}>
         {answerTime ? (
           <time dateTime={turn.finishedAt ?? undefined} title={answerFullTime ?? undefined}>
             {answerTime}
           </time>
         ) : null}
         {answerTime && answerDuration ? <span aria-hidden>·</span> : null}
-        {answerDuration ? <span>Took {answerDuration}</span> : null}
+        {answerDuration ? <span>{ar ? "استغرق" : "Took"} {answerDuration}</span> : null}
       </span>
     ) : null;
 

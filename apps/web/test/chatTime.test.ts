@@ -113,3 +113,27 @@ describe("chatReducer timing metadata", () => {
     assert.equal(replayed?.durationMs, 14_200);
   });
 });
+
+it("localizes Arabic labels while preserving missing values", () => {
+  const now = new Date(2026, 1, 5, 12);
+  assert.equal(formatDateHeading(now.toISOString(), now, "ar-EG"), "اليوم");
+  assert.equal(formatDateHeading(new Date(2026, 1, 4, 12).toISOString(), now, "ar"), "أمس");
+  assert.equal(formatLiveElapsed(62000, true), "1د 2ث");
+  assert.equal(formatCompletedDuration(18400, true), "18.4 ثانية");
+  assert.equal(formatCompletedDuration(null, true), null);
+});
+
+it("uses canonical server timing even for a zero-duration run", () => {
+  const ids = { conversationId: "local", turnId: "id" };
+  const asked = chatReducer(INITIAL_CHAT, { type: "ask", ...ids, question: "Hello", view: EMPTY_RUN });
+  const finished_at = "2026-12-15T09:00:00Z";
+  const view = { ...EMPTY_RUN, done: {
+    finished_at, duration_ms: 0, message_id: null, outcome: "cancelled" as const,
+    abstention: null, verification: null, inference: null,
+  } };
+  const updated = chatReducer(asked, { type: "view", ...ids, view });
+  const state = chatReducer(updated, { type: "finish", ...ids, failure: null, durationMs: 1200,
+    finishedAt: "2026-12-15T09:00:02Z" });
+  assert.equal(state.conversations[0]?.turns[0]?.durationMs, 0);
+  assert.equal(state.conversations[0]?.turns[0]?.finishedAt, finished_at);
+});

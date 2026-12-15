@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Request, Response, status
 
 from app.api.deps import CurrentContext, get_identity_service
 from app.api.errors import ApiError, unauthenticated
+from app.config import Environment
 from app.logging_setup import request_id_var
 from app.schemas.auth import (
     AttributesOut,
@@ -27,6 +28,7 @@ from app.services.identity import (
     LoginRateLimited,
 )
 
+test_router = APIRouter(prefix="/api/v1", include_in_schema=False)
 router = APIRouter(prefix="/api/v1", tags=["identity"])
 
 _AUTH_ERRORS: dict[int | str, dict[str, object]] = {
@@ -35,7 +37,7 @@ _AUTH_ERRORS: dict[int | str, dict[str, object]] = {
 }
 
 
-@router.post(
+@test_router.post(
     "/auth/login",
     response_model=TokenResponse,
     responses={**_AUTH_ERRORS, 429: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
@@ -103,11 +105,13 @@ def logout(
 
 
 @router.get("/me", response_model=IdentityResponse, responses={401: {"model": ErrorResponse}})
-def me(ctx: CurrentContext) -> IdentityResponse:
+def me(ctx: CurrentContext, request: Request) -> IdentityResponse:
     subject = ctx.subject
     return IdentityResponse(
         user_id=ctx.user_id,
-        email=ctx.email,
+        email=ctx.email
+        if request.app.state.settings.environment == Environment.TEST
+        else request.app.state.identity.google_by_local[ctx.email],
         display_name=ctx.display_name,
         tenant=TenantOut(id=ctx.tenant_id, slug=ctx.tenant_slug, name=ctx.tenant_name),
         roles=list(ctx.role_keys),

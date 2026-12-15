@@ -102,7 +102,7 @@ function ModelNote({ check, sendable }: { check: CheckOutcome; sendable: boolean
   if (notice === "offline") {
     return (
       <p className="cnote crit" role="status">
-        Real model offline: sending is paused until the server is connected to the real model. Your saved chats stay
+        The model is offline. Reconnect the model gateway or restart its Colab session. Your saved chats stay
         available.
       </p>
     );
@@ -371,14 +371,14 @@ export function ChatPage({
       // others, which are asked here one after another in the same chat.
       const turn = async (asked: string, quiet: boolean, cited: string | null = null): Promise<string[]> => {
         const turnId = `t-${newRequestId()}`;
-        const startedAtMs = Date.now();
+        const startedAtMs = performance.now();
         dispatch({
           type: "ask",
           conversationId,
           turnId,
           question: asked,
           view: EMPTY_RUN,
-          at: new Date(startedAtMs).toISOString(),
+          at: new Date().toISOString(),
           startedAtMs,
           quiet,
           quote: cited,
@@ -414,7 +414,7 @@ export function ChatPage({
           turnId,
           failure,
           finishedAt: new Date().toISOString(),
-          durationMs: Math.max(0, Date.now() - startedAtMs),
+          durationMs: Math.max(0, performance.now() - startedAtMs),
         });
         return quiet ? [] : askNext(started, last, failure);
       };
@@ -1057,7 +1057,9 @@ export function ChatPage({
                     const showDay =
                       Boolean(turn.createdAt) &&
                       (index === 0 || !sameLocalDay(prev?.createdAt, turn.createdAt));
-                    const dayHeading = showDay ? formatDateHeading(turn.createdAt) : null;
+                    const dayHeading = showDay ? formatDateHeading(
+                      turn.createdAt, new Date(), isArabic(turn.question) ? "ar" : navigator.language,
+                    ) : null;
                     return (
                       <Fragment key={turn.id}>
                         {dayHeading ? (

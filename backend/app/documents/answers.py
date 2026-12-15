@@ -41,7 +41,17 @@ from sqlalchemy import text
 
 from app.chat.arabic import to_arabic
 from app.config import ModelMode, RelevanceFilter, RetrievalMode
-from app.documents import access, evidence, quarterly, ranking, reconciliations, record_facts, store
+from app.documents import (
+    access,
+    evidence,
+    financial_math,
+    numeric,
+    quarterly,
+    ranking,
+    reconciliations,
+    record_facts,
+    store,
+)
 from app.documents import worked as wk
 from app.documents.identifiers import IDENTIFIER, asked_kinds, asks_identifier, of_kind
 from app.documents.qdrant import Hit, QdrantClient, SparseVector
@@ -349,14 +359,17 @@ NUMBER_PATTERN = re.compile(
 
 
 def stated_numbers(passage: dict[str, Any], quote: str) -> set[str]:
-    """The numbers a sentence may use: those of its quote, also written as words ("ten"), and
-    those of the document's own title and headings ("Q1 2026 Budget Variance")."""
+    """The numbers a sentence may use: those of its quote (preserving sign), also written
+    as words ("ten"), and those of the document's own title and headings ("Q1 2026 Budget
+    Variance")."""
 
     heading = " ".join([passage["title"], passage["prefix"], *passage["heading_path"]])
-    found = {
-        m.group(0).replace(",", "") for t in (quote, heading) for m in NUMBER_PATTERN.finditer(t)
-    }
-    found |= {n.lstrip("-") for n in found}  # "-35.5%" is "under budget by 35.5%"
+    found: set[str] = set()
+    for t in (quote, heading):
+        spans, _ids, dates = numeric.extract_signed_numbers(t, strip_trailing_zeros=False)
+        found.update(s.value for s in spans)
+        for d in dates:
+            found.update(part.lstrip("0") or "0" for part in d.split("-"))
     # A heading's year or period written onto a code: "FY2026", "Q2" ("fiscal year 2026").
     found |= set(re.findall(r"(?<=[A-Za-z])\d{1,4}(?![\d.,]?\d)", heading))
     words = re.findall(r"[a-z]+", quote.lower())
@@ -371,6 +384,31 @@ _OWN_CASE = re.compile(
 )
 
 
+def _opposite_sign_association(
+    sentence: str, span: numeric.SignedNumber, quote: str, quote_spans: list[numeric.SignedNumber]
+) -> bool:
+    """True when ``quote`` contains both signs of ``span``'s magnitude and ``span``'s local
+    clause associates strictly more strongly with the opposite-sign figure in ``quote``."""
+
+    mag = span.value.lstrip("-")
+    same_spans = [q for q in quote_spans if q.value == span.value]
+    opp_val = mag if span.value.startswith("-") else f"-{mag}"
+    opp_spans = [q for q in quote_spans if q.value == opp_val]
+    if not same_spans or not opp_spans:
+        return False
+    s_concepts, s_words = numeric.figure_context(sentence, span)
+    if not s_concepts and not s_words:
+        return False
+
+    def score(q: numeric.SignedNumber) -> int:
+        q_concepts, q_words = numeric.figure_context(quote, q)
+        return len(s_concepts & q_concepts) * 3 + len(s_words & q_words)
+
+    best_same = max(score(q) for q in same_spans)
+    best_opp = max(score(q) for q in opp_spans)
+    return best_opp > best_same
+
+
 def unsupported_number(
     sentence: str,
     passage: dict[str, Any],
@@ -378,25 +416,91 @@ def unsupported_number(
     question: str,
     retrieved: list[dict[str, Any]] | None = None,
 ) -> str | None:
-    """The first number of the sentence that neither its quote nor its document's headings
-    have. The question's own numbers may only repeat the employee's case, so an answer never
-    confirms a figure just because the question stated it."""
+    """The first number, identifier, or date of the sentence that neither its quote nor its
+    document's headings have (preserving sign and figure association). The question's own
+    values may only repeat the employee's case, so an answer never confirms a figure just
+    because the question stated it."""
 
+    heading = " ".join([passage["title"], passage["prefix"], *passage["heading_path"]])
     known = stated_numbers(passage, quote)
-    asked = {m.group(0).replace(",", "") for m in NUMBER_PATTERN.finditer(question)}
+    quote_spans, quote_ids, _quote_iso_dates = numeric.extract_signed_numbers(
+        quote, strip_trailing_zeros=True
+    )
+    _head_spans, head_ids, _head_iso_dates = numeric.extract_signed_numbers(
+        heading, strip_trailing_zeros=True
+    )
+    known_ids = quote_ids | head_ids
+    known_dates = numeric.extract_dates(quote) | numeric.extract_dates(heading)
+
+    asked_spans, asked_ids, asked_iso_dates = numeric.extract_signed_numbers(
+        question, strip_trailing_zeros=True
+    )
+    asked = {s.value for s in asked_spans}
+    for d in asked_iso_dates:
+        asked.update(part.lstrip("0") or "0" for part in d.split("-"))
+    asked_dates = numeric.extract_dates(question)
     cases = [m.span() for m in _OWN_CASE.finditer(sentence)]
+
+    # 1. Exact identifiers: never allow a changed or invented ID (e.g. INV-12345 -> INV-98765).
+    for id_lower, raw_id, start, _end in numeric.extract_ids_with_raw(sentence):
+        own_id = id_lower in asked_ids and any(a <= start < b for a, b in cases)
+        if id_lower not in known_ids and not own_id:
+            return raw_id
+
+    # 2. Complete dates: reject changed or transposed dates while preserving equivalent formats.
+    sent_spans, _sent_ids, sent_iso_dates = numeric.extract_signed_numbers(
+        sentence, strip_trailing_zeros=True
+    )
+    sent_full_dates = numeric.extract_dates(sentence)
+    for d in sorted(sent_iso_dates):
+        if d in known_dates:
+            continue
+        if d in asked_dates and cases:
+            continue
+        # Allow assembling a date from a quote day+month and a heading year when no full date
+        # is present in the source (e.g., "31 March" + heading "2026").
+        year, month, day = (part.lstrip("0") or "0" for part in d.split("-"))
+        if not known_dates and year in known and day in known and month in known:
+            continue
+        return d
+    if known_dates:
+        for d in sorted(sent_full_dates - sent_iso_dates):
+            if d not in known_dates and not (d in asked_dates and cases):
+                return d
+
+    # 3. Signed numbers with clause-level association when both signs of a magnitude exist.
     # "1. Chief of Staff, 2. QA Engineer": a list's numbering, not a figure.
     markers = {m.start(1) for m in _ENUMERATION.finditer(sentence)}
     worked = _worked_out(known) | {_decimal(n) for n in known}
     names = set().union(*(_numbered_names(question, p) for p in retrieved or [passage]))
-    for m in NUMBER_PATTERN.finditer(sentence):
-        number = m.group(0).replace(",", "")
-        own = number in asked and any(a <= m.start() < b for a, b in cases)
-        named = any(sentence[: m.end()].endswith(name) for name in names)
-        if m.start() in markers:
+    fields = numeric.field_values(quote, quote_spans)
+    for span in sent_spans:
+        number = span.value
+        own = number in asked and any(a <= span.start < b for a, b in cases)
+        named = any(sentence[: span.end].endswith(name) for name in names)
+        if any(span.start <= mk < span.end for mk in markers):
             continue
-        if number not in known and not own and not named and _decimal(number) not in worked:
-            return m.group(0)
+        if own or named:
+            continue
+        supported = number in known or _decimal(number) in worked
+        # A directional restatement must be supported by the same source field.
+        negative = f"-{number}"
+        restated = (
+            not number.startswith("-")
+            and not span.explicit_plus
+            and (negative in known or _decimal(negative) in worked)
+            and numeric.has_negative_restatement(sentence, span.start, span.end)
+        )
+        if restated:
+            if not numeric.wrong_field(fields, sentence, span, negative):
+                continue
+        elif (
+            supported
+            and not numeric.wrong_field(fields, sentence, span, number)
+            and not _opposite_sign_association(sentence, span, quote, quote_spans)
+        ):
+            continue
+        return span.raw_num
     return None
 
 
@@ -1482,13 +1586,20 @@ def answer_messages(
         "facts from the record, skipping blank templates and placeholders. Provide "
         "an exact quote (a contiguous passage, at most 400 characters) from one cited source. "
         "Do not add numbers that are not in your quotes, except a worked-out result: a sentence "
-        "may work something out from its own quote and the question (a sum, difference, "
+        "may work something out from its cited quotes and the question (a sum, difference, "
         "product or ratio of amounts; the Nth business day after a date; the next allowed day "
         'and time). Then give it a "calc" with op add, subtract, multiply, divide, '
-        "business_day, next_allowed or days_between (days from one date to a later one, each "
+        "percent_change (baseline then final), business_day, next_allowed or days_between "
+        "(days from one date to a later one, each "
         "date from a source the sentence cites), the arguments copied from the quote or the "
-        "question, "
-        "and the result, and write the arguments and the result in the sentence. Examples: "
+        "question, and the result. Write the arguments and result in the sentence. "
+        "Currency conversion requires a quoted direct rate like 1 EUR = 1.10 USD, "
+        "also shown in the sentence. Keep units and currencies. "
+        "For percentage shares use divide with a % result. "
+        "Subtracting percentages gives percentage points. For relative growth use percent_change. "
+        "For multiple sources, cite each one and include the exact supporting sentence "
+        'for each additional source inside calc, e.g. "support":{"s2":"Total sales were 40."}. '
+        "Examples: "
         '{"op": "divide", "args": ["USD 1.8 million", "18"], "result": "100,000"} for '
         '"USD 1.8 million over 18 months is USD 100,000 a month."; {"op": "business_day", '
         '"args": ["31 December 2026", "5", "Sunday-Thursday"], "result": "7 January 2027"}; '
@@ -1917,26 +2028,101 @@ def _singular(word: str) -> tuple[str, ...]:
 _COUNTRY_CODES = {"egypt": "EG", "egyptian": "EG", "emirates": "AE", "emirati": "AE"}
 
 
+def _cut_value(body: str, start: int, end: int) -> bool:
+    """Do not use a fragment of a word, number or percentage as evidence."""
+    if not 0 <= start < end <= len(body):
+        return True
+    return bool(
+        (start and body[start - 1].isalnum() and body[start].isalnum())
+        or (end < len(body) and body[end - 1].isalnum() and body[end].isalnum())
+        or (body[start].isdigit() and re.search(r"\d[.,]$", body[:start]))
+        or (body[end - 1].isdigit() and re.match(r"[.,]\d|\s*%", body[end:]))
+        or (re.search(r"\d[.,]$", body[start:end]) and body[end : end + 1].isdigit())
+    )
+
+
+def _worked_support(
+    sentence: dict[str, Any], by_id: dict[str, dict[str, Any]], primary: str, question: str
+) -> list[dict[str, Any]]:
+    """Resolve secondary quotes against retrieved passages before doing any arithmetic."""
+    calc = sentence["calc"]
+    support = calc.get("support", {})
+    others = set(sentence["cites"]) - {primary}
+    if support.keys() - others or len(others) > wk.MAX_ARGS:
+        raise wk.NotWorked("give support only for additional cited sources")
+    spans = []
+    for sid in dict.fromkeys(sentence["cites"]):
+        if sid == primary:
+            continue
+        passage = by_id[sid]
+        body = passage["span_text"]
+        # Older drafts carry only the primary quote. A single short fact can stand
+        # alone, but never search a whole multi-sentence passage for a matching number.
+        quote = support.get(sid, body).strip()
+        if not MIN_QUOTE_CHARS <= len(quote) <= MAX_QUOTE_CHARS or _QUOTE_PART.search(quote):
+            raise wk.NotWorked(f"give one exact supporting sentence for {sid} in calc.support")
+        start = body.find(quote)
+        if start < 0 or body.find(quote, start + 1) >= 0:
+            raise wk.NotWorked(f"the supporting quote must identify one exact span in {sid}")
+        if _cut_value(body, start, start + len(quote)):
+            raise wk.NotWorked(f"the supporting quote in {sid} cuts off a value")
+        if PLACEHOLDER.search(quote):
+            raise wk.NotWorked("the supporting quote contains a placeholder")
+        if reason := _quote_problem(sentence["text"], question, quote, passage):
+            raise wk.NotWorked(reason)
+        if sid not in support and not wk.unambiguous_support(calc, quote):
+            raise wk.NotWorked(f"give an explicit quote for {sid} in calc.support")
+        positions = wk.supported_args(calc, quote)
+        if not positions and not financial_math.rate_evidence(calc["op"], quote, sentence["text"]):
+            raise wk.NotWorked(f"the supporting quote from {sid} supplies no argument")
+        offset = passage["char_start"] + start
+        spans.append(
+            {
+                "passage": passage,
+                "char_start": offset,
+                "char_end": offset + len(quote),
+                "quote": quote,
+                "arg_indices": positions,
+            }
+        )
+    return spans
+
+
 def _check_worked(
     sentence: dict[str, Any], by_id: dict[str, dict[str, Any]], question: str
 ) -> dict[str, Any] | str:
     """A sentence with a ``calc``, ready to publish, or why it is refused. Its quote is
-    located like any other; the calculation is redone by fixed rules from that quote and
+    located like any other. The calculation is redone from all resolved quotes and
     the question (``app.documents.worked``), which stand in for the checker."""
 
     if any(c not in by_id for c in sentence["cites"]):
         return "unknown source id"
     if not MIN_QUOTE_CHARS <= len(sentence["quote"].strip()) <= MAX_QUOTE_CHARS:
         return "quote length out of range"
-    located = _located(sentence, by_id)
+    # Explicit secondary quotes cannot take the place of the primary citation.
+    support = sentence["calc"].get("support", {})
+    primary_ids = [c for c in sentence["cites"] if c not in support]
+    located = _located({**sentence, "cites": primary_ids}, by_id)
     if located is None:
         return "quote is not an exact passage of a cited source"
     passage, (start, end) = located
     quote = passage["span_text"][start:end]
+    if _cut_value(passage["span_text"], start, end) or PLACEHOLDER.search(quote):
+        return "give a complete quote without placeholders"
     if reason := _quote_problem(sentence["text"], question, quote, passage):
         return reason
     try:
-        cited = tuple(by_id[c]["span_text"] for c in sentence["cites"])
+        also = _worked_support(sentence, by_id, passage["source_id"], question)
+        if also:
+            primary_args = wk.supported_args(sentence["calc"], quote)
+            if not primary_args:
+                raise wk.NotWorked("the primary quote supplies no argument")
+            provided = set(primary_args + wk.supported_args(sentence["calc"], question))
+            for span in also:
+                provided.update(span["arg_indices"])
+            if len(provided) != len(sentence["calc"]["args"]):
+                raise wk.NotWorked("each argument needs a matching quote or question value")
+        cited = tuple(span["quote"] for span in also)
         done, said = wk.check(sentence["calc"], sentence["text"], quote, question, cited)
     except wk.NotWorked as exc:
         return f"the calculation is not right: {exc} (fix the calc, or leave it out)"
@@ -1950,6 +2136,7 @@ def _check_worked(
         "char_start": passage["char_start"] + start,
         "char_end": passage["char_start"] + end,
         "worked": done.public(),
+        "also": also,
     }
 
 
@@ -2256,13 +2443,13 @@ def merged_repeats(sentences: list[dict[str, Any]]) -> list[dict[str, Any]]:
             (a["passage"]["source_id"], a["char_start"], a["char_end"])
             for a in kept.get("also", [])
         ]
-        span = (sentence["passage"]["source_id"], sentence["char_start"], sentence["char_end"])
-        if span not in spans:
-            extra = {k: sentence[k] for k in ("passage", "char_start", "char_end")}
-            kept["also"] = [*kept.get("also", []), extra]
-            kept["cites"] = list(
-                dict.fromkeys([*kept.get("cites", []), *sentence.get("cites", [])])
-            )
+        for source in [sentence, *sentence.get("also", [])]:
+            span = (source["passage"]["source_id"], source["char_start"], source["char_end"])
+            if span not in spans:
+                extra = {k: source[k] for k in ("passage", "char_start", "char_end")}
+                kept["also"] = [*kept.get("also", []), extra]
+                spans.append(span)
+        kept["cites"] = list(dict.fromkeys([*kept.get("cites", []), *sentence.get("cites", [])]))
     return merged
 
 

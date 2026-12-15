@@ -13,12 +13,14 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from collections.abc import Callable, Sequence
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
 from app.chat.translation import _fold, _letters, named_periods
 from app.config import ModelMode
+from app.documents import numeric
 from app.reporting.asked import Claim, Form, Section, check_claim
 from app.reporting.contracts import AbstentionCode, Period
 from app.reporting.model_client import (
@@ -94,9 +96,11 @@ _NEGATION_AR = re.compile(
 
 
 def _numbers(text: str) -> set[str]:
-    plain = _fold(text).replace("\u066b", ".")
-    plain = re.sub(r"(?<=\d)[,\u066c](?=\d{3})", "", plain)
-    return {n.lstrip("0") or "0" for n in _NUMBER.findall(plain)}
+    spans, _ids, dates = numeric.extract_signed_numbers(text, strip_trailing_zeros=False)
+    out = {s.value for s in spans}
+    for d in dates:
+        out.update(part.lstrip("0") or "0" for part in d.split("-"))
+    return out
 
 
 def _number_words(arabic: str) -> set[str]:
@@ -139,6 +143,48 @@ def _sales_terms(english: str, arabic: str) -> str:
     return arabic
 
 
+def _check_signed_association(
+    english: str,
+    en_spans: list[numeric.SignedNumber],
+    arabic: str,
+    ar_spans: list[numeric.SignedNumber],
+    ar_eff: list[str],
+) -> bool:
+    """When ``english`` contains both signs of the same magnitude (e.g. ``-250`` and ``250``),
+    verify that ``arabic`` preserves the sign-to-field association (or order when unlabeled)."""
+
+    fields = numeric.field_values(english, en_spans)
+    for span, value in zip(ar_spans, ar_eff, strict=True):
+        if numeric.wrong_field(fields, arabic, span, value):
+            return False
+    en_vals = {s.value for s in en_spans}
+    ambiguous_mags = {v[1:] for v in en_vals if v.startswith("-") and v[1:] in en_vals}
+    for mag in ambiguous_mags:
+        en_mag = [s for s in en_spans if s.value.lstrip("-") == mag]
+        ar_mag = [
+            (s, eff) for s, eff in zip(ar_spans, ar_eff, strict=True) if eff.lstrip("-") == mag
+        ]
+        if Counter(s.value for s in en_mag) != Counter(eff for _, eff in ar_mag):
+            return False
+        en_by_concept: dict[str, set[str]] = {}
+        for s in en_mag:
+            concepts, _ = numeric.figure_context(english, s)
+            for c in concepts:
+                en_by_concept.setdefault(c, set()).add(s.value)
+        unambiguous = {c: next(iter(vals)) for c, vals in en_by_concept.items() if len(vals) == 1}
+        matched_concept = False
+        for s, eff in ar_mag:
+            concepts, _ = numeric.figure_context(arabic, s)
+            for c in concepts:
+                if c in unambiguous:
+                    matched_concept = True
+                    if eff != unambiguous[c]:
+                        return False
+        if not matched_concept and [s.value for s in en_mag] != [eff for _, eff in ar_mag]:
+            return False
+    return True
+
+
 def check_arabic(english: str, arabic: str) -> str | None:
     """Why the Arabic sentence cannot stand for the English one, or None. Fixed rules."""
 
@@ -147,17 +193,56 @@ def check_arabic(english: str, arabic: str) -> str | None:
     letters, latin = _letters(rest)
     if letters == 0 or latin > letters:
         return "not_arabic"
-    digits, found = _numbers(english), _numbers(arabic)
-    words = set(re.findall(r"[a-z]+", english.lower())) & _NUMBER_WORDS.keys()
+    en_full_dates = numeric.extract_dates(english)
+    ar_full_dates = numeric.extract_dates(arabic)
+    if en_full_dates != ar_full_dates:
+        return "numbers_changed"
+    # Mask already-verified complete dates so ISO <-> written-Arabic-date conversions
+    # ("2026-06-30" <-> "30 يونيو 2026") do not leak or conceal non-date figures.
+    en_no_dates = numeric.mask_dates(english) if en_full_dates else english
+    ar_no_dates = numeric.mask_dates(arabic) if ar_full_dates else arabic
+    if numeric.translation_codes(en_no_dates) != numeric.translation_codes(ar_no_dates):
+        return "numbers_changed"
+    en_spans, _, _ = numeric.extract_signed_numbers(en_no_dates)
+    ar_spans, _, _ = numeric.extract_signed_numbers(ar_no_dates)
+    digits = {s.value for s in en_spans}
+
+    # Resolve per-span effective values in Arabic: an unsigned span with local negative-restatement
+    # phrasing ("انخفض بنسبة 15%", "دائن بمقدار 250") stands for "-val" when "-val" is in English.
+    ar_eff: list[str] = []
+    for s in ar_spans:
+        val = s.value
+        if (
+            not val.startswith("-")
+            and not s.explicit_plus
+            and f"-{val}" in digits
+            and numeric.has_negative_restatement(ar_no_dates, s.start, s.end)
+        ):
+            val = f"-{val}"
+        ar_eff.append(val)
+
+    if numeric.financial_figures(en_spans) != numeric.financial_figures(ar_spans, ar_eff):
+        return "numbers_changed"
+    found = set(ar_eff)
+
+    words = set(re.findall(r"[a-z]+", en_no_dates.lower())) & _NUMBER_WORDS.keys()
     spelled = {_NUMBER_WORDS[w] for w in words}
     required = {_NUMBER_WORDS[w] for w in words - _OPTIONAL_WORDS}
-    said = _number_words(arabic)
+    said = _number_words(ar_no_dates)
     # A figure in digits may be written as the Arabic word for it ("60" as "الستين").
     missing = (digits - found - said) | (required - found - said)
-    if missing or found - digits - spelled:
+    # Set equality alone lets a translation drop a repeated fee or balance. Only
+    # compare digit counts for values that neither side expressed in words.
+    counts = Counter(s.value for s in en_spans)
+    translated = Counter(ar_eff)
+    if any(counts[v] != translated[v] for v in (digits | found) - spelled - said):
         return "numbers_changed"
-    periods = named_periods(arabic)
-    months = {_MONTHS_EN.index(m) + 1 for m in _MONTH.findall(english)}
+    if missing or (found - digits - spelled):
+        return "numbers_changed"
+    if not _check_signed_association(en_no_dates, en_spans, ar_no_dates, ar_spans, ar_eff):
+        return "numbers_changed"
+    periods = named_periods(ar_no_dates)
+    months = {_MONTHS_EN.index(m) + 1 for m in _MONTH.findall(en_no_dates)}
     if months != {n for kind, n in periods if kind == "month"}:
         return "months_changed"
     if {int(q) for q in _QUARTER.findall(english)} - {n for kind, n in periods if kind != "month"}:

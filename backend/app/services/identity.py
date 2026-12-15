@@ -7,13 +7,14 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from sqlalchemy import Engine
+from sqlalchemy import Engine, text
 
-from app.config import Settings
+from app.config import Environment, Settings
 from app.db.engine import contextless_transaction, tenant_transaction
 from app.repositories import identity as repo
 from app.repositories.audit import record_audit_event
 from app.security.context import AccessContext
+from app.security.google_accounts import load_accounts
 from app.security.passwords import PasswordVerifier, VerifierBusyError
 from app.security.policy import CapabilityGrant, Subject
 from app.security.ratelimit import LoginRateLimiter, RateLimiterUnavailable, Reservation
@@ -58,6 +59,8 @@ class IdentityService:
     ) -> None:
         self._engine = engine
         self._settings = settings
+        self.local_by_google = load_accounts(settings.google_signin_client_file)
+        self.google_by_local = {local: google for google, local in self.local_by_google.items()}
         self._limiter = limiter
         self._verifier = verifier
 
@@ -75,6 +78,8 @@ class IdentityService:
         error) refunds it. See ratelimit.py for the per-window accounting.
         """
 
+        if self._settings.environment != Environment.TEST:
+            raise LoginFailed("password_disabled")
         email = email.strip().lower()
         tenant_slug = tenant_slug.strip().lower()
 
@@ -179,12 +184,41 @@ class IdentityService:
             )
             raise LoginFailed(reason)
 
+        return self._issue_session(record, request_id)
+
+    @property
+    def _audience(self) -> str:
+        # A password session from a previous deployment cannot be renewed here.
+        suffix = "" if self._settings.environment == Environment.TEST else ":google"
+        return self._settings.jwt_audience + suffix
+
+    def google_login(self, email: str, subject: str, request_id: str | None) -> LoginResult:
+        local = self.local_by_google.get(email)
+        if not local or not subject or len(subject) > 255:
+            self._audit_login_denied(request_id, None, None, "account_not_allowed", "niletech")
+            raise LoginFailed("account_not_allowed")
+        with contextless_transaction(self._engine) as conn:
+            record = repo.lookup_login(conn, "niletech", local)
+        if not record or not record.tenant_active or not record.user_active:
+            self._audit_login_denied(request_id, None, None, "account_unavailable", "niletech")
+            raise LoginFailed("account_unavailable")
+        try:
+            return self._issue_session(record, request_id, subject)
+        except LoginFailed:
+            self._audit_login_denied(
+                request_id, record.tenant_id, record.user_id, "identity_mismatch", "niletech"
+            )
+            raise
+
+    def _issue_session(
+        self, record: repo.LoginRecord, request_id: str | None, subject: str | None = None
+    ) -> LoginResult:
         session_id = uuid.uuid4()
         now = datetime.now(UTC)
         token, expires_at = issue_access_token(
             secret=self._settings.jwt_secret.get_secret_value(),
             issuer=self._settings.jwt_issuer,
-            audience=self._settings.jwt_audience,
+            audience=self._audience,
             user_id=record.user_id,
             tenant_id=record.tenant_id,
             session_id=session_id,
@@ -192,6 +226,23 @@ class IdentityService:
             now=now,
         )
         with tenant_transaction(self._engine, record.tenant_id, record.user_id) as conn:
+            if subject is not None:
+                params = {"t": record.tenant_id, "u": record.user_id, "s": subject}
+                conn.execute(
+                    text(
+                        "INSERT INTO google_signin_identities (tenant_id,user_id,google_subject)"
+                        " VALUES (:t,:u,:s) ON CONFLICT DO NOTHING"
+                    ),
+                    params,
+                )
+                if not conn.execute(
+                    text(
+                        "SELECT 1 FROM google_signin_identities"
+                        " WHERE tenant_id=:t AND user_id=:u AND google_subject=:s"
+                    ),
+                    params,
+                ).scalar_one_or_none():
+                    raise LoginFailed("identity_mismatch")
             repo.create_session(
                 conn,
                 session_id=session_id,
@@ -207,7 +258,7 @@ class IdentityService:
                 event_type="auth.login",
                 action="auth.login",
                 decision="allow",
-                reason="password_verified",
+                reason="google_verified" if subject else "password_verified",
                 details={"session_id": str(session_id)},
             )
         return LoginResult(access_token=token, expires_at=expires_at)
@@ -222,7 +273,7 @@ class IdentityService:
                 token,
                 secret=self._settings.jwt_secret.get_secret_value(),
                 issuer=self._settings.jwt_issuer,
-                audience=self._settings.jwt_audience,
+                audience=self._audience,
             )
         except InvalidTokenError as exc:
             with contextless_transaction(self._engine) as conn:
@@ -250,6 +301,10 @@ class IdentityService:
                 reason = "tenant_inactive"
             elif not session.user_active:
                 reason = "user_inactive"
+            elif self._settings.environment != Environment.TEST and (
+                session.tenant_slug != "niletech" or session.email not in self.google_by_local
+            ):
+                reason = "account_not_allowed"
             if reason is not None or session is None:
                 record_audit_event(
                     conn,
@@ -332,7 +387,7 @@ class IdentityService:
         token, token_expires_at = issue_access_token(
             secret=self._settings.jwt_secret.get_secret_value(),
             issuer=self._settings.jwt_issuer,
-            audience=self._settings.jwt_audience,
+            audience=self._audience,
             user_id=ctx.user_id,
             tenant_id=ctx.tenant_id,
             session_id=ctx.session_id,

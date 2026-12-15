@@ -321,7 +321,10 @@ def test_a_quote_copied_with_a_slip_cites_the_source_text() -> None:
 
 def test_a_negative_variance_may_be_said_without_its_sign() -> None:
     row = {"title": "Q1 finance notes 2026", "prefix": "", "heading_path": []}
-    assert "35.5" in stated_numbers(row, "| Travel | 95,000 | 61,250 | -35.5% |")
+    quote = "| Travel | 95,000 | 61,250 | -35.5% |"
+    assert "-35.5" in stated_numbers(row, quote)
+    assert unsupported_number("Travel was 35.5% under budget.", row, quote, "travel?") is None
+    assert unsupported_number("The variance was 35.5%.", row, quote, "travel?") == "35.5"
 
 
 @pytest.mark.parametrize(

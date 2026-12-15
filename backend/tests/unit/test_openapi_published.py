@@ -29,7 +29,9 @@ def test_published_openapi_matches_app() -> None:
     assert set(generated["paths"]) == {
         "/health",
         "/ready",
-        "/api/v1/auth/login",
+        "/api/v1/auth/google/start",
+        "/api/v1/auth/google/callback",
+        "/api/v1/auth/google/finish",
         "/api/v1/auth/logout",
         "/api/v1/auth/renew",
         "/api/v1/me",

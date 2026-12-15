@@ -431,3 +431,28 @@ def test_t4_gpu_share_is_pinned_and_reset_on_l4(
             share = 0.75
         connect.connect("https://test.example")
         assert f"MODEL_EXPECTED_GPU_MEMORY_UTILIZATION={share}" in env.read_text()
+
+
+def test_main_gateway_uses_browser_google_login(
+    connect: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(connect, "STACK", connect.STACKS["main"])
+    url = "https://accounts.google.com/o/oauth2/v2/auth?state=example"
+    monkeypatch.setattr(connect.webbrowser, "open", lambda address: address == url)
+    monkeypatch.setattr(connect.getpass, "getpass", lambda _: "ticket")
+    seen = []
+
+    def http(method: str, address: str, *args: Any, **kw: Any) -> tuple[int, Any]:
+        seen.append(address.split("/")[-1])
+        if address.endswith("/start"):
+            assert kw["origin"] == "app://eaios"
+            return 200, {"url": url, "proof": "binding"}
+        if address.endswith("/finish"):
+            assert kw["body"] == {"proof": "binding", "ticket": "ticket"}
+            return 200, {"access_token": "session"}
+        assert address.endswith("/me")
+        return 200, {"tenant": {"slug": "niletech"}, "roles": ["access_admin"]}
+
+    monkeypatch.setattr(connect, "http", http)
+    assert connect.admin_token() == "session"
+    assert seen == ["start", "finish", "me"]

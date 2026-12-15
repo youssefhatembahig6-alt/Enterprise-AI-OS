@@ -1,10 +1,12 @@
 """Deterministic snapshot questions. Never infer receipt dates from the PAID flag."""
 
+import calendar
 import re
 from datetime import date
 
 from app.reporting import analysis as an
-from app.reporting.router import day_period
+from app.reporting.contracts import Period
+from app.reporting.router import day_period, extract_periods
 
 AGING = re.compile(r"\b(?:overdue|past[ -]due)\b|متأخر|تجاوزت تاريخ الاستحقاق", re.I)
 HISTORY = re.compile(
@@ -184,6 +186,29 @@ _FISCAL_TOTAL = re.compile(
     r"(?:to|through|until) ([a-z]+ \d{4})[?.]?",
     re.I,
 )
+
+
+def fiscal_span(question: str, first: date, last: date) -> Period | None:
+    """Validate an explicit, fully covered 12-month fiscal span even when extra filters appear."""
+
+    fy_match = re.search(r"\b(?:fiscal year|fy)\s*(\d{4})\b", question, re.I)
+    if fy_match is None:
+        return None
+    fy_year = int(fy_match.group(1))
+    periods = extract_periods(question)
+    if len(periods) != 1:
+        return None
+    period = periods[0]
+    if period.start.day != 1:
+        return None
+    if period.end.day != calendar.monthrange(period.end.year, period.end.month)[1]:
+        return None
+    months = (period.end.year - period.start.year) * 12 + period.end.month - period.start.month + 1
+    if months != 12 or fy_year not in (period.start.year, period.end.year):
+        return None
+    if period.start < first or period.end > last:
+        return None
+    return period
 
 
 def fiscal_total(question: str, first: date, last: date) -> an.Plan | None:

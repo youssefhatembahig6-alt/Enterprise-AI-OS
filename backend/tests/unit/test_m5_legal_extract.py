@@ -122,3 +122,53 @@ def test_intent_and_names() -> None:
 def test_non_contracts_are_ignored() -> None:
     doc = parse("policy.md", b"# Leave policy\n\n## Annual leave\n\nStaff get 21 days.\n")
     assert not lx.analyse(doc.text, elements_to_json(doc)).is_contract
+
+
+@pytest.mark.parametrize(
+    ("kind", "body"),
+    [
+        ("liability", "Liability is not capped at USD 500,000."),
+        ("liability", "Liability is not limited to USD 500,000."),
+        ("liability", "Technical support is unlimited."),
+        ("liability", "Access is limited to 200 users."),
+        ("liability", "Liability is capped at USD 100 except in cases of fraud."),
+        ("liability", "Liability is capped at USD 100. This does not apply to fraud."),
+        ("liability", "Liability is capped at USD 100. Liability is unlimited."),
+        ("payment", "Payment is due within 30 days. Payment is due within 60 days."),
+        ("payment", "Submit objections within 10 days."),
+        ("governing_law", "Governing law is specified in Appendix A."),
+        ("governing_law", "Governing Law: See Schedule A."),
+        ("governing_law", "Governing Law: Egypt. Governing Law: France."),
+    ],
+)
+def test_uncertain_clauses_do_not_create_a_comparable_fact(kind: str, body: str) -> None:
+    clause = lx.Clause(kind, kind, lx.Span(0, len(body), body))
+    assert lx.clause_attribute(body, clause) is None
+
+
+@pytest.mark.parametrize(
+    ("kind", "body", "name", "value"),
+    [
+        ("payment", "Payment terms: NET_30.", "payment_days", 30),
+        ("payment", "Payment terms: NET 30.", "payment_days", 30),
+        ("payment", "Payment terms: Net-30.", "payment_days", 30),
+        ("payment", "Payment within 30 business days.", "payment_business_days", 30),
+        ("payment", "Payment within 30 calendar days.", "payment_days", 30),
+        ("liability", "Liability shall not exceed USD 500,000.", "liability_cap", "USD 500,000"),
+        ("liability", "Liability is unlimited.", "liability_cap", "uncapped"),
+        ("governing_law", "Governing Law: Egypt.", "governing_law", "Egypt"),
+    ],
+)
+def test_unambiguous_clause_preserves_source(
+    kind: str, body: str, name: str, value: object
+) -> None:
+    clause = lx.Clause(kind, kind, lx.Span(0, len(body), body))
+    got = lx.clause_attribute(body, clause)
+    assert got and (got.name, got.value, got.span.text) == (name, value, body)
+    if "business" in body:
+        assert "business" in got.display
+
+
+def test_duplicate_payment_sections_are_not_arbitrarily_resolved() -> None:
+    text = "This agreement\n1. Payment\nNET 30.\n2. Payment\nNET 60.\n3. Term\n12 months."
+    assert lx.analyse(text, None).clause("payment") is None
