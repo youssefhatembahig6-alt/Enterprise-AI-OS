@@ -437,8 +437,8 @@ export function ActionsPanel({ token, focusDraftId }: { token: string; focusDraf
       </ul>
 
       <p className="muted note">
-        Emails from your scheduled tasks that wait for your review appear in this list too. Development delivery goes
-        to the local Mailpit inbox; a draft prepared for Gmail goes only through the connected Gmail account.
+        Emails from your scheduled tasks that wait for your review appear in this list too. Approved drafts are sent
+        only through your connected Gmail account.
       </p>
     </Card>
   );
