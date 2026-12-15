@@ -388,7 +388,7 @@ def read_needs(question: str, vocab: an.Vocab) -> Needs:
         tier_named=bool(_TIER_WORD.search(text)),
         statuses=asked_statuses(text),
         status_breakdown=status_breakdown,
-        order_identity=bool(_ORDER_IDENTITY.search(text)),
+        order_identity=is_order_identity_question(text),
     )
 
 
@@ -420,13 +420,37 @@ _TOTAL_AND_STATUS = re.compile(
     r"[^?]{0,30}\b(?:fulfill?ed|cancell?ed|pending)\b",
     re.I,
 )
-# Individual order/invoice identity or placement date: aggregate SQL cannot identify one row.
-_ORDER_IDENTITY = re.compile(
-    r"\bwhich\s+(?:order|was\s+the\s+(?:largest|biggest|highest|smallest)\s+(?:\w+\s+){0,2}order)\b|"
-    r"\bwhich\s+invoice\b|"
-    r"\bon\s+what\s+date\s+was\s+the\s+(?:largest|biggest|highest|smallest)\s+(?:\w+\s+){0,2}order\b",
+# Individual order/invoice identity, payment status, or placement date: aggregate SQL
+# cannot identify one transaction row, so route to authorized documents or abstain safely.
+_ORDER_ID_CODE = re.compile(r"\b(?:INV|SO|ORD|PO)-\d{3,}\b", re.I)
+_ORDER_VALUE_ASK = re.compile(
+    r"\b(?:value|amount|size|total|share|percentage|revenue|sales)\s+of\s+"
+    r"(?:the\s+|their\s+|its\s+)?(?:single\s+)?(?:largest|biggest|highest|smallest)\s+"
+    r"(?:\w+\s+){0,2}orders?\b",
     re.I,
 )
+_ORDER_IDENTITY = re.compile(
+    r"\bwhich\s+(?:order|was\s+the\s+(?:largest|biggest|highest|smallest)\s+(?:\w+\s+){0,2}order)\b|"
+    r"\bwhat\s+was\b[^?]{0,80}\b(?:largest|biggest|highest|smallest)\s+(?:\w+\s+){0,2}order\b|"
+    r"\bwhich\s+invoice\b|"
+    r"\b(?:on\s+)?what\s+date\s+was\b[^?]{0,80}\borders?\b|"
+    r"\bstatus\s+of\s+(?:its|the)\s+invoice\b|"
+    r"\bis\s+(?:the\s+)?invoice\s+(?:for|of)\b[^?]{0,80}\b(?:paid|overdue|unpaid|open|settled)\b",
+    re.I,
+)
+
+
+def is_order_identity_question(question: str) -> bool:
+    """Whether the question asks about a specific order or invoice record rather than an
+    aggregate sales metric."""
+
+    if _ORDER_ID_CODE.search(question):
+        return True
+    if _ORDER_VALUE_ASK.search(question):
+        return False
+    return bool(_ORDER_IDENTITY.search(question))
+
+
 _STATUS_NOT = re.compile(r"\b(?:exclud(?:e|es|ing)|without|not|except|no)\s+(?:the\s+)?$", re.I)
 
 

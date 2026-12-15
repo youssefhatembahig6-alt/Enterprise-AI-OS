@@ -545,6 +545,12 @@ class ReportWorkflow:
             terminal = self._abstain(AbstentionCode.UNSUPPORTED_REQUEST, "no_cost_field")
             terminal["messages"] = (MARGIN_MESSAGE, MARGIN_MESSAGE_AR)
             return {"terminal": terminal}
+        if req.is_order_identity_question(state["question"]):
+            return {
+                "terminal": self._abstain(
+                    AbstentionCode.UNSUPPORTED_REQUEST, "individual_order_identity"
+                )
+            }
         if (
             not state.get("fallback")
             and self.deps.executor is not None

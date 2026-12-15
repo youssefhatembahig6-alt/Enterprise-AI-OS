@@ -104,6 +104,12 @@ class TurnOut(StrictModel):
         "see (its access was revoked or its source deleted): the quoted text is withheld.",
     )
     created_at: datetime
+    finished_at: datetime | None = Field(
+        default=None, description="When the associated run finished, if recorded."
+    )
+    duration_ms: int | None = Field(
+        default=None, description="Actual server-measured run duration in milliseconds, if known."
+    )
 
 
 class ConversationDetail(ConversationOut):

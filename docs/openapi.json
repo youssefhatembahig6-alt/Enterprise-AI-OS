@@ -2699,6 +2699,31 @@
             "title": "Created At",
             "type": "string"
           },
+          "duration_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Actual server-measured run duration in milliseconds, if known.",
+            "title": "Duration Ms"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the associated run finished, if recorded.",
+            "title": "Finished At"
+          },
           "handler": {
             "enum": [
               "general",

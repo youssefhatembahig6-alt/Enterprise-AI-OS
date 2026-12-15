@@ -48,6 +48,7 @@ from app.reporting.contracts import (
     Step,
 )
 from app.reporting.model_client import ModelClient
+from app.reporting.requirements import is_order_identity_question
 from app.reporting.router import _TOPIC, _YEAR_ONLY, extract_periods, unsupported_reason
 from app.reporting.service import AccessLost, ReportService, RunNotFound, sse_frame
 from app.reporting.workflow import SUPPORTED_REPORT
@@ -212,7 +213,11 @@ def _read_documents(model: ModelClient, question: str) -> _Read:
 _SALES_RECORD = re.compile(
     r"\b(?:(?:account|customer|client) (?:profile|summary)|(?:sales |quarterly )?targets?|"
     r"target attainment|price list|list price|unit price|"
-    r"how many orders did [\w.'\u2019&-]+(?: [\w.'\u2019&-]+){0,5} place)\b",
+    r"which skus? make up|product line|generations? of|"
+    r"customer accounts? (?:are )?recorded in|"
+    r"how many orders did [\w.'\u2019&(), -]{1,80}? place)\b|"
+    r"\b(?:price|cost)\b[^?]{0,40}\b[a-z]{2,5}-\d{3,5}\b|"
+    r"\b[a-z]{2,5}-\d{3,5}\b[^?]{0,40}\b(?:price|cost)\b",
     re.I,
 )
 
@@ -248,6 +253,15 @@ def _choose(
         english = reading.question or english  # "and in the UAE?" says nothing alone
     route = route_chat(english, enabled, reading)
     if (
+        planner
+        and route.route == "report"
+        and is_order_identity_question(english)
+        and (enabled is None or RUN_KIND_PACK["documents"] in enabled)
+    ):
+        # Individual order/invoice lookups cannot be answered by aggregate SQL even for
+        # SQL-granted readers; route to authorized document retrieval (never YTD totals).
+        route = ChatRoute("documents", f"{route.reason}_order_identity")
+    elif (
         route.route == "report"
         and _SALES_RECORD.search(english)
         and sales_allowed is not None

@@ -320,7 +320,9 @@ def _with_unit(arg: str, sources: list[str]) -> str:
 _OP_WORDS = {"add": "plus", "subtract": "minus", "multiply": "times", "divide": "divided by"}
 
 
-def _arithmetic(op: str, args: list[str], sources: list[str]) -> Worked:
+def _arithmetic(
+    op: str, args: list[str], sources: list[str], *, as_percent: bool = False
+) -> Worked:
     values = [amount(a) for a in args]
     for arg, value in zip(args, values, strict=True):
         if not _given_amount(value, sources):
@@ -340,8 +342,12 @@ def _arithmetic(op: str, args: list[str], sources: list[str]) -> Worked:
         if numbers[1] == 0:
             raise NotWorked("division by zero")
         computed = numbers[0] / numbers[1]
-    # A sum of percentages is a percentage; a share of an amount is not.
-    percent = op in ("add", "subtract") and all(v.percent for v in values)
+        if as_percent:
+            computed *= Decimal(100)
+    # A sum of percentages is a percentage; a share expressed with "%" is also a percentage.
+    percent = (op in ("add", "subtract") and all(v.percent for v in values)) or (
+        op == "divide" and as_percent
+    )
     result = Decimal(_number(computed).replace(",", ""))
     shown = f" {_OP_WORDS[op]} ".join(_with_unit(a, sources) for a in args)
     stated = f"{shown} is {_number(result, percent)}."
@@ -491,7 +497,14 @@ def _shows_day(text_: str, at: datetime) -> bool:
     )
 
 
-def _shows(worked: Worked, args: list[str], text_: str, quote: str, question: str) -> None:
+def _shows(
+    worked: Worked,
+    args: list[str],
+    text_: str,
+    quote: str,
+    question: str,
+    cited: tuple[str, ...] = (),
+) -> None:
     """The sentence gives the result and every amount it works from, used with the unit the
     source gives it, and no other number. NotShown for what the rules may write instead."""
 
@@ -505,21 +518,26 @@ def _shows(worked: Worked, args: list[str], text_: str, quote: str, question: st
         if not _shows_date(text_, worked.result):
             raise NotShown("the sentence does not give the worked-out date")
         return
+    sources = [quote, question, *cited]
     said = amounts(text_)
     values = {a.value for a in said}
     for arg in args:
         if amount(arg).value in values:
-            _same_units(arg, text_, [quote, question])  # a wrong unit is never rewritten
-    if worked.result not in values:
+            _same_units(arg, text_, sources)  # a wrong unit is never rewritten
+    accepted_results = {worked.result}
+    if worked.percent and worked.op == "divide":
+        for a in said:
+            if a.percent and abs(a.value - worked.result) <= Decimal("0.05"):
+                accepted_results.add(a.value)
+    if not (values & accepted_results):
         raise NotShown("the sentence does not give the worked-out figure")
     for arg in args:
         if amount(arg).value not in values:
             raise NotShown(f"the sentence does not show {arg!r}, which it works from")
     known = (
-        {a.value for a in amounts(quote)}
-        | {a.value for a in amounts(question)}
+        {a.value for s in sources for a in amounts(s)}
         | {amount(a).value for a in args}
-        | {worked.result}
+        | accepted_results
     )
     for a in said:
         if a.value not in known:
@@ -563,7 +581,10 @@ def _same_result(worked: Worked, given: str) -> bool:
             return datetime.combine(a_date(given), a_time(given)) == worked.result
         if isinstance(worked.result, date):
             return a_date(given) == worked.result
-        return amount(given).value == worked.result
+        parsed = amount(given)
+        if worked.percent and worked.op == "divide":
+            return parsed.percent and abs(parsed.value - worked.result) <= Decimal("0.05")
+        return parsed.value == worked.result
     except NotWorked:
         return False
 
@@ -571,13 +592,16 @@ def _same_result(worked: Worked, given: str) -> bool:
 def check(
     calc: dict[str, Any], text_: str, quote: str, question: str, cited: tuple[str, ...] = ()
 ) -> tuple[Worked, str]:
-    """Recompute the calculation from the quote and the question and return it with the
-    sentence to publish: the model's own when it shows the working and the right result, else
-    one the rules write where that is safe. NotWorked says why the calculation is refused."""
+    """Recompute the calculation from the quote, cited passages and question and return it with
+    the sentence to publish: the model's own when it shows the working and the right result,
+    else one the rules write where that is safe. NotWorked says why it is refused."""
 
     op, args = calc["op"], calc["args"]
     if op in _ARITHMETIC:
-        worked = _arithmetic(op, args, [quote, question])
+        as_percent = op == "divide" and (
+            "%" in calc["result"] or "percent" in calc["result"].lower()
+        )
+        worked = _arithmetic(op, args, [quote, question, *cited], as_percent=as_percent)
     elif op == "business_day":
         worked = _business_day(args, quote, question)
     elif op == "days_between":
@@ -588,7 +612,7 @@ def check(
     try:
         if not _same_result(worked, calc["result"]):
             raise NotShown(f"the result is {worked.public()['result']}, not {calc['result']}")
-        _shows(worked, arithmetic_args, text_, quote, question)
+        _shows(worked, arithmetic_args, text_, quote, question, cited)
     except NotShown:
         if not _rewritable(worked, args):
             raise

@@ -100,6 +100,8 @@ def get_conversation(
                 quote=t.quote,
                 quote_hidden=t.quote_hidden,
                 created_at=t.created_at,
+                finished_at=t.finished_at,
+                duration_ms=t.duration_ms,
             )
             for t in turns
         ],

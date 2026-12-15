@@ -8,6 +8,12 @@ import { useEffect, useState } from "react";
 import { actions, type Provider, type Recipient } from "../actions";
 import { ApiError, modelFailureText } from "../api";
 import type { Turn } from "../chatState";
+import {
+  formatClockTime,
+  formatCompletedDuration,
+  formatFullDateTime,
+  formatLiveElapsed,
+} from "../chatTime";
 import { copyWhole } from "../clipboard";
 import { gmailRecipientBlocked, prepareEmailDraft, recipientChoice } from "../emailDraft";
 import type { GmailStatus } from "../google";
@@ -41,6 +47,17 @@ function answerText(view: RunView): string {
 
 function firstSentence(text: string): string {
   return text.split(/(?<=[.!؟?])\s/)[0] ?? text;
+}
+
+/** Isolated 1s live elapsed timer so only this tiny span re-renders while streaming. */
+function LiveElapsed({ startedAtMs }: { startedAtMs: number }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    setNow(Date.now());
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [startedAtMs]);
+  return <span className="live-elapsed">· {formatLiveElapsed(now - startedAtMs)}</span>;
 }
 
 /** The report's chart, drawn by the server from the verified table above it. */
@@ -387,7 +404,15 @@ export function Answer({
       {live ? (
         <div className="now">
           <span className="dot" />
-          <span>{view.reconnecting ? "Reconnecting…" : turn.reopening ? "Re-checking your access…" : "Working…"}</span>
+          <span>
+            {view.reconnecting ? "Reconnecting…" : turn.reopening ? "Re-checking your access…" : "Thinking"}
+            {!turn.reopening && turn.startedAtMs != null ? (
+              <>
+                {" "}
+                <LiveElapsed startedAtMs={turn.startedAtMs} />
+              </>
+            ) : null}
+          </span>
           {view.runId && !turn.reopening ? (
             <button type="button" className="linkish" onClick={onCancel}>
               Cancel
@@ -398,8 +423,26 @@ export function Answer({
     </div>
   );
 
+  const questionTime = formatClockTime(turn.createdAt);
+  const questionFullTime = formatFullDateTime(turn.createdAt);
+  const answerTime = formatClockTime(turn.finishedAt);
+  const answerFullTime = formatFullDateTime(turn.finishedAt);
+  const answerDuration = formatCompletedDuration(turn.durationMs);
+  const answerMeta =
+    finished && (answerTime || answerDuration) ? (
+      <span className="ans-meta" dir="ltr">
+        {answerTime ? (
+          <time dateTime={turn.finishedAt ?? undefined} title={answerFullTime ?? undefined}>
+            {answerTime}
+          </time>
+        ) : null}
+        {answerTime && answerDuration ? <span aria-hidden>·</span> : null}
+        {answerDuration ? <span>Took {answerDuration}</span> : null}
+      </span>
+    ) : null;
+
   const question = (
-    <div className="q" dir={isArabic(turn.question) ? "rtl" : "ltr"}>
+    <div className="q" data-turn-id={turn.id} dir={isArabic(turn.question) ? "rtl" : "ltr"}>
       {turn.quote ? (
         <div className="qq" dir="auto">
           ❝ {turn.quote}
@@ -407,7 +450,17 @@ export function Answer({
       ) : turn.quoteHidden ? (
         <div className="qq">❝ Quoted text hidden: you no longer have access to the answer it came from.</div>
       ) : null}
-      {turn.question}
+      <div className="q-body">{turn.question}</div>
+      {questionTime ? (
+        <time
+          className="msg-time"
+          dir="ltr"
+          dateTime={turn.createdAt ?? undefined}
+          title={questionFullTime ?? undefined}
+        >
+          {questionTime}
+        </time>
+      ) : null}
     </div>
   );
 
@@ -421,6 +474,7 @@ export function Answer({
             <span className="chip crit">
               {saved && view.error?.code === "access_revoked" ? "Hidden" : view.error?.code?.startsWith("model") ? "Model unavailable" : "Didn't finish"}
             </span>
+            {answerMeta}
           </div>
           {view.steps.length ? (
             <details className="stp">
@@ -473,6 +527,7 @@ export function Answer({
               {sourceCount} source{sourceCount > 1 ? "s" : ""}
             </button>
           ) : null}
+          {answerMeta}
         </div>
         {live ? steps : null}
 

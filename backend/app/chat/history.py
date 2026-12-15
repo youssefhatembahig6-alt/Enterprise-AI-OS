@@ -65,6 +65,8 @@ class TurnRow:
     created_at: datetime
     quote: str | None = None
     quote_hidden: bool = False  # quoted from an answer the caller may no longer see
+    finished_at: datetime | None = None
+    duration_ms: int | None = None
 
 
 # A quote is matched to an answer when it is a part of the answer's text, or when most of
@@ -285,10 +287,15 @@ class ChatHistory:
             conversation = _owned(conn, ctx, conversation_id)
             rows = conn.execute(
                 text(
-                    "SELECT id, question, handler, run_id, reply, created_at, quote,"
-                    " quote_run_id FROM chat_turns"
-                    " WHERE tenant_id = :t AND owner_user_id = :u AND conversation_id = :c"
-                    " ORDER BY created_at, id"
+                    "SELECT t.id, t.question, t.handler, t.run_id, t.reply, t.created_at,"
+                    " t.quote, t.quote_run_id,"
+                    " r.created_at AS run_started_at, r.finished_at AS run_finished_at"
+                    " FROM chat_turns t"
+                    " LEFT JOIN report_runs r"
+                    "   ON r.id = t.run_id AND r.tenant_id = t.tenant_id"
+                    "   AND r.owner_user_id = t.owner_user_id"
+                    " WHERE t.tenant_id = :t AND t.owner_user_id = :u AND t.conversation_id = :c"
+                    " ORDER BY t.created_at, t.id"
                 ),
                 {"t": ctx.tenant_id, "u": ctx.user_id, "c": conversation_id},
             ).all()
@@ -308,6 +315,12 @@ class ChatHistory:
                 r.created_at,
                 r.quote if visible.get(r.quote_run_id, True) else None,
                 not visible.get(r.quote_run_id, True),
+                r.run_finished_at,
+                (
+                    max(0, int((r.run_finished_at - r.run_started_at).total_seconds() * 1000))
+                    if r.run_finished_at is not None and r.run_started_at is not None
+                    else None
+                ),
             )
             for r in rows
         ]

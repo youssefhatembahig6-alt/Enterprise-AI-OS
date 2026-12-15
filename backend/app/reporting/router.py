@@ -77,6 +77,17 @@ _PART_OF_CALENDAR_YEAR = re.compile(
 _RECENT_SPAN = re.compile(rf"the most recent ({_MONTH_RE}) to ({_MONTH_RE})", re.I)
 # Written with years: "January to June 2026", "November 2025 to February 2026", "2025".
 _SPAN = re.compile(rf"({_MONTH_RE})(?: (\d{{4}}))? to ({_MONTH_RE}) (\d{{4}})", re.I)
+_MONTH_RANGE = re.compile(
+    rf"\b({_MONTH_RE})\.?\s+(?:of\s+)?(\d{{4}})\s*(?:to|through|thru|till?|until|[-\u2013\u2014])\s*"
+    rf"({_MONTH_RE})\.?\s+(?:of\s+)?(\d{{4}})\b",
+    re.I,
+)
+_EXPLICIT_COMPARE = re.compile(
+    r"\b(?:compar(?:e|ed|ing|ison)|versus|vs\.?|change\s+from|growth\s+from|"
+    r"increase\s+from|decrease\s+from|rose\s+from|fell\s+from|"
+    r"difference\s+between|gap\s+between)\b",
+    re.I,
+)
 _WHOLE_YEAR = re.compile(r"(?:19|20)\d{2}")
 _YEAR_ONLY = re.compile(r"\b(?:in|for|during)\s+(\d{4})\b", re.I)
 
@@ -445,6 +456,19 @@ def extract_periods(question: str) -> list[Period]:
             else:
                 q, year = int(a), int(b)
             add(_quarter(q, year), match.start())
+    if not _EXPLICIT_COMPARE.search(question):
+        masked = question
+        for match in _MONTH_RANGE.finditer(question):
+            m1, y1, m2, y2 = match.groups()
+            ranged = span((int(y1), _MONTHS[m1.lower()]), (int(y2), _MONTHS[m2.lower()]))
+            if ranged is not None:
+                found[(ranged.start, ranged.end)] = ranged
+                masked = (
+                    masked[: match.start()]
+                    + " " * (match.end() - match.start())
+                    + masked[match.end() :]
+                )
+        question = masked
     for match in _MONTH_PATTERN.finditer(question):
         add(_month(_MONTHS[match.group(1).lower()], int(match.group(2))), match.start())
     return list(found.values())

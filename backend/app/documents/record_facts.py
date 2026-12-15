@@ -13,7 +13,8 @@ _ALLOCATION = re.compile(
     r"\b(?:allocated budget|budget allocated|allocation of the budget)\b", re.I
 )
 _RANK = re.compile(
-    r"(?:(?:which|what) sku (?:sold (?:the )?most|had (?:the )?highest (?:net )?sales)|"
+    r"(?:(?:which|what) sku (?:sold (?:the )?most|"
+    r"had (?:the )?(?:highest|largest) (?:fulfilled |net )?sales)|"
     r"(?:(?:which|what) (?:was|is) the )?(?:largest|top|best[- ]selling) sku) "
     r"in (?:the )?([\w -]+?) family[?.]?",
     re.I,
@@ -21,6 +22,10 @@ _RANK = re.compile(
 
 
 def needs_field(question: str) -> bool:
+    if re.search(
+        r"\b(?:compare|versus|vs|by region|except|excluding|only|and|or)\b", question, re.I
+    ):
+        return False
     return bool(
         (
             _CLOSE.search(question)
@@ -52,8 +57,8 @@ def field_pattern(question: str, title: str, bound: bool) -> re.Pattern[str] | N
             and re.search(rf"\b{re.escape(department[1])}\b", question, re.I)
             and not re.sub(
                 rf"\b(?:{re.escape(department[1])}|(?:fy\s*|fiscal year ){year[1]}|"
-                r"what|was|is|the|how|much|of|for|in|to|budget|allocated|allocation|"
-                r"department|management)\b|[?.\s]",
+                r"what|was|is|were|are|the|a|an|how|much|of|for|in|to|year|budget|allocated|"
+                r"allocation|department|management|did|have|get|receive|been|be|total)\b|[?.\s]",
                 "",
                 question,
                 flags=re.I,
@@ -71,11 +76,10 @@ def field_pattern(question: str, title: str, bound: bool) -> re.Pattern[str] | N
     return None
 
 
-def draft(question: str, passages: list[Passage]) -> list[Passage]:
-    """An ambiguous match is never settled by retrieval order."""
+def _matches(question: str, passages: list[Passage]) -> dict[tuple[str, str], Passage]:
     found: dict[tuple[str, str], Passage] = {}
     if not needs_field(question):
-        return []
+        return found
     for p in passages:
         pattern = field_pattern(question, p["title"], bool(p.get("dataset_bound")))
         if not pattern:
@@ -86,7 +90,18 @@ def draft(question: str, passages: list[Passage]) -> list[Passage]:
                 "quote": m[0],
                 "cites": [p["source_id"]],
             }
+    return found
+
+
+def draft(question: str, passages: list[Passage]) -> list[Passage]:
+    """An ambiguous match is never settled by retrieval order."""
+    found = _matches(question, passages)
     return list(found.values()) if len(found) == 1 else []
+
+
+def ambiguous(question: str, passages: list[Passage]) -> bool:
+    """Whether a deterministic field lookup matched multiple conflicting values."""
+    return len(_matches(question, passages)) > 1
 
 
 def problem(question: str, sentences: list[Passage], passages: list[Passage]) -> str | None:

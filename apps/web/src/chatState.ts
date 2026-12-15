@@ -21,6 +21,14 @@ export interface Turn {
   /** A saved answer being replayed after the chat was reopened: its earlier content is
    * hidden until the server has re-checked access and sent it again. */
   reopening?: boolean;
+  /** ISO timestamp when the question was sent (from live send or server history). */
+  createdAt?: string | null;
+  /** Epoch ms when a live turn started (used only for the live elapsed timer). */
+  startedAtMs?: number | null;
+  /** ISO timestamp when the assistant reply completed, if recorded. */
+  finishedAt?: string | null;
+  /** Actual measured response duration in milliseconds, if recorded. */
+  durationMs?: number | null;
 }
 
 export interface Conversation {
@@ -52,9 +60,9 @@ export interface SavedConversation {
 export type ChatAction =
   | { type: "new" }
   | { type: "select"; id: string }
-  | { type: "ask"; conversationId: string; turnId: string; question: string; view: RunView; at?: string; quiet?: boolean; quote?: string | null }
+  | { type: "ask"; conversationId: string; turnId: string; question: string; view: RunView; at?: string; startedAtMs?: number; quiet?: boolean; quote?: string | null }
   | { type: "view"; conversationId: string; turnId: string; view: RunView }
-  | { type: "finish"; conversationId: string; turnId: string; failure: string | null }
+  | { type: "finish"; conversationId: string; turnId: string; failure: string | null; finishedAt?: string; durationMs?: number }
   | { type: "bind"; conversationId: string; serverId: string }
   | { type: "saved"; items: SavedConversation[] }
   | { type: "found"; item: SavedConversation }
@@ -121,6 +129,10 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         view: action.view,
         failure: null,
         running: true,
+        createdAt: action.at ?? null,
+        startedAtMs: action.startedAtMs ?? null,
+        finishedAt: null,
+        durationMs: null,
       };
       const existing = state.conversations.find((c) => c.id === action.conversationId);
       // A question the app asks itself (the second one of a message) opens no chat: the
@@ -151,6 +163,9 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         failure: action.failure,
         running: false,
         reopening: false,
+        startedAtMs: null,
+        finishedAt: action.finishedAt !== undefined ? action.finishedAt : (t.finishedAt ?? null),
+        durationMs: action.durationMs !== undefined ? action.durationMs : (t.durationMs ?? null),
       }));
     case "bind":
       return {

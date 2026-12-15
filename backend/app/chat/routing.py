@@ -262,8 +262,14 @@ def _asks_sales_data(text: str) -> bool:
 # Catalogue and planning records describe facts outside the order totals.
 _RECORD_FACT = re.compile(
     r"\b(?:list price|sales targets?|target attainment|(?:training|average) score|"
-    r"(?:allocated|allocation of the) budget|budget allocated)\b|"
-    r"\bunit price (?:for|of) (?:product |sku )?[a-z]{2,8}-\d+\b|"
+    r"(?:allocated|allocation of the) budget|budget allocated|"
+    r"which skus? make up|product line|generations? of|"
+    r"customer accounts? (?:are )?recorded in|"
+    r"which (?:order|was the (?:largest|biggest|highest|smallest) (?:\w+ ){0,2}order)|"
+    r"which invoice|"
+    r"on what date was the (?:largest|biggest|highest|smallest) (?:\w+ ){0,2}order)\b|"
+    r"\b(?:unit price|price|cost)\b[^?]{0,40}\b[a-z]{2,8}-\d+\b|"
+    r"\b[a-z]{2,8}-\d+\b[^?]{0,40}\b(?:unit price|price|cost)\b|"
     r"\b(?:books|accounts) (?:are |be |do )?clos(?:e|ed)\b",
     re.I,
 )

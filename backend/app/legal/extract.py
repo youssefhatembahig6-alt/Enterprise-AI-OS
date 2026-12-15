@@ -91,7 +91,10 @@ NOTICE_DAYS_RE = re.compile(
     r"(?:calendar\s+|business\s+)?days?['\u2019]?\s+(?:prior\s+|advance\s+)?(?:written\s+)?notice\b",
     re.I,
 )
-PAYMENT_DAYS_RE = re.compile(r"\bwithin\s+(?P<n>\d{1,3})\s+(?:calendar\s+)?days\b", re.I)
+PAYMENT_DAYS_RE = re.compile(
+    r"\b(?:within\s+(?P<n>\d{1,3})\s+(?:calendar\s+)?days|net[\s_-]+(?P<n2>\d{1,3}))\b",
+    re.I,
+)
 LIABILITY_CAP_RE = re.compile(
     r"\b(?:shall\s+not\s+exceed|capped\s+at|limited\s+to|will\s+not\s+exceed|maximum\s+of)\s+"
     r"(?P<cap>[^.;]{3,160})",
@@ -103,7 +106,11 @@ UNCAPPED_RE = re.compile(
     r"|\bliability\s+(?:is\s+)?not\s+(?:capped|limited)\b",
     re.I,
 )
-GOVERNING_LAW_RE = re.compile(r"\blaws?\s+of\s+(?P<law>(?:the\s+)?[A-Z][\w .'-]{1,60}?)(?=[.,;]|$)")
+GOVERNING_LAW_RE = re.compile(
+    r"\blaws?\s+of\s+(?P<law>(?:the\s+)?[A-Z][\w .'-]{1,60}?)(?=[.,;\n]|$)"
+    r"|\bgoverning\s+law\s*:?\*{0,2}\s*:?\s*(?P<law2>(?:the\s+)?[A-Z][\w .'-]{1,60}?)(?=[.,;\n]|$)",
+    re.I,
+)
 SURVIVAL_RE = re.compile(r"\b(?P<n>\d{1,2})\s*\(?\w*\)?\s*years?\s+(?:after|following)\b", re.I)
 EFFECTIVE_KW = re.compile(
     r"\b(?:effective\s+(?:date|as\s+of|from|on)|commenc\w*|start\s+date|begins?\s+on|"
@@ -425,15 +432,21 @@ def attribute_in(kind: str, span: Span) -> Attribute | None:
         if days is not None:
             return Attribute("notice_days", days, f"{days} days' notice", span)
     if kind == "payment" and (m := PAYMENT_DAYS_RE.search(s)):
-        days = int(m.group("n"))
-        return Attribute("payment_days", days, f"payment due within {days} days", span)
+        raw_n = m.group("n") or m.group("n2")
+        days = int(raw_n)
+        display = (
+            f"NET_{days} (payment due within {days} days)"
+            if m.group("n2")
+            else f"payment due within {days} days"
+        )
+        return Attribute("payment_days", days, display, span)
     if kind == "liability" and (m := LIABILITY_CAP_RE.search(s)):
         cap = m.group("cap").strip().rstrip(",")
         return Attribute("liability_cap", cap, f"liability capped at {cap}", span)
     if kind == "liability" and UNCAPPED_RE.search(s):
         return Attribute("liability_cap", "uncapped", "liability is uncapped", span)
     if kind == "governing_law" and (m := GOVERNING_LAW_RE.search(s)):
-        law = m.group("law").strip()
+        law = (m.group("law") or m.group("law2")).strip()
         return Attribute("governing_law", law, f"governed by the laws of {law}", span)
     if kind == "confidentiality" and (m := SURVIVAL_RE.search(s)):
         years = int(m.group("n"))
