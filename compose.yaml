@@ -222,8 +222,11 @@ services:
     # Interactive work only (chat answers, reports, email) and the short beat tasks:
     # long syncs and ingestion run on worker-background (app.tasks.queues).
     command: ["celery", "-A", "app.tasks.worker:celery_app", "worker", "--concurrency=2", "--loglevel=INFO", "-Q", "interactive,default", "-n", "interactive@%h"]
-    environment: *backend-env
+    environment:
+      <<: *backend-env
+      GOOGLE_SIGNIN_CLIENT_FILE: /run/secrets/eaios-signin/client.json
     volumes:
+      - ${GOOGLE_SIGNIN_DIR:-./var/secrets/signin}:/run/secrets/eaios-signin:ro
       - ./var/connectors:/run/eaios/connectors:ro
       - ${GOOGLE_SECRETS_DIR:-./var/secrets/google}:/run/secrets/eaios-google:ro
     depends_on:

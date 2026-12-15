@@ -273,6 +273,11 @@ class ActionService:
                 ):
                     raise not_found()
             manager = store.manager_of(conn, ctx.user_id)
+            resolved_users = [
+                resolved
+                for u in store.list_active_users(conn)
+                if (resolved := gate.resolve_recipient(u, self.settings)) is not None
+            ]
             return [
                 RecipientOut(
                     user_id=u.id,
@@ -283,7 +288,7 @@ class ActionService:
                     ),
                     is_my_manager=u.id == manager,
                 )
-                for u in store.list_active_users(conn)
+                for u in resolved_users
             ]
 
     # -- drafts --------------------------------------------------------------------
@@ -671,7 +676,10 @@ class ActionService:
         recipient = store.load_user(conn, recipient_user_id)
         if recipient is None or not recipient.active:
             raise gate_error("recipient_not_found" if recipient is None else "recipient_inactive")
-        return recipient
+        resolved = gate.resolve_recipient(recipient, self.settings)
+        if resolved is None:
+            raise gate_error("recipient_not_found")
+        return resolved
 
     @staticmethod
     def _check_question(question: str, kind_of: Callable[[str], str]) -> None:
@@ -765,11 +773,14 @@ class ActionService:
                 self._audit_auto_send(conn, ctx, row.id, True)
             saved = store.load_schedule(conn, row.id, ctx.user_id)
             assert saved is not None  # noqa: S101
-            return _schedule_out(conn, saved)
+            return _schedule_out(conn, saved, self.settings)
 
     def list_schedules(self, ctx: AccessContext) -> list[ScheduleOut]:
         with tenant_transaction(self.engine, ctx.tenant_id, ctx.user_id) as conn:
-            return [_schedule_out(conn, s) for s in store.list_schedules(conn, ctx.user_id)]
+            return [
+                _schedule_out(conn, s, self.settings)
+                for s in store.list_schedules(conn, ctx.user_id)
+            ]
 
     def _owned(self, conn: Any, ctx: AccessContext, schedule_id: UUID) -> store.ScheduleRow:
         schedule = store.lock_owned_schedule(conn, schedule_id, ctx.user_id)
@@ -833,7 +844,7 @@ class ActionService:
                 self._audit_auto_send(conn, ctx, schedule.id, changes["auto_send"])
             saved = store.load_schedule(conn, schedule.id, ctx.user_id)
             assert saved is not None  # noqa: S101
-            return _schedule_out(conn, saved)
+            return _schedule_out(conn, saved, self.settings)
 
     def set_schedule_active(
         self, ctx: AccessContext, schedule_id: UUID, active: bool
@@ -858,7 +869,7 @@ class ActionService:
             )
             saved = store.load_schedule(conn, schedule.id, ctx.user_id)
             assert saved is not None  # noqa: S101
-            return _schedule_out(conn, saved)
+            return _schedule_out(conn, saved, self.settings)
 
     def deactivate_schedule(self, ctx: AccessContext, schedule_id: UUID) -> ScheduleOut:
         return self.set_schedule_active(ctx, schedule_id, False)
@@ -920,7 +931,7 @@ class ActionService:
             )
             saved = store.load_schedule(conn, schedule.id, ctx.user_id)
             assert saved is not None  # noqa: S101
-            return _schedule_out(conn, saved)
+            return _schedule_out(conn, saved, self.settings)
 
 
 def create_draft_in(
@@ -1128,6 +1139,7 @@ def queue_standing_send(
         delivery=True,
         expected_source_sha=current.source_sha256,
         expected_email=current.recipient_email,
+        settings=settings,
     )
     if not result.ok:
         return StandingSend(None, result.reason or "blocked")
@@ -1226,8 +1238,10 @@ def upcoming(s: store.ScheduleRow, now: datetime) -> datetime:
     return s.next_run_at + step * behind
 
 
-def _schedule_out(conn: Any, s: store.ScheduleRow) -> ScheduleOut:
+def _schedule_out(conn: Any, s: store.ScheduleRow, settings: Settings | None = None) -> ScheduleOut:
     recipient = store.load_user(conn, s.recipient_user_id)
+    if recipient is not None:
+        recipient = gate.resolve_recipient(recipient, settings) or recipient
     occurrences = store.list_occurrences(conn, s.id)
     email: dict[UUID, str] = {}
     action_ids = [o.action_id for o in occurrences if o.action_id is not None]

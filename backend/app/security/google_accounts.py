@@ -45,3 +45,8 @@ def load_accounts(client_file: str | None) -> dict[str, str]:
             return {}
         result[email.lower()] = f"{key}@niletech.example"
     return result if len(result) == len(ACCOUNT_KEYS) else {}
+
+
+def load_google_emails_by_local(client_file: str | None) -> dict[str, str]:
+    """Map internal local role emails to their configured Google addresses."""
+    return {local.lower(): google for google, local in load_accounts(client_file).items()}
