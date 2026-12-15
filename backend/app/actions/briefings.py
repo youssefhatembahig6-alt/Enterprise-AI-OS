@@ -244,6 +244,7 @@ class BriefingRunner:
                             origin="briefing",
                             sender_name=owner.display_name if owner else "",
                             request_id=None,
+                            settings=self.settings,
                         )
                 except Denied as denied:
                     store.update_occurrence(

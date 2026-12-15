@@ -6,7 +6,7 @@ request, the approval or an earlier snapshot. Returns a reason code or ``None``.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 from uuid import UUID
 
@@ -19,6 +19,7 @@ from app.reporting import store as report_store
 from app.reporting.contracts import RunStatus
 from app.reporting.service import content_decision
 from app.repositories.identity import load_subject
+from app.security.google_accounts import load_google_emails_by_local
 from app.tenancy.config import load_settings
 
 ACTIONS_PACK = "actions"
@@ -173,6 +174,21 @@ def capability(conn: Connection, *, delivery: bool, provider: str = "mailpit") -
     return None
 
 
+def resolve_recipient(recipient: store.UserRow, settings: Settings | None) -> store.UserRow | None:
+    """When 19-account Google sign-in is configured, replace the internal role email
+    with the configured Google address and exclude unmapped legacy/demo accounts."""
+
+    if settings is None or not settings.google_signin_client_file:
+        return recipient
+    mapped = load_google_emails_by_local(settings.google_signin_client_file)
+    if not mapped:
+        return recipient
+    google_email = mapped.get(recipient.email.lower())
+    if google_email is None:
+        return None
+    return replace(recipient, email=google_email)
+
+
 def check(
     conn: Connection,
     *,
@@ -212,6 +228,10 @@ def check(
         return GateResult("recipient_not_found", run)
     if not recipient.active:
         return GateResult("recipient_inactive", run, recipient)
+    resolved = resolve_recipient(recipient, settings)
+    if resolved is None:
+        return GateResult("recipient_not_found", run, recipient)
+    recipient = resolved
     if expected_email is not None and recipient.email.lower() != expected_email.lower():
         return GateResult("recipient_changed", run, recipient)
     if not content_decision(conn, recipient_user_id, run).allowed:
