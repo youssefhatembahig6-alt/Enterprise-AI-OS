@@ -61,6 +61,7 @@ from app.actions.render import (
 from app.actions.schedule_time import BadTimezone, describe, next_slot, zone
 from app.config import Settings
 from app.db.engine import tenant_transaction
+from app.google.mailbox import grant_sql, mailbox_owner
 from app.reporting import store as report_store
 from app.reporting.service import content_decision
 from app.repositories.audit import record_audit_event
@@ -118,7 +119,7 @@ _GATE_MESSAGES = {
     "gmail_sender_changed": (
         "The connected Gmail account changed since this draft was made. Create a new draft."
     ),
-    "gmail_sender_not_authorized": "Only the designated Gmail sender can send through Gmail.",
+    "gmail_sender_not_authorized": "Connect your own Google account before sending through Gmail.",
     "recipient_not_allowlisted": "Gmail can only send to the deployment's demo recipients.",
     "attachment_render_failed": (
         "The PDF attachment for this report could not be created, so no draft was saved and"
@@ -152,15 +153,17 @@ def binding_of(v: store.VersionRow) -> gate.DeliveryBinding | None:
     return gate.DeliveryBinding(v.provider, v.sender_email, v.connection_generation)
 
 
-def current_binding(conn: Any, provider: str) -> gate.DeliveryBinding | None:
+def current_binding(conn: Any, provider: str, owner: UUID | None) -> gate.DeliveryBinding | None:
     """The binding of a new draft: Gmail binds the connection as it is now."""
 
     if provider == "mailpit":
         return None
     row = conn.execute(
-        text(
+        grant_sql(
+            conn,
+            owner,
             "SELECT generation, google_email FROM google_connections"
-            " WHERE status = 'active' AND gmail_enabled"
+            " WHERE status = 'active' AND gmail_enabled",
         )
     ).one_or_none()
     if row is None or row.google_email is None:
@@ -276,6 +279,7 @@ class ActionService:
             resolved_users = [
                 resolved
                 for u in store.list_active_users(conn)
+                if (not self.settings.google_signin_client_file or u.id != ctx.user_id)
                 if (resolved := gate.resolve_recipient(u, self.settings)) is not None
             ]
             return [
@@ -950,7 +954,7 @@ def create_draft_in(
     """Create version 1 of a draft inside the caller's tenant transaction. Used by the
     API and by scheduled briefings (always Mailpit); never creates an approval."""
 
-    binding = current_binding(conn, provider)
+    binding = current_binding(conn, provider, mailbox_owner(settings, owner_user_id))
     result = gate.check(
         conn,
         owner_user_id=owner_user_id,

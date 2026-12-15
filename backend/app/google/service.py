@@ -3,7 +3,7 @@
 
 * Only the **designated operator** may connect, switch or disconnect: an active user of
   ``GOOGLE_DEMO_TENANT`` whose email is ``GOOGLE_DEMO_ACCOUNT`` and who holds the
-  tenant-wide ``tenant.config`` capability. That user is also the only Gmail sender.
+  tenant-wide ``tenant.config`` capability. Mapped users authorize only their own Gmail mailbox.
 * ``start`` stores a one-use request (state hash, actor, session, service, sealed PKCE
   verifier and nonce, 10-minute expiry) and returns the Google URL for the system
   browser; the app polls ``status``.
@@ -34,6 +34,7 @@ from sqlalchemy import Connection, Engine, text
 from app.config import Settings
 from app.db.engine import contextless_transaction, tenant_transaction
 from app.google import crypto
+from app.google.mailbox import addresses, grant_sql, mailbox_owner
 from app.google.oauth import (
     SERVICE_SCOPES,
     GoogleOAuth,
@@ -105,11 +106,13 @@ _COLS = (
 )
 
 
-def load_connection(conn: Connection, *, lock: bool = False) -> GoogleConnection | None:
+def load_connection(
+    conn: Connection, *, owner: UUID | None = None, lock: bool = False
+) -> GoogleConnection | None:
     sql = f"SELECT {_COLS} FROM google_connections"  # noqa: S608 - fixed columns
     if lock:
         sql += " FOR UPDATE"
-    row = conn.execute(text(sql)).one_or_none()
+    row = conn.execute(grant_sql(conn, owner, sql)).one_or_none()
     if row is None:
         return None
     return GoogleConnection(
@@ -182,7 +185,16 @@ class GoogleService:
         """The bound Gmail sender: the designated operator account, and the user who
         authorized the current connection."""
 
-        connection = load_connection(conn)
+        owner = mailbox_owner(self.settings, user_id)
+        connection = load_connection(conn, owner=owner)
+        if owner:
+            return bool(
+                connection
+                and connection.status == "active"
+                and connection.authorized_by == owner
+                and connection.google_email
+                and connection.google_email == addresses(self.settings).get(email.lower())
+            )
         account = (self.settings.google_demo_account or "").strip().lower()
         return (
             connection is not None
@@ -227,7 +239,11 @@ class GoogleService:
         with tenant_transaction(self.engine, ctx.tenant_id, ctx.user_id) as conn:
             settings = load_settings(conn)
             connection = load_connection(conn) if reason != "tenant_not_enabled" else None
-            sender = connection is not None and self.is_sender(conn, ctx.user_id, ctx.email)
+            owner = mailbox_owner(self.settings, ctx.user_id)
+            mapped = addresses(self.settings)
+            mine = mapped.get(ctx.email.lower())
+            personal = load_connection(conn, owner=owner) if owner and mine and not reason else None
+            sender = not reason and self.is_sender(conn, ctx.user_id, ctx.email)
             pending = conn.execute(
                 text(
                     "SELECT service, expires_at, status, error_code FROM google_oauth_requests"
@@ -236,10 +252,10 @@ class GoogleService:
                 {"u": ctx.user_id},
             ).one_or_none()
             source = drive_source_summary(conn) if reason != "tenant_not_enabled" else None
-        show_account = operator or sender
+        show_account = operator or (sender and not owner)
         live = self.settings.gmail_live_send_enabled
 
-        def service(name: str) -> dict[str, Any]:
+        def service(name: str, connection: GoogleConnection | None) -> dict[str, Any]:
             connector = CONNECTOR_OF[name] in settings.enabled_connectors
             state = "unavailable" if reason else "disconnected"
             if connection is not None and not reason:
@@ -262,13 +278,21 @@ class GoogleService:
                 "scope_granted": bool(connection and connection.granted(name)),
             }
             if name == "gmail":
+                out["personal"] = bool(owner)
+                out["can_manage"] = (
+                    bool(mine and connector and not reason) if owner else operator and not reason
+                )
                 out["live_send_enabled"] = live
-                out["sender"] = connection.google_email if (connection and show_account) else None
+                out["sender"] = (
+                    connection.google_email if (connection and (sender or show_account)) else None
+                )
                 out["can_send"] = bool(
                     sender and live and connector and state == "connected" and not reason
                 )
                 out["allowed_recipients"] = (
-                    list(self.settings.gmail_demo_recipients) if show_account else []
+                    [v for v in mapped.values() if v != mine]
+                    if owner and mine and not reason
+                    else (list(self.settings.gmail_demo_recipients) if show_account else [])
                 )
             return out
 
@@ -287,8 +311,8 @@ class GoogleService:
             "connected_at": connection.connected_at.isoformat()
             if connection and connection.connected_at
             else None,
-            "drive": {**service("drive"), "source": source},
-            "gmail": service("gmail"),
+            "drive": {**service("drive", connection), "source": source},
+            "gmail": service("gmail", personal if owner else connection),
         }
 
     def drive_setup_root(self, ctx: AccessContext) -> str:
@@ -316,9 +340,15 @@ class GoogleService:
             raise GoogleError(422, "unknown_service", "Choose drive or gmail.")
         if reason := self.unavailable_reason(ctx.tenant_slug):
             raise GoogleError(409, reason, "Google is not set up for this workspace.")
-        if not self.is_operator(ctx):
+        owner = mailbox_owner(self.settings, ctx.user_id, service)
+        account = (
+            addresses(self.settings).get(ctx.email.lower())
+            if owner
+            else self.settings.google_demo_account
+        )
+        if not account or (not owner and not self.is_operator(ctx)):
             raise GoogleError(
-                403, "not_google_operator", "Only the designated Google operator can connect."
+                403, "not_google_operator", "This account cannot connect that service."
             )
         key = self._key()
         state = secrets.token_urlsafe(32)
@@ -334,13 +364,15 @@ class GoogleService:
             state=state,
             nonce=nonce,
             challenge=challenge,
-            login_hint=self.settings.google_demo_account,
+            login_hint=account,
         )
         with tenant_transaction(self.engine, ctx.tenant_id, ctx.user_id) as conn:
             # The request completes only while the connection keeps this generation: a full
             # disconnect after it started bumps the generation, so a late callback cannot
             # restore the connection.
-            current = load_connection(conn)
+            if owner and "gmail" not in load_settings(conn).enabled_connectors:
+                raise GoogleError(403, "gmail_connector_disabled", "Gmail is disabled.")
+            current = load_connection(conn, owner=owner)
             sealed = crypto.seal(
                 key,
                 json.dumps(
@@ -441,6 +473,21 @@ class GoogleService:
             )
         return outcome
 
+    def _matches_login(self, conn: Connection, owner: UUID, subject: str, email: str) -> bool:
+        identity = conn.execute(
+            text(
+                "SELECT u.email, i.google_subject FROM users u JOIN google_signin_identities i"
+                " ON i.user_id = u.id AND i.tenant_id = u.tenant_id WHERE u.id = :owner"
+            ),
+            {"owner": owner},
+        ).one_or_none()
+        return not (
+            not identity
+            or identity.google_subject != subject
+            or addresses(self.settings).get(identity.email.lower()) != email
+            or "gmail" not in load_settings(conn).enabled_connectors
+        )
+
     def _complete(
         self, conn: Connection, tenant_id: UUID, req: Any, code: str | None, error: str | None
     ) -> str:
@@ -472,7 +519,8 @@ class GoogleService:
         # Locked before the exchange (request row, then connection: the order disconnect
         # uses too). A disconnect since the request started means it is stale: the code is
         # never exchanged and nothing is stored.
-        connection = load_connection(conn, lock=True)
+        owner = mailbox_owner(self.settings, req.actor_user_id, req.service)
+        connection = load_connection(conn, owner=owner, lock=True)
         started = secrets_.get("generation")
         if not isinstance(started, int) or started != (connection.generation if connection else 0):
             return "superseded"
@@ -485,6 +533,10 @@ class GoogleService:
             logger.warning("google_callback_failed", extra={"code": exc.code})
             return exc.code
         account = (self.settings.google_demo_account or "").strip().lower()
+        if owner:
+            if not self._matches_login(conn, owner, subject, email):
+                return "account_mismatch"
+            account = email
         if email != account or unexpected_scopes(tokens.scopes):
             # Never keep, and do not leave behind, a grant from the wrong account or with
             # any scope outside the allowlist (best effort; nothing is stored).
@@ -543,7 +595,9 @@ class GoogleService:
             "fp": crypto.fingerprint(key),
         }
         conn.execute(
-            text(
+            grant_sql(
+                conn,
+                owner,
                 """
                 INSERT INTO google_connections (id, tenant_id, status, google_subject,
                     google_email, authorized_by, granted_scopes, drive_enabled, gmail_enabled,
@@ -564,7 +618,7 @@ class GoogleService:
                     revocation_status = NULL, disconnected_at = NULL,
                     connected_at = COALESCE(google_connections.connected_at, clock_timestamp()),
                     last_refreshed_at = clock_timestamp(), updated_at = clock_timestamp()
-                """
+                """,
             ),
             values,
         )
@@ -572,16 +626,21 @@ class GoogleService:
 
     # -- tokens ---------------------------------------------------------------------------
 
-    def access_token(self, tenant_id: UUID, service: str) -> AccessToken:
+    def access_token(
+        self, tenant_id: UUID, service: str, user_id: UUID | None = None
+    ) -> AccessToken:
         """A current access token for ``service``, refreshed under the row lock."""
 
         try:
             key = self._key()
         except crypto.KeyUnavailable as exc:
             raise GoogleUnavailable("token_key_unavailable") from exc
+        if service == "gmail" and self.settings.google_signin_client_file and user_id is None:
+            raise GoogleUnavailable("gmail_sender_not_authorized")
+        owner = mailbox_owner(self.settings, user_id, service) if user_id else None
         failure: str | None = None
         with tenant_transaction(self.engine, tenant_id) as conn:
-            c = load_connection(conn, lock=True)
+            c = load_connection(conn, owner=owner, lock=True)
             if c is None or c.status != "active":
                 raise GoogleUnavailable("google_not_connected")
             if not c.enabled(service) or not c.granted(service):
@@ -614,10 +673,12 @@ class GoogleService:
                 failure = exc.code
             if failure is not None:
                 conn.execute(
-                    text(
+                    grant_sql(
+                        conn,
+                        owner,
                         "UPDATE google_connections SET status = 'reconnect_required',"
                         " access_token_sealed = NULL, access_token_expires_at = NULL,"
-                        " last_error_code = :e, updated_at = clock_timestamp()"
+                        " last_error_code = :e, updated_at = clock_timestamp()",
                     ),
                     {"e": failure},
                 )
@@ -637,12 +698,14 @@ class GoogleService:
                 failure = "unexpected_scope"  # a broader grant than asked: never use it
                 self.oauth.revoke(refresh)
                 conn.execute(
-                    text(
+                    grant_sql(
+                        conn,
+                        owner,
                         "UPDATE google_connections SET status = 'reconnect_required',"
                         " access_token_sealed = NULL, access_token_expires_at = NULL,"
                         " refresh_token_sealed = NULL, granted_scopes = '{}',"
                         " drive_enabled = false, gmail_enabled = false,"
-                        " last_error_code = :e, updated_at = clock_timestamp()"
+                        " last_error_code = :e, updated_at = clock_timestamp()",
                     ),
                     {"e": failure},
                 )
@@ -659,13 +722,15 @@ class GoogleService:
                 # dropped here and its service switched off, not kept from the old grant.
                 held = SERVICE_SCOPES[service] in tokens.scopes
                 conn.execute(
-                    text(
+                    grant_sql(
+                        conn,
+                        owner,
                         "UPDATE google_connections SET access_token_sealed = :a,"
                         " access_token_expires_at = :exp, granted_scopes = :scopes,"
                         " drive_enabled = drive_enabled AND :drive,"
                         " gmail_enabled = gmail_enabled AND :gmail,"
                         " last_refreshed_at = clock_timestamp(),"
-                        " last_error_code = :e, updated_at = clock_timestamp()"
+                        " last_error_code = :e, updated_at = clock_timestamp()",
                     ),
                     {
                         "a": crypto.seal(
@@ -687,16 +752,19 @@ class GoogleService:
             raise GoogleUnavailable("scope_not_granted")
         raise GoogleUnavailable("google_reconnect_required")
 
-    def mark_reconnect(self, tenant_id: UUID, code: str) -> None:
+    def mark_reconnect(self, tenant_id: UUID, code: str, user_id: UUID | None = None) -> None:
         """A definitive authorization failure from a Google API (401/403)."""
 
+        owner = mailbox_owner(self.settings, user_id) if user_id else None
         with tenant_transaction(self.engine, tenant_id) as conn:
             conn.execute(
-                text(
+                grant_sql(
+                    conn,
+                    owner,
                     "UPDATE google_connections SET status = 'reconnect_required',"
                     " access_token_sealed = NULL, access_token_expires_at = NULL,"
                     " last_error_code = :e, updated_at = clock_timestamp()"
-                    " WHERE status = 'active'"
+                    " WHERE status = 'active'",
                 ),
                 {"e": code},
             )
@@ -706,7 +774,8 @@ class GoogleService:
     def disconnect(self, ctx: AccessContext, service: str) -> dict[str, Any]:
         if service not in (*SERVICES, "all"):
             raise GoogleError(422, "unknown_service", "Choose drive, gmail or all.")
-        if not self.is_operator(ctx):
+        owner = mailbox_owner(self.settings, ctx.user_id, service)
+        if not owner and not self.is_operator(ctx):
             raise GoogleError(
                 403, "not_google_operator", "Only the designated Google operator can disconnect."
             )
@@ -719,15 +788,16 @@ class GoogleService:
                 text(
                     "UPDATE google_oauth_requests SET status = 'expired',"
                     " error_code = 'disconnected', finished_at = clock_timestamp()"
-                    " WHERE status = 'pending'"
-                )
+                    " WHERE status = 'pending' AND actor_user_id = :actor"
+                ),
+                {"actor": ctx.user_id},
             )
-            c = load_connection(conn, lock=True)
+            c = load_connection(conn, owner=owner, lock=True)
             if c is None or c.status == "disconnected":
                 service = "none"
             if service in ("drive", "all"):
                 invalidate_oauth_sources(conn, "google_drive_disabled")
-            if service == "all" and c is not None:
+            if (service == "all" or owner) and c is not None and service != "none":
                 revocation = "not_attempted"
                 if c.refresh_token_sealed is not None:
                     try:
@@ -740,13 +810,15 @@ class GoogleService:
                     except (crypto.KeyUnavailable, crypto.SealBroken):
                         revocation = "failed"
                 conn.execute(
-                    text(
+                    grant_sql(
+                        conn,
+                        owner,
                         "UPDATE google_connections SET status = 'disconnected',"
                         " drive_enabled = false, gmail_enabled = false,"
                         " refresh_token_sealed = NULL, access_token_sealed = NULL,"
                         " access_token_expires_at = NULL, generation = generation + 1,"
                         " granted_scopes = '{}', revocation_status = :r,"
-                        " disconnected_at = clock_timestamp(), updated_at = clock_timestamp()"
+                        " disconnected_at = clock_timestamp(), updated_at = clock_timestamp()",
                     ),
                     {"r": revocation},
                 )

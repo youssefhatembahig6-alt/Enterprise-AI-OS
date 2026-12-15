@@ -1468,3 +1468,55 @@ def test_a_refresh_without_scopes_is_not_used_and_changes_nothing(g: G) -> None:
         before.granted_scopes,
         before.access_token_sealed,
     )
+
+
+def test_personal_gmail_isolated_senders_and_recipients(g: G, tmp_path: Path) -> None:
+    from app.security.google_accounts import ACCOUNT_KEYS
+
+    mapping = {key: f"{key}@example.test" for key in ACCOUNT_KEYS}
+    (tmp_path / "accounts.json").write_text(json.dumps(mapping))
+    client = g.build(GOOGLE_SIGNIN_CLIENT_FILE=str(tmp_path / "client.json"))
+    h = G(client, g.db, g.fake, g.build)
+    users = {OPERATOR: mapping["access.admin"], FINANCE: mapping["finance.reader"]}
+    for ref, email in users.items():
+        account = h.fake.add_account(email)
+        owner_exec(
+            h.db,
+            "INSERT INTO google_signin_identities VALUES (:t,:u,:s)",
+            {"t": h.db.foundation.tenants["niletech"].id, "u": h.uid(ref), "s": account.subject},
+        )
+    tokens = {ref: h.token(ref) for ref in users}
+
+    def connect(ref: str, account: str) -> str:
+        r = h.start(tokens[ref], "gmail")
+        assert r.status_code == 200, r.text
+        return h.finish(
+            h.fake.authorize(r.json()["authorization_url"], account=account, decision="allow")
+        )
+
+    assert connect(FINANCE, users[OPERATOR]) == "account_mismatch"
+    assert h.start(tokens[FINANCE], "drive").status_code == 403
+    for ref, email in users.items():
+        status = h.status(tokens[ref])["gmail"]
+        assert status["can_manage"] and not status["can_send"]
+        assert connect(ref, email) == "connected"
+    for ref, to in ((OPERATOR, FINANCE), (FINANCE, OPERATOR)):
+        token = tokens[ref]
+        status = h.status(token)["gmail"]
+        assert status["can_send"] and status["sender"] == users[ref]
+        assert users[ref] not in status["allowed_recipients"]
+        run = str(ask(client, token, Q1).run_id)
+        assert _draft(client, token, run, h.uid(ref)).status_code >= 400
+        assert _draft(client, token, run, h.uid("niletech/denied-reader")).status_code >= 400
+        response = _draft(client, token, run, h.uid(to))
+        assert response.status_code == 201, response.text
+        draft = response.json()
+        before = len(h.fake.sent)
+        assert _send(client, token, draft, _approve(client, token, draft)).status_code in (200, 202)
+        _wait(h, draft["action_id"], {"delivered"})
+        (msg,) = _sent_for(h, before)
+        assert h.fake.sent[-1].account == users[ref]
+        assert msg["To"].addresses[0].addr_spec == users[to]
+    h.disconnect("gmail")
+    assert not h.status(tokens[OPERATOR])["gmail"]["can_send"]
+    assert h.status(tokens[FINANCE])["gmail"]["can_send"]
