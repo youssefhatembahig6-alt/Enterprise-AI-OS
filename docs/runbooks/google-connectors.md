@@ -1,5 +1,18 @@
 # Runbook — Google Drive PDFs and Gmail (ADR 0604)
 
+## Personal Gmail for mapped NileTech users
+
+When Google sign-in is configured, each user connects their own mailbox. Mount the same private sign-in directory on the API and interactive worker. Apply migration `0030_personal_gmail`, enable the Gmail connector for the tenant, and set `GMAIL_LIVE_SEND_ENABLED=true` for live delivery. The connector OAuth project must allow the users to grant Gmail access. Keep the token encryption key stable.
+
+1. Sign in, open New Chat, choose Gmail → Connect and consent with the same Google account. The callback verifies the email and Google subject against the user's sign-in identity. Connecting Gmail gives no authority over shared Drive.
+2. Open a published report and choose Send email. Choose a different mapped user who has access to the report. The app rechecks permissions and the mailbox when sending.
+3. Review the exact version in Approvals and send it. A Gmail message ID records provider acceptance. Verify receipt with the recipient separately.
+4. Disconnecting Gmail revokes the personal grant and blocks queued drafts using that connection. Reconnect and create a new draft to send again.
+
+The operator and demo recipient settings below describe the original shared account deployment. With personal Gmail, the sign-in map defines the possible recipients and report permissions narrow that list. The shared Drive connection stays separate. Scheduled deliveries do not gain automatic permission to send through personal accounts.
+
+## Shared account setup for deployments without Google sign-in
+
 Everything here is optional. With no Google settings the app runs as before, and New Chat shows both Google cards as **Unavailable**. Mailpit stays the default mail path.
 
 Never paste a client secret, token or key value into chat, a ticket, a screenshot or a log. The commands below never print one.
