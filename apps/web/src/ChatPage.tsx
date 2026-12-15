@@ -18,19 +18,7 @@
  * by App and kept mounted so their state survives navigation.
  */
 
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useReducer,
-  useRef,
-  useState,
-  type CSSProperties,
-  type KeyboardEvent as ReactKeyboardEvent,
-  type MouseEvent as ReactMouseEvent,
-  type PointerEvent as ReactPointerEvent,
-  type ReactNode,
-} from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { api, ApiError, TEST_ALLOW_FAKE_MODEL, type Identity } from "./api";
 import { canSend, composerNotice, mayBeBrief, statusButton, type CheckOutcome } from "./modelStatusView";
 import { overLimit } from "./questionLimit";
@@ -65,6 +53,8 @@ import { dragTarget, keyWidth, maxWidth, readWidth, SIDE_DEFAULT, SIDE_MIN, writ
 import { Answer } from "./shell/Answer";
 import { Composer, COMPOSER_ID, SourcesPicker } from "./shell/Composer";
 import { SourcesPanel } from "./shell/SourcesPanel";
+import { TurnNavigator } from "./shell/TurnNavigator";
+import { formatDateHeading, sameLocalDay } from "./chatTime";
 import { initials } from "./shell/initials";
 import { isArabic } from "./shell/text";
 import { useToast } from "./shell/toast";
@@ -197,6 +187,7 @@ export function ChatPage({
   // Selected chat text, offered by a button beside it or by the right-click menu (``menu``).
   const [picked, setPicked] = useState<{ text: string; x: number; y: number; menu: boolean } | null>(null);
   const threadRef = useRef<HTMLDivElement | null>(null);
+  const [feedEl, setFeedEl] = useState<HTMLDivElement | null>(null);
   // Recents: the server's list of this employee's chats, and the row awaiting a Delete confirmation.
   const [historyNote, setHistoryNote] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
@@ -380,13 +371,15 @@ export function ChatPage({
       // others, which are asked here one after another in the same chat.
       const turn = async (asked: string, quiet: boolean, cited: string | null = null): Promise<string[]> => {
         const turnId = `t-${newRequestId()}`;
+        const startedAtMs = Date.now();
         dispatch({
           type: "ask",
           conversationId,
           turnId,
           question: asked,
           view: EMPTY_RUN,
-          at: new Date().toISOString(),
+          at: new Date(startedAtMs).toISOString(),
+          startedAtMs,
           quiet,
           quote: cited,
         });
@@ -415,7 +408,14 @@ export function ChatPage({
         );
         if (controllers.current.get(turnId) === controller) controllers.current.delete(turnId);
         if (controller.signal.aborted) return [];
-        dispatch({ type: "finish", conversationId, turnId, failure });
+        dispatch({
+          type: "finish",
+          conversationId,
+          turnId,
+          failure,
+          finishedAt: new Date().toISOString(),
+          durationMs: Math.max(0, Date.now() - startedAtMs),
+        });
         return quiet ? [] : askNext(started, last, failure);
       };
       setDraft("");
@@ -461,6 +461,9 @@ export function ChatPage({
             failure: null,
             running: Boolean(t.run_id),
             reopening: Boolean(t.run_id),
+            createdAt: t.created_at ?? null,
+            finishedAt: t.finished_at ?? null,
+            durationMs: t.duration_ms ?? null,
           }));
           // Replies produced in this page and not hidden by the reopen (still streaming, or
           // finished while the history was loading) are kept as they are, not replayed.
@@ -1031,42 +1034,62 @@ export function ChatPage({
               <Icon k="panel" /> Sources {sourceCount ? <b>{sourceCount}</b> : null}
             </button>
           </div>
-          <div className={`feed${conversation ? "" : " is-empty"}`} aria-label="Conversation">
-            <div className="feed-in" ref={threadRef} onMouseUp={onThreadMouseUp} onContextMenu={onThreadContextMenu}>
-              {!conversation ? (
-                <div className="empty">
-                  <h2>
-                    {greeting()}, {firstName}
-                  </h2>
-                  <p className="muted">
-                    Ask about company data and documents. Every answer shows its sources and is limited to what you can open.
-                  </p>
-                  <GoogleCards token={token} status={googleStatus} refresh={refreshGoogle} />
-                </div>
-              ) : (
-                turns.map((turn) => (
-                  <Answer
-                    key={turn.id}
-                    turn={turn}
-                    focused={focus?.turnId === turn.id ? focus.citationId : null}
-                    onCite={(id) => openCitation(turn.id, id)}
-                    onCancel={() => void cancel(turn)}
-                    canEmail={canEmail}
-                    token={token}
-                    onDraftPrepared={(id) => {
-                      toast("Draft waiting in Approvals");
-                      onDraftPrepared(id);
-                    }}
-                    onQuote={quoteText}
-                    onRetry={() => askOrQueue(turn.question, turn.quote ?? null)}
-                    onCopied={(ok) => toast(ok ? "Answer copied" : "Could not copy: the clipboard is not available here")}
-                    onSchedule={onScheduleTask}
-                    gmail={googleStatus?.gmail ?? null}
-                  />
-                ))
-              )}
-              <div ref={threadEnd} />
+          <div className="feed-wrap">
+            <div
+              ref={setFeedEl}
+              className={`feed${conversation ? "" : " is-empty"}${turns.length >= 2 ? " has-nav" : ""}`}
+              aria-label="Conversation"
+            >
+              <div className="feed-in" ref={threadRef} onMouseUp={onThreadMouseUp} onContextMenu={onThreadContextMenu}>
+                {!conversation ? (
+                  <div className="empty">
+                    <h2>
+                      {greeting()}, {firstName}
+                    </h2>
+                    <p className="muted">
+                      Ask about company data and documents. Every answer shows its sources and is limited to what you can open.
+                    </p>
+                    <GoogleCards token={token} status={googleStatus} refresh={refreshGoogle} />
+                  </div>
+                ) : (
+                  turns.map((turn, index) => {
+                    const prev = index > 0 ? turns[index - 1] : null;
+                    const showDay =
+                      Boolean(turn.createdAt) &&
+                      (index === 0 || !sameLocalDay(prev?.createdAt, turn.createdAt));
+                    const dayHeading = showDay ? formatDateHeading(turn.createdAt) : null;
+                    return (
+                      <Fragment key={turn.id}>
+                        {dayHeading ? (
+                          <div className="day-sep" role="separator" aria-label={dayHeading}>
+                            <span>{dayHeading}</span>
+                          </div>
+                        ) : null}
+                        <Answer
+                          turn={turn}
+                          focused={focus?.turnId === turn.id ? focus.citationId : null}
+                          onCite={(id) => openCitation(turn.id, id)}
+                          onCancel={() => void cancel(turn)}
+                          canEmail={canEmail}
+                          token={token}
+                          onDraftPrepared={(id) => {
+                            toast("Draft waiting in Approvals");
+                            onDraftPrepared(id);
+                          }}
+                          onQuote={quoteText}
+                          onRetry={() => askOrQueue(turn.question, turn.quote ?? null)}
+                          onCopied={(ok) => toast(ok ? "Answer copied" : "Could not copy: the clipboard is not available here")}
+                          onSchedule={onScheduleTask}
+                          gmail={googleStatus?.gmail ?? null}
+                        />
+                      </Fragment>
+                    );
+                  })
+                )}
+                <div ref={threadEnd} />
+              </div>
             </div>
+            <TurnNavigator turns={turns} scrollContainer={feedEl} />
           </div>
           <Composer
             value={draft}

@@ -30,6 +30,8 @@ export interface SavedTurn {
   /** The quote came from an answer the caller may no longer see: its text is withheld. */
   quote_hidden?: boolean;
   created_at: string;
+  finished_at?: string | null;
+  duration_ms?: number | null;
 }
 
 export interface ConversationDetail extends ConversationSummary {
