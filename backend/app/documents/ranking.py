@@ -131,10 +131,14 @@ def rank(
             codes = set(re.findall(r"\b[A-Z]{2,}-\d+\b", c.text))
             if len(codes) > 1 and match:
                 score += 0.12
-        if prefer_arabic and (
-            "/ar]" in c.title.lower() or _ARABIC_SCRIPT.search(c.title + " " + c.text[:200])
+        if (
+            prefer_arabic
+            and match
+            and ("/ar]" in c.title.lower() or _ARABIC_SCRIPT.search(c.title + " " + c.text[:200]))
         ):
-            score += 0.18
+            # Bounded tie-breaker between similarly relevant passages; never override a
+            # materially more relevant English source solely because the query is Arabic.
+            score += 0.025
         scores.append(score)
     order = sorted(range(len(scores)), key=lambda i: -scores[i])
     # Repeated forms with only a few values changed can crowd out a

@@ -48,6 +48,7 @@ from app.reporting.contracts import (
     Step,
 )
 from app.reporting.model_client import ModelClient
+from app.reporting.requirements import is_order_identity_question
 from app.reporting.router import _TOPIC, _YEAR_ONLY, extract_periods, unsupported_reason
 from app.reporting.service import AccessLost, ReportService, RunNotFound, sse_frame
 from app.reporting.workflow import SUPPORTED_REPORT
@@ -252,6 +253,15 @@ def _choose(
         english = reading.question or english  # "and in the UAE?" says nothing alone
     route = route_chat(english, enabled, reading)
     if (
+        planner
+        and route.route == "report"
+        and is_order_identity_question(english)
+        and (enabled is None or RUN_KIND_PACK["documents"] in enabled)
+    ):
+        # Individual order/invoice lookups cannot be answered by aggregate SQL even for
+        # SQL-granted readers; route to authorized document retrieval (never YTD totals).
+        route = ChatRoute("documents", f"{route.reason}_order_identity")
+    elif (
         route.route == "report"
         and _SALES_RECORD.search(english)
         and sales_allowed is not None

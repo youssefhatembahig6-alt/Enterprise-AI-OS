@@ -89,7 +89,7 @@ def test_ranking_prefers_arabic_edition_when_asked_in_arabic() -> None:
         "doc-en", "[CORPUS/office-alx/en] Alexandria office profile", "55 employees", False, 0.80
     )
     ar = ranking.Candidate(
-        "doc-ar", "[CORPUS/office-alx/ar] ملف مكتب الإسكندرية", "يعمل هنا 55 موظفًا", False, 0.72
+        "doc-ar", "[CORPUS/office-alx/ar] ملف مكتب الإسكندرية", "55 employees يعمل هنا", False, 0.79
     )
     order_en = ranking.rank(
         "How many employees in Alexandria?",
