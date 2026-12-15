@@ -2,7 +2,7 @@
 
 import pytest
 
-from app.evaluation.outcomes_v1 import Observation, Outcome, metrics
+from app.outcomes_v1 import Observation, Outcome, metrics
 
 
 @pytest.mark.parametrize("outcome", list(Outcome))
