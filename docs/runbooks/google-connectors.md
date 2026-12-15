@@ -11,6 +11,12 @@ When Google sign-in is configured, each user connects their own mailbox. Mount t
 
 The operator and demo recipient settings below describe the original shared account deployment. With personal Gmail, the sign-in map defines the possible recipients and report permissions narrow that list. The shared Drive connection stays separate. Scheduled deliveries do not gain automatic permission to send through personal accounts.
 
+### Moving a shared Drive to a different mapped administrator
+
+Keep the original Google connection until the new owner has copied the PDFs into a private folder. Use a Web OAuth client with the connector callback on the new project. Keep the original token encryption key. Set `GOOGLE_DEMO_ACCOUNT` to the mapped address of the tenant administrator, `GOOGLE_DRIVE_ALLOWED_ROOT` to the new folder ID and `GOOGLE_DRIVE_REPLACE_ROOT` to the previous folder ID. Restart the API and workers. The original folder is excluded from search during this transition.
+
+Sign in as that administrator and connect Drive. The migration checks that the new folder and each file are private and owned by that account, and compares PDF names and content fingerprints. On failure the original connection stays in the database. On success the old source is retired and the app attempts to revoke the old grant after commit. Choose **Set up folder and sync** and verify the index. Remove the temporary replacement setting. Share individual files with mapped readers and sync again to apply the new permissions. Application policy continues to apply.
+
 ## Shared account setup for deployments without Google sign-in
 
 Everything here is optional. With no Google settings the app runs as before, and New Chat shows both Google cards as **Unavailable**. Mailpit stays the default mail path.

@@ -117,6 +117,10 @@ def drive_sync(
 
 
 _MESSAGES = {
+    "drive_transfer_unverified": (
+        "The previous connection was kept. Check that the new folder and its PDF copies "
+        "are private, owned by the designated account and match the original PDFs."
+    ),
     "connected": "Google is connected. You can close this tab and return to NileTech Assistant.",
     "access_denied": "Access was not granted. Nothing was connected.",
     "account_mismatch": "This Google account is not the one this workspace allows.",

@@ -24,7 +24,7 @@ import json
 import logging
 import secrets
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
@@ -39,11 +39,13 @@ from app.google.oauth import (
     SERVICE_SCOPES,
     GoogleOAuth,
     OAuthError,
+    TokenResponse,
     authorization_url,
     pkce_pair,
     state_sha256,
     unexpected_scopes,
 )
+from app.google.transfer import retire_verified_source
 from app.repositories.audit import record_audit_event
 from app.security.context import AccessContext
 from app.security.policy import Capability
@@ -172,7 +174,10 @@ class GoogleService:
 
     def is_operator(self, ctx: AccessContext) -> bool:
         account = (self.settings.google_demo_account or "").strip().lower()
-        if not account or ctx.email.lower() != account:
+        email = ctx.email.lower()
+        if self.settings.google_signin_client_file:
+            email = addresses(self.settings).get(email, "")
+        if not account or email != account:
             return False
         if ctx.tenant_slug != self.settings.google_demo_tenant:
             return False
@@ -233,6 +238,18 @@ class GoogleService:
 
     # -- status -------------------------------------------------------------------------
 
+    def _replacing_drive(self, connection: GoogleConnection | None) -> bool:
+        s = self.settings
+        return bool(
+            s.google_signin_client_file
+            and s.google_drive_replace_root
+            and s.google_drive_allowed_root
+            and s.google_demo_account
+            and connection
+            and connection.status != "disconnected"
+            and connection.google_email != s.google_demo_account.lower()
+        )
+
     def status(self, ctx: AccessContext) -> dict[str, Any]:
         reason = self.unavailable_reason(ctx.tenant_slug)
         operator = self.is_operator(ctx)
@@ -252,6 +269,8 @@ class GoogleService:
                 {"u": ctx.user_id},
             ).one_or_none()
             source = drive_source_summary(conn) if reason != "tenant_not_enabled" else None
+        if self._replacing_drive(connection):
+            connection, source = None, None
         show_account = operator or (sender and not owner)
         live = self.settings.gmail_live_send_enabled
 
@@ -450,6 +469,11 @@ class GoogleService:
             ).one()
             if req.status != "pending":
                 return "invalid_state"
+            previous = (
+                load_connection(conn, lock=True)
+                if req.service == "drive" and self.settings.google_drive_replace_root
+                else None
+            )
             outcome = self._complete(conn, tenant_id, req, code, error)
             conn.execute(
                 text(
@@ -471,9 +495,32 @@ class GoogleService:
                 reason=outcome,
                 service=req.service,
             )
+        # Only revoke after the new grant and the verified folder switch commit.
+        if (
+            outcome == "connected"
+            and previous
+            and self._replacing_drive(previous)
+            and self._revoke_grant(previous) != "revoked"
+        ):
+            logger.warning("previous_drive_grant_revocation_failed")
         return outcome
 
-    def _matches_login(self, conn: Connection, owner: UUID, subject: str, email: str) -> bool:
+    def _revoke_grant(self, c: GoogleConnection) -> str:
+        if c.refresh_token_sealed is None:
+            return "not_attempted"
+        try:
+            token = crypto.open_sealed(
+                self._key(),
+                c.refresh_token_sealed,
+                self._aad(c.tenant_id, c.id, c.generation, "refresh"),
+            )
+            return "revoked" if self.oauth.revoke(token) else "failed"
+        except (crypto.KeyUnavailable, crypto.SealBroken):
+            return "failed"
+
+    def _matches_login(
+        self, conn: Connection, owner: UUID, subject: str, email: str, service: str
+    ) -> bool:
         identity = conn.execute(
             text(
                 "SELECT u.email, i.google_subject FROM users u JOIN google_signin_identities i"
@@ -485,8 +532,27 @@ class GoogleService:
             not identity
             or identity.google_subject != subject
             or addresses(self.settings).get(identity.email.lower()) != email
-            or "gmail" not in load_settings(conn).enabled_connectors
+            or CONNECTOR_OF[service] not in load_settings(conn).enabled_connectors
         )
+
+    def _grant_problem(
+        self, conn: Connection, req: Any, tokens: TokenResponse, email: str, subject: str
+    ) -> str | None:
+        account = (self.settings.google_demo_account or "").strip().lower()
+        if self.settings.google_signin_client_file and not self._matches_login(
+            conn, req.actor_user_id, subject, email, req.service
+        ):
+            return "account_mismatch"
+        if mailbox_owner(self.settings, req.actor_user_id, req.service):
+            account = email
+        if email != account or unexpected_scopes(tokens.scopes):
+            # Never keep, and do not leave behind, a grant from the wrong account or with
+            # any scope outside the allowlist (best effort; nothing is stored).
+            self.oauth.revoke(tokens.refresh_token or tokens.access_token)
+            return "account_mismatch" if email != account else "unexpected_scope"
+        if SERVICE_SCOPES[req.service] not in tokens.scopes:
+            return "scope_not_granted"
+        return None
 
     def _complete(
         self, conn: Connection, tenant_id: UUID, req: Any, code: str | None, error: str | None
@@ -532,18 +598,18 @@ class GoogleService:
         except OAuthError as exc:
             logger.warning("google_callback_failed", extra={"code": exc.code})
             return exc.code
-        account = (self.settings.google_demo_account or "").strip().lower()
-        if owner:
-            if not self._matches_login(conn, owner, subject, email):
-                return "account_mismatch"
-            account = email
-        if email != account or unexpected_scopes(tokens.scopes):
-            # Never keep, and do not leave behind, a grant from the wrong account or with
-            # any scope outside the allowlist (best effort; nothing is stored).
-            self.oauth.revoke(tokens.refresh_token or tokens.access_token)
-            return "account_mismatch" if email != account else "unexpected_scope"
-        if SERVICE_SCOPES[req.service] not in tokens.scopes:
-            return "scope_not_granted"
+        if problem := self._grant_problem(conn, req, tokens, email, subject):
+            return problem
+        if req.service == "drive" and connection and self._replacing_drive(connection):
+            if not tokens.refresh_token or not retire_verified_source(
+                conn,
+                self.oauth.drive_for_transfer(tokens.access_token),
+                self.settings.google_drive_replace_root,
+                self.settings.google_drive_allowed_root or "",
+                email,
+            ):
+                return "drive_transfer_unverified"
+            connection = replace(connection, status="disconnected")
         if connection is not None and connection.status != "disconnected":
             if connection.google_subject != subject:
                 return "account_mismatch"  # replacing the account needs a full disconnect
@@ -641,7 +707,11 @@ class GoogleService:
         failure: str | None = None
         with tenant_transaction(self.engine, tenant_id) as conn:
             c = load_connection(conn, owner=owner, lock=True)
-            if c is None or c.status != "active":
+            if (
+                c is None
+                or c.status != "active"
+                or (service == "drive" and self._replacing_drive(c))
+            ):
                 raise GoogleUnavailable("google_not_connected")
             if not c.enabled(service) or not c.granted(service):
                 raise GoogleUnavailable(f"google_{service}_disabled")
@@ -798,17 +868,15 @@ class GoogleService:
             if service in ("drive", "all"):
                 invalidate_oauth_sources(conn, "google_drive_disabled")
             if (service == "all" or owner) and c is not None and service != "none":
-                revocation = "not_attempted"
-                if c.refresh_token_sealed is not None:
-                    try:
-                        token = crypto.open_sealed(
-                            self._key(),
-                            c.refresh_token_sealed,
-                            self._aad(ctx.tenant_id, c.id, c.generation, "refresh"),
-                        )
-                        revocation = "revoked" if self.oauth.revoke(token) else "failed"
-                    except (crypto.KeyUnavailable, crypto.SealBroken):
-                        revocation = "failed"
+                # Revoking a shared Google grant could also revoke the operator's Drive.
+                shared = load_connection(conn) if owner else None
+                revocation = (
+                    "not_attempted"
+                    if shared
+                    and shared.status == "active"
+                    and shared.google_subject == c.google_subject
+                    else self._revoke_grant(c)
+                )
                 conn.execute(
                     grant_sql(
                         conn,

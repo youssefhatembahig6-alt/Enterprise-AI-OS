@@ -1475,7 +1475,11 @@ def test_personal_gmail_isolated_senders_and_recipients(g: G, tmp_path: Path) ->
 
     mapping = {key: f"{key}@example.test" for key in ACCOUNT_KEYS}
     (tmp_path / "accounts.json").write_text(json.dumps(mapping))
-    client = g.build(GOOGLE_SIGNIN_CLIENT_FILE=str(tmp_path / "client.json"))
+    g.reset()
+    client = g.build(
+        GOOGLE_SIGNIN_CLIENT_FILE=str(tmp_path / "client.json"),
+        GOOGLE_DEMO_ACCOUNT=mapping["access.admin"],
+    )
     h = G(client, g.db, g.fake, g.build)
     users = {OPERATOR: mapping["access.admin"], FINANCE: mapping["finance.reader"]}
     for ref, email in users.items():
@@ -1496,6 +1500,10 @@ def test_personal_gmail_isolated_senders_and_recipients(g: G, tmp_path: Path) ->
 
     assert connect(FINANCE, users[OPERATOR]) == "account_mismatch"
     assert h.start(tokens[FINANCE], "drive").status_code == 403
+    assert h.connect("drive", account=users[OPERATOR]) == "connected"
+    assert h.status(tokens[OPERATOR])["can_manage"]
+    assert not h.status(tokens[FINANCE])["can_manage"]
+    _check_mapped_file_permissions(h, mapping)
     for ref, email in users.items():
         status = h.status(tokens[ref])["gmail"]
         assert status["can_manage"] and not status["can_send"]
@@ -1520,3 +1528,65 @@ def test_personal_gmail_isolated_senders_and_recipients(g: G, tmp_path: Path) ->
     h.disconnect("gmail")
     assert not h.status(tokens[OPERATOR])["gmail"]["can_send"]
     assert h.status(tokens[FINANCE])["gmail"]["can_send"]
+
+
+def _check_mapped_file_permissions(h: G, mapping: dict[str, str]) -> None:
+    from app.connectors.drive import DrivePermission
+    from app.connectors.sync import resolve_permissions
+    from app.db.engine import tenant_transaction
+
+    perms = [
+        DrivePermission("user", "reader", mapping["finance.reader"]),
+        DrivePermission("user", "reader", h.email(SALES)),
+        DrivePermission("anyone", "reader"),
+    ]
+    with tenant_transaction(_app(h).state.google.engine, _tenant_id(h)) as conn:
+        result = resolve_permissions(
+            conn, perms, google_users={mapping["finance.reader"]: h.email(FINANCE)}
+        )
+        assert [str(row[1]) for row in result.grants] == [h.uid(FINANCE)]
+        assert not resolve_permissions(conn, perms, google_users={}).grants
+
+
+def test_mapped_drive_transfer_keeps_original_until_private_files_match(
+    g: G, tmp_path: Path
+) -> None:
+    from app.security.google_accounts import ACCOUNT_KEYS
+
+    g.reset("drive")
+    g.synced()
+    old = g.connection()
+    mapping = {key: f"{key}@transfer.test" for key in ACCOUNT_KEYS}
+    (tmp_path / "accounts.json").write_text(json.dumps(mapping))
+    admin = g.fake.add_account(mapping["access.admin"])
+    owner_exec(
+        g.db,
+        "INSERT INTO google_signin_identities VALUES (:t,:u,:s) ON CONFLICT (tenant_id,user_id) DO UPDATE SET google_subject=excluded.google_subject",
+        {"t": _tenant_id(g), "u": g.uid(OPERATOR), "s": admin.subject},
+    )
+    new_root = g.fake.folder("Replacement")
+    client = g.build(
+        GOOGLE_SIGNIN_CLIENT_FILE=str(tmp_path / "client.json"),
+        GOOGLE_DEMO_ACCOUNT=admin.email,
+        GOOGLE_DRIVE_REPLACE_ROOT=ROOT,
+        GOOGLE_DRIVE_ALLOWED_ROOT=new_root,
+    )
+    h = G(client, g.db, g.fake, g.build)
+    assert h.status(h.token(OPERATOR))["drive"]["state"] == "disconnected"
+    assert h.connect("drive", account=admin.email) == "drive_transfer_unverified"
+    assert h.connection().google_email == old.google_email
+    files = [
+        f
+        for f in g.fake.files.values()
+        if ROOT in f.parents and f.mime_type == "application/pdf" and not f.trashed
+    ]
+    for f in files:
+        g.fake.pdf(f.name, f.content, new_root)
+    g.fake.files[new_root].anyone_with_link = True
+    assert h.connect("drive", account=admin.email) == "drive_transfer_unverified"
+    g.fake.files[new_root].anyone_with_link = False
+    assert h.connect("drive", account=admin.email) == "connected"
+    assert h.connection().generation > old.generation
+    assert h.connection().google_email == admin.email
+    assert h.status(h.token(OPERATOR))["drive"]["source"] is None
+    assert h.sync()["status"] == "succeeded"

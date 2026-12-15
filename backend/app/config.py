@@ -227,6 +227,7 @@ class Settings(BaseSettings):
     )
     google_demo_account: str | None = Field(default=None, alias="GOOGLE_DEMO_ACCOUNT")
     google_demo_tenant: str | None = Field(default=None, alias="GOOGLE_DEMO_TENANT")
+    google_drive_replace_root: str = Field(default="", alias="GOOGLE_DRIVE_REPLACE_ROOT")
     google_drive_allowed_root: str | None = Field(
         default=None, alias="GOOGLE_DRIVE_ALLOWED_ROOT", pattern=r"^[A-Za-z0-9_-]{5,200}$"
     )

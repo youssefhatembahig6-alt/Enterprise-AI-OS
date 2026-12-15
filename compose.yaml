@@ -68,6 +68,7 @@ x-backend-env: &backend-env
   GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-http://localhost:8000/connectors/google/callback}
   GOOGLE_DEMO_TENANT: ${GOOGLE_DEMO_TENANT:-}
   GOOGLE_DEMO_ACCOUNT: ${GOOGLE_DEMO_ACCOUNT:-}
+  GOOGLE_DRIVE_REPLACE_ROOT: ${GOOGLE_DRIVE_REPLACE_ROOT:-}
   GOOGLE_DRIVE_ALLOWED_ROOT: ${GOOGLE_DRIVE_ALLOWED_ROOT:-}
   GOOGLE_DRIVE_DEPARTMENT: ${GOOGLE_DRIVE_DEPARTMENT:-finance}
   GMAIL_DEMO_RECIPIENTS: ${GMAIL_DEMO_RECIPIENTS:-}
@@ -250,8 +251,11 @@ services:
     # Connector syncs and document ingestion (minutes each): a backlog here never takes
     # the interactive worker's slots.
     command: ["celery", "-A", "app.tasks.worker:celery_app", "worker", "--concurrency=1", "--loglevel=INFO", "-Q", "background", "-n", "background@%h"]
-    environment: *backend-env
+    environment:
+      <<: *backend-env
+      GOOGLE_SIGNIN_CLIENT_FILE: /run/secrets/eaios-signin/client.json
     volumes:
+      - ${GOOGLE_SIGNIN_DIR:-./var/secrets/signin}:/run/secrets/eaios-signin:ro
       - ./var/connectors:/run/eaios/connectors:ro
       - ${GOOGLE_SECRETS_DIR:-./var/secrets/google}:/run/secrets/eaios-google:ro
     depends_on:
