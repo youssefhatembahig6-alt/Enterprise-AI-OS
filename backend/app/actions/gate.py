@@ -15,6 +15,7 @@ from sqlalchemy import Connection, text
 from app.actions import store
 from app.actions.render import source_sha256
 from app.config import Settings
+from app.google.mailbox import grant_sql, mailbox_owner
 from app.reporting import store as report_store
 from app.reporting.contracts import RunStatus
 from app.reporting.service import content_decision
@@ -120,10 +121,13 @@ def provider_problem(
         return "gmail_live_send_disabled"
     if origin != "user":
         return "gmail_manual_only"
+    personal = mailbox_owner(settings, owner_user_id)
     connection = conn.execute(
-        text(
+        grant_sql(
+            conn,
+            personal,
             "SELECT status, gmail_enabled, granted_scopes, generation, google_email,"
-            " authorized_by FROM google_connections"
+            " authorized_by FROM google_connections",
         )
     ).one_or_none()
     if (
@@ -140,6 +144,20 @@ def provider_problem(
         return "gmail_sender_changed"
     account = (settings.google_demo_account or "").strip().lower()
     owner = store.load_user(conn, owner_user_id)
+    if personal:
+        mapped = load_google_emails_by_local(settings.google_signin_client_file)
+        if (
+            owner is None
+            or connection.authorized_by != owner_user_id
+            or mapped.get(owner.email.lower()) != binding.sender_email
+        ):
+            return "gmail_sender_not_authorized"
+        if recipient_email is not None and (
+            recipient_email.lower() not in mapped.values()
+            or recipient_email.lower() == binding.sender_email
+        ):
+            return "recipient_not_allowlisted"
+        return None
     if (
         owner is None
         or connection.authorized_by != owner_user_id

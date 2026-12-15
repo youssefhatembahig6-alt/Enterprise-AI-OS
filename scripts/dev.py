@@ -283,9 +283,13 @@ def google_status() -> None:
                 checks[f"container user {CONTAINER_UID} can read {path.name}"] = allowed
     for name in (
         "GOOGLE_OAUTH_CLIENT_FILE", "GOOGLE_TOKEN_KEY_FILE", "GOOGLE_DEMO_TENANT",
-        "GOOGLE_DEMO_ACCOUNT", "GOOGLE_DRIVE_ALLOWED_ROOT", "GMAIL_DEMO_RECIPIENTS",
+        "GOOGLE_DEMO_ACCOUNT", "GOOGLE_DRIVE_ALLOWED_ROOT",
     ):
         checks[f".env {name} set"] = bool(values.get(name))
+    if values.get("GOOGLE_SIGNIN_DIR"):
+        checks["personal Gmail mapping present"] = (Path(values["GOOGLE_SIGNIN_DIR"]) / "accounts.json").is_file()
+    else:
+        checks[".env GMAIL_DEMO_RECIPIENTS set"] = bool(values.get("GMAIL_DEMO_RECIPIENTS"))
     for name, ok in checks.items():
         print(f"{'ok     ' if ok else 'MISSING'} {name}")
     live = values.get("GMAIL_LIVE_SEND_ENABLED", "false").lower() == "true"

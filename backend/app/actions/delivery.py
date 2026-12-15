@@ -90,12 +90,12 @@ class EmailDelivery:
     # locks) from competing with transactions queued behind those locks for the main
     # pool, which could otherwise exhaust it and stall the handoff.
     marker_engine: Engine | None = None
-    # ADR 0604: Gmail delivery. ``google_tokens(tenant_id)`` returns a Gmail access token
-    # (raises ``GoogleUnavailable``); ``on_auth_failure(tenant_id, code)`` marks the
+    # ADR 0604: Gmail delivery. ``google_tokens(tenant_id, owner)`` returns a Gmail access token
+    # (raises ``GoogleUnavailable``); ``on_auth_failure(tenant_id, code, owner)`` marks the
     # connection for reconnection after a definitive refusal.
     gmail: GmailSender | None = None
-    google_tokens: Callable[[UUID], Any] | None = None
-    on_auth_failure: Callable[[UUID, str], None] | None = None
+    google_tokens: Callable[[UUID, UUID], Any] | None = None
+    on_auth_failure: Callable[[UUID, str, UUID], None] | None = None
 
     def __post_init__(self) -> None:
         if self.marker_engine is None:
@@ -155,12 +155,13 @@ class EmailDelivery:
            the handoff releases the locks and rolls back to ``dispatching``.
         """
 
-        claimed = self._claim(execution_key, tenant_id)
-        if isinstance(claimed, str):
-            return claimed
+        claim = self._claim(execution_key, tenant_id)
+        if isinstance(claim, str):
+            return claim
+        claimed, owner = claim
         token: Any = None
         if claimed.provider == "gmail":
-            token = self._gmail_token(claimed)
+            token = self._gmail_token(claimed, owner)
             if isinstance(token, str):
                 return token
         if hook := self.hooks.get("before_smtp"):
@@ -169,10 +170,10 @@ class EmailDelivery:
         if outcome == "gmail_auth_failed" and self.on_auth_failure is not None:
             # After the handoff committed: marking the connection raises the policy epoch,
             # which must not wait on this worker's own share lock.
-            self.on_auth_failure(claimed.tenant_id, "gmail_auth_failed")
+            self.on_auth_failure(claimed.tenant_id, "gmail_auth_failed", owner)
         return outcome
 
-    def _gmail_token(self, claimed: store.OutboxRow) -> Any:
+    def _gmail_token(self, claimed: store.OutboxRow, owner: UUID) -> Any:
         """A Gmail access token, obtained outside the handoff's locks. A refusal blocks
         the send; a transient failure puts it back to ``pending`` (nothing was sent: no
         provider-attempt record exists for this attempt)."""
@@ -182,7 +183,7 @@ class EmailDelivery:
         if self.gmail is None or self.google_tokens is None:
             return self._release(claimed, "gmail_not_configured", retry=False)
         try:
-            return self.google_tokens(claimed.tenant_id)
+            return self.google_tokens(claimed.tenant_id, owner)
         except GoogleUnavailable as exc:
             transient = exc.code in ("google_unavailable",)
             return self._release(claimed, exc.code, retry=transient)
@@ -210,7 +211,7 @@ class EmailDelivery:
             self._block(conn, row, action, reason)
         return "blocked"
 
-    def _claim(self, execution_key: UUID, tenant_id: UUID) -> str | store.OutboxRow:
+    def _claim(self, execution_key: UUID, tenant_id: UUID) -> str | tuple[store.OutboxRow, UUID]:
         with tenant_transaction(self.engine, tenant_id) as conn:
             conn.execute(text("SELECT lock_tenant_policy_epoch()"))
             locked = store.lock_action_then_outbox(conn, execution_key)
@@ -259,7 +260,7 @@ class EmailDelivery:
             claimed = store.load_outbox(conn, row.execution_key)
             assert claimed is not None  # noqa: S101
             self._audit(conn, claimed, action.owner_user_id, "allow", "claimed")
-        return claimed
+        return claimed, action.owner_user_id
 
     def _block(self, conn: Any, row: store.OutboxRow, action: store.ActionRow, reason: str) -> None:
         store.update_outbox(conn, row.execution_key, status="blocked", status_reason=reason)
@@ -344,7 +345,11 @@ class EmailDelivery:
         token: Any,
     ) -> str:
         assert self.gmail is not None and version.sender_email is not None  # noqa: S101
-        if token is None or getattr(token, "generation", None) != version.connection_generation:
+        if (
+            token is None
+            or token.generation != version.connection_generation
+            or token.email != version.sender_email
+        ):
             # The token belongs to another connection generation: nothing is sent.
             self._block(conn, row, action, "gmail_sender_changed")
             return "blocked"

@@ -82,6 +82,7 @@ from app.documents import store
 from app.documents.parsers import ParseFailed, detect
 from app.documents.storage import object_key
 from app.repositories.audit import record_audit_event
+from app.security.google_accounts import load_accounts
 
 __all__ = [
     "DriveSyncService",
@@ -126,6 +127,8 @@ def resolve_permissions(
     conn: Connection,
     perms: list[DrivePermission],
     memberships: dict[str, frozenset[str] | None] | None = None,
+    *,
+    google_users: dict[str, str] | None = None,
 ) -> Resolved:
     """``memberships`` maps a Google group email to its verified member emails, or to
     ``None`` when membership could not be verified in this run."""
@@ -142,7 +145,8 @@ def resolve_permissions(
             continue
         email = (p.email or "").strip().lower()
         if p.type == "user" and email:
-            uid = conn.execute(text("SELECT id FROM users WHERE email = :e"), {"e": email}).scalar()
+            local = google_users.get(email) if google_users is not None else email
+            uid = conn.execute(text("SELECT id FROM users WHERE email = :e"), {"e": local}).scalar()
             if uid is None:
                 unresolved.append({"type": "user", "email": email, "reason": "no_tenant_user"})
             else:
@@ -165,7 +169,11 @@ def resolve_permissions(
             elif members:
                 for u in conn.execute(
                     text("SELECT id FROM users WHERE email = ANY(:emails)"),
-                    {"emails": sorted(members)},
+                    {
+                        "emails": sorted(members)
+                        if google_users is None
+                        else [google_users[m.lower()] for m in members if m.lower() in google_users]
+                    },
                 ).all():
                     group_grants.add((u.id, gid, email))
         else:
@@ -391,7 +399,14 @@ class DriveSyncService(FencedSyncBase):
         jobs: list[UUID] = []
         with tenant_transaction(self._engine, source.tenant_id, requested_by) as conn:
             self._fence(conn, source, outcome)  # nothing below runs for a stale attempt
-            resolved = resolve_permissions(conn, perms, groups) if perms is not None else None
+            google_users = None
+            if source.auth_mode == "google_oauth" and self._settings.google_signin_client_file:
+                google_users = load_accounts(self._settings.google_signin_client_file)
+            resolved = (
+                resolve_permissions(conn, perms, groups, google_users=google_users)
+                if perms is not None
+                else None
+            )
             perm_fp = _fingerprint(source, resolved) if resolved else None
             unresolved = json.dumps(list(resolved.unresolved) if resolved else [])
             document_id = existing.document_id if live_doc else None

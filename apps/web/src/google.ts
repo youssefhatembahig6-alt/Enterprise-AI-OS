@@ -31,6 +31,8 @@ export interface ServiceStatus {
 }
 
 export interface GmailStatus extends ServiceStatus {
+  personal?: boolean;
+  can_manage?: boolean;
   live_send_enabled: boolean;
   sender: string | null;
   can_send: boolean;
@@ -167,7 +169,7 @@ export function cardView(status: GoogleStatus | null, service: Service): CardVie
   const purpose = service === "drive" ? "Search company PDFs" : "Send approved emails";
   if (!status) return { service, name, purpose, line: "Checking…", tone: "muted", action: null };
   const s = status[service];
-  const manage = status.can_manage;
+  const manage = service === "gmail" ? (status.gmail.can_manage ?? status.can_manage) : status.can_manage;
   if (!status.available) {
     return {
       service,

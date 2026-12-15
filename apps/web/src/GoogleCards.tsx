@@ -202,7 +202,7 @@ export function GoogleCards({
           <div className="row glogo-row">
             {managing === "drive" ? <DriveLogo /> : <GmailLogo />}
             <p>
-              {status.account ?? "Connected account"}
+              {(managing === "gmail" ? status.gmail.sender : status.account) ?? "Connected account"}
               <br />
               <span className="muted">{m.line}</span>
             </p>
@@ -214,8 +214,7 @@ export function GoogleCards({
             </p>
           ) : (
             <p className="muted">
-              Gmail sends only drafts a person reviewed and approved, to allowed recipients
-              {status.gmail.allowed_recipients.length ? ` (${status.gmail.allowed_recipients.join(", ")})` : ""}.{" "}
+              Gmail sends only drafts you approve. Recipients must have access to the report or its sources.{" "}
               {status.gmail.live_send_enabled ? "Live sending is on." : "Live sending is switched off on the server."}
             </p>
           )}
@@ -245,7 +244,7 @@ export function GoogleCards({
                 </button>
               </div>
             </div>
-          ) : status.can_manage ? (
+          ) : (managing === "gmail" ? status.gmail.can_manage ?? status.can_manage : status.can_manage) ? (
             <div className="row end wrap">
               {managing === "drive" ? (
                 <button type="button" className="btn" disabled={busy} onClick={() => void run(() => google.syncDrive(token), "Drive sync started")}>
@@ -260,9 +259,9 @@ export function GoogleCards({
               >
                 Disconnect {m.name}
               </button>
-              <button type="button" className="btn danger" disabled={busy} onClick={() => setConfirmAll(true)}>
+              {status.can_manage && !status.gmail.personal && <button type="button" className="btn danger" disabled={busy} onClick={() => setConfirmAll(true)}>
                 Disconnect Google entirely…
-              </button>
+              </button>}
             </div>
           ) : (
             <p className="muted">Only the workspace's Google operator can change this connection.</p>

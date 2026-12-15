@@ -25,6 +25,7 @@ import httpx
 import jwt
 
 from app.config import Settings
+from app.connectors.drive import HttpDriveClient
 
 DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.readonly"
 GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.send"
@@ -238,6 +239,21 @@ class GoogleOAuth:
             timeout=httpx.Timeout(timeout, connect=min(5.0, timeout)),
             transport=self._transport,
             follow_redirects=False,
+        )
+
+    def drive_for_transfer(self, access: str) -> HttpDriveClient:
+        """Use the newly consented token only for checking the replacement folder."""
+
+        class Grant:
+            def token(self) -> str:
+                return access
+
+        return HttpDriveClient(
+            {},
+            tokens=Grant(),
+            api=self.endpoints.drive_api,
+            transport=self._transport,
+            timeout=self.settings.google_http_timeout_seconds,
         )
 
     def _post(self, url: str, data: dict[str, str]) -> httpx.Response:

@@ -110,3 +110,11 @@ test("Gmail recipients must be on the allowlist; Gmail delivery states read as G
   assert.match(statusText({ status: "uncertain", provider: "gmail" }), /will not be re-sent/);
   assert.equal(statusText({ status: "delivered", provider: "gmail" }), "Accepted by Gmail");
 });
+
+test("personal Gmail consent does not grant Drive management", () => {
+  const s = status({ can_manage: false, account: null }, {}, { personal: true, can_manage: true });
+  assert.equal(cardView(s, "gmail").action?.kind, "connect");
+  assert.equal(cardView(s, "drive").action?.kind, "info");
+  s.gmail.state = "reconnect";
+  assert.equal(cardView(s, "gmail").action?.kind, "reconnect");
+});

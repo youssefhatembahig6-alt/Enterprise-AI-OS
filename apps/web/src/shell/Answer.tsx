@@ -201,7 +201,7 @@ function EmailModal({
     setBusy(true);
     setError(null);
     try {
-      let draft = await prepareEmailDraft(token, runId, to, provider);
+      let draft = await prepareEmailDraft(token, runId, to, gmail?.personal ? "gmail" : provider);
       const wantSubject = subject.trim() && subject.trim() !== draft.subject ? subject.trim() : null;
       if ((wantSubject || note.trim()) && !draft.content_withheld && draft.body !== null) {
         try {
@@ -226,13 +226,24 @@ function EmailModal({
       setBusy(false);
     }
   };
+  if (gmail?.personal && !gmailUsable) {
+    return (
+      <Modal label="Connect Gmail" onClose={onClose}>
+        <h2>Connect Gmail</h2>
+        <p>{!gmail.connector_enabled || !gmail.live_send_enabled
+          ? "Gmail sending is turned off for this workspace."
+          : "Open New Chat and connect Gmail with the Google account you used to sign in."}</p>
+        <button className="btn" onClick={onClose}>Close</button>
+      </Modal>
+    );
+  }
   return (
     <Modal label={`Email ${title}`} onClose={onClose}>
       <h2>{driveAnswer ? "Prepare email" : "Send email"}</h2>
       <p className="muted">
         This only makes a draft. It waits in <b>Approvals</b> and nothing is sent until you approve this exact version.
       </p>
-      {gmail && (gmailUsable || gmail.state === "connected") ? (
+      {gmail?.personal ? <p>From {gmail.sender} via Gmail</p> : gmail && (gmailUsable || gmail.state === "connected") ? (
         <fieldset className="send-with">
           <legend className="l">Send with</legend>
           <label>

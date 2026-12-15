@@ -83,6 +83,6 @@ def gmail_delivery(
         "gmail": HttpGmailSender(
             google.oauth.endpoints.gmail_send, settings.google_http_timeout_seconds, transport
         ),
-        "google_tokens": lambda tenant_id: google.access_token(tenant_id, "gmail"),
+        "google_tokens": lambda tenant_id, owner: google.access_token(tenant_id, "gmail", owner),
         "on_auth_failure": google.mark_reconnect,
     }
