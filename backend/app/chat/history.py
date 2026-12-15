@@ -293,7 +293,7 @@ class ChatHistory:
                     " FROM chat_turns t"
                     " LEFT JOIN report_runs r"
                     "   ON r.id = t.run_id AND r.tenant_id = t.tenant_id"
-                    "   AND r.user_id = t.owner_user_id"
+                    "   AND r.owner_user_id = t.owner_user_id"
                     " WHERE t.tenant_id = :t AND t.owner_user_id = :u AND t.conversation_id = :c"
                     " ORDER BY t.created_at, t.id"
                 ),
