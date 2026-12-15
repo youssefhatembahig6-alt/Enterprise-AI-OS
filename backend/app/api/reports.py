@@ -48,7 +48,7 @@ from app.reporting.contracts import (
     Step,
 )
 from app.reporting.model_client import ModelClient
-from app.reporting.requirements import is_order_identity_question
+from app.reporting.requirements import classify_order, is_order_identity_question
 from app.reporting.router import _TOPIC, _YEAR_ONLY, extract_periods, unsupported_reason
 from app.reporting.service import AccessLost, ReportService, RunNotFound, sse_frame
 from app.reporting.workflow import SUPPORTED_REPORT
@@ -182,12 +182,19 @@ def _read(
         except TranslationFailed as exc:
             logger.warning("question_translation_failed", extra={"reason": exc.code})
             return _Read(None)
-    if is_settled(english) and not quote:
-        return _Read(english)
-    reading = read_question(model, english, earlier, quoted=quote)
-    if reading is None or not reading.parts:
-        return _Read(english, reading)
-    first, *rest = reading.parts
+    order = classify_order(english)
+    if order.kind == "mixed":
+        if not order.parts or quote or earlier:
+            return _Read(english)
+        first, *rest = order.parts
+        reading = None
+    else:
+        if is_settled(english) and not quote:
+            return _Read(english)
+        reading = read_question(model, english, earlier, quoted=quote)
+        if reading is None or not reading.parts or order.kind == "record":
+            return _Read(english, reading)
+        first, *rest = reading.parts
     if arabic:
         # The client asks the other parts next, so they go back in Arabic: answered in English
         # otherwise. Checked like every Arabic answer; when that fails the message stays whole.
@@ -249,19 +256,32 @@ def _choose(
         route = ChatRoute("clarify", "model_unclear_follow_up")
         message = clarifying_question(enabled)
         return route, typed, f"{CLARIFY}\n{message}" if arabic else message
-    if reading and reading.follow_up and reading.about != "sales":
-        english = reading.question or english  # "and in the UAE?" says nothing alone
-    route = route_chat(english, enabled, reading)
     if (
-        planner
-        and route.route == "report"
-        and is_order_identity_question(english)
-        and (enabled is None or RUN_KIND_PACK["documents"] in enabled)
+        reading
+        and reading.follow_up
+        and reading.question
+        and not is_order_identity_question(english)
+        and (reading.about != "sales" or is_order_identity_question(reading.question))
     ):
-        # Individual order/invoice lookups cannot be answered by aggregate SQL even for
-        # SQL-granted readers; route to authorized document retrieval (never YTD totals).
-        route = ChatRoute("documents", f"{route.reason}_order_identity")
-    elif (
+        english = reading.question
+    route = route_chat(english, enabled, reading)
+    if route.reason in ("order_record_unavailable", "mixed_order_request"):
+        if route.reason == "mixed_order_request":
+            message = (
+                "Please ask for the aggregate report and the individual order or invoice "
+                "separately. Include the relevant customer and period in each question."
+            )
+            if arabic:
+                message = (
+                    "اطلب التقرير الإجمالي وتفاصيل الطلب أو الفاتورة في سؤالين منفصلين "
+                    "مع تحديد العميل والفترة لكل سؤال."
+                )
+        else:
+            message = "Individual order and invoice details require document access."
+            if arabic:
+                message = "تتطلب تفاصيل الطلب أو الفاتورة صلاحية الوصول إلى المستندات."
+        return route, typed, message
+    if (
         route.route == "report"
         and _SALES_RECORD.search(english)
         and sales_allowed is not None

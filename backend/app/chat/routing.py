@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING, Literal
 
 from app.legal.extract import question_clause_kinds
 from app.reporting import snapshot
-from app.reporting.requirements import asks_margin
+from app.reporting.requirements import OrderRequest, asks_margin, classify_order
 from app.reporting.router import (
     _MONTH_RE,
     _TOPIC,
@@ -264,10 +264,7 @@ _RECORD_FACT = re.compile(
     r"\b(?:list price|sales targets?|target attainment|(?:training|average) score|"
     r"(?:allocated|allocation of the) budget|budget allocated|"
     r"which skus? make up|product line|generations? of|"
-    r"customer accounts? (?:are )?recorded in|"
-    r"which (?:order|was the (?:largest|biggest|highest|smallest) (?:\w+ ){0,2}order)|"
-    r"which invoice|"
-    r"on what date was the (?:largest|biggest|highest|smallest) (?:\w+ ){0,2}order)\b|"
+    r"customer accounts? (?:are )?recorded in)\b|"
     r"\b(?:unit price|price|cost)\b[^?]{0,40}\b[a-z]{2,8}-\d+\b|"
     r"\b[a-z]{2,8}-\d+\b[^?]{0,40}\b(?:unit price|price|cost)\b|"
     r"\b(?:books|accounts) (?:are |be |do )?clos(?:e|ed)\b",
@@ -275,7 +272,7 @@ _RECORD_FACT = re.compile(
 )
 
 
-def _company_handler(text: str) -> tuple[Handler, str] | None:
+def _company_handler(text: str, order: OrderRequest) -> tuple[Handler, str] | None:
     """The company handler the question names, or None when it names none."""
 
     if _LEGAL.search(text):
@@ -284,6 +281,14 @@ def _company_handler(text: str) -> tuple[Handler, str] | None:
         return "documents", "contract_documents"
     if _CODE.search(text):
         return "code", "repository_terms"
+    if order.kind == "mixed":
+        return "documents", "mixed_order_request"
+    if order.kind == "record":
+        return "documents", "order_record"
+    if order.kind == "aggregate" and re.search(
+        r"\b(?:commentary|memo|handbook|policy|guide|document)\b", text, re.I
+    ):
+        return "documents", "record_fact"
     if _RECORD_FACT.search(text) or snapshot.FAMILY_RANK.search(text):
         return "documents", "record_fact"
     if snapshot.FISCAL.search(text) and re.search(r"\b(?:fulfilled|net) sales\b", text, re.I):
@@ -316,6 +321,8 @@ def _company_handler(text: str) -> tuple[Handler, str] | None:
         and not (extract_periods(text) or _YEAR_ONLY.search(text))
     ):
         return "documents", "sales_policy"
+    if order.kind == "aggregate" and not _WHY.search(text):
+        return "report", "sales_terms"
     if sales:
         return "report", "sales_terms"
     if _asks_for_figures(text):
@@ -347,6 +354,8 @@ _READ_AS: dict[str, Handler] = {
 _RULES_DECIDE = frozenset(
     {
         "record_fact",
+        "order_record",
+        "mixed_order_request",
         "fiscal_sales",
         "contract_terms",
         "contract_documents",
@@ -363,7 +372,10 @@ _RULES_DECIDE = frozenset(
 def company_handler(text: str, reading: Reading | None) -> tuple[Handler, str] | None:
     """The rules' handler, corrected by the model's reading where that is safe."""
 
-    named = _company_handler(text)
+    order = classify_order(text)
+    named = _company_handler(text, order)
+    if named == ("report", "sales_terms") and order.kind == "aggregate":
+        return named
     read = _READ_AS.get(reading.about) if reading else None
     if read is None or (named and (named[0] == read or named[1] in _RULES_DECIDE)):
         return named
@@ -445,6 +457,10 @@ def route_chat(
     company = company_handler(text, reading)
     if company is not None:
         handler, reason = company
+        if reason == "mixed_order_request":
+            return ChatRoute("clarify", reason)
+        if reason == "order_record" and not on(handler):
+            return ChatRoute("clarify", "order_record_unavailable")
         if on(handler):
             return ChatRoute(handler, reason)
         # The named handler is not enabled for this tenant: fall back to the nearest

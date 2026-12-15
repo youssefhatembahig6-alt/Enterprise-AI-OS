@@ -15,7 +15,9 @@ state of the development shell: same app name, so the same user-data folder.
 
 from __future__ import annotations
 
+import filecmp
 import json
+import re
 import os
 import platform
 import shutil
@@ -52,9 +54,36 @@ def _electron() -> Path:
     return Path(lines[-1].removeprefix("path:"))
 
 
+def package_manifest() -> dict[str, str]:
+    source = json.loads((DESKTOP / "package.json").read_text(encoding="utf-8"))
+    lock = json.loads((ROOT / "package-lock.json").read_text(encoding="utf-8"))
+    if source["version"] != lock["packages"]["apps/desktop"]["version"]:
+        sys.exit("desktop version disagrees with package-lock.json")
+    git = shutil.which("git") or sys.exit("git is required for desktop build metadata")
+    revision = subprocess.check_output([git, "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    if not re.fullmatch(r"[a-f0-9]{40}", revision):
+        sys.exit("missing build revision")
+    manifest = {key: source[key] for key in ("name", "version", "description", "main", "type")}
+    manifest.update(desktopName=f"{APP_ID}.desktop", buildRevision=revision)
+    return manifest
+
+
+def verify_assets(resources: Path) -> None:
+    index = (resources / "web" / "index.html").read_text(encoding="utf-8")
+    assets = re.findall(r'(?:src|href)="(/?assets/[^"]+)"', index)
+    if not assets:
+        sys.exit("desktop web build contains no bundled assets")
+    for asset in ["index.html", *assets]:
+        relative = asset.lstrip("/")
+        target = resources / "web" / relative
+        if not target.is_file() or not filecmp.cmp(WEB_DIST / relative, target, shallow=False):
+            sys.exit(f"desktop web asset missing or stale: {relative}")
+
+
 def build() -> Path:
     if platform.system() not in ("Linux", "Windows"):
         sys.exit("packaging is supported on Linux and Windows; use `npm start -w @eaios/desktop`")
+    manifest = package_manifest()
     if not (ROOT / "node_modules").exists():
         _npm("ci", "--no-audit", "--no-fund")
     _npm("run", "build", "-w", "@eaios/web")
@@ -68,9 +97,7 @@ def build() -> Path:
     (resources / "default_app.asar").unlink(missing_ok=True)
     shutil.copytree(DESKTOP / "dist" / "src", resources / "app" / "dist" / "src")
     shutil.copytree(WEB_DIST, resources / "web")
-    source = json.loads((DESKTOP / "package.json").read_text(encoding="utf-8"))
-    manifest = {key: source[key] for key in ("name", "version", "description", "main", "type")}
-    manifest["desktopName"] = f"{APP_ID}.desktop"  # Linux: ties the window to its menu entry
+    verify_assets(resources)
     (resources / "app" / "package.json").write_text(json.dumps(manifest, indent=2) + "\n")
     shutil.copy2(DESKTOP / "assets" / "icon.svg", resources / "icon.svg")
     print(f"built {target / EXE}")

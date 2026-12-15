@@ -21,10 +21,17 @@ import json
 import re
 from dataclasses import dataclass, field, replace
 from datetime import date
+from typing import Literal
 
 from app.reporting import analysis as an
 from app.reporting.contracts import Period
-from app.reporting.router import extract_periods, span
+from app.reporting.router import (
+    _extract_periods_and_mask,
+    has_undated_days,
+    has_unsupported_relative,
+    natural_relative_period,
+    span,
+)
 
 _NUMBERS = {
     "one": 1,
@@ -223,6 +230,7 @@ class Needs:
     statuses: tuple[str, ...] = ()
     status_breakdown: bool = False  # asks both total/listed orders and a specific status count
     order_identity: bool = False  # asks for an individual order/invoice ID or order date
+    department_filter: bool = False  # asks to filter/split by department (not in sales SQL)
 
     @property
     def beyond_totals(self) -> bool:
@@ -243,6 +251,7 @@ class Needs:
             or self.statuses
             or self.status_breakdown
             or self.order_identity
+            or self.department_filter
             or len(self.periods) > 1
         )
 
@@ -297,21 +306,22 @@ def _entities(question: str, vocab: an.Vocab) -> list[tuple[str, str]]:
 def _named_periods(question: str) -> list[Period]:
     """Periods named in the question, with a lone year lent to "Q1 and Q2" or "January"."""
 
-    found = {(p.start, p.end): p for p in extract_periods(question)}
+    extracted, masked = _extract_periods_and_mask(question)
+    found = {(p.start, p.end): p for p in extracted}
     years = sorted({int(y) for y in _YEARS.findall(question)})
     if len(years) == 1:
         year = years[0]
-        for match in _BARE_QUARTER.finditer(question):
+        for match in _BARE_QUARTER.finditer(masked):
             q = int(match.group(1))
             period = span((year, 3 * q - 2), (year, 3 * q))
             if period is not None:
                 found.setdefault((period.start, period.end), period)
-        for match in _BARE_MONTH.finditer(question):
+        for match in _BARE_MONTH.finditer(masked):
             month = list(calendar.month_name).index(match.group(1).capitalize())
             period = span((year, month), (year, month))
             if period is not None:
                 found.setdefault((period.start, period.end), period)
-    halves = re.finditer(r"\bH([12])\b(?:\s+(\d{4}))?", question, re.I)
+    halves = re.finditer(r"\bH([12])\b(?:\s+(\d{4}))?", masked, re.I)
     for match in halves:
         year_text = match.group(2) or (str(years[0]) if len(years) == 1 else None)
         if year_text is None:
@@ -389,10 +399,15 @@ def read_needs(question: str, vocab: an.Vocab) -> Needs:
         statuses=asked_statuses(text),
         status_breakdown=status_breakdown,
         order_identity=is_order_identity_question(text),
+        department_filter=bool(_DEPARTMENT.search(text)),
     )
 
 
 _TIER_WORD = re.compile(r"\btiers?\b|\bفئ[ةه]\b", re.I)
+_DEPARTMENT = re.compile(
+    r"\b(?:departments?|divisions?)\b|(?<!\w)(?:ال)?(?:قسم|أقسام|اقسام|إدار[ةه]|ادار[ةه])(?!\w)",
+    re.I,
+)
 
 # Order statuses named in the question. "including pending orders" adds them to the
 # fulfilled orders; "pending orders" alone means those orders only; "all orders" or
@@ -420,35 +435,102 @@ _TOTAL_AND_STATUS = re.compile(
     r"[^?]{0,30}\b(?:fulfill?ed|cancell?ed|pending)\b",
     re.I,
 )
-# Individual order/invoice identity, payment status, or placement date: aggregate SQL
-# cannot identify one transaction row, so route to authorized documents or abstain safely.
-_ORDER_ID_CODE = re.compile(r"\b(?:INV|SO|ORD|PO)-\d{3,}\b", re.I)
-_ORDER_VALUE_ASK = re.compile(
-    r"\b(?:value|amount|size|total|share|percentage|revenue|sales)\s+of\s+"
-    r"(?:the\s+|their\s+|its\s+)?(?:single\s+)?(?:largest|biggest|highest|smallest)\s+"
-    r"(?:\w+\s+){0,2}orders?\b",
+# References and attributes identify a record even when its amount is also requested.
+_ORDER_ID_CODE = re.compile(r"\b(?:INV|SO|ORD|PO)-\d{3,}\b|\b(?:order|invoice)\s+#\d+\b", re.I)
+_RECORD = r"(?:order|invoice)"
+_RANKED = (
+    r"(?:largest|biggest|highest|smallest|lowest|latest|last|first|most recent)"
+    r"(?:[- ](?:value|valued|single|sales|purchase|fulfilled|paid|unpaid|open|overdue)){0,3} "
+    + _RECORD
+)
+_DIMENSION = (
+    r"(?:status(?:es)?|counts?|types?|categories|months?|years?|dates?|volumes?|values?|amounts?)"
+)
+_METRIC_OF = r"(?:value|amount|size|total|share|percentage|revenue|sales|average|count) of"
+_RECORD_DETAIL = re.compile(
+    rf"\bwhich {_RECORD}\b(?! {_DIMENSION}\b)|"
+    r"\b(?:(?:which|what) (?:is|was)|identify|find|show|name|give me|list) "
+    rf"(?![^?]{{0,65}}\b{_METRIC_OF}\b)[^?]{{0,65}}?\b{_RANKED}\b"
+    rf"(?! (?:{_DIMENSION}|worth|as a|size|share|total|revenue)\b)|"
+    rf"\b{_RECORD}'s (?:status|date|customer|payment|due date)\b|"
+    rf"\b(?:when|what (?:day|date)|who|which (?:customer|client))\b"
+    rf"[^?]{{0,85}}\b{_RECORD}\b(?! {_DIMENSION}\b)|"
+    rf"\b{_RECORD}\b(?:'s)? (?:id|number|reference|placed by|belongs to|for which customer)\b|"
+    # "Do not substitute the order date for the invoice issue date" names two fields.
+    r"\b(?:id|number|date(?! for (?:the )?(?:invoice issue|order) date\b)|"
+    r"customer|client|buyer|status) (?:of|for|on) "
+    rf"(?:its|that|this|our|the|their) (?:\w+ ){{0,4}}{_RECORD}\b|"
+    rf"\b(?:its|this|that|the|their|our) (?:\w+ ){{0,4}}{_RECORD}\b(?:'s)? "
+    r"(?:payment status|due date|placement date|customer|paid|unpaid|settled|overdue|open|due|"
+    r"placed|issued)\b|"
+    rf"\b{_RANKED}\b(?:'s)? (?:status|date|invoice|customer|payment|due|paid|settled|placed)\b|"
+    r"\b(?:is|was|has) [^?]{0,60}\binvoice\b[^?]{0,80}\b(?:paid|overdue|unpaid|open|settled|due)\b|"
+    r"\b(?:تاريخ|رقم|موعد|من صاحب|متى) (?:\w+ ){0,3}(?:ال)?(?:طلب|فاتورة)\b",
     re.I,
 )
-_ORDER_IDENTITY = re.compile(
-    r"\bwhich\s+(?:order|was\s+the\s+(?:largest|biggest|highest|smallest)\s+(?:\w+\s+){0,2}order)\b|"
-    r"\bwhat\s+was\b[^?]{0,80}\b(?:largest|biggest|highest|smallest)\s+(?:\w+\s+){0,2}order\b|"
-    r"\bwhich\s+invoice\b|"
-    r"\b(?:on\s+)?what\s+date\s+was\b[^?]{0,80}\borders?\b|"
-    r"\bstatus\s+of\s+(?:its|the)\s+invoice\b|"
-    r"\bis\s+(?:the\s+)?invoice\s+(?:for|of)\b[^?]{0,80}\b(?:paid|overdue|unpaid|open|settled)\b",
+_RELATED_DETAIL = re.compile(
+    r"\b(?:who placed it|when was it (?:placed|issued|paid)|was it (?:paid|settled)|"
+    r"its (?:id|number|status|due date|payment status|customer)|which one was it)\b",
     re.I,
 )
+_RANKED_VALUE = re.compile(
+    rf"\b{_METRIC_OF} [^?]{{0,40}}\b{_RANKED}\b|"
+    rf"\b{_RANKED}\b (?:value|amount|size|worth|as a percentage|share)\b|"
+    rf"\b(?:share|percentage) of [^?]{{0,60}}\b{_RANKED}\b",
+    re.I,
+)
+_ORDER_METRIC = re.compile(
+    r"\b(?:how many|count|number of|most|fewest|total|average) (?:\w+ ){0,3}(?:orders|invoices)\b|"
+    r"\b(?:order|invoice) (?:counts?|status(?:es)?|volumes?)\b|"
+    r"\b(?:orders|invoices) (?:by|per|grouped|placed|fulfilled)\b|"
+    r"\b(?:إجمالي|عدد) .*?(?:الطلب|الطلبات|الفواتير)\b",
+    re.I,
+)
+# Split only independent clauses. A qualifier on either side may apply to both:
+# never silently expand a customer's or period's scope by dropping it.
+_JOIN = re.compile(r"\s*(?:[,;?] ?(?:and )?|\band\b)\s*", re.I)
+_TOTAL = re.compile(r"\b(?:total|net|gross|overall) (?:revenue|sales|orders|invoices)\b", re.I)
+_SIMPLE_TOTAL = re.compile(
+    r"(?:(?:show|give me|what is|what was) )?(?:the )?"
+    r"(?:total|net|gross|overall) (?:revenue|sales|orders|invoices)[?.]?",
+    re.I,
+)
+_SIMPLE_RECORD = re.compile(
+    rf"(?:identify|find|show|name|which was|what was) (?:the |our )?{_RANKED}[?.]?", re.I
+)
+
+
+@dataclass(frozen=True, slots=True)
+class OrderRequest:
+    kind: Literal["record", "aggregate", "mixed", "other"]
+    parts: tuple[str, ...] = ()
+
+
+def classify_order(question: str) -> OrderRequest:
+    text = " ".join(question.replace("\u2019", "'").split())
+    clauses = [part for part in _JOIN.split(text) if part]
+    records = {
+        i for i, c in enumerate(clauses) if _ORDER_ID_CODE.search(c) or _RECORD_DETAIL.search(c)
+    }
+    if not records:
+        if _RANKED_VALUE.search(text):
+            return OrderRequest("record" if _RELATED_DETAIL.search(text) else "aggregate")
+        return OrderRequest("aggregate" if _ORDER_METRIC.search(text) else "other")
+    for i, clause in enumerate(clauses):
+        if i in records or not (_TOTAL.search(clause) or _ORDER_METRIC.search(clause)):
+            continue
+        if (
+            len(clauses) == 2
+            and _SIMPLE_TOTAL.fullmatch(clause)
+            and _SIMPLE_RECORD.fullmatch(clauses[1 - i])
+        ):
+            return OrderRequest("mixed", tuple(clauses))
+        return OrderRequest("mixed")
+    return OrderRequest("record")
 
 
 def is_order_identity_question(question: str) -> bool:
-    """Whether the question asks about a specific order or invoice record rather than an
-    aggregate sales metric."""
-
-    if _ORDER_ID_CODE.search(question):
-        return True
-    if _ORDER_VALUE_ASK.search(question):
-        return False
-    return bool(_ORDER_IDENTITY.search(question))
+    return classify_order(question).kind in ("record", "mixed")
 
 
 _STATUS_NOT = re.compile(r"\b(?:exclud(?:e|es|ing)|without|not|except|no)\s+(?:the\s+)?$", re.I)
@@ -511,7 +593,8 @@ _NOT_IN_DATA = re.compile(
     r"\b(?:profit\w*|margins?|costs?|cogs|expenses?|forecast\w*|predict\w*|projections?|"
     r"targets?|quotas?|budgets?|refunds?|returns?|exchange\s+rates?|currenc\w*|"
     r"pounds|euros?|commissions?|churn|satisfaction|discounts?|salaries|salary|payroll|"
-    r"sales\s*reps?|salespe\w+|inventory|stock)\b|الربح|الهامش|التكلفة|توقع",
+    r"sales\s*reps?|salespe\w+|inventory|stock|departments?|divisions?)\b"
+    r"|الربح|الهامش|التكلفة|توقع|(?:ال)?قسم|(?:ال)?إدار[ةه]",
     re.I,
 )
 
@@ -747,6 +830,8 @@ def unmet(plan: an.Plan, needs: Needs) -> list[str]:
         out.append("both total orders across all statuses and the breakdown by order status")
     if needs.order_identity:
         out.append("the specific order or invoice identifier and date")
+    if needs.department_filter:
+        out.append("the requested department filter (sales data has no department field)")
     if needs.statuses and plan.statuses and not set(needs.statuses) <= set(plan.statuses):
         missing = [s.lower() for s in needs.statuses if s not in plan.statuses]
         out.append(f"counting {' and '.join(missing)} orders")
@@ -787,7 +872,10 @@ def rule_plan(question: str, needs: Needs, reference: date, latest: Period | Non
     named = list(needs.periods)
     periods: dict[str, object]
     days = [p for p in named if p.kind == "days"]
-    if len(named) >= 2:
+    if has_undated_days(text) or has_unsupported_relative(text):
+        # Never silently fall back to an annual or YTD total for an undated or unsupported period.
+        periods = {}
+    elif len(named) >= 2:
         # Named periods are compared; split by their own step, the rules of read_plan make
         # them the groups (or one span when they run back to back).
         outer = [p for p in named if all(p.start <= q.start and q.end <= p.end for q in named)]
@@ -800,13 +888,15 @@ def rule_plan(question: str, needs: Needs, reference: date, latest: Period | Non
     elif named:
         whole = max(named, key=lambda p: (p.end - p.start).days)
         periods = {"one": _period_text(whole)}
+    elif rel := natural_relative_period(text, reference):
+        periods = {"one": _period_text(rel)}
     elif years := sorted({int(y) for y in _YEARS.findall(text)}):
         periods = {"from": str(years[0]), "to": str(years[-1])}
     elif latest is not None:
         periods = {"one": latest.label}
     else:
         periods = {"one": str(reference.year)}
-    if days and len(days) == len(named) and len(days) >= 2:
+    if periods and days and len(days) == len(named) and len(days) >= 2:
         periods = {"each": [p.label for p in days]}
     filters: dict[str, list[str]] = {}
     for dim, value in needs.entities:

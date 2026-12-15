@@ -336,15 +336,35 @@ class EventRow:
     payload: dict[str, Any]
 
 
+def duration_ms(start: datetime | None, end: datetime | None) -> int | None:
+    if start is None or end is None:
+        return None
+    return max(0, (end - start) // timedelta(milliseconds=1))
+
+
 def events_after(conn: Connection, run_id: UUID, after: int, limit: int = 200) -> list[EventRow]:
     rows = conn.execute(
         text(
-            "SELECT seq, event_type, version, payload FROM report_run_events"
-            " WHERE run_id = :r AND seq > :after ORDER BY seq LIMIT :limit"
+            "SELECT e.seq, e.event_type, e.version, e.payload, r.created_at, r.finished_at"
+            " FROM report_run_events e LEFT JOIN report_runs r"
+            " ON e.event_type = 'done' AND r.id = e.run_id"
+            " WHERE e.run_id = :r AND e.seq > :after ORDER BY e.seq LIMIT :limit"
         ),
         {"r": run_id, "after": after, "limit": limit},
     ).all()
-    return [EventRow(r.seq, EventType(r.event_type), r.version, r.payload) for r in rows]
+    events = []
+    for row in rows:
+        payload = row.payload
+        # A no-sources refusal must have the same payload for absent and
+        # inaccessible documents. Keep precise timing out of refusal frames.
+        if row.finished_at is not None and payload.get("outcome") != "abstained":
+            payload = {
+                **payload,
+                "finished_at": row.finished_at.isoformat(),
+                "duration_ms": duration_ms(row.created_at, row.finished_at),
+            }
+        events.append(EventRow(row.seq, EventType(row.event_type), row.version, payload))
+    return events
 
 
 def asked_in_arabic(conn: Connection, run_id: UUID) -> bool:

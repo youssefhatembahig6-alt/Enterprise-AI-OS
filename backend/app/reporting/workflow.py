@@ -95,7 +95,15 @@ from app.reporting.prompts import (
     router_messages,
     sql_messages,
 )
-from app.reporting.router import day_period, latest_period, route, span, unsupported_reason
+from app.reporting.router import (
+    day_period,
+    has_undated_days,
+    has_unsupported_relative,
+    latest_period,
+    route,
+    span,
+    unsupported_reason,
+)
 from app.reporting.semantics import QuerySemantics, SemanticVerifier, check_probe
 from app.reporting.sql_guard import SqlRejected, ValidatedSql, validate_sql
 from app.repositories.audit import record_audit_event
@@ -479,6 +487,13 @@ class ReportWorkflow:
                 and (annual := snapshot.fiscal_total(question, first, reference))
             ):
                 return self._direct_plan(state, annual)
+            if (
+                first
+                and not state.get("fallback")
+                and self.deps.executor is not None
+                and snapshot.fiscal_span(question, first, reference) is not None
+            ):
+                return None
             terminal = self._abstain(AbstentionCode.CLARIFICATION_NEEDED, "fiscal_scope")
             terminal["messages"] = (
                 "For a fiscal total, specify fulfilled net sales and all 12 covered months "
@@ -534,6 +549,12 @@ class ReportWorkflow:
     def route(self, state: RunState) -> dict[str, Any]:
         profile = state["profile"]
         reference: date = state["dataset"]["reference_date"]
+        if req.is_order_identity_question(state["question"]):
+            return {
+                "terminal": self._abstain(
+                    AbstentionCode.UNSUPPORTED_REQUEST, "individual_order_identity"
+                )
+            }
         if direct := self._snapshot_route(state, reference):
             return direct
         fixed = read_fixed(state["question"])
@@ -545,10 +566,10 @@ class ReportWorkflow:
             terminal = self._abstain(AbstentionCode.UNSUPPORTED_REQUEST, "no_cost_field")
             terminal["messages"] = (MARGIN_MESSAGE, MARGIN_MESSAGE_AR)
             return {"terminal": terminal}
-        if req.is_order_identity_question(state["question"]):
+        if has_undated_days(state["question"]) or has_unsupported_relative(state["question"]):
             return {
                 "terminal": self._abstain(
-                    AbstentionCode.UNSUPPORTED_REQUEST, "individual_order_identity"
+                    AbstentionCode.CLARIFICATION_NEEDED, "undated_or_unsupported_period"
                 )
             }
         if (
@@ -1067,7 +1088,12 @@ class ReportWorkflow:
         self._stat(state, "rejections", f"plan:{why}")
         question = state["question"]
         if snapshot.FISCAL.search(question):
-            return {"terminal": self._abstain(AbstentionCode.VERIFICATION_FAILED, "fiscal_query")}
+            first = state["dataset"].get("first_date")
+            ref_date: date = state["dataset"]["reference_date"]
+            if not (first and snapshot.fiscal_span(question, first, ref_date) is not None):
+                return {
+                    "terminal": self._abstain(AbstentionCode.VERIFICATION_FAILED, "fiscal_query")
+                }
         last = an.no_split_reason(question) or reason or (state.get("plan_feedback") or [""])[-1]
         vocab = state.get("vocab") or self._vocab(state, [])
         needs = state.get("needs") or req.read_needs(question, vocab)

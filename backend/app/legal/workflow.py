@@ -369,7 +369,7 @@ class LegalAnswerWorkflow(DocumentAnswerWorkflow):
                         continue
                     text_ = contract["version"].canonical_text
                     attribute = lx.clause_attribute(text_, clause)
-                    if attribute is not None:
+                    if attribute is not None and len(attribute.span.text) <= MAX_QUOTE:
                         sid = cite(contract, attribute.span, clause.heading)
                         check = {
                             "rule": "attribute",
@@ -382,8 +382,11 @@ class LegalAnswerWorkflow(DocumentAnswerWorkflow):
                         sentences.append(self._sentence(contract, statement, [sid], check))
                         compared.append((contract, attribute, sid))
                     else:
-                        first = lx.sentences(text_, clause.span.start, clause.span.end)[0]
-                        sid = cite(contract, first, clause.heading)
+                        # Preserve the full wording, including any exceptions. Never publish
+                        # an arbitrary first sentence or a truncated qualification.
+                        if len(clause.span.text) > MAX_QUOTE:
+                            continue
+                        sid = cite(contract, clause.span, clause.heading)
                         statement = f"{label.lower()}: see the quoted clause"
                         check = {"rule": "quote_only", "quote": sid}
                         sentences.append(self._sentence(contract, statement, [sid], check))
@@ -392,6 +395,8 @@ class LegalAnswerWorkflow(DocumentAnswerWorkflow):
                     ordered = sorted(numeric, key=lambda c: (-c[1].value, c[0]["doc"].title))
                     hi, lo = ordered[0], ordered[-1]
                     unit = "days" if numeric[0][1].name.endswith("_days") else "years"
+                    if numeric[0][1].name.endswith("_business_days"):
+                        unit = "business days"
                     if hi[1].value == lo[1].value:
                         statement = (
                             f"All {len(numeric)} compared contracts set the same {label.lower()} "
@@ -509,7 +514,7 @@ class LegalAnswerWorkflow(DocumentAnswerWorkflow):
         if rule == "attribute":
             quote = quotes[check["quote"]]
             got = lx.attribute_in(check["kind"], lx.Span(0, len(quote), quote))
-            if got is None or got.value != check["value"]:
+            if got is None or got.name != check["name"] or got.value != check["value"]:
                 return "clause value does not re-extract from the quote"
             if not lx.values(sentence["statement"]) <= lx.values(quote):
                 return "number not in the quote"

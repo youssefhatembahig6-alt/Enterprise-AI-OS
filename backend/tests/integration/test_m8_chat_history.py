@@ -437,6 +437,26 @@ def test_an_unreliable_translation_asks_again_and_creates_no_run(
     assert run_count(report_db) == before
 
 
+@pytest.mark.parametrize(
+    ("question", "changed"),
+    [
+        ("هل تم دفع الفاتورة INV-12345؟", "Was order SO-12345 paid?"),
+        ("هل الرصيد سالب 250 دولار؟", "Is the balance USD 250?"),
+        ("هل الرسوم 15%؟", "Is the fee USD 15?"),
+    ],
+)
+def test_changed_question_facts_stop_before_retrieval(
+    report_db: DbHarness, stub_http_url: str, question: str, changed: str
+) -> None:
+    before = run_count(report_db)
+    app, model = arabic_client(report_db, stub_http_url, changed)
+    with app as client:
+        reply = chat(client, login(client, report_db, FINANCE), question)
+    assert reply.headers["x-handler"] == "clarify"
+    assert [purpose for purpose, _ in model.calls] == ["translate"]
+    assert run_count(report_db) == before
+
+
 def test_explicit_modes_still_run_their_handler(
     client: TestClient, token: Callable[[str], str]
 ) -> None:
@@ -471,6 +491,11 @@ def test_conversations_persist_and_reopen_through_the_run(
     assert again.status_code == 200
     assert again.of("status")[0].data["handler"] == "report"
     assert again.done["outcome"] == "published"
+    saved = detail["turns"][1]
+    assert second.done["duration_ms"] == saved["duration_ms"] == again.done["duration_ms"]
+    assert second.done["duration_ms"] >= 0
+    assert second.done["finished_at"] == again.done["finished_at"]
+    assert second.done["finished_at"].replace("+00:00", "Z") == saved["finished_at"]
 
 
 def test_retrying_a_request_adds_no_second_turn(

@@ -125,10 +125,15 @@ export function modelFailureText(detail: string | null | undefined): string | nu
 }
 
 export const api = {
-  login: (tenant: string, email: string, password: string) =>
-    request<TokenResponse>("/api/v1/auth/login", {
+  googleStart: (desktop: boolean) =>
+    request<{ url: string; proof: string }>("/api/v1/auth/google/start", {
       method: "POST",
-      body: JSON.stringify({ tenant, email, password }),
+      body: JSON.stringify({ desktop }),
+    }),
+  googleFinish: (proof: string, ticket: string) =>
+    request<TokenResponse>("/api/v1/auth/google/finish", {
+      method: "POST",
+      body: JSON.stringify({ proof, ticket }),
     }),
   renew: (token: string) => request<TokenResponse>("/api/v1/auth/renew", { method: "POST" }, token),
   me: (token: string) => request<Identity>("/api/v1/me", {}, token),

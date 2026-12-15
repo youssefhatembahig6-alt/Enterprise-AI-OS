@@ -34,7 +34,7 @@ from sqlalchemy.engine import Connection
 
 from app.db.engine import tenant_transaction
 from app.reporting.asked import read_fixed
-from app.reporting.store import RunRow
+from app.reporting.store import RunRow, duration_ms
 from app.repositories.audit import record_audit_event
 from app.security.context import AccessContext
 
@@ -316,11 +316,7 @@ class ChatHistory:
                 r.quote if visible.get(r.quote_run_id, True) else None,
                 not visible.get(r.quote_run_id, True),
                 r.run_finished_at,
-                (
-                    max(0, int((r.run_finished_at - r.run_started_at).total_seconds() * 1000))
-                    if r.run_finished_at is not None and r.run_started_at is not None
-                    else None
-                ),
+                duration_ms(r.run_started_at, r.run_finished_at),
             )
             for r in rows
         ]

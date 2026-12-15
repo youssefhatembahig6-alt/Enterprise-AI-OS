@@ -5,8 +5,7 @@
  * privileged ``app://eaios`` scheme with a strict Content-Security-Policy. The renderer
  * is sandboxed with context isolation; ``preload.ts`` exposes a handful of calls.
  * The main process owns the local-folder watchers (``FolderManager``). The session
- * token comes from the renderer after sign-in and is kept in memory only. Passwords the user
- * chose to remember are encrypted by the system's password storage (``accounts.ts``). Folders are
+ * token comes from the renderer after sign-in and is kept in memory only. Folders are
  * bound to the account that added them: only that account's watchers run while it is
  * signed in; after a restart or an account switch, a catch-up scan on its next sign-in
  * finds what changed meanwhile and its queued events resume.
@@ -15,12 +14,11 @@
  * JSON report (see ``smoke.ts``).
  */
 
-import { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, safeStorage, session, shell, type MessageBoxOptions } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, session, shell, type MessageBoxOptions } from "electron";
 import { consentUrlAllowed } from "./googleConsent";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { AccountStore, type Vault } from "./accounts";
 import { applicationMenu } from "./appMenu";
 import { editMenu } from "./editMenu";
 import { FolderManager } from "./folders";
@@ -96,9 +94,28 @@ function createWindow(show: boolean): BrowserWindow {
   win.webContents.on("will-navigate", (event, target) => {
     if (!target.startsWith(`${SCHEME}://${HOST}/`)) event.preventDefault();
   });
+  const showAbout = () => {
+    const manifest = JSON.parse(readFileSync(path.join(app.getAppPath(), "package.json"), "utf8")) as {
+      buildRevision?: string;
+    };
+    void dialog.showMessageBox(win, {
+      type: "info",
+      title: "About Enterprise AI OS",
+      message: `Enterprise AI OS · ${app.getVersion()}`,
+      detail: `Build ${manifest.buildRevision ?? "development"}\nAPI ${new URL(API_BASE).origin}`,
+      buttons: ["Close"],
+    });
+  };
+  win.webContents.on("before-input-event", (event, input) => {
+    if (input.type === "keyDown" && input.key === "F1" && !input.isAutoRepeat) {
+      event.preventDefault();
+      showAbout();
+    }
+  });
   win.webContents.on("context-menu", (_event, params) => {
     const items = editMenu(params);
-    if (items.length) Menu.buildFromTemplate(items).popup({ window: win });
+    if (!items.length) items.push({ label: "About Enterprise AI OS", click: showAbout });
+    Menu.buildFromTemplate(items).popup({ window: win });
   });
   void win.loadURL(`${SCHEME}://${HOST}/index.html`);
   return win;
@@ -107,15 +124,6 @@ function createWindow(show: boolean): BrowserWindow {
 function broadcast(status: unknown): void {
   window?.webContents.send("eaios:status", status);
 }
-
-const vault: Vault = {
-  // On Linux without a keyring, Electron only obscures the text ("basic_text"): not enough.
-  available: () =>
-    safeStorage.isEncryptionAvailable() &&
-    (process.platform !== "linux" || !["basic_text", "unknown"].includes(safeStorage.getSelectedStorageBackend())),
-  encrypt: (text) => safeStorage.encryptString(text),
-  decrypt: (data) => safeStorage.decryptString(data),
-};
 
 // The fake Google is accepted only when the API itself is local (a development stack).
 const ALLOW_FAKE_GOOGLE = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(API_BASE);
@@ -127,13 +135,6 @@ function registerGoogleConsent(): void {
     await shell.openExternal(url);
     return true;
   });
-}
-
-function registerAccounts(accounts: AccountStore): void {
-  ipcMain.handle("eaios:saved-accounts", () => accounts.list());
-  ipcMain.handle("eaios:save-account", (_e, account: unknown, password: unknown) => accounts.save(account, password));
-  ipcMain.handle("eaios:forget-account", (_e, id: unknown) => accounts.forget(id));
-  ipcMain.handle("eaios:sign-in-saved", (_e, id: unknown) => accounts.signIn(id));
 }
 
 function registerIpc(folders: FolderManager): void {
@@ -216,7 +217,6 @@ void app.whenReady().then(async () => {
   if (SMOKE) {
     // The smoke drives its own folder manager; the renderer's session call is a no-op.
     ipcMain.handle("eaios:session", () => undefined);
-    ipcMain.handle("eaios:saved-accounts", () => ({ available: false, accounts: [] }));
     const code = await runSmoke({ apiBase: API_BASE, createWindow: () => createWindow(false) });
     app.exit(code);
     return;
@@ -227,9 +227,6 @@ void app.whenReady().then(async () => {
     onStatus: broadcast,
   });
   registerIpc(manager);
-  registerAccounts(
-    new AccountStore({ file: path.join(app.getPath("userData"), "accounts.json"), apiBase: API_BASE, vault }),
-  );
   await manager.load();
   window = createWindow(true);
 });

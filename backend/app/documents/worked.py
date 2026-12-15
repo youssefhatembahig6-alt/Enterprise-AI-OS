@@ -6,16 +6,16 @@ The checker cannot do arithmetic, so "USD 1.8 million over 18 months is USD 100,
 or "BD5 after 31 December 2026 is 7 January 2027" used to be left out. Here the model
 states the calculation as data (``calc``) next to its quote; fixed rules then:
 
-* take every argument only from the sentence's own quote or the question (an amount, a
+* take every argument only from the sentence's cited quotes or the question (an amount, a
   date, a day range "Sunday-Thursday", a window "10:00-15:00");
-* recompute the result (four operations, the Nth business day after a date, the next
+* recompute the result (financial arithmetic, the Nth business day after a date, the next
   allowed day and time) and compare it with the one the model gave;
 * require the sentence to show its working: each amount argument and the result appear in
   its text, and it has no other number that neither the quote nor the question gives.
 
-A sentence that passes is published with its quote as the citation and is not sent to the
+A sentence that passes is published with its supporting citations and is not sent to the
 checker; one that fails gets feedback like any refused sentence. Nothing here reads more
-than the sentence, its quote and the question, so it cannot widen what an employee sees.
+than the sentence, its supporting quotes and the question.
 """
 
 from __future__ import annotations
@@ -26,19 +26,14 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-OPS = ("add", "subtract", "multiply", "divide", "business_day", "next_allowed", "days_between")
-_ARITHMETIC = ("add", "subtract", "multiply", "divide")
+from app.documents import financial_math as fm
+
+NotWorked = fm.NotWorked
+
+OPS = (*fm.OPERATIONS, "business_day", "next_allowed", "days_between")
 MAX_ARGS = 4
 
-_SCALE = {
-    "thousand": Decimal(1000),
-    "k": Decimal(1000),
-    "million": Decimal(1_000_000),
-    "m": Decimal(1_000_000),
-    "mn": Decimal(1_000_000),
-    "billion": Decimal(1_000_000_000),
-    "bn": Decimal(1_000_000_000),
-}
+_SCALE = fm.SCALES
 _AMOUNT = re.compile(
     r"(?<![\w.])(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?(?![\d,]*\d)"
     r"(?:\s*(%|percent\b|per\s+cent\b))?"
@@ -83,6 +78,7 @@ class Worked:
     result: Decimal | date | datetime
     percent: bool = False
     stated: str = ""  # the sentence the rules write for it
+    unit: str = ""
 
     def public(self) -> dict[str, Any]:
         shown = (
@@ -90,11 +86,9 @@ class Worked:
             if isinstance(self.result, date | datetime)
             else f"{self.result.normalize():f}" + ("%" if self.percent else "")
         )
+        if self.unit == "pp":
+            shown += " pp"
         return {"op": self.op, "result": shown}
-
-
-class NotWorked(ValueError):
-    """Why the calculation is refused, said back to the model as feedback."""
 
 
 class NotShown(NotWorked):
@@ -166,6 +160,34 @@ def _given_day_month(month: int, day: int, sources: list[str]) -> bool:
         or re.search(rf"(?<!\d){day}(?:st|nd|rd|th)?\s+(?:of\s+)?{name}\w*\b", _flat(s))
         for s in sources
     )
+
+
+def unambiguous_support(calc: dict[str, Any], quote: str) -> bool:
+    """Implicit arithmetic support must be a single figure, not a row of alternatives."""
+    return calc["op"] == "days_between" or len(list(_AMOUNT.finditer(quote))) == 1
+
+
+def supported_args(calc: dict[str, Any], quote: str) -> list[int]:
+    """Positions of the arithmetic or date operands evidenced by one exact span."""
+    args = calc["args"]
+    if calc["op"] in fm.OPERATIONS:
+        values = fm.figures(quote)
+        return [i for i, arg in enumerate(args) if fm.supports(arg, values)]
+    if calc["op"] == "days_between":
+        found = []
+        for i, arg in enumerate(args):
+            try:
+                day = a_date(arg)
+            except NotWorked:
+                matches = _given_day_month(*_day_month(arg), [quote])
+            except ValueError as exc:
+                raise NotWorked("invalid calendar date") from exc
+            else:
+                matches = _given_date(day, [quote])
+            if matches:
+                found.append(i)
+        return found
+    return []
 
 
 def _days_between(args: list[str], sources: list[str]) -> Worked:
@@ -289,71 +311,6 @@ def _given_window(span: tuple[time, time], quote: str) -> bool:
 # -- the calculations ----------------------------------------------------------------------
 
 
-def _number(value: Decimal, percent: bool = False) -> str:
-    """100000 -> "100,000"; 20.30 -> "20.3%"; at most two decimals."""
-
-    rounded = value.quantize(Decimal("0.01")).normalize()
-    if rounded == rounded.to_integral_value():
-        rounded = rounded.quantize(Decimal(1))
-    return f"{rounded:,f}" + ("%" if percent else "")
-
-
-def _with_unit(arg: str, sources: list[str]) -> str:
-    """ "18" -> "18 months" when the sources only give 18 as a number of months."""
-
-    value = amount(arg)
-    if value.percent or re.search(r"[A-Za-z]", arg):
-        return arg
-    given = set().union(*(units(value.value, s) for s in sources))
-    if len(given) == 1 and None not in given:
-        (unit,) = given
-        word = next(
-            m.group(1)
-            for s in sources
-            for m in re.finditer(rf"(?<![\d.]){re.escape(arg)}\s*-?\s*([A-Za-z]+)", s)
-            if m.group(1).lower().rstrip("s")[:6] == unit
-        )
-        return f"{arg} {word}"
-    return arg
-
-
-_OP_WORDS = {"add": "plus", "subtract": "minus", "multiply": "times", "divide": "divided by"}
-
-
-def _arithmetic(
-    op: str, args: list[str], sources: list[str], *, as_percent: bool = False
-) -> Worked:
-    values = [amount(a) for a in args]
-    for arg, value in zip(args, values, strict=True):
-        if not _given_amount(value, sources):
-            raise NotWorked(f"{arg!r} is in neither the quote nor the question")
-    if op in ("multiply", "divide") and len(values) != 2:
-        raise NotWorked(f"{op} takes exactly two arguments")
-    if len(values) < 2:
-        raise NotWorked(f"{op} takes at least two arguments")
-    numbers = [v.value for v in values]
-    if op == "add":
-        computed = sum(numbers, Decimal(0))
-    elif op == "subtract":
-        computed = numbers[0] - sum(numbers[1:], Decimal(0))
-    elif op == "multiply":
-        computed = numbers[0] * numbers[1]
-    else:
-        if numbers[1] == 0:
-            raise NotWorked("division by zero")
-        computed = numbers[0] / numbers[1]
-        if as_percent:
-            computed *= Decimal(100)
-    # A sum of percentages is a percentage; a share expressed with "%" is also a percentage.
-    percent = (op in ("add", "subtract") and all(v.percent for v in values)) or (
-        op == "divide" and as_percent
-    )
-    result = Decimal(_number(computed).replace(",", ""))
-    shown = f" {_OP_WORDS[op]} ".join(_with_unit(a, sources) for a in args)
-    stated = f"{shown} is {_number(result, percent)}."
-    return Worked(op, result, percent, stated[:1].upper() + stated[1:])
-
-
 def nth_business_day(start: date, n: int, days: frozenset[int]) -> date:
     """The Nth working day strictly after ``start`` (BD1 is the first one after it)."""
 
@@ -436,51 +393,6 @@ def _next_allowed(args: list[str], quote: str, question: str) -> Worked:
 # -- the sentence shows its working --------------------------------------------------------
 
 
-_FILLER_WORDS = (
-    "a an the of for to in on at by and or per each is are was were with over from as its "
-    "it this that be"
-)
-_FILLER = frozenset(_FILLER_WORDS.split())
-_AFTER = re.compile(r"\s*-?\s*([A-Za-z]+)")
-
-
-def units(value: Decimal, text_: str) -> set[str | None]:
-    """The word each occurrence of the amount counts ("18 months" -> "month", "12 hires" ->
-    "hire", "12-month" -> "month"); None for an occurrence with no such word."""
-
-    found: set[str | None] = set()
-    for m in _AMOUNT.finditer(text_):
-        if m.group(3):
-            continue  # a percentage counts nothing
-        try:
-            raw = Decimal(m.group(1).replace(",", "") + (m.group(2) or ""))
-        except InvalidOperation:
-            continue
-        scaled = raw * _SCALE[m.group(4).lower()] if m.group(4) else raw
-        if value not in (raw, scaled):
-            continue
-        after = _AFTER.match(text_, m.end())
-        word = after.group(1).lower() if after else ""
-        found.add(None if not word or word in _FILLER else word.rstrip("s")[:6])
-    return found
-
-
-def _same_units(arg: str, text_: str, sources: list[str]) -> None:
-    """An amount the sources only ever give with a unit ("12 hires") is used with that unit
-    in the sentence, so "USD 1.8 million over 12" cannot divide by the hires."""
-
-    value = amount(arg)
-    if value.percent:
-        return
-    given = set().union(*(units(value.value, s) for s in sources))
-    if not given or None in given:
-        return
-    said = units(value.value, text_)
-    if not (said & given):
-        shown = " or ".join(sorted(u for u in given if u))
-        raise NotWorked(f"{arg!r} counts {shown} in the source; say so in the sentence")
-
-
 def _shows_date(text_: str, day: date) -> bool:
     return _given_date(day, [text_])
 
@@ -497,16 +409,14 @@ def _shows_day(text_: str, at: datetime) -> bool:
     )
 
 
-def _shows(
+def _shows_calendar_result(
     worked: Worked,
-    args: list[str],
     text_: str,
     quote: str,
     question: str,
     cited: tuple[str, ...] = (),
 ) -> None:
-    """The sentence gives the result and every amount it works from, used with the unit the
-    source gives it, and no other number. NotShown for what the rules may write instead."""
+    """Check calendar dates, time slots and elapsed days separately from financial units."""
 
     if isinstance(worked.result, datetime):
         if not (_shows_date(text_, worked.result.date()) or _shows_day(text_, worked.result)):
@@ -521,24 +431,9 @@ def _shows(
     sources = [quote, question, *cited]
     said = amounts(text_)
     values = {a.value for a in said}
-    for arg in args:
-        if amount(arg).value in values:
-            _same_units(arg, text_, sources)  # a wrong unit is never rewritten
-    accepted_results = {worked.result}
-    if worked.percent and worked.op == "divide":
-        for a in said:
-            if a.percent and abs(a.value - worked.result) <= Decimal("0.05"):
-                accepted_results.add(a.value)
-    if not (values & accepted_results):
+    if worked.result not in values:
         raise NotShown("the sentence does not give the worked-out figure")
-    for arg in args:
-        if amount(arg).value not in values:
-            raise NotShown(f"the sentence does not show {arg!r}, which it works from")
-    known = (
-        {a.value for s in sources for a in amounts(s)}
-        | {amount(a).value for a in args}
-        | accepted_results
-    )
+    known = {a.value for s in sources for a in amounts(s)} | {worked.result}
     for a in said:
         if a.value not in known:
             raise NotShown(
@@ -561,29 +456,31 @@ def parse_calc(raw: object) -> dict[str, Any] | None:
         raise ValueError("calc")
     if not all(isinstance(a, str) and a.strip() and len(a) <= 80 for a in args):
         raise ValueError("calc")
-    return {"op": op, "args": [a.strip() for a in args], "result": result.strip()}
+    support = raw.get("support", {})
+    if (
+        not isinstance(support, dict)
+        or len(support) > MAX_ARGS
+        or not all(
+            isinstance(key, str) and isinstance(value, str) and value.strip()
+            for key, value in support.items()
+        )
+    ):
+        raise ValueError("calc support")
+    return {
+        "op": op,
+        "args": [a.strip() for a in args],
+        "result": result.strip(),
+        **({"support": support} if support else {}),
+    }
 
 
-def _rewritable(worked: Worked, args: list[str]) -> bool:
-    """Whether the rules may write the sentence when the model's does not show the working:
-    dates and slots, and sums of percentages. A share or product of amounts is not, because
-    what an amount counts ("18 months" or "12 hires") is the model's reading, which only its
-    own sentence can show."""
-
-    return worked.op in ("business_day", "next_allowed", "days_between") or (
-        worked.op in ("add", "subtract") and all(amount(a).percent for a in args)
-    )
-
-
-def _same_result(worked: Worked, given: str) -> bool:
+def _same_calendar_result(worked: Worked, given: str) -> bool:
     try:
         if isinstance(worked.result, datetime):
             return datetime.combine(a_date(given), a_time(given)) == worked.result
         if isinstance(worked.result, date):
             return a_date(given) == worked.result
         parsed = amount(given)
-        if worked.percent and worked.op == "divide":
-            return parsed.percent and abs(parsed.value - worked.result) <= Decimal("0.05")
         return parsed.value == worked.result
     except NotWorked:
         return False
@@ -597,24 +494,19 @@ def check(
     else one the rules write where that is safe. NotWorked says why it is refused."""
 
     op, args = calc["op"], calc["args"]
-    if op in _ARITHMETIC:
-        as_percent = op == "divide" and (
-            "%" in calc["result"] or "percent" in calc["result"].lower()
-        )
-        worked = _arithmetic(op, args, [quote, question, *cited], as_percent=as_percent)
-    elif op == "business_day":
+    if op in fm.OPERATIONS:
+        result, said = fm.verify(op, args, calc["result"], text_, [quote, *cited], question)
+        return Worked(op, result.value, result.unit == "%", said, result.unit), said
+    if op == "business_day":
         worked = _business_day(args, quote, question)
     elif op == "days_between":
         worked = _days_between(args, [quote, question, *cited])
     else:
         worked = _next_allowed(args, quote, question)
-    arithmetic_args = args if op in _ARITHMETIC else []
     try:
-        if not _same_result(worked, calc["result"]):
+        if not _same_calendar_result(worked, calc["result"]):
             raise NotShown(f"the result is {worked.public()['result']}, not {calc['result']}")
-        _shows(worked, arithmetic_args, text_, quote, question, cited)
+        _shows_calendar_result(worked, text_, quote, question, cited)
     except NotShown:
-        if not _rewritable(worked, args):
-            raise
         return worked, worked.stated
     return worked, text_

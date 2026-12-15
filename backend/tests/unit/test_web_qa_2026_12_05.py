@@ -11,9 +11,13 @@ from typing import Any
 
 import pytest
 
+from app.api.reports import _choose, _read
 from app.documents.answers import EXPIRY_TEXT, unstated_expiry
+from app.reporting.model_client import FakeModelClient
 from app.reporting.prompts import report_messages
+from app.reporting.requirements import is_order_identity_question
 from app.reporting.router import after_correction, route
+from app.tenancy.config import RUN_KIND_PACK
 from tests.unit.test_chat_understanding import PROFILE, REFERENCE, ask, says
 from tests.unit.test_documents_windows_and_services import passage, run_verify
 from tests.unit.test_report_semantics import Q1 as Q1_INTENT
@@ -144,10 +148,6 @@ def test_the_reports_own_figures_in_other_words_get_the_q1_report(
             "how much were our fulfilled sales to boyd-williams in q1 2026?",
             "What were fulfilled sales to Boyd-Williams in Q1 2026?",
         ),
-        (
-            "For Q1 2026, what were the net sales of order SO-001815 alone?",
-            "What were the net sales of order SO-001815 in Q1 2026?",
-        ),
         ("how many laptops did we sell in q1 2026", "How many laptops were sold in Q1 2026?"),
         # The model dropped the name: the typed words still have it.
         (
@@ -163,6 +163,20 @@ def test_other_definitions_and_filters_are_still_refused(typed: str, reworded: s
         assert route(asked, PROFILE, REFERENCE).kind == "unsupported"
     else:
         assert handler == "clarify"
+
+
+def test_individual_order_lookup_routes_to_authorized_documents_not_q1_total() -> None:
+    typed = "For Q1 2026, what were the net sales of order SO-001815 alone?"
+    reworded = "What were the net sales of order SO-001815 in Q1 2026?"
+    assert is_order_identity_question(typed) is True
+    handler, asked = ask(typed, other(reworded))
+    assert asked != Q1
+    assert handler == "documents"
+    # Without document access enabled, an individual order lookup must not fall back to SQL.
+    read = _read(FakeModelClient({"understand": [other(reworded)]}), typed, False, ())
+    chosen, _asked, _reply = _choose(typed, read, frozenset({RUN_KIND_PACK["report"]}))
+    assert chosen.route == "clarify"
+    assert chosen.reason == "order_record_unavailable"
 
 
 # -- 5. an explicit correction of the period ----------------------------------------

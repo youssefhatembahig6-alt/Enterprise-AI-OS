@@ -1,7 +1,7 @@
 {
   "name": "@eaios/desktop",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.1.1",
   "description": "Enterprise AI OS desktop shell: the shared React app plus a local-folder connector",
   "main": "dist/src/main.js",
   "type": "commonjs",

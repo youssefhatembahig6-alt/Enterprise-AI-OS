@@ -111,6 +111,8 @@ export interface Verification {
 }
 
 export interface DonePayload {
+  finished_at?: string | null;
+  duration_ms?: number | null;
   message_id: string | null;
   /** M8: a clarifying question (no run) names its handler here. */
   handler?: string;

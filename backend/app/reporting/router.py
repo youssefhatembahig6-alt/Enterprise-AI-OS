@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import calendar
 import re
+import unicodedata
 from collections.abc import Container
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -55,6 +56,11 @@ _QUARTER_PATTERNS = (
     ),
     re.compile(r"\b(last|final)\s+quarter\s+(?:of|in)\s+(\d{4})\b", re.I),
 )
+_HALF_PATTERNS = (
+    re.compile(r"\bh([12])\s*(?:of\s+)?(?:fy\s*)?(\d{4})\b", re.I),
+    re.compile(r"\b(\d{4})\s*[-/ ]?\s*h([12])\b", re.I),
+    re.compile(r"\b(first|1st|second|2nd)\s+half\s+(?:of\s+|in\s+)?(\d{4})\b", re.I),
+)
 _MONTH_PATTERN = re.compile(rf"\b({_MONTH_RE})\.?\s+(?:of\s+)?(\d{{4}})\b", re.I)
 # "July and" before "September 2025", "Q1 to" before "Q2 2026": the year covers both, so the
 # request is for more than the one period that is written with its year.
@@ -75,21 +81,178 @@ _PART_OF_CALENDAR_YEAR = re.compile(
     rf"(?:q([1-4])|the (first|second) half|({_MONTH_RE})) of (the last|this) calendar year", re.I
 )
 _RECENT_SPAN = re.compile(rf"the most recent ({_MONTH_RE}) to ({_MONTH_RE})", re.I)
+# Natural relative period expressions, resolved against the data's reference date.
+_REL_LAST_N = re.compile(
+    r"\b(?:the\s+)?(?:last|past|previous|trailing)\s+(\d{1,2})\s+(months?|quarters?)\b",
+    re.I,
+)
+_REL_BEFORE_LAST = re.compile(
+    r"\b(quarter|month)\s+before\s+(?:the\s+)?(?:last|latest|previous|most\s+recent)\b"
+    r"|\b(?:two|2)\s+(quarter|month)s\s+ago\b",
+    re.I,
+)
+_REL_LATEST_NAT = re.compile(
+    r"\b(?:last|previous|prior|latest|most\s+recent)\s+(?:full\s+)?(quarter|month)\b"
+    r"(?!\s+(?:of|in)\s+\d{4}\b)",
+    re.I,
+)
+_REL_PART_YEAR_NAT = re.compile(
+    rf"\b(?:q\s?([1-4])|(?:the\s+)?(first|1st|second|2nd)\s+half|h([12])|({_MONTH_RE}))"
+    r"\s+(?:of\s+)?(last|previous|prior|this|current)\s+(?:calendar\s+)?(?:yr|year)\b",
+    re.I,
+)
+_REL_YTD_NAT = re.compile(
+    r"\b(?:ytd|year[- ]to[- ]date)(?:\s+(\d{4}))?\b|\b(\d{4})\s+(?:ytd|year[- ]to[- ]date)\b"
+    r"|\b(?:this|current)\s+(?:calendar\s+)?year(?:\s+to\s+date|\s+so\s+far)?\b",
+    re.I,
+)
+_REL_LAST_YEAR_NAT = re.compile(r"\b(?:last|previous|prior)\s+(?:calendar\s+)?year\b", re.I)
+# Unsupported relative granularities that must never silently fall back to annual/YTD totals.
+_UNSUPPORTED_RELATIVE = re.compile(
+    r"\b(?:last|past|previous|this|current|trailing)\s+(?:\d{1,2}\s+)?(?:weeks?|days?)\b"
+    r"|\byesterday\b|\btoday\b",
+    re.I,
+)
 # Written with years: "January to June 2026", "November 2025 to February 2026", "2025".
 _SPAN = re.compile(rf"({_MONTH_RE})(?: (\d{{4}}))? to ({_MONTH_RE}) (\d{{4}})", re.I)
+_RANGE_CONN_RE = r"(?:to|through|thru|till?|until|[-\u2013\u2014])"
 _MONTH_RANGE = re.compile(
-    rf"\b({_MONTH_RE})\.?\s+(?:of\s+)?(\d{{4}})\s*(?:to|through|thru|till?|until|[-\u2013\u2014])\s*"
+    rf"\b({_MONTH_RE})\.?(?:\s+(?:of\s+)?(\d{{4}}))?\s*({_RANGE_CONN_RE})\s*"
     rf"({_MONTH_RE})\.?\s+(?:of\s+)?(\d{{4}})\b",
+    re.I,
+)
+_BETWEEN_MONTH_RANGE = re.compile(
+    rf"\bbetween\s+({_MONTH_RE})\.?(?:\s+(?:of\s+)?(\d{{4}}))?\s+and\s+"
+    rf"({_MONTH_RE})\.?\s+(?:of\s+)?(\d{{4}})\b",
+    re.I,
+)
+_Q_PART = r"(?:q\s?([1-4])|(first|1st|second|2nd|third|3rd|fourth|4th)\s+quarter)"
+_QUARTER_RANGE = re.compile(
+    rf"\b{_Q_PART}(?:\s+(?:of\s+)?(?:fy\s*)?(\d{{4}}))?\s*({_RANGE_CONN_RE})\s*"
+    rf"{_Q_PART}\s+(?:of\s+)?(?:fy\s*)?(\d{{4}})\b",
+    re.I,
+)
+_BETWEEN_QUARTER_RANGE = re.compile(
+    rf"\bbetween\s+{_Q_PART}(?:\s+(?:of\s+)?(?:fy\s*)?(\d{{4}}))?\s+and\s+"
+    rf"{_Q_PART}\s+(?:of\s+)?(?:fy\s*)?(\d{{4}})\b",
     re.I,
 )
 _EXPLICIT_COMPARE = re.compile(
     r"\b(?:compar(?:e|ed|ing|ison)|versus|vs\.?|change\s+from|growth\s+from|"
-    r"increase\s+from|decrease\s+from|rose\s+from|fell\s+from|"
+    r"increase\s+from|decrease\s+from|rose\s+from|fell\s+from|grew\s+from|dropped\s+from|"
     r"difference\s+between|gap\s+between)\b",
+    re.I,
+)
+_COMPARE_BETWEEN = re.compile(
+    r"\b(?:difference|gap|compar(?:e|ed|ing|ison)|ratio)\s+(?:[\w\s]{0,30}\s+)?$",
+    re.I,
+)
+_COMPARE_PAIR_SEP = re.compile(
+    r"\b(?:with|vs\.?|versus|against|compared\s+(?:to|with))\b",
     re.I,
 )
 _WHOLE_YEAR = re.compile(r"(?:19|20)\d{2}")
 _YEAR_ONLY = re.compile(r"\b(?:in|for|during)\s+(\d{4})\b", re.I)
+
+_AR_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
+_AR_FOLD = str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ى": "ي", "ة": "ه", "ـ": None})  # noqa: RUF001
+_AR_PREFIX = r"(?<!\w)[وفبلك]{0,2}"
+_AR_MONTH_MAP: tuple[tuple[str, str], ...] = (
+    ("يناير|كانون الثاني", "January"),
+    ("فبراير|شباط", "February"),
+    ("مارس|اذار", "March"),
+    ("ابريل|نيسان", "April"),
+    ("مايو|ايار", "May"),
+    ("يونيو|يونيه|حزيران", "June"),
+    ("يوليو|يوليه|تموز", "July"),
+    ("اغسطس|اب", "August"),
+    ("سبتمبر|ايلول", "September"),
+    ("اكتوبر|تشرين الاول", "October"),
+    ("نوفمبر|تشرين الثاني", "November"),
+    ("ديسمبر|كانون الاول", "December"),
+)
+_AR_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(?<!\w)(?:ال)?فرق\s+بين(?!\w)"), " difference between "),
+    (re.compile(r"(?<!\w)مقارنه\s+ب"), " compare "),
+    (re.compile(r"(?<!\w)مقارنه(?!\w)"), " compare "),
+    (re.compile(r"(?<!\w)مقابل(?!\w)"), " versus "),
+    (re.compile(r"(?<!\w)(?:ال)?ربع\s+(?:ال)?(?:ماضي|سابق|اخير)(?!\w)"), " last quarter "),
+    (re.compile(r"(?<!\w)(?:ال)?شهر\s+(?:ال)?(?:ماضي|سابق|اخير)(?!\w)"), " last month "),
+    (
+        re.compile(r"(?<!\w)(?:ال)?(?:عام|سنه)\s+(?:ال)?(?:ماضي|ماضيه|سابق|سابقه)(?!\w)"),
+        " last year ",
+    ),
+    (
+        re.compile(
+            r"(?<!\w)(?:هذا\s+(?:ال)?عام|هذه\s+(?:ال)?سنه|"
+            r"(?:ال)?عام\s+(?:ال)?حالي|(?:ال)?سنه\s+(?:ال)?حاليه)(?!\w)"
+        ),
+        " this year ",
+    ),
+    (
+        re.compile(r"(?<!\w)(?:منذ|من)\s+بدايه\s+(?:ال)?(?:عام|سنه)(?!\w)"),
+        " year to date ",
+    ),
+    (re.compile(r"(?<!\w)اخر\s+(\d{1,2})\s+(?:اشهر|شهور)(?!\w)"), r" last \1 months "),
+    (re.compile(r"(?<!\w)اخر\s+(\d{1,2})\s+ارباع(?!\w)"), r" last \1 quarters "),
+    (
+        re.compile(r"(?<!\w)(?:ال)?نصف\s+(?:ال)?اول(?:\s+من)?(?:\s+(?:عام|سنه))?(?!\w)"),
+        " first half of ",
+    ),
+    (
+        re.compile(r"(?<!\w)(?:ال)?نصف\s+(?:ال)?(?:ثاني|تاني)(?:\s+من)?(?:\s+(?:عام|سنه))?(?!\w)"),
+        " second half of ",
+    ),
+    (
+        re.compile(
+            rf"{_AR_PREFIX}(?:ال|ل)?ربع\s+(?:(?:ال)?اول|1)(?!\w)|{_AR_PREFIX}اول\s+ربع(?!\w)"
+        ),
+        " Q1 ",
+    ),
+    (
+        re.compile(
+            rf"{_AR_PREFIX}(?:ال|ل)?ربع\s+(?:(?:ال)?(?:ثاني|تاني)|2)(?!\w)|"
+            rf"{_AR_PREFIX}(?:ثاني|تاني)\s+ربع(?!\w)"
+        ),
+        " Q2 ",
+    ),
+    (
+        re.compile(
+            rf"{_AR_PREFIX}(?:ال|ل)?ربع\s+(?:(?:ال)?(?:ثالث|تالت)|3)(?!\w)|"
+            rf"{_AR_PREFIX}(?:ثالث|تالت)\s+ربع(?!\w)"
+        ),
+        " Q3 ",
+    ),
+    (
+        re.compile(
+            rf"{_AR_PREFIX}(?:ال|ل)?ربع\s+(?:(?:ال)?(?:رابع|اخير|اخر)|4)(?!\w)|"
+            rf"{_AR_PREFIX}رابع\s+ربع(?!\w)"
+        ),
+        " Q4 ",
+    ),
+    *(
+        (re.compile(rf"{_AR_PREFIX}(?:{pattern})(?!\w)"), f" {english} ")
+        for pattern, english in _AR_MONTH_MAP
+    ),
+    (re.compile(r"(?<!\w)(?:عام|لعام|سنه|لسنه)\s+(\d{4})\b"), r" \1"),
+    (re.compile(r"(?<!\w)بين(?!\w)"), " between "),
+    (re.compile(r"(?<!\w)من(?!\w)"), " from "),
+    (re.compile(r"(?<!\w)(?:الي|حتي)(?!\w)"), " to "),
+    (re.compile(r"(?<!\w)و(?!\w)"), " and "),
+)
+
+
+def _normalize_arabic_dates(text: str) -> str:
+    """Normalize Arabic digits, months, quarters, halves and connectors for date parsing."""
+
+    if not any("\u0600" <= ch <= "\u06ff" for ch in text):
+        return text
+    folded = text.translate(_AR_DIGITS).translate(_AR_FOLD)
+    folded = "".join(ch for ch in folded if unicodedata.category(ch) != "Mn")
+    for pattern, repl in _AR_REPLACEMENTS:
+        folded = pattern.sub(repl, folded)
+    return " ".join(folded.split())
+
 
 # Day-level dates: "3 Feb 2026", "February 3, 2026", "2026-02-03", and ranges of them
 # ("from 3 Feb to 17 Mar 2026", "3-17 March 2026", "March 3 to 17, 2026"). They are read
@@ -261,7 +424,7 @@ def _without_days(text: str, mentions: list[DayMention]) -> str:
 def has_undated_days(text: str) -> bool:
     """Whether ``text`` names a day whose period is not certain (no year, not a real date)."""
 
-    return any(m.period is None for m in day_mentions(text))
+    return any(m.period is None for m in day_mentions(_normalize_arabic_dates(text)))
 
 
 _TOPIC = re.compile(r"\b(sales|sold|sell|revenue|turnover|orders?|bookings?)\b", re.I)
@@ -272,7 +435,9 @@ _UNSUPPORTED = (
         "grain",
         re.compile(
             r"\b(by|per|each|breakdown|broken down|split)\s+"
-            r"(region|customer|product|sku|month|week|day|rep|salesperson|country|tier)\b",
+            r"(region|customer|product|sku|month|week|day|rep|salesperson|country|tier|"
+            r"department|division)\b"
+            r"|\bdepartments?\b|\bdivisions?\b",
             re.I,
         ),
     ),
@@ -385,7 +550,7 @@ def span(first: tuple[int, int], last: tuple[int, int]) -> Period | None:
 def written_period(text: str) -> Period | None:
     """The period that ``text`` alone names, with its year."""
 
-    text = text.strip()
+    text = _normalize_arabic_dates(text).strip()
     days = day_mentions(text)
     if len(days) == 1 and (days[0].start, days[0].end) == (0, len(text)):
         return days[0].period
@@ -393,8 +558,17 @@ def written_period(text: str) -> Period | None:
         return span((int(text), 1), (int(text), 12))
     if match := _SPAN.fullmatch(text):
         m1, y1, m2, y2 = match.groups()
-        return span((int(y1 or y2), _MONTHS[m1.lower()]), (int(y2), _MONTHS[m2.lower()]))
-    if not any(p.fullmatch(text) for p in (*_QUARTER_PATTERNS, _MONTH_PATTERN)):
+        first_m, last_m, end_y = _MONTHS[m1.lower()], _MONTHS[m2.lower()], int(y2)
+        start_y = int(y1) if y1 else end_y - (first_m > last_m)
+        return span((start_y, first_m), (end_y, last_m))
+    if match := _QUARTER_RANGE.fullmatch(text):
+        q1_d, q1_o, y1, _conn, q2_d, q2_o, y2 = match.groups()
+        q1 = int(q1_d) if q1_d else _ORDINAL_Q[q1_o.lower()]
+        q2 = int(q2_d) if q2_d else _ORDINAL_Q[q2_o.lower()]
+        end_y = int(y2)
+        start_y = int(y1) if y1 else end_y - (q1 > q2)
+        return span((start_y, 3 * q1 - 2), (end_y, 3 * q2))
+    if not any(p.fullmatch(text) for p in (*_QUARTER_PATTERNS, *_HALF_PATTERNS, _MONTH_PATTERN)):
         return None
     found = extract_periods(text)
     return found[0] if len(found) == 1 else None
@@ -426,16 +600,39 @@ def next_to(period: Period, step: Literal[-1, 1]) -> Period | None:
     return _quarter((day.month + 2) // 3, day.year)
 
 
-def extract_periods(question: str) -> list[Period]:
-    found: dict[tuple[date, date], Period] = {}
+def _mask_span(text: str, start: int, end: int) -> str:
+    return text[:start] + " " * (end - start) + text[end:]
+
+
+def _is_endpoint_compare(question: str, match: re.Match[str], total_ranges: int, conn: str) -> bool:
+    """Whether a single ``A to B`` match is a comparison of endpoints rather than a span."""
+
+    if conn.lower() not in ("to", "-"):
+        return False
+    if total_ranges >= 2:
+        return False
+    if not _EXPLICIT_COMPARE.search(question):
+        return False
+    before = question[: match.start()]
+    after = question[match.end() :]
+    return not (_COMPARE_PAIR_SEP.search(before) or _COMPARE_PAIR_SEP.search(after))
+
+
+def _extract_periods_and_mask(question: str) -> tuple[list[Period], str]:  # noqa: PLR0915 - ordered date-range passes
+    """Extract periods in order and return the text with matched range spans masked out."""
+
+    question = _normalize_arabic_dates(question)
+    found: dict[tuple[date, date], tuple[int, Period]] = {}
     days = day_mentions(question)
     for mention in days:
         if mention.period is not None:
-            found[(mention.period.start, mention.period.end)] = mention.period
+            found[(mention.period.start, mention.period.end)] = (mention.start, mention.period)
     question = _without_days(question, days)
 
     def add(period: Period, start: int) -> None:
-        found[(period.start, period.end)] = period
+        key = (period.start, period.end)
+        if key not in found:
+            found[key] = (start, period)
         while joined := _JOINED.search(question, 0, start):
             month, digit, ordinal = joined.groups()
             other = (
@@ -443,9 +640,88 @@ def extract_periods(question: str) -> list[Period]:
                 if month
                 else _quarter(int(digit or _ORDINAL_Q[ordinal.lower()]), period.start.year)
             )
-            found[(other.start, other.end)] = other
+            okey = (other.start, other.end)
+            if okey not in found:
+                found[okey] = (joined.start(), other)
             start = joined.start()
 
+    # 1. Explicit quarter ranges ("from Q1 2025 to Q2 2026", "from Q1 to Q3 2025",
+    #    "between Q1 2025 and Q4 2025").
+    q_ranges = list(_QUARTER_RANGE.finditer(question))
+    masked = question
+    for match in q_ranges:
+        q1_d, q1_o, y1, conn, q2_d, q2_o, y2 = match.groups()
+        if _is_endpoint_compare(question, match, len(q_ranges), conn):
+            continue
+        q1 = int(q1_d) if q1_d else _ORDINAL_Q[q1_o.lower()]
+        q2 = int(q2_d) if q2_d else _ORDINAL_Q[q2_o.lower()]
+        end_y = int(y2)
+        start_y = int(y1) if y1 else end_y - (q1 > q2)
+        ranged = span((start_y, 3 * q1 - 2), (end_y, 3 * q2))
+        if ranged is not None:
+            found.setdefault((ranged.start, ranged.end), (match.start(), ranged))
+            masked = _mask_span(masked, match.start(), match.end())
+    question = masked
+
+    for match in _BETWEEN_QUARTER_RANGE.finditer(question):
+        if _COMPARE_BETWEEN.search(question[: match.start()]):
+            continue
+        q1_d, q1_o, y1, q2_d, q2_o, y2 = match.groups()
+        q1 = int(q1_d) if q1_d else _ORDINAL_Q[q1_o.lower()]
+        q2 = int(q2_d) if q2_d else _ORDINAL_Q[q2_o.lower()]
+        end_y = int(y2)
+        start_y = int(y1) if y1 else end_y - (q1 > q2)
+        ranged = span((start_y, 3 * q1 - 2), (end_y, 3 * q2))
+        if ranged is not None:
+            found.setdefault((ranged.start, ranged.end), (match.start(), ranged))
+            masked = _mask_span(masked, match.start(), match.end())
+    question = masked
+
+    # 2. Explicit month ranges ("from July 2024 to June 2026", "from January to June 2026",
+    #    "between January 2025 and May 2025").
+    m_ranges = list(_MONTH_RANGE.finditer(question))
+    masked = question
+    for match in m_ranges:
+        m1, y1, conn, m2, y2 = match.groups()
+        if _is_endpoint_compare(question, match, len(m_ranges), conn):
+            continue
+        first_m, last_m, end_y = _MONTHS[m1.lower()], _MONTHS[m2.lower()], int(y2)
+        start_y = int(y1) if y1 else end_y - (first_m > last_m)
+        ranged = span((start_y, first_m), (end_y, last_m))
+        if ranged is not None:
+            found.setdefault((ranged.start, ranged.end), (match.start(), ranged))
+            masked = _mask_span(masked, match.start(), match.end())
+    question = masked
+
+    for match in _BETWEEN_MONTH_RANGE.finditer(question):
+        if _COMPARE_BETWEEN.search(question[: match.start()]):
+            continue
+        m1, y1, m2, y2 = match.groups()
+        first_m, last_m, end_y = _MONTHS[m1.lower()], _MONTHS[m2.lower()], int(y2)
+        start_y = int(y1) if y1 else end_y - (first_m > last_m)
+        ranged = span((start_y, first_m), (end_y, last_m))
+        if ranged is not None:
+            found.setdefault((ranged.start, ranged.end), (match.start(), ranged))
+            masked = _mask_span(masked, match.start(), match.end())
+    question = masked
+
+    # 3. Half-year periods ("H1 2026", "2025 H2", "first half of 2026").
+    for pattern in _HALF_PATTERNS:
+        for match in pattern.finditer(question):
+            a, b = match.group(1), match.group(2)
+            if a.isdigit() and len(a) == 4:
+                half, year = int(b), int(a)
+            elif a.lower() in ("first", "1st", "1"):
+                half, year = 1, int(b)
+            else:
+                half, year = 2, int(b)
+            ranged = span((year, 1 if half == 1 else 7), (year, 6 if half == 1 else 12))
+            if ranged is not None:
+                found.setdefault((ranged.start, ranged.end), (match.start(), ranged))
+                masked = _mask_span(masked, match.start(), match.end())
+    question = masked
+
+    # 4. Individual quarters and months.
     for pattern in _QUARTER_PATTERNS:
         for match in pattern.finditer(question):
             a, b = match.group(1), match.group(2)
@@ -456,22 +732,22 @@ def extract_periods(question: str) -> list[Period]:
             else:
                 q, year = int(a), int(b)
             add(_quarter(q, year), match.start())
-    if not _EXPLICIT_COMPARE.search(question):
-        masked = question
-        for match in _MONTH_RANGE.finditer(question):
-            m1, y1, m2, y2 = match.groups()
-            ranged = span((int(y1), _MONTHS[m1.lower()]), (int(y2), _MONTHS[m2.lower()]))
-            if ranged is not None:
-                found[(ranged.start, ranged.end)] = ranged
-                masked = (
-                    masked[: match.start()]
-                    + " " * (match.end() - match.start())
-                    + masked[match.end() :]
-                )
-        question = masked
     for match in _MONTH_PATTERN.finditer(question):
         add(_month(_MONTHS[match.group(1).lower()], int(match.group(2))), match.start())
-    return list(found.values())
+    ordered = [period for _pos, period in sorted(found.values(), key=lambda item: item[0])]
+    return ordered, question
+
+
+def extract_periods(question: str) -> list[Period]:
+    periods, _masked = _extract_periods_and_mask(question)
+    return periods
+
+
+def has_unsupported_relative(question: str) -> bool:
+    """Whether ``question`` asks for a relative granularity (e.g. last week/days) that
+    the report does not resolve and must not silently replace with annual/YTD totals."""
+
+    return bool(_UNSUPPORTED_RELATIVE.search(_normalize_arabic_dates(question)))
 
 
 def latest_period(kind: str, reference: date) -> Period:
@@ -488,6 +764,11 @@ def latest_period(kind: str, reference: date) -> Period:
         previous = period.start - timedelta(days=1)
         period = _quarter((previous.month + 2) // 3, previous.year)
     return period
+
+
+def _shift_months(year: int, month: int, delta: int) -> tuple[int, int]:
+    total = year * 12 + (month - 1) + delta
+    return divmod(total, 12)[0], divmod(total, 12)[1] + 1
 
 
 def relative_period(question: str, reference: date) -> Period | None:
@@ -527,6 +808,51 @@ def relative_period(question: str, reference: date) -> Period | None:
             )
             if period.end <= reference:
                 return period
+    return None
+
+
+def natural_relative_period(question: str, reference: date) -> Period | None:
+    """Resolve natural English or Arabic relative period wording against ``reference``."""
+
+    if fixed := relative_period(question, reference):
+        return fixed
+    question = _normalize_arabic_dates(question)
+    if match := _REL_LAST_N.search(question):
+        count, unit = int(match.group(1)), match.group(2).lower()
+        if unit.startswith("month") and 1 <= count <= 36:
+            end_m = latest_period("month", reference)
+            sy, sm = _shift_months(end_m.start.year, end_m.start.month, -(count - 1))
+            return span((sy, sm), (end_m.end.year, end_m.end.month))
+        if unit.startswith("quarter") and 1 <= count <= 12:
+            end_q = latest_period("quarter", reference)
+            sy, sm = _shift_months(end_q.start.year, end_q.start.month, -3 * (count - 1))
+            return span((sy, sm), (end_q.end.year, end_q.end.month))
+        return None
+    if match := _REL_PART_YEAR_NAT.search(question):
+        q, half_w, half_n, month, which = match.groups()
+        this = latest_period("month", reference).end.year
+        year = this if which.lower() in ("this", "current") else reference.year - 1
+        if q:
+            return _quarter(int(q), year)
+        if half_w or half_n:
+            first = 1 if (half_w or "").lower() in ("first", "1st") or half_n == "1" else 7
+            return span((year, first), (year, first + 5))
+        return _month(_MONTHS[month.lower()], year)
+    if match := _REL_BEFORE_LAST.search(question):
+        unit = (match.group(1) or match.group(2)).lower()
+        return next_to(latest_period(unit, reference), -1)
+    if match := _REL_LATEST_NAT.search(question):
+        return latest_period(match.group(1).lower(), reference)
+    if match := _REL_YTD_NAT.search(question):
+        explicit_year = match.group(1) or match.group(2)
+        if explicit_year:
+            year = int(explicit_year)
+            if year == reference.year:
+                return day_period(date(year, 1, 1), reference)
+            return span((year, 1), (year, 12))
+        return day_period(date(reference.year, 1, 1), reference)
+    if _REL_LAST_YEAR_NAT.search(question):
+        return span((reference.year - 1, 1), (reference.year - 1, 12))
     return None
 
 

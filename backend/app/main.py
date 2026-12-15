@@ -17,13 +17,23 @@ from app.actions.mail import Mailer, MailLookup, MailpitLookup, SmtpMailer
 from app.actions.service import ActionService
 from app.actions.store import mark_outbox_dispatched
 from app.admin.service import AdminService
-from app.api import actions, admin, auth, conversations, documents, health, local_folders, reports
+from app.api import (
+    actions,
+    admin,
+    auth,
+    conversations,
+    documents,
+    health,
+    local_folders,
+    reports,
+    signin,
+)
 from app.api import google as google_api
 from app.api import model as model_api
 from app.api import voice as voice_api
 from app.api.errors import install_error_handlers
 from app.chat.history import ChatHistory
-from app.config import Settings, get_settings
+from app.config import Environment, Settings, get_settings
 from app.connectors.dispatch import ManualSyncDispatcher
 from app.connectors.drive import ConnectorConfig, DriveClientFactory, http_client_factory
 from app.connectors.github import GitHubClientFactory, GitHubConnectorConfig
@@ -326,6 +336,10 @@ def create_app(  # noqa: PLR0915
     install_error_handlers(app)
     app.include_router(health.router)
     app.include_router(auth.router)
+    if settings.environment == Environment.TEST:
+        app.include_router(auth.test_router)
+    app.state.signin_redis = redis
+    app.include_router(signin.router)
     app.include_router(reports.router)
     app.include_router(conversations.router)
     app.include_router(model_api.router)

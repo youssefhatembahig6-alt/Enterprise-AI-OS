@@ -122,3 +122,23 @@ def test_glossary_is_only_for_terms_the_sentence_contains() -> None:
 
     assert "only where the English sentence contains the term" in SYSTEM_PROMPT
     assert "employees receive leave" not in SYSTEM_PROMPT
+
+
+@pytest.mark.parametrize(
+    ("english", "arabic"),
+    [
+        ("The balance is USD 250.", "الرصيد 250 يورو."),
+        ("The balance is USD 250.", "الرصيد 250."),
+        ("The discount is 15%.", "الخصم 15."),
+        ("The quantity is 15.", "الكمية 15٪."),
+        ("The product is SKU-AB-42.", "المنتج SKU-CD-42."),
+        ("USD 10 and EUR 20.", "20 دولار و10 يورو."),
+    ],
+)
+def test_changed_units_or_codes_are_rejected(english: str, arabic: str) -> None:
+    assert check_arabic(english, arabic) == "numbers_changed"
+
+
+def test_translation_keeps_currency_across_numeric_formats() -> None:
+    assert check_arabic("Total USD 1,500.00.", "الإجمالي ١٬٥٠٠ دولار.") is None  # noqa: RUF001
+    assert check_arabic("Discount of 15 percent.", "الخصم ١٥ بالمائة.") is None  # noqa: RUF001

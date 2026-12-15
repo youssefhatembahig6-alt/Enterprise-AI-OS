@@ -113,7 +113,7 @@ function AccountCard({ session, status, onSignOut }: { session: Session; status:
           <button type="button" className="btn" onClick={onSignOut}>
             Sign out
           </button>
-          <span className="muted small">Sign in as someone else after signing out; saved desktop accounts are listed there.</span>
+          <span className="muted small">To switch accounts, sign out and choose another approved Google account.</span>
         </div>
       </div>
       <details className="identity">

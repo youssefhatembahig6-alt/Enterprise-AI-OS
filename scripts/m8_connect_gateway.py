@@ -57,6 +57,7 @@ import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
+import webbrowser
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -120,9 +121,12 @@ _OPENER = urllib.request.build_opener(_NoRedirect)
 
 
 def http(
-    method: str, url: str, token: str | None = None, body: Any = None, timeout: float = 30
+    method: str, url: str, token: str | None = None, body: Any = None, timeout: float = 30,
+    *, origin: str | None = None,
 ) -> tuple[int, Any]:
     headers = {"Content-Type": "application/json", "User-Agent": "eaios-connect"}
+    if origin:
+        headers["Origin"] = origin
     if token:
         headers["Authorization"] = f"Bearer {token}"
     data = json.dumps(body).encode() if body is not None else None
@@ -233,6 +237,25 @@ def restart() -> None:
 
 
 def admin_token() -> str:
+    if STACK == STACKS["main"]:
+        base = f"{STACK.api}/api/v1/auth/google"
+        status, start = http("POST", base + "/start", body={"desktop": True}, origin="app://eaios")
+        if status != 200 or not start["url"].startswith("https://accounts.google.com/o/oauth2/v2/auth?"):
+            sys.exit("Google sign-in unavailable. Check the local sign-in client configuration.")
+        print("Sign in with the NileTech access admin Google account in your browser.")
+        if not webbrowser.open(start["url"]):
+            sys.exit("A system browser is required for Google sign-in.")
+        ticket = getpass.getpass("One-time code from NileTech Assistant: ").strip()
+        status, result = http("POST", base + "/finish", body={"proof": start["proof"], "ticket": ticket})
+        if status != 200:
+            sys.exit("Google sign-in failed or expired.")
+        token = str(result["access_token"])
+        status, me = http("GET", f"{STACK.api}/api/v1/me", token)
+        if status != 200 or me.get("tenant", {}).get("slug") != "niletech" or "access_admin" not in me.get("roles", []):
+            http("POST", f"{STACK.api}/api/v1/auth/logout", token)
+            sys.exit("The NileTech access admin account is required.")
+        return token
+    # Disposable acceptance harness only.
     creds = json.loads(STACK.creds.read_text())["niletech"]
     status, body = http(
         "POST",
