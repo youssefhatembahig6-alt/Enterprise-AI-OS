@@ -456,7 +456,9 @@ _RECORD_DETAIL = re.compile(
     rf"\b(?:when|what (?:day|date)|who|which (?:customer|client))\b"
     rf"[^?]{{0,85}}\b{_RECORD}\b(?! {_DIMENSION}\b)|"
     rf"\b{_RECORD}\b(?:'s)? (?:id|number|reference|placed by|belongs to|for which customer)\b|"
-    r"\b(?:id|number|date|customer|client|buyer|status) (?:of|for|on) "
+    # "Do not substitute the order date for the invoice issue date" names two fields.
+    r"\b(?:id|number|date(?! for (?:the )?(?:invoice issue|order) date\b)|"
+    r"customer|client|buyer|status) (?:of|for|on) "
     rf"(?:its|that|this|our|the|their) (?:\w+ ){{0,4}}{_RECORD}\b|"
     rf"\b(?:its|this|that|the|their|our) (?:\w+ ){{0,4}}{_RECORD}\b(?:'s)? "
     r"(?:payment status|due date|placement date|customer|paid|unpaid|settled|overdue|open|due|"
