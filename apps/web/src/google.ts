@@ -74,7 +74,11 @@ async function call<T>(token: string, path: string, init: RequestInit = {}): Pro
 }
 
 export const google = {
-  status: (t: string) => call<GoogleStatus>(t, "/status"),
+  status: async (t: string, signal?: AbortSignal) => {
+    const status = await call<GoogleStatus>(t, "/status", { signal });
+    if (!status?.drive || !status.gmail) throw new Error("Incomplete Google status");
+    return status;
+  },
   start: (t: string, service: Service) =>
     call<{ authorization_url: string; request_id: string; expires_at: string }>(t, "/start", {
       method: "POST",
@@ -251,4 +255,14 @@ export function pollDelay(status: GoogleStatus | null): number {
     status.gmail.state === "connecting" ||
     status.drive.source?.state === "sync_pending";
   return changing ? 2000 : 30000;
+}
+
+/** Local disconnection can succeed even if Google did not confirm revocation. */
+export function disconnectMessage(result: GoogleStatus): string {
+  switch (result.revocation_status) {
+    case "revoked": return "Google disconnected and access revoked";
+    case "failed": return "Disconnected locally. Google revocation failed. Remove access in your Google Account.";
+    case "not_attempted": return "Disconnected locally. Revocation was not attempted. Check access in your Google Account.";
+    default: return "Disconnected locally. Check access in your Google Account.";
+  }
 }

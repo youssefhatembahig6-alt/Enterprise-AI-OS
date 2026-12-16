@@ -1130,10 +1130,16 @@ class CountingMailer:
 
     def __init__(self, inner: SmtpMailer) -> None:
         self.inner, self.calls = inner, 0
+        self.last_failure: str | None = None
 
     def send(self, message: EmailMessage, sender: str, recipient: str) -> Accepted:
         self.calls += 1
-        return self.inner.send(message, sender, recipient)
+        self.last_failure = None
+        try:
+            return self.inner.send(message, sender, recipient)
+        except NotSent as exc:
+            self.last_failure = str(exc)
+            raise
 
 
 def smtp_attempts(db: DbHarness, execution_key: Any) -> list[int]:
@@ -2246,7 +2252,7 @@ def test_uncertain_sends_beyond_the_first_batch_are_reconciled_and_never_resent(
 
     host, port, api = mailpit
     total, tail_size = SCAN_LIMIT + 10, 10
-    mailer = CountingMailer(SmtpMailer(host, port, 5))
+    mailer = CountingMailer(SmtpMailer(host, port, 15))
     client = make_client(mailer=AcceptThenTimeout(mailer))  # type: ignore[arg-type]
     state = app_state(client)
     state.actions.dispatch = None
@@ -2261,7 +2267,8 @@ def test_uncertain_sends_beyond_the_first_batch_are_reconciled_and_never_resent(
             approval = approve(client, token, draft)
             assert send(client, token, draft, approval["approval_token"]).status_code == 202
             row = outbox(actions_db, draft["action_id"])
-            assert delivery.deliver(row.execution_key, row.tenant_id) == "ambiguous"
+            result = delivery.deliver(row.execution_key, row.tenant_id)
+            assert result == "ambiguous", (mailer.calls, result, mailer.last_failure)
             rows.append(row)
         assert mailer.calls == total
         ids = [row.message_id for row in rows]

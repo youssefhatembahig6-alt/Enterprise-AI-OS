@@ -37,6 +37,8 @@ class _Script(socketserver.StreamRequestHandler):
             elif command.startswith("MAIL"):
                 self._reply("250 ok")
             elif command.startswith("RCPT"):
+                if self.mode == "drop_rcpt":
+                    return
                 self._reply("550 no such user" if self.mode == "reject_rcpt" else "250 ok")
             elif command == "DATA":
                 self._reply("354 go ahead")
@@ -95,6 +97,16 @@ def test_accepted(smtp_server: tuple[str, int, type[_Script]]) -> None:
 def test_connection_refused_is_not_sent() -> None:
     with pytest.raises(NotSent):
         SmtpMailer("127.0.0.1", 9, 0.5).send(_message(), "a@b", "to@niletech.example")  # type: ignore[arg-type]
+
+
+def test_dropped_recipient_command_reports_stage_without_message_data(
+    smtp_server: tuple[str, int, type[_Script]],
+) -> None:
+    host, port, handler = smtp_server
+    handler.mode = "drop_rcpt"
+    with pytest.raises(NotSent, match=r"^rcpt: SMTPServerDisconnected before DATA$"):
+        SmtpMailer(host, port, 2).send(_message(), "a@b", "to@niletech.example")  # type: ignore[arg-type]
+    assert handler.received == []
 
 
 def test_recipient_rejection_before_data_is_permanent(

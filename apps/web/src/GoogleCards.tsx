@@ -12,6 +12,7 @@ import { desktop } from "./desktop";
 import {
   cardView,
   connectedCount,
+  disconnectMessage,
   consentUrlAllowed,
   errorText,
   google,
@@ -54,15 +55,18 @@ function preopen(): Window | null {
   return window.open("about:blank", "eaios-google-consent", "popup,width=520,height=680");
 }
 
-function openConsent(url: string, fake: boolean, win: Window | null): "opened" | "refused" | "blocked" {
+async function openConsent(url: string, fake: boolean, win: Window | null) {
   if (!consentUrlAllowed(url, fake)) {
     win?.close();
     return "refused";
   }
   const bridge = desktop();
   if (bridge?.openGoogleConsent) {
-    void bridge.openGoogleConsent(url);
-    return "opened";
+    try {
+      return await bridge.openGoogleConsent(url) ? "opened" : "unavailable";
+    } catch {
+      return "unavailable";
+    }
   }
   if (!win) return "blocked";
   win.opener = null; // Google's page gets no handle back to the chat
@@ -104,7 +108,9 @@ export function GoogleCards({
   token,
   status,
   refresh,
+  failed,
 }: {
+  failed: boolean;
   token: string;
   status: GoogleStatus | null;
   refresh: () => Promise<void>;
@@ -126,12 +132,17 @@ export function GoogleCards({
   const connect = async (service: Service) => {
     setError(null);
     setBusy(true);
-    const win = preopen();
+    let win: Window | null = null;
     try {
+      win = preopen();
       const started = await google.start(token, service);
-      const opened = openConsent(started.authorization_url, Boolean(status?.fake_google), win);
+      const opened = await openConsent(started.authorization_url, Boolean(status?.fake_google), win);
       if (opened === "refused") {
         setError("The sign-in address was not Google's; nothing was opened.");
+        return;
+      }
+      if (opened === "unavailable") {
+        setError("Could not open your browser. Check your default browser and try again.");
         return;
       }
       if (opened === "blocked") {
@@ -155,12 +166,13 @@ export function GoogleCards({
     else if (kind === "setup") void run(() => google.syncDrive(token), "Folder set up · sync started");
   };
 
-  const run = async (what: () => Promise<unknown>, done: string) => {
+  const run = async <T,>(what: () => Promise<T>, done: string | ((result: T) => string), onSuccess?: () => void) => {
     setError(null);
     setBusy(true);
     try {
-      await what();
-      toast(done);
+      const result = await what();
+      toast(typeof done === "string" ? done : done(result));
+      onSuccess?.();
       await refresh();
     } catch (e) {
       setError(message(e));
@@ -182,6 +194,12 @@ export function GoogleCards({
         <span className="muted">{n ? `${n} of 2 connected` : "Optional"}</span>
         {status?.fake_google ? <span className="chip warn">Fake Google · development</span> : null}
       </div>
+      {failed ? (
+        <p className="cnote" role="status">
+          Google status could not be updated. Retrying automatically.{" "}
+          <button type="button" className="btn sm" disabled={busy} onClick={() => void refresh()}>Retry now</button>
+        </p>
+      ) : null}
       <div className="gcards">
         <Card view={views.drive} logo={<DriveLogo />} onAction={() => act("drive")} />
         <Card view={views.gmail} logo={<GmailLogo />} onAction={() => act("gmail")} />
@@ -227,7 +245,7 @@ export function GoogleCards({
           {status.can_manage && confirmAll ? (
             <div role="group" aria-label="Confirm disconnecting Google">
               <p className="cnote warn">
-                This turns off Drive and Gmail, revokes the app's access at Google and removes Drive answers from search at once.
+                This turns off Drive and Gmail, requests revocation from Google and removes Drive answers from search at once.
                 Queued Gmail sends are blocked. Reconnecting needs Google consent again.
               </p>
               <div className="row end wrap">
@@ -238,7 +256,7 @@ export function GoogleCards({
                   type="button"
                   className="btn danger"
                   disabled={busy}
-                  onClick={() => void run(() => google.disconnect(token, "all"), "Google disconnected and access revoked").then(close)}
+                  onClick={() => void run(() => google.disconnect(token, "all"), disconnectMessage, close)}
                 >
                   Yes, disconnect Google
                 </button>
@@ -255,7 +273,7 @@ export function GoogleCards({
                 type="button"
                 className="btn"
                 disabled={busy}
-                onClick={() => void run(() => google.disconnect(token, managing), `${m.name} disconnected`).then(close)}
+                onClick={() => void run(() => google.disconnect(token, managing), `${m.name} disconnected`, close)}
               >
                 Disconnect {m.name}
               </button>

@@ -1,0 +1,126 @@
+// Exercise the production React bundle against local fixtures. No live provider or account.
+const { app, BrowserWindow, net, protocol } = require("electron");
+const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
+const path = require("node:path");
+const { pathToFileURL } = require("node:url");
+const { setTimeout: sleep } = require("node:timers/promises");
+
+const dist = path.resolve(__dirname, "../../web/dist");
+const origin = "https://renderer.test";
+
+// Runs before the bundle, in the renderer. Only the desktop scenario gets the bridge.
+function fixtures() {
+  const mode = location.search.slice(1);
+  const ticket = "abcdefghijklmnopqrstuv";
+  const url = "https://accounts.google.com/o/oauth2/v2/auth";
+  window.polls = 0;
+  let connected = true;
+  if (mode === "web") {
+    window.sessionStorage.setItem("niletech.signin.proof", "binding");
+    location.hash = "google=" + ticket;
+  }
+  if (mode === "desktop") {
+    window.eaiosDesktop = {
+      setSession: async () => {},
+      openGoogleConsent: async (target) => target === url && !document.querySelector(".gcards"),
+    };
+  }
+  window.fetch = async (input, init) => {
+    const endpoint = new URL(input, location.href).pathname;
+    const body = JSON.parse(init?.body || "{}");
+    const ok = (value) => Response.json(value);
+    const offline = () => Response.json({ detail: "Unavailable" }, { status: 503 });
+    if (endpoint === "/health") return ok({ status: "ok" });
+    if (endpoint === "/ready") {
+      return mode === "bad" ? offline() : ok({ status: "ready", checks: { db: "ok" }, model_inference: "fake" });
+    }
+    if (endpoint.endsWith("/auth/google/start") && body.desktop) return ok({ proof: "binding", url });
+    if (endpoint.endsWith("/auth/google/finish") && body.ticket === ticket && body.proof === "binding") {
+      return ok({ access_token: "test" });
+    }
+    if (new Headers(init?.headers).get("Authorization") !== "Bearer test") return offline();
+    if (endpoint.endsWith("/me")) return ok({
+      user_id: "1", email: "test@example.invalid", display_name: "Test",
+      tenant: { id: "1", slug: "local", name: "Test" }, roles: [], groups: [], capabilities: [],
+      attributes: {}, session_expires_at: new Date(Date.now() + 3600000).toISOString(),
+    });
+    if (endpoint.endsWith("/google/start")) return ok({ authorization_url: url });
+    if (endpoint.endsWith("/google/disconnect") && body.service === "all") {
+      connected = false;
+      return ok({ revocation_status: "failed" });
+    }
+    if (endpoint.endsWith("/google/status")) {
+      if (++window.polls <= 2 && mode === "web") return offline();
+      return ok({
+        available: true, can_manage: true,
+        drive: { state: "disconnected", connector_enabled: true },
+        gmail: { state: connected ? "connected" : "disconnected", connector_enabled: true },
+      });
+    }
+    return offline();
+  };
+}
+
+async function run() {
+  const html = readFileSync(path.join(dist, "index.html"), "utf8")
+    .replace("<head>", "<head><script>(" + fixtures.toString() + ")()</script>");
+  protocol.handle("https", ({ url }) => {
+    const target = new URL(url);
+    if (target.origin !== origin) return Response.error();
+    if (target.pathname === "/") return new Response(html, { headers: { "Content-Type": "text/html" } });
+    if (!/^\/assets\/[\w.-]+$/.test(target.pathname)) return Response.error();
+    return net.fetch(pathToFileURL(path.join(dist, target.pathname)).href);
+  });
+  const win = new BrowserWindow({ show: false, width: 375, height: 700, webPreferences: { backgroundThrottling: false } });
+  const evaluate = (js) => win.webContents.executeJavaScript(js);
+  const click = (text) => evaluate(
+    '[...document.querySelectorAll("button")].find(b => b.innerText.trim() === ' + JSON.stringify(text) + ').click()',
+  );
+  async function expectText(text, timeout = 5000) {
+    const end = Date.now() + timeout;
+    while (Date.now() < end) {
+      if ((await evaluate("document.body.innerText")).includes(text)) return;
+      await sleep(100);
+    }
+    throw Error("Missing renderer text: " + text + "\n" + await evaluate("document.body.innerText"));
+  }
+
+  await win.loadURL(origin + "/?bad");
+  await expectText("API unreachable");
+  assert.ok(await evaluate("document.querySelector('.google-signin-logo').naturalWidth > 0"));
+  assert.ok(await evaluate("document.body.scrollWidth <= innerWidth"));
+  console.log("Malformed readiness response preserved sign-in and logo.");
+
+  await win.loadURL(origin + "/?web");
+  await expectText("Retry now");
+  await expectText("1 of 2 connected", 15000);
+  assert.equal(await evaluate("window.polls"), 3);
+  assert.ok(await evaluate("!location.hash && !window.sessionStorage.getItem('niletech.signin.proof')"));
+  await click("✓ Connected");
+  await click("Disconnect Google entirely…");
+  await click("Yes, disconnect Google");
+  await expectText("Google revocation failed");
+  console.log("Web callback, automatic retry and failed revocation passed.");
+
+  await win.loadURL(origin + "/?desktop");
+  await expectText("API ready");
+  await click("Continue with Google");
+  await expectText("One-time code");
+  await evaluate(`
+    const field = document.querySelector("#handoff");
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(field, "abcdefghijklmnopqrstuv");
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  `);
+  await click("Finish sign-in");
+  await expectText("1 of 2 connected");
+  await click("Connect");
+  await expectText("Could not open your browser");
+  console.log("Desktop handoff and refused browser launch passed.");
+  win.destroy();
+}
+
+app.whenReady().then(run).then(() => app.exit(0), (err) => {
+  console.error(err);
+  app.exit(1);
+});

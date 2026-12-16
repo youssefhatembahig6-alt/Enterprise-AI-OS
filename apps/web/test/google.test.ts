@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { statusText } from "../src/actions.js";
 import { gmailRecipientBlocked } from "../src/emailDraft.js";
-import { cardView, connectedCount, consentUrlAllowed, driveScopeReady, type GoogleStatus, pollDelay } from "../src/google.js";
+import { cardView, connectedCount, consentUrlAllowed, disconnectMessage, driveScopeReady, type GoogleStatus, pollDelay } from "../src/google.js";
 import { startReport } from "../src/reports.js";
 
 const realFetch = globalThis.fetch;
@@ -117,4 +117,11 @@ test("personal Gmail consent does not grant Drive management", () => {
   assert.equal(cardView(s, "drive").action?.kind, "info");
   s.gmail.state = "reconnect";
   assert.equal(cardView(s, "gmail").action?.kind, "reconnect");
+});
+
+test("full disconnect only confirms revocation when Google confirmed it", () => {
+  assert.match(disconnectMessage(status({ revocation_status: "revoked" })), /access revoked/);
+  assert.match(disconnectMessage(status({ revocation_status: "failed" })), /revocation failed/);
+  assert.match(disconnectMessage(status({ revocation_status: "not_attempted" })), /not attempted/);
+  assert.doesNotMatch(disconnectMessage(status()), /access revoked/);
 });

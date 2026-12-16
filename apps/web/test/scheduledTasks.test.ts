@@ -84,3 +84,29 @@ test("run results read as plain words", () => {
   assert.equal(runResult(occ("blocked", { status_reason: "no_manager" })).text, "Stopped: no manager is recorded for you");
   assert.match(runResult(occ("failed", { status_reason: "run_denied:x" })).text, /could not produce a verified report/);
 });
+
+test("delivery days stay separate from the sales period", () => {
+  const task = suggestTask("Every Monday send my manager Friday sales at 9", TZ);
+  assert.equal(task?.weekdays, MON);
+  assert.equal(task?.question, "Friday sales");
+  assert.equal(suggestTask("Send Friday sales every Monday and Wednesday @ 9", TZ)?.weekdays, MON | WED);
+  assert.equal(suggestTask("Send Friday sales every Monday and Wednesday @ 9", TZ)?.question, "Friday sales");
+  assert.equal(suggestTask("Send sales weekly on Wednesday", TZ)?.weekdays, WED);
+});
+
+test("clock expressions are removed without changing unrelated report digits", () => {
+  const task = suggestTask("Send my manager yesterday's sales every day @ 9", TZ);
+  assert.equal(task?.runTime, "09:00");
+  assert.equal(task?.question, "Yesterday's sales");
+  const arabic = suggestTask("ابعت لمديري تقرير المبيعات كل يوم الساعة ٩ مساءً", TZ);
+  assert.equal(arabic?.runTime, "21:00");
+  assert.equal(arabic?.question, "تقرير المبيعات");
+  assert.equal(suggestTask("كل يوم الساعة ١٢:٣٥ صباحًا ابعت تقرير ٢٠٢٦", TZ)?.runTime, "00:35");
+  assert.equal(suggestTask("كل يوم الساعة ١٢:٣٥ صباحًا ابعت تقرير ٢٠٢٦", TZ)?.question, "تقرير ٢٠٢٦");
+});
+
+test("invalid and conflicting clocks require the user to pick a time", () => {
+  for (const clock of ["25:75", "13 pm", "00 am", "9:5", "9 and at 12"]) {
+    assert.equal(suggestTask("Send sales every day at " + clock, TZ)?.runTime, "", clock);
+  }
+});
