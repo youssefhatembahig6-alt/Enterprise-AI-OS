@@ -88,7 +88,9 @@ async function run() {
 
   await win.loadURL(origin + "/?bad");
   await expectText("API unreachable");
-  assert.ok(await evaluate("document.querySelector('.google-signin-logo').naturalWidth > 0"));
+  // React can render the readiness alert before Chromium finishes decoding the image.
+  await evaluate("document.querySelector('.google-signin-logo').decode()");
+  await evaluate("document.fonts.ready.then(() => true)");
   assert.ok(await evaluate("document.body.scrollWidth <= innerWidth"));
   console.log("Malformed readiness response preserved sign-in and logo.");
 
@@ -98,7 +100,9 @@ async function run() {
   assert.equal(await evaluate("window.polls"), 3);
   assert.ok(await evaluate("!location.hash && !window.sessionStorage.getItem('niletech.signin.proof')"));
   await click("✓ Connected");
+  await expectText("Disconnect Google entirely…");
   await click("Disconnect Google entirely…");
+  await expectText("Yes, disconnect Google");
   await click("Yes, disconnect Google");
   await expectText("Google revocation failed");
   console.log("Web callback, automatic retry and failed revocation passed.");
