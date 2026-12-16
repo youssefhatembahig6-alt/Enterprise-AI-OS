@@ -10,6 +10,8 @@ import { ToastContext, type Toaster } from "./toast";
 export const ICONS = {
   ask: '<path d="M4 5h16v11H9l-5 4z"/>',
   files: '<path d="M4 4h9l7 7v9H4z"/><path d="M13 4v7h7"/>',
+  branch: '<circle cx="6" cy="5" r="2.5"/><circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><path d="M6 8v8m12-8v1a4 4 0 0 1-4 4H9a3 3 0 0 0-3 3"/>',
+  plug: '<path d="M8 3v5m8-5v5M5 8h14v3a7 7 0 0 1-14 0zM12 18v3"/>',
   appr: '<path d="M4 12l5 5L20 6"/>',
   act: '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
   gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2"/>',

@@ -98,6 +98,10 @@ def test_published_openapi_matches_app() -> None:
         "/api/v1/connectors/google/start",
         "/api/v1/connectors/google/disconnect",
         "/api/v1/connectors/google/drive/sync",
+        "/api/v1/connectors/google/sheets/analyze",
+        "/api/v1/connectors/google/calendar/drafts",
+        "/api/v1/connectors/google/calendar/drafts/{draft_id}/approve",
+        "/api/v1/connectors/google/calendar/drafts/{draft_id}/check",
         "/connectors/google/callback",
     }
     chat = generated["paths"]["/api/v1/chat"]["post"]["responses"]["200"]["content"]

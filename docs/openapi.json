@@ -648,6 +648,8 @@
             "enum": [
               "drive",
               "gmail",
+              "sheets",
+              "calendar",
               "all"
             ],
             "title": "Service",
@@ -1406,6 +1408,57 @@
           "status"
         ],
         "title": "LivenessResponse",
+        "type": "object"
+      },
+      "Meeting": {
+        "additionalProperties": false,
+        "properties": {
+          "day": {
+            "format": "date",
+            "title": "Day",
+            "type": "string"
+          },
+          "description": {
+            "default": "",
+            "maxLength": 1000,
+            "title": "Description",
+            "type": "string"
+          },
+          "earliest": {
+            "format": "time",
+            "title": "Earliest",
+            "type": "string"
+          },
+          "guests": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "title": "Guests",
+            "type": "array"
+          },
+          "minutes": {
+            "maximum": 180.0,
+            "minimum": 15.0,
+            "multipleOf": 15.0,
+            "title": "Minutes",
+            "type": "integer"
+          },
+          "summary": {
+            "maxLength": 150,
+            "minLength": 1,
+            "title": "Summary",
+            "type": "string"
+          }
+        },
+        "required": [
+          "summary",
+          "guests",
+          "day",
+          "earliest",
+          "minutes"
+        ],
+        "title": "Meeting",
         "type": "object"
       },
       "ModelStatus": {
@@ -2368,6 +2421,44 @@
         "title": "SharingIn",
         "type": "object"
       },
+      "SheetRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "quarter": {
+            "maximum": 4.0,
+            "minimum": 1.0,
+            "title": "Quarter",
+            "type": "integer"
+          },
+          "spreadsheet_id": {
+            "pattern": "^[A-Za-z0-9_-]{10,150}$",
+            "title": "Spreadsheet Id",
+            "type": "string"
+          },
+          "tab": {
+            "enum": [
+              "Targets",
+              "Budgets"
+            ],
+            "title": "Tab",
+            "type": "string"
+          },
+          "year": {
+            "maximum": 2100.0,
+            "minimum": 2000.0,
+            "title": "Year",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "spreadsheet_id",
+          "tab",
+          "year",
+          "quarter"
+        ],
+        "title": "SheetRequest",
+        "type": "object"
+      },
       "SourceIn": {
         "additionalProperties": false,
         "properties": {
@@ -2564,7 +2655,9 @@
           "service": {
             "enum": [
               "drive",
-              "gmail"
+              "gmail",
+              "sheets",
+              "calendar"
             ],
             "title": "Service",
             "type": "string"
@@ -6249,6 +6342,159 @@
         ]
       }
     },
+    "/api/v1/connectors/google/calendar/drafts": {
+      "post": {
+        "operationId": "calendar_preview_api_v1_connectors_google_calendar_drafts_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Meeting"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Calendar Preview Api V1 Connectors Google Calendar Drafts Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Calendar Preview",
+        "tags": [
+          "google"
+        ]
+      }
+    },
+    "/api/v1/connectors/google/calendar/drafts/{draft_id}/approve": {
+      "post": {
+        "operationId": "approve_meeting_api_v1_connectors_google_calendar_drafts__draft_id__approve_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "draft_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Draft Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Approve Meeting Api V1 Connectors Google Calendar Drafts  Draft Id  Approve Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Approve Meeting",
+        "tags": [
+          "google"
+        ]
+      }
+    },
+    "/api/v1/connectors/google/calendar/drafts/{draft_id}/check": {
+      "post": {
+        "description": "Reconcile uncertain delivery without ever creating an event.",
+        "operationId": "check_meeting_api_v1_connectors_google_calendar_drafts__draft_id__check_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "draft_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Draft Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Check Meeting Api V1 Connectors Google Calendar Drafts  Draft Id  Check Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Check Meeting",
+        "tags": [
+          "google"
+        ]
+      }
+    },
     "/api/v1/connectors/google/disconnect": {
       "post": {
         "description": "``drive`` / ``gmail`` switch one service off here (Google keeps the shared grant);\n``all`` revokes at Google and erases the stored credentials.",
@@ -6322,6 +6568,54 @@
           }
         ],
         "summary": "Drive Sync",
+        "tags": [
+          "google"
+        ]
+      }
+    },
+    "/api/v1/connectors/google/sheets/analyze": {
+      "post": {
+        "operationId": "sheet_summary_api_v1_connectors_google_sheets_analyze_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SheetRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Sheet Summary Api V1 Connectors Google Sheets Analyze Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Sheet Summary",
         "tags": [
           "google"
         ]

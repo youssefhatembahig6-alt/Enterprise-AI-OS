@@ -1,4 +1,4 @@
-"""Choose the personal Gmail grant only for the authenticated actor or action owner."""
+"""Choose the personal Google grant only for the authenticated actor or action owner."""
 
 from uuid import UUID
 
@@ -10,7 +10,11 @@ from app.security.google_accounts import load_google_emails_by_local
 
 
 def mailbox_owner(settings: Settings | None, user_id: UUID, service: str = "gmail") -> UUID | None:
-    if service == "gmail" and settings and settings.google_signin_client_file:
+    if (
+        service in ("gmail", "sheets", "calendar")
+        and settings
+        and settings.google_signin_client_file
+    ):
         return user_id
     return None
 

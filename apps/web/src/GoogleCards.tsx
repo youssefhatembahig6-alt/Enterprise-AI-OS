@@ -6,7 +6,8 @@
  * Connect opens Google's consent page in a separate window (the system browser on
  * desktop) and polls status until it changes; the draft in the composer is untouched.
  */
-import { useEffect, useState, type ReactElement } from "react";
+import { useEffect, useId, useState, type ReactElement } from "react";
+import { CalendarPanel, SheetsPanel, WorkspaceLogo } from "./WorkspacePanels";
 import { ApiError } from "./api";
 import { desktop } from "./desktop";
 import {
@@ -18,6 +19,7 @@ import {
   google,
   type CardView,
   type GoogleStatus,
+  services,
   type Service,
 } from "./google";
 import { Icon, Modal } from "./shell/ui";
@@ -109,25 +111,28 @@ export function GoogleCards({
   status,
   refresh,
   failed,
+  layout = "cards",
 }: {
+  layout?: "cards" | "menu" | "page";
   failed: boolean;
   token: string;
   status: GoogleStatus | null;
   refresh: () => Promise<void>;
 }) {
+  const heading = useId();
   const toast = useToast();
   const [managing, setManaging] = useState<Service | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmAll, setConfirmAll] = useState(false);
   // A connection or sync that moved on makes an earlier error stale.
-  const stateKey = status ? `${status.drive.state}|${status.gmail.state}|${status.drive.source?.state ?? ""}` : "";
+  const stateKey = status ? `${services.map(s => status[s]?.state).join("|")}|${status.drive.source?.state ?? ""}` : "";
   useEffect(() => setError(null), [stateKey]);
-  if (status && !status.available && !status.can_manage && status.unavailable_reason === "tenant_not_enabled") {
+  if (layout === "cards" && status && !status.available && !status.can_manage && status.unavailable_reason === "tenant_not_enabled") {
     return null; // nothing to offer in a workspace without Google
   }
   const n = connectedCount(status);
-  const views = { drive: cardView(status, "drive"), gmail: cardView(status, "gmail") };
+  const views = { drive: cardView(status, "drive"), gmail: cardView(status, "gmail"), sheets: cardView(status, "sheets"), calendar: cardView(status, "calendar") };
 
   const connect = async (service: Service) => {
     setError(null);
@@ -188,10 +193,10 @@ export function GoogleCards({
   const m = managing ? views[managing] : null;
   const source = status?.drive.source ?? null;
   return (
-    <section className="gapps" aria-labelledby="gapps-h">
+    <section className={`gapps gapps-${layout}`} aria-labelledby={heading}>
       <div className="gapps-hd">
-        <h3 id="gapps-h">{n ? "Your apps" : "Connect your apps"}</h3>
-        <span className="muted">{n ? `${n} of 2 connected` : "Optional"}</span>
+        <h3 id={heading}>{layout === "menu" ? "Connectors" : layout === "page" ? "Google Workspace" : n ? "Your apps" : "Connect your apps"}</h3>
+        <span className="muted">{layout === "menu" ? `${n} Google ${n === 1 ? "app" : "apps"} connected` : n ? `${n} of 4 connected` : "Optional"}</span>
         {status?.fake_google ? <span className="chip warn">Fake Google · development</span> : null}
       </div>
       {failed ? (
@@ -200,10 +205,37 @@ export function GoogleCards({
           <button type="button" className="btn sm" disabled={busy} onClick={() => void refresh()}>Retry now</button>
         </p>
       ) : null}
-      <div className="gcards">
+      {layout !== "cards" ? services.map(service => {
+        const view = views[service];
+        const connected = status?.[service]?.state === "connected";
+        const manage = service === "drive" ? status?.can_manage : status?.[service]?.can_manage ?? status?.can_manage;
+        const disabled = busy || failed || !status?.available || !manage || !status[service]?.connector_enabled;
+        const action = connected ? "Disconnect" : "Connect";
+        return <div className="connector-row" key={service}>
+          {service === "drive" ? <DriveLogo /> : service === "gmail" ? <GmailLogo /> : <WorkspaceLogo service={service} />}
+          <div className="grow">
+            <strong>{view.name}</strong>
+            <small>{connected && !manage ? "Managed by your organization" : view.line}</small>
+          </div>
+          {layout === "page" && connected && <button type="button" className="btn sm" disabled={busy} onClick={() => act(service)}>
+            {service === "sheets" || service === "calendar" || view.action?.kind === "setup" ? view.action?.label : "Manage"}
+          </button>}
+          <button type="button" role="switch" className="connector-toggle" aria-checked={connected}
+            aria-label={view.name} title={disabled ? view.line : action + " " + view.name} disabled={disabled}
+            onClick={() => {
+              if (!connected) void connect(service);
+              else if (service !== "drive" || window.confirm("Disconnect the shared Drive folder? Everyone in this workspace will lose access to its answers.")) {
+                void run(() => google.disconnect(token, service), view.name + " disconnected");
+              }
+            }} />
+        </div>;
+      }) : <div className="gcards">
         <Card view={views.drive} logo={<DriveLogo />} onAction={() => act("drive")} />
+        {(["sheets", "calendar"] as const).map(s => (
+          <Card key={s} view={views[s]} logo={<WorkspaceLogo service={s} />} onAction={() => act(s)} />
+        ))}
         <Card view={views.gmail} logo={<GmailLogo />} onAction={() => act("gmail")} />
-      </div>
+      </div>}
       {error ? (
         <p className="cnote crit" role="alert">
           {error}
@@ -218,14 +250,18 @@ export function GoogleCards({
             </button>
           </div>
           <div className="row glogo-row">
-            {managing === "drive" ? <DriveLogo /> : <GmailLogo />}
+            {managing === "drive" ? <DriveLogo /> : managing === "gmail" ? <GmailLogo /> : <WorkspaceLogo service={managing} />}
             <p>
-              {(managing === "gmail" ? status.gmail.sender : status.account) ?? "Connected account"}
+              {(managing === "gmail" ? status.gmail.sender : managing === "drive" ? status.account : status[managing]?.account) ?? "Connected account"}
               <br />
               <span className="muted">{m.line}</span>
             </p>
           </div>
-          {managing === "drive" ? (
+          {managing === "sheets" || managing === "calendar" ? (
+            status[managing]?.state !== "connected" || !status[managing]?.can_manage ? <p>Reconnect to continue.</p> :
+            managing === "sheets" ? <SheetsPanel token={token} /> :
+            <CalendarPanel token={token} guests={status.calendar?.guests ?? []} />
+          ) : managing === "drive" ? (
             <p className="muted">
               Answers marked “Drive only” come from the PDFs in the one folder the server allows, and only those each person can
               open in Drive. {source?.last_verified_sync_at ? `Last checked ${new Date(source.last_verified_sync_at).toLocaleString()}.` : ""}
@@ -245,7 +281,7 @@ export function GoogleCards({
           {status.can_manage && confirmAll ? (
             <div role="group" aria-label="Confirm disconnecting Google">
               <p className="cnote warn">
-                This turns off Drive and Gmail, requests revocation from Google and removes Drive answers from search at once.
+                This turns off all four Google services, requests revocation from Google and removes Drive answers from search at once.
                 Queued Gmail sends are blocked. Reconnecting needs Google consent again.
               </p>
               <div className="row end wrap">
@@ -262,7 +298,7 @@ export function GoogleCards({
                 </button>
               </div>
             </div>
-          ) : (managing === "gmail" ? status.gmail.can_manage ?? status.can_manage : status.can_manage) ? (
+          ) : (managing === "drive" ? status.can_manage : status[managing]?.can_manage ?? status.can_manage) ? (
             <div className="row end wrap">
               {managing === "drive" ? (
                 <button type="button" className="btn" disabled={busy} onClick={() => void run(() => google.syncDrive(token), "Drive sync started")}>

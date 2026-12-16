@@ -35,6 +35,7 @@ import {
 import { actions, type Schedule } from "./actions";
 import { history } from "./history";
 import { cancelReport, type ChatStart, type SourceScope } from "./reports";
+import { ConnectorMenu, ConnectorPage } from "./Connectors";
 import { GoogleCards } from "./GoogleCards";
 import { useGoogleStatus } from "./useGoogleStatus";
 import { driveScopeReady } from "./google";
@@ -60,7 +61,7 @@ import { isArabic } from "./shell/text";
 import { useToast } from "./shell/toast";
 import { Icon, type IconName } from "./shell/ui";
 
-export type ShellView = "chat" | "files" | "approvals" | "tasks" | "activity" | "settings";
+export type ShellView = "chat" | "connectors" | "files" | "approvals" | "tasks" | "activity" | "settings";
 
 const EMPTY_TURNS: Turn[] = [];
 const NARROW = "(max-width: 900px)";
@@ -134,6 +135,7 @@ export function ChatPage({
   modelLabel,
   canEmail,
   showActivity,
+  enabledConnectors,
   view,
   onNavigate,
   pages,
@@ -148,9 +150,10 @@ export function ChatPage({
   modelLabel: string | null;
   canEmail: boolean;
   showActivity: boolean;
+  enabledConnectors?: string[];
   view: ShellView;
   onNavigate: (view: ShellView) => void;
-  pages: Record<Exclude<ShellView, "chat">, ReactNode>;
+  pages: Record<Exclude<ShellView, "chat" | "connectors">, ReactNode>;
   /** "Send email" prepared a draft for that exact report: show it in Approvals. */
   onDraftPrepared: (draftId: string) => void;
   /** A recurring request in the chat ("every day send my manager..."): open the
@@ -357,6 +360,12 @@ export function ChatPage({
     setMenuOpen(false);
     setOpen(false);
     onNavigate(v);
+  };
+
+  const connectorProps = {
+    token, status: googleStatus, refresh: refreshGoogle, failed: googleFailed,
+    enabled: enabledConnectors, canAdmin: identity.capabilities.some(c => c.capability === "resource.admin"),
+    navigate: go,
   };
 
   const ask = useCallback(
@@ -851,6 +860,7 @@ export function ChatPage({
         <nav className="nav" aria-label="Main">
           {navButton("chat", "ask", "Ask")}
           {navButton("files", "files", "Files")}
+          {navButton("connectors", "plug", "Connectors")}
           {navButton("approvals", "appr", "Approvals", canEmail ? pending : 0)}
           {canEmail ? navButton("tasks", "cal", "Scheduled tasks") : null}
           {showActivity ? navButton("activity", "act", "Activity") : null}
@@ -1107,8 +1117,9 @@ export function ChatPage({
             onStop={onStop}
             voice={voice}
             notes={<ModelNote check={check} sendable={sendable} />}
-            picker={
-              googleStatus?.available ? (
+            picker={<>
+              {view === "chat" && <ConnectorMenu {...connectorProps} />}
+              {googleStatus?.available ? (
                 <SourcesPicker
                   value={sources}
                   onChange={setSources}
@@ -1121,8 +1132,8 @@ export function ChatPage({
                         : "Connect Google Drive first"
                   }
                 />
-              ) : null
-            }
+              ) : null}
+            </>}
           />
           {picked ? (
             <div
@@ -1144,7 +1155,10 @@ export function ChatPage({
           ) : null}
         </section>
 
-        {(Object.keys(pages) as Exclude<ShellView, "chat">[]).map((key) => (
+        {view === "connectors" && <section className="other-view">
+          <ConnectorPage {...connectorProps} />
+        </section>}
+        {(Object.keys(pages) as Exclude<ShellView, "chat" | "connectors">[]).map((key) => (
           <section key={key} className="other-view" hidden={view !== key}>
             {pages[key]}
           </section>
