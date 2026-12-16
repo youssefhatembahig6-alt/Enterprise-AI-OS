@@ -1525,7 +1525,31 @@ def test_personal_gmail_isolated_senders_and_recipients(g: G, tmp_path: Path) ->
         (msg,) = _sent_for(h, before)
         assert h.fake.sent[-1].account == users[ref]
         assert msg["To"].addresses[0].addr_spec == users[to]
+    owner_exec(
+        h.db,
+        "UPDATE tenant_settings SET enabled_connectors=enabled_connectors || ARRAY['sheets','calendar'] WHERE tenant_id=:t",
+        {"t": _tenant_id(h)},
+    )
+    for name in ("sheets", "calendar"):
+        r = h.start(tokens[OPERATOR], name)
+        assert (
+            h.finish(
+                h.fake.authorize(
+                    r.json()["authorization_url"], account=users[OPERATOR], decision="allow"
+                )
+            )
+            == "connected"
+        )
+        assert h.status(tokens[FINANCE])[name]["state"] != "connected"
     h.disconnect("gmail")
+    assert h.status(tokens[OPERATOR])["calendar"]["state"] == "connected"
+    h.disconnect("calendar")
+    h.disconnect("sheets")
+    owner_exec(
+        h.db,
+        "UPDATE tenant_settings SET enabled_connectors=array_remove(array_remove(enabled_connectors,'calendar'),'sheets') WHERE tenant_id=:t",
+        {"t": _tenant_id(h)},
+    )
     assert not h.status(tokens[OPERATOR])["gmail"]["can_send"]
     assert h.status(tokens[FINANCE])["gmail"]["can_send"]
 
@@ -1590,3 +1614,62 @@ def test_mapped_drive_transfer_keeps_original_until_private_files_match(
     assert h.connection().google_email == admin.email
     assert h.status(h.token(OPERATOR))["drive"]["source"] is None
     assert h.sync()["status"] == "succeeded"
+
+
+def test_workspace_connectors(g: G) -> None:
+    from app.google.oauth import BUSY_SCOPE
+
+    g.reset()
+    t = g.token(OPERATOR)
+    assert g.start(t, "sheets").status_code == 403
+    owner_exec(
+        g.db,
+        "UPDATE tenant_settings SET enabled_connectors=enabled_connectors || ARRAY['sheets','calendar'] WHERE tenant_id=:t",
+        {"t": _tenant_id(g)},
+    )
+    g.fake.issue_scopes = {BUSY_SCOPE}
+    assert g.connect("calendar") == "scope_not_granted"
+    g.reset("gmail", "sheets", "calendar")
+    assert g.status(t)["calendar"]["state"] == "connected"
+    data = {"spreadsheet_id": "demoSheet123", "year": 2026, "quarter": 2, "tab": "Targets"}
+    url = PREFIX + "/sheets/analyze"
+    assert g.client.post(url, json=data, headers=auth(g.token(FINANCE))).status_code == 403
+    r = g.client.post(url, json=data, headers=auth(t))
+    assert r.status_code == 200, r.text
+    assert r.json()["rows"][0]["actual"] is not None, r.text
+    g.fake.sheet_rows[1][6] = "unverified"
+    assert g.client.post(url, json=data, headers=auth(t)).json()["rows"][0]["actual"] is None
+    g.fake.sheet_rows.append(g.fake.sheet_rows[1])
+    assert g.client.post(url, json=data, headers=auth(t)).status_code == 422
+    g.disconnect("sheets")
+    assert g.client.post(url, json=data, headers=auth(t)).status_code == 403
+    url = PREFIX + "/calendar/drafts"
+    meeting = {
+        "summary": "Regional review",
+        "day": "2032-05-05",
+        "earliest": "10:00",
+        "minutes": 30,
+        "guests": [g.email(FINANCE)],
+    }
+    g.fake.busy = [{"start": "2032-05-05T10:00:00+03:00", "end": "2032-05-05T10:30:00+03:00"}]
+    r = g.client.post(url, json=meeting, headers=auth(t))
+    assert r.status_code == 200, r.text
+    assert "T10:30:" in r.json()["event"]["start"]["dateTime"]
+    assert not g.fake.events
+    approval = url + "/" + r.json()["draft_id"] + "/approve"
+    assert g.client.post(approval, headers=auth(g.token(OPERATOR))).status_code == 409
+    g.fake.busy[0]["end"] = "2032-05-05T11:00:00+03:00"
+    assert g.client.post(approval, headers=auth(t)).status_code == 409
+    g.fake.busy = []
+    check = approval.removesuffix("approve") + "check"
+    assert g.client.post(check, headers=auth(t)).status_code == 409
+    assert not g.fake.events
+    g.fake.lose_event_response = True
+    assert g.client.post(approval, headers=auth(t)).status_code == 502
+    assert g.client.post(check, headers=auth(t)).json()["state"] == "sent"
+    for _ in range(2):
+        assert g.client.post(approval, headers=auth(t)).json()["state"] == "sent"
+    assert len(g.fake.events) == 1
+    g.disconnect("calendar")
+    assert g.status(t)["gmail"]["state"] == "connected"
+    g.reset()

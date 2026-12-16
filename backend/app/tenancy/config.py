@@ -21,7 +21,7 @@ PACKS: dict[str, str] = {
     "sales_reports": "Verified sales reports over SQL (M2)",
     "legal": "Contract clause comparison and expiry answers with exact citations (M5)",
     "code": "Code answers over synced repositories with file, revision and line citations (M5)",
-    "actions": "Human-approved email drafts from verified reports and scheduled briefings (M6)",
+    "actions": "Approved email, scheduled briefings and Calendar invitations",
     "general": "General questions answered by the model alone, without company data (M8)",
 }
 CONNECTORS: dict[str, str] = {
@@ -30,6 +30,8 @@ CONNECTORS: dict[str, str] = {
     "github": "GitHub repository sync (code)",
     "local_folder": "Desktop local folder with backend-assigned sharing",
     "mailpit": "Development email delivery through Mailpit (approved sends only)",
+    "sheets": "Read Google Sheets targets",
+    "calendar": "Google Calendar availability and approved invitations",
     "gmail": "Approved email through the connected Google account (Gmail API, send only)",
 }
 SYNC_MODES: tuple[str, ...] = ("demo", "nightly")

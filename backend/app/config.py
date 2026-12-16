@@ -226,6 +226,7 @@ class Settings(BaseSettings):
         default="http://localhost:8000/connectors/google/callback", alias="GOOGLE_REDIRECT_URI"
     )
     google_demo_account: str | None = Field(default=None, alias="GOOGLE_DEMO_ACCOUNT")
+    google_sheet_ids: str = Field(default="", alias="GOOGLE_SHEET_IDS")
     google_demo_tenant: str | None = Field(default=None, alias="GOOGLE_DEMO_TENANT")
     google_drive_replace_root: str = Field(default="", alias="GOOGLE_DRIVE_REPLACE_ROOT")
     google_drive_allowed_root: str | None = Field(

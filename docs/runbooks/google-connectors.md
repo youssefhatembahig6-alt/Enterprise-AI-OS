@@ -184,3 +184,34 @@ npm run test:web && npm run test:desktop
 ```
 
 The integration tests need the test PostgreSQL, Redis, Qdrant and Mailpit (see `docs/runbook.md` → Checks). They use only the in-process fake Google and never contact Google.
+
+## Google Sheets and Calendar
+
+1. Use the existing web OAuth client and connector callback above. Enable the Sheets and Calendar APIs. Add the scopes under `https://www.googleapis.com/auth/` named `spreadsheets.readonly`, `calendar.events.freebusy` and `calendar.events.owned`. Calendar requests both permissions during connection. Test-mode accounts must be on the Google OAuth test-user list.
+2. Rebuild from the repository root with `docker compose up -d --build`. The migrate service applies `0031_google_workspace`. In **Admin → Organization → Connectors**, enable **sheets** and **calendar** for the intended tenant. Enable the **actions** pack for meetings and **sales_reports** for sales comparisons.
+3. Open **New Chat** and connect each card. Mapped accounts use their own encrypted Google grant, shared with their personal Gmail service. In the legacy setup only the designated Google operator can use these tools. Disconnecting a single service can leave the underlying Google consent active for the other services. A workspace Drive connection is separate from personal grants.
+
+### Analyze a quarter
+
+In **Google Sheets → Analyze**, paste a spreadsheet link or ID and choose the tab, year and quarter. With an empty `GOOGLE_SHEET_IDS`, the caller can supply any workbook they can read in Google. Set this variable to comma-separated IDs to restrict the deployment further. Use separate workbooks for different audiences. The connector reads columns A through G of the specified template on demand, up to 2 MB per response. It does not index the workbook or edit any cells.
+
+Generate the demonstration CSVs from the private reference pack into a fresh directory with this command.
+
+```sh
+python3 scripts/google_sheet_templates.py ../reference-data/niletech-0.1.6/tables var/sheet-demo
+```
+
+Import the files as **Targets** and **Budgets** tabs, preserving the first row. Use unique text IDs, date cells or ISO dates, a region or department, nonnegative amounts with up to two decimal places, a three-letter currency code and the basis. Each record must cover a full calendar quarter.
+
+```csv
+record_id,period_start,period_end,group,amount,currency,basis
+demo-01,2026-04-01,2026-06-30,NORTH_AFRICA,1000.00,USD,unverified
+```
+
+Use Q2 2026 for the sample. Budget rows use `allocated`. The reference targets have no validated revenue definition. Keep `unverified` until the data owner confirms the basis. Only quarters with every target marked `fulfilled_net` are compared against sales. This means fulfilled orders only, before tax. The caller also needs current sales dataset access and full register coverage. The difference is actual minus target. Blank values indicate an unavailable comparison or no matching region and currency.
+
+### Review a meeting
+
+Open **Google Calendar → Schedule**. Enter the title, date, earliest Cairo time, duration and optional mapped guests. Guests must share availability with the organizer. The app checks up to eight hours on that Cairo date and proposes the first matching time in 15-minute increments. Unknown availability blocks scheduling.
+
+Review the exact proposal and choose **Approve and schedule** within ten minutes in the same session. This creates a real event on the organizer's primary calendar and requests guest notifications independently of the Gmail live-send switch. Availability is checked again before insertion. For an uncertain outcome, use **Check delivery** while the dialog is open. It only retrieves the event using the original ID. If the dialog is gone, check Google Calendar before creating another proposal. Calendar uses an inline approval and a dedicated database record, separate from the email outbox.

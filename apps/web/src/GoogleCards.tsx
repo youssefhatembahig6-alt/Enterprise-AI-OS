@@ -7,6 +7,7 @@
  * desktop) and polls status until it changes; the draft in the composer is untouched.
  */
 import { useEffect, useState, type ReactElement } from "react";
+import { CalendarPanel, SheetsPanel, WorkspaceLogo } from "./WorkspacePanels";
 import { ApiError } from "./api";
 import { desktop } from "./desktop";
 import {
@@ -18,6 +19,7 @@ import {
   google,
   type CardView,
   type GoogleStatus,
+  services,
   type Service,
 } from "./google";
 import { Icon, Modal } from "./shell/ui";
@@ -121,13 +123,13 @@ export function GoogleCards({
   const [error, setError] = useState<string | null>(null);
   const [confirmAll, setConfirmAll] = useState(false);
   // A connection or sync that moved on makes an earlier error stale.
-  const stateKey = status ? `${status.drive.state}|${status.gmail.state}|${status.drive.source?.state ?? ""}` : "";
+  const stateKey = status ? `${services.map(s => status[s]?.state).join("|")}|${status.drive.source?.state ?? ""}` : "";
   useEffect(() => setError(null), [stateKey]);
   if (status && !status.available && !status.can_manage && status.unavailable_reason === "tenant_not_enabled") {
     return null; // nothing to offer in a workspace without Google
   }
   const n = connectedCount(status);
-  const views = { drive: cardView(status, "drive"), gmail: cardView(status, "gmail") };
+  const views = { drive: cardView(status, "drive"), gmail: cardView(status, "gmail"), sheets: cardView(status, "sheets"), calendar: cardView(status, "calendar") };
 
   const connect = async (service: Service) => {
     setError(null);
@@ -191,7 +193,7 @@ export function GoogleCards({
     <section className="gapps" aria-labelledby="gapps-h">
       <div className="gapps-hd">
         <h3 id="gapps-h">{n ? "Your apps" : "Connect your apps"}</h3>
-        <span className="muted">{n ? `${n} of 2 connected` : "Optional"}</span>
+        <span className="muted">{n ? `${n} of 4 connected` : "Optional"}</span>
         {status?.fake_google ? <span className="chip warn">Fake Google · development</span> : null}
       </div>
       {failed ? (
@@ -202,6 +204,9 @@ export function GoogleCards({
       ) : null}
       <div className="gcards">
         <Card view={views.drive} logo={<DriveLogo />} onAction={() => act("drive")} />
+        {(["sheets", "calendar"] as const).map(s => (
+          <Card key={s} view={views[s]} logo={<WorkspaceLogo service={s} />} onAction={() => act(s)} />
+        ))}
         <Card view={views.gmail} logo={<GmailLogo />} onAction={() => act("gmail")} />
       </div>
       {error ? (
@@ -218,14 +223,18 @@ export function GoogleCards({
             </button>
           </div>
           <div className="row glogo-row">
-            {managing === "drive" ? <DriveLogo /> : <GmailLogo />}
+            {managing === "drive" ? <DriveLogo /> : managing === "gmail" ? <GmailLogo /> : <WorkspaceLogo service={managing} />}
             <p>
-              {(managing === "gmail" ? status.gmail.sender : status.account) ?? "Connected account"}
+              {(managing === "gmail" ? status.gmail.sender : managing === "drive" ? status.account : status[managing]?.account) ?? "Connected account"}
               <br />
               <span className="muted">{m.line}</span>
             </p>
           </div>
-          {managing === "drive" ? (
+          {managing === "sheets" || managing === "calendar" ? (
+            status[managing]?.state !== "connected" || !status[managing]?.can_manage ? <p>Reconnect to continue.</p> :
+            managing === "sheets" ? <SheetsPanel token={token} /> :
+            <CalendarPanel token={token} guests={status.calendar?.guests ?? []} />
+          ) : managing === "drive" ? (
             <p className="muted">
               Answers marked “Drive only” come from the PDFs in the one folder the server allows, and only those each person can
               open in Drive. {source?.last_verified_sync_at ? `Last checked ${new Date(source.last_verified_sync_at).toLocaleString()}.` : ""}
@@ -245,7 +254,7 @@ export function GoogleCards({
           {status.can_manage && confirmAll ? (
             <div role="group" aria-label="Confirm disconnecting Google">
               <p className="cnote warn">
-                This turns off Drive and Gmail, requests revocation from Google and removes Drive answers from search at once.
+                This turns off all four Google services, requests revocation from Google and removes Drive answers from search at once.
                 Queued Gmail sends are blocked. Reconnecting needs Google consent again.
               </p>
               <div className="row end wrap">
@@ -262,7 +271,7 @@ export function GoogleCards({
                 </button>
               </div>
             </div>
-          ) : (managing === "gmail" ? status.gmail.can_manage ?? status.can_manage : status.can_manage) ? (
+          ) : (managing === "drive" ? status.can_manage : status[managing]?.can_manage ?? status.can_manage) ? (
             <div className="row end wrap">
               {managing === "drive" ? (
                 <button type="button" className="btn" disabled={busy} onClick={() => void run(() => google.syncDrive(token), "Drive sync started")}>

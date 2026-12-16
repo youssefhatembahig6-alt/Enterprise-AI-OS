@@ -31,13 +31,27 @@ DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.readonly"
 GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.send"
 IDENTITY_SCOPES = ("openid", "email")
 USERINFO_EMAIL_SCOPE = "https://www.googleapis.com/auth/userinfo.email"
-SERVICE_SCOPES = {"drive": DRIVE_SCOPE, "gmail": GMAIL_SCOPE}
+SHEETS_SCOPE = "https://www.googleapis.com/auth/spreadsheets.readonly"
+BUSY_SCOPE = "https://www.googleapis.com/auth/calendar.events.freebusy"
+EVENT_SCOPE = "https://www.googleapis.com/auth/calendar.events.owned"
+SERVICE_SCOPES = {
+    "drive": DRIVE_SCOPE,
+    "gmail": GMAIL_SCOPE,
+    "sheets": SHEETS_SCOPE,
+    "calendar": BUSY_SCOPE,
+}
+
+
+def required_scopes(service: str) -> set[str]:
+    return {BUSY_SCOPE, EVENT_SCOPE} if service == "calendar" else {SERVICE_SCOPES[service]}
+
+
 # Google reports granted identity scopes by their canonical names ("email" is requested,
 # "https://www.googleapis.com/auth/userinfo.email" comes back); compare canonical names.
 SCOPE_ALIASES = {"email": USERINFO_EMAIL_SCOPE}
 # The only scopes this client may hold. Any other scope in a token response (a broader
 # Drive or Gmail scope, profile, anything) means the grant is not the one asked for.
-ALLOWED_SCOPES = frozenset({"openid", USERINFO_EMAIL_SCOPE, DRIVE_SCOPE, GMAIL_SCOPE})
+ALLOWED_SCOPES = frozenset({"openid", USERINFO_EMAIL_SCOPE, *SERVICE_SCOPES.values(), EVENT_SCOPE})
 
 
 def canonical_scopes(raw: str) -> frozenset[str]:
@@ -154,7 +168,7 @@ def authorization_url(
     challenge: str,
     login_hint: str | None,
 ) -> str:
-    scopes = [*IDENTITY_SCOPES, SERVICE_SCOPES[service]]
+    scopes = [*IDENTITY_SCOPES, *sorted(required_scopes(service))]
     params = {
         "client_id": client.client_id,
         "redirect_uri": redirect_uri,

@@ -125,3 +125,14 @@ test("full disconnect only confirms revocation when Google confirmed it", () => 
   assert.match(disconnectMessage(status({ revocation_status: "not_attempted" })), /not attempted/);
   assert.doesNotMatch(disconnectMessage(status()), /access revoked/);
 });
+
+test("personal Sheets and Calendar work independently from Drive management", () => {
+  const grant = { state: "connected" as const, can_manage: true, connector_enabled: true, scope_granted: true };
+  const s = status({ can_manage: false, sheets: grant, calendar: { ...grant, state: "connecting" } });
+  assert.equal(connectedCount(s), 1);
+  assert.equal(pollDelay(s), 2000);
+  assert.equal(cardView(s, "sheets").action?.label, "Analyze");
+  assert.equal(cardView(s, "calendar").action?.kind, "connect");
+  assert.equal(cardView({ ...s, calendar: grant }, "calendar").action?.label, "Schedule");
+  assert.equal(cardView({ ...s, sheets: { ...grant, connector_enabled: false } }, "sheets").action?.disabled, true);
+});

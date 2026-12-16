@@ -39,6 +39,14 @@ import httpx
 import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
 
+from app.google.oauth import (
+    ALLOWED_SCOPES,
+    BUSY_SCOPE,
+    EVENT_SCOPE,
+    SHEETS_SCOPE,
+    USERINFO_EMAIL_SCOPE,
+)
+
 DRIVE = "https://www.googleapis.com/auth/drive.readonly"
 GMAIL = "https://www.googleapis.com/auth/gmail.send"
 FOLDER = "application/vnd.google-apps.folder"
@@ -102,6 +110,13 @@ class FakeGoogle:
         # accepted with a bad reply: "null_id", "numeric_id", "empty_id", "no_id"
         self.send_faults: list[str] = []
         self.omit_refresh_token = False
+        self.lose_event_response = False
+        self.events: dict[str, Any] = {}
+        self.busy: list[dict[str, str]] = []
+        self.sheet_rows: list[list[Any]] = [
+            ["record_id", "period_start", "period_end", "group", "amount", "currency", "basis"],
+            ["one", "2026-04-01", "2026-06-30", "NORTH_AFRICA", 100, "USD", "fulfilled_net"],
+        ]
         self.issue_scopes: set[str] | None = None  # grant fewer scopes than asked
         self.extra_scopes: set[str] = set()  # report scopes nobody asked for (tests)
         self.refresh_without_scope = False  # a refresh response with no "scope" (tests)
@@ -181,7 +196,8 @@ class FakeGoogle:
         email = (account or next(iter(self.accounts))).lower()
         acct = self.accounts[email]
         asked = set(query["scope"].split())
-        service = asked & {DRIVE, GMAIL}
+
+        service = asked & (ALLOWED_SCOPES - {"openid", USERINFO_EMAIL_SCOPE})
         acct.granted |= service if self.issue_scopes is None else (self.issue_scopes & service)
         code = secrets.token_urlsafe(24)
         self.codes[code] = {
@@ -350,6 +366,28 @@ class FakeGoogle:
                 self.accounts[email].granted.clear()
                 return _json(200, {})
             return _json(400, {"error": "invalid_token"})
+        if path.startswith("/v4/spreadsheets/"):
+            status, acct = self._bearer(headers, SHEETS_SCOPE)
+            return _json(status, {"values": self.sheet_rows} if acct else {})
+        if path == "/freeBusy":
+            status, acct = self._bearer(headers, BUSY_SCOPE)
+            calendars = {i["id"]: {"busy": self.busy} for i in json.loads(body)["items"]}
+            return _json(status, {"calendars": calendars} if acct else {})
+        if path.startswith("/calendars/primary/events"):
+            status, acct = self._bearer(headers, EVENT_SCOPE)
+            if not acct:
+                return _json(status, {})
+            if method == "GET":
+                event = self.events.get(path.split("/")[-1])
+                return _json(200 if event else 404, event)
+            event = json.loads(body)
+            if event["id"] in self.events:
+                return _json(409, {})
+            self.events[event["id"]] = event
+            if self.lose_event_response:
+                self.lose_event_response = False
+                raise httpx.ReadTimeout("simulated lost event response")
+            return _json(200, event)
         if path.startswith("/drive/v3/"):
             status, acct = self._bearer(headers, DRIVE)
             if acct is None:

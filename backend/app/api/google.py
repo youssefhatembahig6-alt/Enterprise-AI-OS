@@ -25,7 +25,9 @@ from app.admin.service import AdminService
 from app.api.admin import _call as admin_call
 from app.api.deps import CurrentContext
 from app.api.errors import ApiError
+from app.google import calendar, sheets
 from app.google.service import GoogleError, GoogleService
+from app.google.workspace import Workspace
 
 router = APIRouter(prefix="/api/v1/connectors/google", tags=["google"])
 callback_router = APIRouter(tags=["google"])
@@ -33,12 +35,12 @@ callback_router = APIRouter(tags=["google"])
 
 class StartIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    service: Literal["drive", "gmail"]
+    service: Literal["drive", "gmail", "sheets", "calendar"]
 
 
 class DisconnectIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    service: Literal["drive", "gmail", "all"]
+    service: Literal["drive", "gmail", "sheets", "calendar", "all"]
 
 
 def get_google(request: Request) -> GoogleService:
@@ -167,4 +169,29 @@ def callback(
             "Referrer-Policy": "no-referrer",
             "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
         },
+    )
+
+
+@router.post("/sheets/analyze")
+def sheet_summary(body: sheets.SheetRequest, ctx: CurrentContext, google: Google) -> dict[str, Any]:
+    return dict(_call(lambda: sheets.analyze(Workspace(google, ctx, "sheets"), body)))
+
+
+@router.post("/calendar/drafts")
+def calendar_preview(body: calendar.Meeting, ctx: CurrentContext, google: Google) -> dict[str, Any]:
+    return dict(_call(lambda: calendar.propose(Workspace(google, ctx, "calendar"), body)))
+
+
+@router.post("/calendar/drafts/{draft_id}/approve")
+def approve_meeting(draft_id: UUID, ctx: CurrentContext, google: Google) -> dict[str, str]:
+    return dict(_call(lambda: calendar.approve(Workspace(google, ctx, "calendar"), draft_id)))
+
+
+@router.post("/calendar/drafts/{draft_id}/check")
+def check_meeting(draft_id: UUID, ctx: CurrentContext, google: Google) -> dict[str, str]:
+    """Reconcile uncertain delivery without ever creating an event."""
+    return dict(
+        _call(
+            lambda: calendar.approve(Workspace(google, ctx, "calendar"), draft_id, check_only=True)
+        )
     )

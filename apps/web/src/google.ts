@@ -39,7 +39,15 @@ export interface GmailStatus extends ServiceStatus {
   allowed_recipients: string[];
 }
 
+export interface WorkspaceStatus extends ServiceStatus {
+  can_manage: boolean;
+  account?: string;
+  guests?: string[];
+}
+
 export interface GoogleStatus {
+  sheets?: WorkspaceStatus;
+  calendar?: WorkspaceStatus;
   available: boolean;
   unavailable_reason: string | null;
   fake_google: boolean;
@@ -53,9 +61,10 @@ export interface GoogleStatus {
   gmail: GmailStatus;
 }
 
-export type Service = "drive" | "gmail";
+export const services = ["drive", "gmail", "sheets", "calendar"] as const;
+export type Service = typeof services[number];
 
-async function call<T>(token: string, path: string, init: RequestInit = {}): Promise<T> {
+export async function call<T>(token: string, path: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(`${API_BASE_URL}/api/v1/connectors/google${path}`, {
     ...init,
     headers: { "Content-Type": "application/json", Authorization: bearer(token) },
@@ -169,11 +178,12 @@ function driveLine(status: GoogleStatus): Pick<CardView, "line" | "tone"> {
 }
 
 export function cardView(status: GoogleStatus | null, service: Service): CardView {
-  const name = service === "drive" ? "Google Drive" : "Gmail";
-  const purpose = service === "drive" ? "Search company PDFs" : "Send approved emails";
+  const name = { drive: "Google Drive", gmail: "Gmail", sheets: "Google Sheets", calendar: "Google Calendar" }[service];
+  const purpose = { drive: "Search company PDFs", gmail: "Send approved emails", sheets: "Review targets and budgets", calendar: "Find time and schedule meetings" }[service];
   if (!status) return { service, name, purpose, line: "Checking…", tone: "muted", action: null };
   const s = status[service];
-  const manage = service === "gmail" ? (status.gmail.can_manage ?? status.can_manage) : status.can_manage;
+  if (!s) return { service, name, purpose, line: "Unavailable", tone: "muted", action: null };
+  const manage = service === "drive" ? status.can_manage : status[service]?.can_manage ?? status.can_manage;
   if (!status.available) {
     return {
       service,
@@ -188,6 +198,8 @@ export function cardView(status: GoogleStatus | null, service: Service): CardVie
     return { service, name, purpose, line: "Turned off for this workspace", tone: "muted", action: { label: "Off", kind: "info", disabled: true } };
   }
   switch (s.state) {
+    case "unavailable":
+      return { service, name, purpose, line: "Account unavailable", tone: "muted", action: null };
     case "connecting":
       // A started sign-in may never come back (window closed, pop-up lost): the operator
       // can always start again, which replaces the pending request.
@@ -209,6 +221,9 @@ export function cardView(status: GoogleStatus | null, service: Service): CardVie
         action: manage ? { label: "Reconnect", kind: "reconnect" } : { label: "Needs the operator", kind: "info", disabled: true },
       };
     case "connected": {
+      if (service === "sheets" || service === "calendar") {
+        return { service, name, purpose, line: purpose, tone: "ok", action: { label: service === "sheets" ? "Analyze" : "Schedule", kind: "manage" } };
+      }
       const detail =
         service === "drive"
           ? driveLine(status)
@@ -239,7 +254,7 @@ export function cardView(status: GoogleStatus | null, service: Service): CardVie
 
 export function connectedCount(status: GoogleStatus | null): number {
   if (!status) return 0;
-  return (["drive", "gmail"] as const).filter((s) => status[s].state === "connected").length;
+  return services.filter((s) => status[s]?.state === "connected").length;
 }
 
 /** Drive-only questions are possible once the folder's PDFs are ready for this user. */
@@ -251,8 +266,7 @@ export function driveScopeReady(status: GoogleStatus | null): boolean {
 export function pollDelay(status: GoogleStatus | null): number {
   if (!status) return 5000;
   const changing =
-    status.drive.state === "connecting" ||
-    status.gmail.state === "connecting" ||
+    services.some((s) => status[s]?.state === "connecting") ||
     status.drive.source?.state === "sync_pending";
   return changing ? 2000 : 30000;
 }
