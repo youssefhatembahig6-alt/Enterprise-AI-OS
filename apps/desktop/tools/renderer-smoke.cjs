@@ -54,6 +54,8 @@ function fixtures() {
       if (++window.polls <= 2 && mode === "web") return offline();
       return ok({
         available: true, can_manage: true,
+        sheets: { state: "disconnected", connector_enabled: true, can_manage: true },
+        calendar: { state: "disconnected", connector_enabled: true, can_manage: true },
         drive: { state: "disconnected", connector_enabled: true },
         gmail: { state: connected ? "connected" : "disconnected", connector_enabled: true },
       });
@@ -96,9 +98,20 @@ async function run() {
 
   await win.loadURL(origin + "/?web");
   await expectText("Retry now");
-  await expectText("1 of 2 connected", 15000);
+  await expectText("1 of 4 connected", 15000);
   assert.equal(await evaluate("window.polls"), 3);
   assert.ok(await evaluate("!location.hash && !window.sessionStorage.getItem('niletech.signin.proof')"));
+  await evaluate('document.querySelector(".connector-pick > button").click()');
+  await expectText("Manage connectors");
+  const switches = () => evaluate(`[...document.querySelectorAll('.connector-row [role="switch"]')]
+    .map(button => [button.getAttribute("aria-label"), button.getAttribute("aria-checked")])`);
+  const expected = [["Google Drive", "false"], ["Gmail", "true"], ["Google Sheets", "false"], ["Google Calendar", "false"]];
+  assert.deepEqual(await switches(), expected);
+  await click("Manage connectors");
+  await expectText("Workspace sources");
+  assert.deepEqual(await switches(), expected);
+  await evaluate('document.querySelector(".nav button[title=Ask]").click()');
+  await expectText("✓ Connected");
   await click("✓ Connected");
   await expectText("Disconnect Google entirely…");
   await click("Disconnect Google entirely…");
@@ -117,7 +130,7 @@ async function run() {
     field.dispatchEvent(new Event("input", { bubbles: true }));
   `);
   await click("Finish sign-in");
-  await expectText("1 of 2 connected");
+  await expectText("1 of 4 connected");
   await click("Connect");
   await expectText("Could not open your browser");
   console.log("Desktop handoff and refused browser launch passed.");
