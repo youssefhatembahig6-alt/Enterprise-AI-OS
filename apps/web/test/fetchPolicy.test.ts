@@ -41,3 +41,17 @@ test("a default build omits cookies and still authenticates with the bearer toke
   assert.equal(seen[0]?.credentials, "omit");
   assert.equal(new Headers(seen[0]?.headers).get("Authorization"), "Bearer token-123");
 });
+
+test("readiness accepts valid degraded reports and recovers after a proxy error", async () => {
+  const degraded = { status: "not_ready", checks: { redis: "unavailable" }, model_inference: "fake" };
+  globalThis.fetch = async () => Response.json(degraded, { status: 503 });
+  assert.deepEqual(await api.ready(), degraded);
+  for (const body of [null, { detail: "Unavailable" }, { ...degraded, checks: null },
+    { ...degraded, checks: [] }, { ...degraded, checks: { db: {} } }, { ...degraded, status: "ready" }]) {
+    globalThis.fetch = async () => Response.json(body, { status: 503 });
+    await assert.rejects(api.ready(), /Unexpected readiness/);
+  }
+  const ready = { ...degraded, status: "ready", checks: { redis: "ok" } };
+  globalThis.fetch = async () => Response.json(ready);
+  assert.deepEqual(await api.ready(), ready);
+});

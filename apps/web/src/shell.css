@@ -461,6 +461,7 @@ dialog.searchbox .snote { margin-top: 10px; }
 .eaios-signin .remember { display: flex; align-items: center; gap: 8px; font-size: 13px; margin-top: 12px; cursor: pointer; }
 .eaios-signin .alert { margin-top: 12px; }
 .eaios-signin .btn.wide { justify-content: center; margin-top: 16px; padding: 9px 12px; font-size: 14px; }
+.eaios-signin .google-signin-logo { flex: none; padding: 3px; object-fit: contain; background: white; border-radius: 4px; }
 .eaios-signin .sstatus { margin-top: 14px; font-size: 12px; color: var(--muted); }
 .eaios-signin .apistatus { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 }

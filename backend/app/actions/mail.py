@@ -71,19 +71,21 @@ class SmtpMailer:
             smtp = smtplib.SMTP(self._host, self._port, timeout=self._timeout)
         except (OSError, smtplib.SMTPException) as exc:
             raise NotSent(f"connect: {type(exc).__name__}") from exc
-        data_started = False
+        stage = "ehlo"
         try:
             code, _ = smtp.ehlo()
             if not 200 <= code < 300:
                 raise NotSent(f"ehlo {code}")
+            stage = "mail"
             code, _ = smtp.mail(sender)
             if code != 250:
                 raise (Rejected if code >= 500 else NotSent)(f"mail {code}")
+            stage = "rcpt"
             code, _ = smtp.rcpt(recipient)
             if code not in (250, 251):
                 raise (Rejected if code >= 500 else NotSent)(f"rcpt {code}")
             payload = message.as_bytes(policy=SMTP_POLICY)
-            data_started = True
+            stage = "data"
             try:
                 code, reply = smtp.data(payload)
             except smtplib.SMTPDataError as exc:
@@ -100,14 +102,10 @@ class SmtpMailer:
             )
         except (NotSent, Rejected):
             raise
-        except (TimeoutError, smtplib.SMTPServerDisconnected, OSError) as exc:
-            if data_started:
+        except (OSError, smtplib.SMTPException) as exc:
+            if stage == "data":
                 raise Ambiguous(f"{type(exc).__name__} after DATA") from exc
-            raise NotSent(f"{type(exc).__name__} before DATA") from exc
-        except smtplib.SMTPException as exc:
-            if data_started:
-                raise Ambiguous(type(exc).__name__) from exc
-            raise NotSent(type(exc).__name__) from exc
+            raise NotSent(f"{stage}: {type(exc).__name__} before DATA") from exc
         finally:
             with contextlib.suppress(Exception):  # the outcome is already decided
                 smtp.quit()

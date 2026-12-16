@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { api, ApiError, type Identity } from "./api";
 import { desktop } from "./desktop";
+import googleLogo from "./google-logo.png";
 
 export interface Session {
   token: string;
@@ -103,6 +104,7 @@ export function SignInForm({
       ) : (
         <div className="sform">
           <button type="button" className="btn p wide" disabled={disabled || busy} onClick={() => void start()}>
+            <img className="google-signin-logo" src={googleLogo} alt="" width={24} height={24} />
             {busy ? "Signing in…" : "Continue with Google"}
           </button>
         </div>

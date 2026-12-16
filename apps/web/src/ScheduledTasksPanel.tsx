@@ -51,7 +51,7 @@ function TaskForm({
       ? `${manager.display_name} (your manager)`
       : "your manager"
     : (recipients.find((r) => r.user_id === t.recipientUserId)?.display_name ?? "the recipient");
-  const ready = t.question.trim().length > 0 && (t.toManager ? Boolean(manager) : Boolean(t.recipientUserId)) && t.weekdays > 0;
+  const ready = Boolean(t.runTime) && t.question.trim().length > 0 && (t.toManager ? Boolean(manager) : Boolean(t.recipientUserId)) && t.weekdays > 0;
 
   const chooseRepeat = (r: Repeat) => {
     setRepeat(r);
@@ -161,9 +161,10 @@ function TaskForm({
               className={SELECT}
               required
               value={t.runTime}
-              onChange={(e) => set({ runTime: e.target.value || "08:00" })}
+              onChange={(e) => set({ runTime: e.target.value })}
             />
           </label>
+          {!t.runTime && <span role="alert">Choose a valid time before saving.</span>}
           <span className="text-xs text-muted-fg">{t.timezone.replace(/_/g, " ")} time</span>
         </div>
         {repeat === "custom" ? (

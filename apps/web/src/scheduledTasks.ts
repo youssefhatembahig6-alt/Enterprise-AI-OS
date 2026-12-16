@@ -143,32 +143,45 @@ const RECURRING: { re: RegExp; weekdays: number }[] = [
   { re: /\b(?:every|each)\s+(?:day|morning|evening|night)\b|\bdaily\b|كل\s+يوم|يومي(?:ا|ًا|اً)?/i, weekdays: EVERY_DAY },
   { re: /\b(?:every|each)\s+week\b|\bweekly\b|كل\s+أسبوع|كل\s+اسبوع|أسبوعي(?:ا|ًا|اً)?|اسبوعي(?:ا|ًا|اً)?/i, weekdays: SUN },
 ];
-const DAY_WORDS: [RegExp, number][] = [
-  [/\b(?:every|each|on)\s+sundays?\b/i, SUN],
-  [/\b(?:every|each|on)\s+mondays?\b/i, MON],
-  [/\b(?:every|each|on)\s+tuesdays?\b/i, TUE],
-  [/\b(?:every|each|on)\s+wednesdays?\b/i, WED],
-  [/\b(?:every|each|on)\s+thursdays?\b/i, THU],
-  [/\b(?:every|each|on)\s+fridays?\b/i, FRI],
-  [/\b(?:every|each|on)\s+saturdays?\b/i, SAT],
-];
+// A day in the report question ("Friday sales") is not part of the delivery rule.
+const DAY = "(?:sun|mon|tues|wednes|thurs|fri|satur)days?\\b";
+const DAY_LIST = DAY + "(?:(?:\\s*,\\s*(?:and\\s+)?|\\s+and\\s+)" + DAY + ")*";
+const EVERY_DAY_LIST = new RegExp("\\b(?:every|each)\\s+" + DAY_LIST, "i");
+const ON_DAY_LIST = new RegExp("\\bon\\s+" + DAY_LIST, "i");
+
+function recurrence(text: string) {
+  const explicit = EVERY_DAY_LIST.exec(text);
+  const rule = RECURRING.find(({ re }) => re.test(text));
+  const list = explicit ?? ON_DAY_LIST.exec(text);
+  if (list && (explicit || !rule || rule.weekdays === SUN)) {
+    const days = list[0].toLowerCase();
+    const weekdays = DAYS.reduce((mask, d) => days.includes(d.long.toLowerCase()) ? mask | d.bit : mask, 0);
+    const question = text.replace(list[0], " ");
+    return { weekdays, question: rule?.weekdays === SUN ? question.replace(rule.re, " ") : question };
+  }
+  return rule && { weekdays: rule.weekdays, question: text.replace(rule.re, " ") };
+}
+
 const ACTION = /\b(?:send|e-?mail|mail|forward|share|report)\b|ابعت|ابعث|أرسل|ارسل|تقرير/i;
 const MANAGER = /\b(?:my|the|our)\s+(?:manager|boss|line\s+manager|team\s+lead)\b|مديري|المدير/i;
-const CLOCK = /\b(?:at|@)\s*(\d{1,2})(?::(\d{2}))?\s*(a\.?m\.?|p\.?m\.?)?(?=\W|$)|الساعة\s*(\d{1,2})(?::(\d{2}))?/i;
+const CLOCK = /(?:\bat\s*|@\s*|الساعة\s*)([0-9٠-٩۰-۹]+)(?::([0-9٠-٩۰-۹]*))?(?:\s*(a\.?m\.?|p\.?m\.?|صباح(?:ًا|اً|ا)?|مساءً?|ص|م|in the morning|in the evening))?(?![\p{L}\p{N}])/giu;
 
+function digits(value: string): number {
+  return Number(value.replace(/[٠-٩۰-۹]/g, (d) => String(d.charCodeAt(0) & 15)));
+}
+
+/** Leave the required input empty when the requested time needs clarification. */
 function clockOf(text: string): string {
-  const m = CLOCK.exec(text);
-  if (!m) {
-    if (/\b(?:evening|night)\b/i.test(text)) return "18:00";
-    return "08:00";
-  }
-  let hour = Number(m[1] ?? m[4]);
-  const minute = Number(m[2] ?? m[5] ?? 0);
-  const half = (m[3] ?? "").toLowerCase().replace(/\./g, "");
-  if (half === "pm" && hour < 12) hour += 12;
-  if (half === "am" && hour === 12) hour = 0;
-  if (hour > 23 || minute > 59) return "08:00";
-  return `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+  const matches = Array.from(text.matchAll(CLOCK));
+  const m = matches[0];
+  if (!m) return /\b(?:evening|night)\b/i.test(text) ? "18:00" : "08:00";
+  if (matches.length > 1 || !m[1] || m[1].length > 2 || (m[2] !== undefined && m[2].length !== 2)) return "";
+  let hour = digits(m[1]);
+  const minute = digits(m[2] ?? "0");
+  const half = m[3]?.toLowerCase();
+  if (hour > 23 || minute > 59 || (half && (hour < 1 || hour > 12))) return "";
+  if (half) hour = hour % 12 + (/^(?:p|م|in the evening)/.test(half) ? 12 : 0);
+  return String(hour).padStart(2, "0") + ":" + String(minute).padStart(2, "0");
 }
 
 const DELIVERY =
@@ -176,11 +189,7 @@ const DELIVERY =
 
 /** The question each run asks: the request without its "every day at 9" part. */
 function runQuestion(text: string): string {
-  let q = text;
-  for (const { re } of RECURRING) q = q.replace(new RegExp(re.source, "gi"), " ");
-  for (const [re] of DAY_WORDS) q = q.replace(new RegExp(re.source, "gi"), " ");
-  q = q.replace(/\b(?:and\s+)?(?:sun|mon|tues|wednes|thurs|fri|satur)days?\b/gi, " ");
-  q = q.replace(new RegExp(CLOCK.source, "gi"), " ").replace(/\b(?:in\s+the\s+)?(?:morning|evening)\b/gi, " ");
+  let q = text.replace(CLOCK, " ");
   // The delivery is the task's job, not the question's: "send my manager X" asks only X.
   q = q.replace(DELIVERY, " ").replace(/\s+to\s+(?:my\s+manager|me)\s*([.?!]?)\s*$/i, "$1");
   q = q.replace(/\s+([,.?!])/g, "$1").replace(/^[\s,.]+|[\s,]+$/g, "").replace(/\s{2,}/g, " ");
@@ -194,23 +203,15 @@ function runQuestion(text: string): string {
 export function suggestTask(text: string, timezone = localZone()): TaskFields | null {
   const trimmed = text.trim();
   if (!trimmed || trimmed.length > 2000 || !ACTION.test(trimmed)) return null;
-  let weekdays = 0;
-  // "every Monday and Wednesday": one "every <day>" makes every day name count.
-  if (DAY_WORDS.some(([re]) => re.test(trimmed))) {
-    for (const d of DAYS) if (new RegExp(`\\b${d.long}s?\\b`, "i").test(trimmed)) weekdays |= d.bit;
-  }
-  if (!weekdays) {
-    const found = RECURRING.find(({ re }) => re.test(trimmed));
-    if (!found) return null;
-    weekdays = found.weekdays;
-  }
+  const rule = recurrence(trimmed);
+  if (!rule) return null;
   return {
     title: null,
-    question: runQuestion(trimmed),
+    question: runQuestion(rule.question),
     recipientUserId: null,
     toManager: MANAGER.test(trimmed),
     runTime: clockOf(trimmed),
-    weekdays,
+    weekdays: rule.weekdays,
     timezone,
     autoSend: false,
   };

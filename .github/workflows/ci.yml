@@ -136,6 +136,14 @@ jobs:
       - name: Allow Chromium's sandbox (Ubuntu 24.04 restricts user namespaces)
         if: runner.os == 'Linux'
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Sign-in and Google status recovery in the built renderer (Linux)
+        if: runner.os == 'Linux'
+        timeout-minutes: 2
+        run: xvfb-run -a npm run smoke:renderer -w @eaios/desktop
+      - name: Sign-in and Google status recovery in the built renderer (Windows)
+        if: runner.os == 'Windows'
+        timeout-minutes: 2
+        run: npm run smoke:renderer -w @eaios/desktop
       - name: Electron smoke, mock backend (Linux, virtual display)
         if: runner.os == 'Linux'
         timeout-minutes: 6  # the runner stops a hung app after 3 and still writes the report

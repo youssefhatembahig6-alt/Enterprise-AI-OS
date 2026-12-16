@@ -168,7 +168,7 @@ export function ChatPage({
   stateRef.current = state;
   const [draft, setDraft] = useState("");
   // ADR 0604: the tenant's Google connection, and where the next answer may come from.
-  const { status: googleStatus, refresh: refreshGoogle } = useGoogleStatus(token);
+  const { status: googleStatus, refresh: refreshGoogle, failed: googleFailed } = useGoogleStatus(token);
   const driveReady = driveScopeReady(googleStatus);
   const [sources, setSources] = useState<SourceScope>("company");
   useEffect(() => {
@@ -1049,7 +1049,7 @@ export function ChatPage({
                     <p className="muted">
                       Ask about company data and documents. Every answer shows its sources and is limited to what you can open.
                     </p>
-                    <GoogleCards token={token} status={googleStatus} refresh={refreshGoogle} />
+                    <GoogleCards token={token} status={googleStatus} refresh={refreshGoogle} failed={googleFailed} />
                   </div>
                 ) : (
                   turns.map((turn, index) => {

@@ -143,6 +143,17 @@ export const api = {
   live: () => request<{ status: string }>("/health"),
   ready: async (): Promise<Readiness> => {
     const response = await fetch(`${API_BASE_URL}/ready`, { cache: "no-store", credentials: FETCH_CREDENTIALS });
-    return (await response.json()) as Readiness;
+    const body: unknown = await response.json();
+    if (
+      (response.status !== 200 && response.status !== 503) ||
+      !body || typeof body !== "object" || !("status" in body) ||
+      body.status !== (response.ok ? "ready" : "not_ready") ||
+      !("checks" in body) || !body.checks || typeof body.checks !== "object" ||
+      Array.isArray(body.checks) || !Object.values(body.checks).every((v) => typeof v === "string") ||
+      !("model_inference" in body) || typeof body.model_inference !== "string"
+    ) {
+      throw new Error("Unexpected readiness response");
+    }
+    return body as Readiness;
   },
 };
