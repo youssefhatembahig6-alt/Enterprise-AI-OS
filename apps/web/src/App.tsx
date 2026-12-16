@@ -241,6 +241,7 @@ export function App() {
         modelLabel={status.kind === "unreachable" ? "API unreachable" : null}
         canEmail={actionsOn}
         showActivity={showActivity}
+        enabledConnectors={settings?.enabled_connectors}
         view={view}
         onNavigate={setView}
         onDraftPrepared={(draftId) => {

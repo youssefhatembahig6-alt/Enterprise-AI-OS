@@ -517,3 +517,34 @@ dialog.mbox .workspace-tools { margin-block: 16px; overflow-wrap: anywhere; font
 .workspace-tools .ws-table { overflow-x: auto; margin: 12px 0; }
 .workspace-tools table { width: 100%; font-variant-numeric: tabular-nums; }
 .workspace-tools :is(th, td) { padding: 7px; text-align: start; white-space: nowrap; border-bottom: 1px solid var(--line, #8888); }
+
+.eaios-shell .composer { position: relative; }
+.eaios-shell .connector-pick { flex: none; }
+.eaios-shell .connector-pick > button[aria-expanded=true] { background: var(--surface2); color: var(--accent); }
+.eaios-shell .connector-menu {
+  position: absolute; z-index: 32; bottom: calc(100% + 8px); inset-inline-start: 0;
+  width: min(346px, 100%); max-height: min(65dvh, 510px); overflow: auto;
+  padding: 14px 16px; background: var(--surface); color: var(--fg); border: 1px solid var(--line);
+  border-radius: var(--r); box-shadow: 0 12px 40px -14px #0005; text-align: start;
+}
+.eaios-shell .connector-menu .gapps { margin: 0; }
+.eaios-shell .connector-menu > .btn { width: 100%; margin-top: 8px; }
+.eaios-shell .connector-page { max-width: 720px; margin-inline: auto; }
+.eaios-shell .connector-page .gapps { margin: 25px 0 0; max-width: none; }
+.eaios-shell .connector-page h2 { font-size: 14px; font-weight: 600; margin: 24px 0 8px; }
+.eaios-shell .connector-row { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); font-size: 13.5px; }
+.eaios-shell .connector-page .connector-row { padding-block: 16px; }
+.eaios-shell .connector-row .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.eaios-shell .connector-row small { display: block; font-size: 12px; margin-top: 2px; color: var(--muted); }
+.eaios-shell .connector-row > svg { width: 26px; flex: none; }
+.eaios-shell .connector-row.source-switch { padding-inline-start: 38px; }
+.eaios-shell .connector-toggle { flex: none; position: relative; width: 36px; height: 21px; background: var(--muted); border-radius: 20px; }
+.eaios-shell .connector-toggle::before { content: ""; position: absolute; width: 15px; height: 15px; inset: 3px auto auto 3px; background: var(--surface); border-radius: 50%; transition: transform .15s; }
+.eaios-shell .connector-toggle[aria-checked=true] { background: var(--accent); }
+.eaios-shell .connector-toggle[aria-checked=true]::before { transform: translateX(15px); background: var(--on-accent); }
+.eaios-shell .connector-toggle:disabled { cursor: not-allowed; opacity: .45; }
+@media (max-width: 410px) {
+  .eaios-shell .nav button { padding-inline: 6px; }
+  .eaios-shell .nav .badge { position: absolute; top: -4px; right: -1px; padding-inline: 3px; }
+  .eaios-shell .connector-row { gap: 8px; }
+}

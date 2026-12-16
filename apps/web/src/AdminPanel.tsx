@@ -642,7 +642,7 @@ function OrganizationTab({ token, canEdit, onSaved }: { token: string; canEdit: 
 
 export function AdminPanel({ token, identity, settings, onSettings }: { token: string; identity: Identity; settings: TenantSettings | null; onSettings: (s: TenantSettings) => void }) {
   const tabs: { key: Tab; label: string; show: boolean }[] = [
-    { key: "sources", label: "Sources", show: holds(identity, "resource.admin") && Boolean(settings?.enabled_connectors.includes("google_drive")) },
+    { key: "sources", label: "Sources", show: holds(identity, "resource.admin") && Boolean(settings?.enabled_connectors.some(k => ["google_drive", "github", "local_folder"].includes(k))) },
     { key: "documents", label: "Documents", show: holds(identity, "resource.admin") },
     { key: "users", label: "Users", show: holds(identity, "identity.admin") },
     { key: "roles", label: "Roles & groups", show: holds(identity, "identity.admin") },

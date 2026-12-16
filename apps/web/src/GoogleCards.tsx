@@ -6,7 +6,7 @@
  * Connect opens Google's consent page in a separate window (the system browser on
  * desktop) and polls status until it changes; the draft in the composer is untouched.
  */
-import { useEffect, useState, type ReactElement } from "react";
+import { useEffect, useId, useState, type ReactElement } from "react";
 import { CalendarPanel, SheetsPanel, WorkspaceLogo } from "./WorkspacePanels";
 import { ApiError } from "./api";
 import { desktop } from "./desktop";
@@ -111,12 +111,15 @@ export function GoogleCards({
   status,
   refresh,
   failed,
+  layout = "cards",
 }: {
+  layout?: "cards" | "menu" | "page";
   failed: boolean;
   token: string;
   status: GoogleStatus | null;
   refresh: () => Promise<void>;
 }) {
+  const heading = useId();
   const toast = useToast();
   const [managing, setManaging] = useState<Service | null>(null);
   const [busy, setBusy] = useState(false);
@@ -125,7 +128,7 @@ export function GoogleCards({
   // A connection or sync that moved on makes an earlier error stale.
   const stateKey = status ? `${services.map(s => status[s]?.state).join("|")}|${status.drive.source?.state ?? ""}` : "";
   useEffect(() => setError(null), [stateKey]);
-  if (status && !status.available && !status.can_manage && status.unavailable_reason === "tenant_not_enabled") {
+  if (layout === "cards" && status && !status.available && !status.can_manage && status.unavailable_reason === "tenant_not_enabled") {
     return null; // nothing to offer in a workspace without Google
   }
   const n = connectedCount(status);
@@ -190,10 +193,10 @@ export function GoogleCards({
   const m = managing ? views[managing] : null;
   const source = status?.drive.source ?? null;
   return (
-    <section className="gapps" aria-labelledby="gapps-h">
+    <section className={`gapps gapps-${layout}`} aria-labelledby={heading}>
       <div className="gapps-hd">
-        <h3 id="gapps-h">{n ? "Your apps" : "Connect your apps"}</h3>
-        <span className="muted">{n ? `${n} of 4 connected` : "Optional"}</span>
+        <h3 id={heading}>{layout === "menu" ? "Connectors" : layout === "page" ? "Google Workspace" : n ? "Your apps" : "Connect your apps"}</h3>
+        <span className="muted">{layout === "menu" ? `${n} Google ${n === 1 ? "app" : "apps"} connected` : n ? `${n} of 4 connected` : "Optional"}</span>
         {status?.fake_google ? <span className="chip warn">Fake Google · development</span> : null}
       </div>
       {failed ? (
@@ -202,13 +205,37 @@ export function GoogleCards({
           <button type="button" className="btn sm" disabled={busy} onClick={() => void refresh()}>Retry now</button>
         </p>
       ) : null}
-      <div className="gcards">
+      {layout !== "cards" ? services.map(service => {
+        const view = views[service];
+        const connected = status?.[service]?.state === "connected";
+        const manage = service === "drive" ? status?.can_manage : status?.[service]?.can_manage ?? status?.can_manage;
+        const disabled = busy || failed || !status?.available || !manage || !status[service]?.connector_enabled;
+        const action = connected ? "Disconnect" : "Connect";
+        return <div className="connector-row" key={service}>
+          {service === "drive" ? <DriveLogo /> : service === "gmail" ? <GmailLogo /> : <WorkspaceLogo service={service} />}
+          <div className="grow">
+            <strong>{view.name}</strong>
+            <small>{connected && !manage ? "Managed by your organization" : view.line}</small>
+          </div>
+          {layout === "page" && connected && <button type="button" className="btn sm" disabled={busy} onClick={() => act(service)}>
+            {service === "sheets" || service === "calendar" || view.action?.kind === "setup" ? view.action?.label : "Manage"}
+          </button>}
+          <button type="button" role="switch" className="connector-toggle" aria-checked={connected}
+            aria-label={view.name} title={disabled ? view.line : action + " " + view.name} disabled={disabled}
+            onClick={() => {
+              if (!connected) void connect(service);
+              else if (service !== "drive" || window.confirm("Disconnect the shared Drive folder? Everyone in this workspace will lose access to its answers.")) {
+                void run(() => google.disconnect(token, service), view.name + " disconnected");
+              }
+            }} />
+        </div>;
+      }) : <div className="gcards">
         <Card view={views.drive} logo={<DriveLogo />} onAction={() => act("drive")} />
         {(["sheets", "calendar"] as const).map(s => (
           <Card key={s} view={views[s]} logo={<WorkspaceLogo service={s} />} onAction={() => act(s)} />
         ))}
         <Card view={views.gmail} logo={<GmailLogo />} onAction={() => act("gmail")} />
-      </div>
+      </div>}
       {error ? (
         <p className="cnote crit" role="alert">
           {error}
