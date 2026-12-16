@@ -82,6 +82,11 @@ export async function call<T>(token: string, path: string, init: RequestInit = {
   return body as T;
 }
 
+export function calendarErrorState(checking: boolean, status?: number) {
+  if (status === undefined || status >= 500) return "uncertain";
+  return checking ? "form" : "review";
+}
+
 export const google = {
   status: async (t: string, signal?: AbortSignal) => {
     const status = await call<GoogleStatus>(t, "/status", { signal });

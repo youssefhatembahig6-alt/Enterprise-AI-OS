@@ -1619,6 +1619,9 @@ def test_mapped_drive_transfer_keeps_original_until_private_files_match(
 def test_workspace_connectors(g: G) -> None:
     from app.google.oauth import BUSY_SCOPE
 
+    # Exercise both Workspace services with mixed-case operator configuration.
+    client = g.build(GOOGLE_DEMO_ACCOUNT=g.email(OPERATOR).swapcase())
+    g = G(client, g.db, g.fake, g.build)
     g.reset()
     t = g.token(OPERATOR)
     assert g.start(t, "sheets").status_code == 403
@@ -1664,12 +1667,34 @@ def test_workspace_connectors(g: G) -> None:
     check = approval.removesuffix("approve") + "check"
     assert g.client.post(check, headers=auth(t)).status_code == 409
     assert not g.fake.events
+    insert = "POST /calendars/primary/events"
+    assert insert not in g.fake.calls
+    failed = g.client.post(url, json=meeting, headers=auth(t))
+    failed_url = url + "/" + failed.json()["draft_id"]
+    g.fake.fail_event_before_store = True
+    assert g.client.post(failed_url + "/approve", headers=auth(t)).status_code == 502
+    for action in ("/check", "/approve"):
+        response = g.client.post(failed_url + action, headers=auth(t))
+        assert response.status_code == 409, response.text
+        assert response.json()["error"]["code"] == "not_created"
+        assert not g.fake.events
+
+    assert g.fake.calls.count(insert) == 1
     g.fake.lose_event_response = True
     assert g.client.post(approval, headers=auth(t)).status_code == 502
     assert g.client.post(check, headers=auth(t)).json()["state"] == "sent"
     for _ in range(2):
         assert g.client.post(approval, headers=auth(t)).json()["state"] == "sent"
     assert len(g.fake.events) == 1
+    assert g.fake.calls.count(insert) == 2
+
+    # A Google insert conflict also reconciles by ID without another insert.
+    existing = g.client.post(url, json=meeting, headers=auth(t)).json()
+    g.fake.events[existing["event"]["id"]] = existing["event"]
+    existing_url = url + "/" + existing["draft_id"]
+    assert g.client.post(existing_url + "/approve", headers=auth(t)).status_code == 502
+    assert g.client.post(existing_url + "/check", headers=auth(t)).json()["state"] == "sent"
+    assert g.fake.calls.count(insert) == 3
     g.disconnect("calendar")
     assert g.status(t)["gmail"]["state"] == "connected"
     g.reset()

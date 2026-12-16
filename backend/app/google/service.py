@@ -263,7 +263,7 @@ class GoogleService:
             and s.google_demo_account
             and connection
             and connection.status != "disconnected"
-            and connection.google_email != s.google_demo_account.lower()
+            and connection.google_email != s.google_demo_account.strip().lower()
         )
 
     def status(self, ctx: AccessContext) -> dict[str, Any]:
@@ -317,7 +317,9 @@ class GoogleService:
                 if not out["can_manage"]:
                     out.update(state="unavailable", scope_granted=False)
                 else:
-                    out["account"] = mine if owner else self.settings.google_demo_account
+                    out["account"] = (
+                        mine if owner else (self.settings.google_demo_account or "").strip().lower()
+                    )
                     if name == "calendar":
                         out["guests"] = (
                             [v for v in mapped.values() if v != mine]
@@ -392,7 +394,7 @@ class GoogleService:
         account = (
             addresses(self.settings).get(ctx.email.lower())
             if owner
-            else self.settings.google_demo_account
+            else (self.settings.google_demo_account or "").strip().lower()
         )
         if not account or (not owner and not self.is_operator(ctx)):
             raise GoogleError(

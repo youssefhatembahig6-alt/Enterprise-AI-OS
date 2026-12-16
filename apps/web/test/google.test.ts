@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { statusText } from "../src/actions.js";
 import { gmailRecipientBlocked } from "../src/emailDraft.js";
-import { cardView, connectedCount, consentUrlAllowed, disconnectMessage, driveScopeReady, type GoogleStatus, pollDelay } from "../src/google.js";
+import { calendarErrorState, cardView, connectedCount, consentUrlAllowed, disconnectMessage, driveScopeReady, type GoogleStatus, pollDelay } from "../src/google.js";
 import { startReport } from "../src/reports.js";
 
 const realFetch = globalThis.fetch;
@@ -135,4 +135,14 @@ test("personal Sheets and Calendar work independently from Drive management", ()
   assert.equal(cardView(s, "calendar").action?.kind, "connect");
   assert.equal(cardView({ ...s, calendar: grant }, "calendar").action?.label, "Schedule");
   assert.equal(cardView({ ...s, sheets: { ...grant, connector_enabled: false } }, "sheets").action?.disabled, true);
+});
+
+test("Calendar keeps uncertain sends checkable and returns to the form after a rejected check", () => {
+  for (const checking of [false, true]) {
+    assert.equal(calendarErrorState(checking), "uncertain");
+    assert.equal(calendarErrorState(checking, 502), "uncertain");
+  }
+  assert.equal(calendarErrorState(true, 409), "form");
+  assert.equal(calendarErrorState(true, 403), "form");
+  assert.equal(calendarErrorState(false, 409), "review");
 });

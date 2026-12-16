@@ -111,6 +111,7 @@ class FakeGoogle:
         self.send_faults: list[str] = []
         self.omit_refresh_token = False
         self.lose_event_response = False
+        self.fail_event_before_store = False
         self.events: dict[str, Any] = {}
         self.busy: list[dict[str, str]] = []
         self.sheet_rows: list[list[Any]] = [
@@ -383,6 +384,9 @@ class FakeGoogle:
             event = json.loads(body)
             if event["id"] in self.events:
                 return _json(409, {})
+            if self.fail_event_before_store:
+                self.fail_event_before_store = False
+                raise httpx.ConnectError("simulated failure before event creation")
             self.events[event["id"]] = event
             if self.lose_event_response:
                 self.lose_event_response = False
