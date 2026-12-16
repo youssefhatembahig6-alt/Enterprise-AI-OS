@@ -137,12 +137,15 @@ test("personal Sheets and Calendar work independently from Drive management", ()
   assert.equal(cardView({ ...s, sheets: { ...grant, connector_enabled: false } }, "sheets").action?.disabled, true);
 });
 
-test("Calendar keeps uncertain sends checkable and returns to the form after a rejected check", () => {
+test("Calendar keeps an unconfirmed send checkable until it is confirmed or started over", () => {
   for (const checking of [false, true]) {
     assert.equal(calendarErrorState(checking), "uncertain");
     assert.equal(calendarErrorState(checking, 502), "uncertain");
   }
-  assert.equal(calendarErrorState(true, 409), "form");
-  assert.equal(calendarErrorState(true, 403), "form");
+  // During a check, "not created" may be Google catching up, and other refusals may hide a
+  // sent invitation: keep Check delivery (Start over is always offered).
+  assert.equal(calendarErrorState(true, 409), "uncertain");
+  assert.equal(calendarErrorState(true, 403), "uncertain");
   assert.equal(calendarErrorState(false, 409), "review");
+  assert.equal(calendarErrorState(false, 403), "review");
 });

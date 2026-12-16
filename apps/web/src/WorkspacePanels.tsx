@@ -97,9 +97,7 @@ export function CalendarPanel({ token, guests }: { token: string; guests: string
       setSent(true);
     } catch (err) {
       setError(failure(err));
-      const state = calendarErrorState(uncertain, err instanceof ApiError ? err.status : undefined);
-      setUncertain(state === "uncertain");
-      if (state === "form") setDraft(undefined);
+      setUncertain(calendarErrorState(uncertain, err instanceof ApiError ? err.status : undefined) === "uncertain");
     } finally { setBusy(false); }
   }
   const event = draft?.event;

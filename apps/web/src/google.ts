@@ -82,9 +82,12 @@ export async function call<T>(token: string, path: string, init: RequestInit = {
   return body as T;
 }
 
-export function calendarErrorState(checking: boolean, status?: number) {
-  if (status === undefined || status >= 500) return "uncertain";
-  return checking ? "form" : "review";
+/** Once a send is unconfirmed, every check result short of "sent" keeps Check delivery and
+ * Start over: even "not created" can be Google catching up, and other refusals (connection
+ * changed, Calendar disabled) leave the invitation possibly sent. */
+export function calendarErrorState(checking: boolean, status?: number): "uncertain" | "review" {
+  if (checking || status === undefined || status >= 500) return "uncertain";
+  return "review";
 }
 
 export const google = {

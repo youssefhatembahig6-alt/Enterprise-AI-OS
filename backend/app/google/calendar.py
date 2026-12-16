@@ -160,7 +160,9 @@ def approve(ws: Workspace, draft: UUID, *, check_only: bool = False) -> dict[str
         if row.state == "sending" and e.code == "not_found":
             # Keep the claim so retries can only look up the event, never insert it again.
             raise GoogleError(
-                409, "not_created", "The event was not created. Review a new proposal."
+                409,
+                "not_created",
+                "Google has no record of this event yet. Check again in a moment, or start over.",
             ) from e
         raise GoogleError(
             502, "unconfirmed", "Delivery unconfirmed. Check status before scheduling again."
