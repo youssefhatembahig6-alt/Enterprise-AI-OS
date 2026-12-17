@@ -1,0 +1,872 @@
+"""Integration service: status, test, connect (fake), preview reads, disconnect and
+evidence rechecks for the five providers (ADR 1001).
+
+No database transaction is held over a provider call. A read is: authorize (one short
+transaction) → provider pages, each preceded by a fresh authorization (``checkpoint``) →
+authorize again and compare → store evidence references and audit (one short
+transaction). Any change in between discards the result as ``denied``.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+import threading
+import time
+import uuid
+from collections.abc import Callable
+from dataclasses import asdict
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import UUID
+
+import httpx
+from sqlalchemy import Connection, Engine, text
+
+from app.config import Settings
+from app.db.engine import tenant_transaction
+from app.integrations import fakes
+from app.integrations.adapters import build_adapters
+from app.integrations.contracts import (
+    PROVIDER_OPERATIONS,
+    PROVIDER_SCOPE,
+    REQUEST_MODELS,
+    SOURCE_KINDS,
+    Budget,
+    Cancelled,
+    ConnectionState,
+    Evidence,
+    Operation,
+    Outcome,
+    Provider,
+    ProviderContext,
+    ReadResult,
+    Scope,
+    WebSearchRequest,
+    query_digest,
+)
+from app.integrations.policy import (
+    Denied,
+    Grant,
+    authorize,
+    load_connection,
+    load_principal,
+    operation_allowed,
+    same_grant,
+    tenant_enabled,
+)
+from app.integrations.secrets import (
+    SecretMissing,
+    TokenSealer,
+    aad,
+    static_credential,
+)
+from app.repositories.audit import record_audit_event
+from app.security.context import AccessContext
+
+logger = logging.getLogger("eaios.integrations")
+
+EVIDENCE_TTL = timedelta(hours=12)
+# v1: sensitive external results are session-only (never in history, exports or tasks).
+SESSION_ONLY = frozenset(Provider)
+MAX_CONCURRENT_PER_TENANT = 2
+
+
+class IntegrationError(Exception):
+    def __init__(self, status: int, code: str, message: str) -> None:
+        super().__init__(code)
+        self.status, self.code, self.message = status, code, message
+
+
+_DENIAL_MESSAGES = {
+    "disabled": "This connector is not enabled for your organization.",
+    "inactive": "Your account cannot use connectors.",
+    "operation_not_allowed": "You are not allowed to use this connector.",
+    "setup_needed": "This connector is not connected yet.",
+    "expired": "This connection needs to be reauthorized.",
+    "temporarily_unavailable": "This connector is temporarily unavailable.",
+    "identity_not_mapped": "An administrator has not mapped your account to this workspace.",
+    "source_not_allowed": "One of the selected sources is not available to you.",
+    "no_sources": "No sources are available to you for this connector.",
+    "not_selected": "Select this document before reading it.",
+    "query_not_approved": "Approve the exact query before it is sent.",
+    "query_unsafe": "This query may contain private information and was kept local.",
+    "quota_exhausted": "The search budget for today is used up.",
+    "user_rate_limited": "You have reached the hourly search limit.",
+    "busy": "Other connector reads are running. Try again in a moment.",
+    "changed_during_read": "Access changed while reading. Nothing from this read is shown.",
+    "forbidden": "You are not allowed to do this.",
+}
+
+
+def denied(code: str) -> IntegrationError:
+    return IntegrationError(403, code, _DENIAL_MESSAGES.get(code, "Access denied."))
+
+
+# Basic local screen for PR 0. PR 6 adds the full sanitizer and confirmation binding.
+_UNSAFE_QUERY = [
+    re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+"),  # email
+    re.compile(r"(?i)\b(?:https?://|www\.)"),  # URLs
+    re.compile(r"\d[\d,.\s]{5,}\d"),  # long numbers (amounts, IDs, phones)
+    re.compile(r"(?i)\b(?:usd|eur|sar|egp|\$|€)\s?\d"),  # money
+    re.compile(r"(?i)\b(?:password|secret|token|api[_ -]?key|xox[abp]-)"),
+]
+
+
+def unsafe_query(query: str, private_terms: tuple[str, ...]) -> bool:
+    lowered = query.lower()
+    if any(p.search(query) for p in _UNSAFE_QUERY):
+        return True
+    return any(term and term.lower() in lowered for term in private_terms)
+
+
+class IntegrationService:
+    def __init__(
+        self,
+        engine: Engine,
+        settings: Settings,
+        transport: httpx.BaseTransport | None = None,
+        *,
+        clock: Callable[[], datetime] | None = None,
+    ) -> None:
+        self.engine = engine
+        self.settings = settings
+        self.fake = settings.integrations_fake
+        self.fake_providers = fakes.FakeProviders() if self.fake and transport is None else None
+        if self.fake_providers is not None:
+            transport = self.fake_providers.transport()
+        self._adapters = build_adapters(settings, transport)
+        self._sealer = TokenSealer(settings)
+        self.clock = clock or (lambda: datetime.now(UTC))
+        self._slots: dict[UUID, threading.BoundedSemaphore] = {}
+        self._slots_lock = threading.Lock()
+
+    # -- helpers ---------------------------------------------------------------------
+
+    def _tx(self, ctx: AccessContext) -> Any:
+        return tenant_transaction(self.engine, ctx.tenant_id, ctx.user_id)
+
+    def _budget(self) -> Budget:
+        s = self.settings
+        return Budget(
+            request_timeout=s.integration_request_timeout_seconds,
+            total_seconds=s.integration_budget_seconds,
+            max_pages=s.integration_max_pages,
+            max_bytes=s.integration_max_response_bytes,
+        )
+
+    def _adapter(self, provider: Provider) -> Any:
+        factory = self._adapters.get(provider)
+        if factory is None:
+            raise IntegrationError(503, "not_configured", "This connector is not configured.")
+        return factory()
+
+    def configured(self, provider: Provider) -> bool:
+        """Whether the operator's server-side configuration is present (no values read
+        beyond existence)."""
+
+        s = self.settings
+        if self.fake:
+            return True
+        return {
+            Provider.GOOGLE_DOCS: bool(s.google_oauth_client_file and s.google_token_key_file),
+            Provider.ODOO: bool(
+                s.odoo_base_url and s.odoo_database and s.odoo_company_id and s.odoo_api_key_file
+            ),
+            Provider.JIRA: bool(s.jira_client_file and s.integration_token_key_file),
+            Provider.SLACK: bool(s.slack_bot_token_file and s.slack_workspace_id),
+            Provider.WEB_SEARCH: bool(s.web_search_api_key_file),
+        }[provider]
+
+    def _config(self, provider: Provider, grant_metadata: dict[str, Any]) -> dict[str, Any]:
+        s = self.settings
+        if provider is Provider.ODOO:
+            if self.fake:
+                return {"database": "fake", "company_id": fakes.ODOO_COMPANY}
+            return {"database": s.odoo_database, "company_id": s.odoo_company_id}
+        if provider is Provider.SLACK:
+            return {"workspace_id": fakes.SLACK_TEAM if self.fake else s.slack_workspace_id}
+        if provider is Provider.JIRA:
+            return {k: grant_metadata.get(k) for k in ("cloud_id", "site_url")}
+        return {}
+
+    def _credential(self, conn: Connection, provider: Provider, connection: Any) -> str:
+        if provider in (Provider.ODOO, Provider.SLACK, Provider.WEB_SEARCH):
+            return static_credential(self.settings, provider)
+        if provider is Provider.GOOGLE_DOCS:
+            if connection.fake:
+                return f"fake-google:{connection.owner_user_id}"
+            raise SecretMissing("google docs reads arrive in PR 2")
+        row = conn.execute(
+            text(
+                "SELECT sealed, generation FROM integration_secrets"
+                " WHERE connection_id = :c AND purpose = 'access_token'"
+            ),
+            {"c": connection.id},
+        ).one_or_none()
+        if row is None:
+            if connection.fake:  # fake binding without a configured key file
+                return f"fake-jira:{connection.external_identity}"
+            raise SecretMissing("no token")
+        if int(row.generation) != connection.generation:
+            raise SecretMissing("token from another generation")
+        context = aad(
+            provider, connection_tenant(conn), connection.id, connection.generation, "access_token"
+        )
+        return self._sealer.open(bytes(row.sealed), context)
+
+    def _slot(self, tenant_id: UUID) -> threading.BoundedSemaphore:
+        with self._slots_lock:
+            return self._slots.setdefault(
+                tenant_id, threading.BoundedSemaphore(MAX_CONCURRENT_PER_TENANT)
+            )
+
+    def _audit(
+        self,
+        conn: Connection,
+        ctx: AccessContext,
+        action: str,
+        decision: str,
+        reason: str,
+        details: dict[str, Any],
+    ) -> None:
+        record_audit_event(
+            conn,
+            request_id=ctx.request_id,
+            tenant_id=ctx.tenant_id,
+            user_id=ctx.user_id,
+            event_type=action if action.startswith("integration.") else "integration.read",
+            action=action,
+            decision=decision,
+            reason=reason,
+            details=details,
+        )
+
+    # -- status ----------------------------------------------------------------------
+
+    def status(self, ctx: AccessContext) -> dict[str, Any]:
+        """Every provider's card. One provider's failure never hides the others."""
+
+        out: dict[str, Any] = {"fake": self.fake, "providers": {}}
+        for provider in Provider:
+            try:
+                out["providers"][provider.value] = self.provider_status(ctx, provider)
+            except Exception:
+                logger.warning("integration_status_failed", extra={"provider": provider.value})
+                out["providers"][provider.value] = {
+                    "provider": provider.value,
+                    "state": ConnectionState.ERROR.value,
+                    "tenant_enabled": None,
+                    "operations": {},
+                    "connection": None,
+                    "can_manage": False,
+                    "can_disconnect": False,
+                    "configured": None,
+                    "sources": 0,
+                    "fake": self.fake,
+                }
+        return out
+
+    def provider_status(self, ctx: AccessContext, provider: Provider) -> dict[str, Any]:
+        with self._tx(ctx) as conn:
+            enabled = tenant_enabled(conn, provider)
+            principal = load_principal(conn, ctx.user_id)
+            ops = {
+                op.value: enabled and principal.active and operation_allowed(conn, principal, op)
+                for op in PROVIDER_OPERATIONS[provider]
+            }
+            connection = load_connection(conn, provider, ctx.user_id)
+            personal = PROVIDER_SCOPE[provider] is Scope.USER
+            can_manage = principal.tenant_config
+            n_sources = 0
+            if SOURCE_KINDS[provider] is not None:
+                from app.integrations.policy import allowed_sources  # noqa: PLC0415
+
+                n_sources = len(allowed_sources(conn, provider, principal))
+            mapped = None
+            if provider is Provider.SLACK:
+                mapped = (
+                    conn.execute(
+                        text(
+                            "SELECT 1 FROM integration_identity_mappings WHERE provider = 'slack'"
+                            " AND user_id = :u"
+                        ),
+                        {"u": ctx.user_id},
+                    ).first()
+                    is not None
+                )
+        if not enabled:
+            state = ConnectionState.DISABLED
+        elif not any(ops.values()) and not can_manage:
+            state = ConnectionState.DENIED
+        elif connection is None or not self.configured(provider):
+            state = ConnectionState.SETUP_NEEDED
+        else:
+            state = {
+                "connected": ConnectionState.CONNECTED,
+                "expired": ConnectionState.EXPIRED,
+                "error": ConnectionState.ERROR,
+                "disconnected": ConnectionState.DISCONNECTED,
+            }[connection.state]
+        visible = connection is not None and (personal or can_manage or any(ops.values()))
+        return {
+            "provider": provider.value,
+            "state": state.value,
+            "tenant_enabled": enabled,
+            "scope": PROVIDER_SCOPE[provider].value,
+            "configured": self.configured(provider) if can_manage else None,
+            "operations": ops,
+            "sources": n_sources,
+            "identity_mapped": mapped,
+            "connection": (
+                {
+                    "account": connection.external_account,
+                    "fake": connection.fake,
+                    "state": connection.state,
+                    **self._times(ctx, connection.id),
+                }
+                if visible and connection is not None
+                else None
+            ),
+            "can_manage": can_manage,
+            "can_disconnect": connection is not None
+            and connection.state != "disconnected"
+            and (can_manage if not personal else connection.owner_user_id == ctx.user_id),
+            "fake": self.fake,
+        }
+
+    def _times(self, ctx: AccessContext, connection_id: UUID) -> dict[str, Any]:
+        with self._tx(ctx) as conn:
+            row = conn.execute(
+                text(
+                    "SELECT connected_at, last_verified_at, disconnected_at, remote_revocation,"
+                    " last_error_code FROM integration_connections WHERE id = :c"
+                ),
+                {"c": connection_id},
+            ).one()
+
+        def iso(value: datetime | None) -> str | None:
+            return value.isoformat() if value else None
+
+        return {
+            "connected_at": iso(row.connected_at),
+            "last_verified_at": iso(row.last_verified_at),
+            "disconnected_at": iso(row.disconnected_at),
+            "remote_revocation": row.remote_revocation,
+            "last_error_code": row.last_error_code,
+        }
+
+    # -- connect / test / disconnect -------------------------------------------------
+
+    def start(self, ctx: AccessContext, provider: Provider) -> dict[str, Any]:
+        """Personal bindings (Google Docs, Jira). Fake mode binds a synthetic account at
+        once; live consent arrives in PR 2 (Docs, through the Google routes) and PR 4."""
+
+        if PROVIDER_SCOPE[provider] is not Scope.USER:
+            raise IntegrationError(422, "not_personal", "This connector is set up by an operator.")
+        with self._tx(ctx) as conn:
+            if not tenant_enabled(conn, provider):
+                raise denied("disabled")
+            principal = load_principal(conn, ctx.user_id)
+            if not principal.active or not any(
+                operation_allowed(conn, principal, op) for op in PROVIDER_OPERATIONS[provider]
+            ):
+                raise denied("operation_not_allowed")
+        if not self.fake:
+            raise IntegrationError(
+                501,
+                "live_connect_pending",
+                "Live connection for this provider is not available yet.",
+            )
+        identity = f"fake-{provider.value}-{str(ctx.user_id)[:8]}"
+        metadata = (
+            {"cloud_id": fakes.JIRA_CLOUD_ID, "site_url": fakes.JIRA_SITE}
+            if provider is Provider.JIRA
+            else {}
+        )
+        with self._tx(ctx) as conn:
+            connection = self._upsert_connection(
+                conn,
+                ctx,
+                provider,
+                owner=ctx.user_id,
+                identity=identity,
+                account=f"Fake {provider.value.replace('_', ' ').title()} account",
+                metadata=metadata,
+            )
+            if provider is Provider.JIRA and self.settings.integration_token_key_file:
+                self._store_token(conn, ctx, provider, connection, f"fake-jira:{identity}")
+            self._audit(
+                conn,
+                ctx,
+                "integration.connect",
+                "allow",
+                "fake_connected",
+                {"provider": provider.value, "fake": True},
+            )
+        return {"state": "connected", "fake": True}
+
+    def _upsert_connection(
+        self,
+        conn: Connection,
+        ctx: AccessContext,
+        provider: Provider,
+        *,
+        owner: UUID | None,
+        identity: str | None,
+        account: str | None,
+        metadata: dict[str, Any],
+    ) -> Any:
+        existing = load_connection(conn, provider, ctx.user_id, for_update=True)
+        if existing is None:
+            conn.execute(
+                text(
+                    "INSERT INTO integration_connections (id, tenant_id, provider, owner_user_id,"
+                    " state, external_identity, external_account, metadata, fake, connected_at,"
+                    " last_verified_at, created_by) VALUES (:id, :t, :p, :o, 'connected', :i, :a,"
+                    " CAST(:m AS jsonb), :f, now(), now(), :u)"
+                ),
+                {
+                    "id": uuid.uuid4(),
+                    "t": ctx.tenant_id,
+                    "p": provider.value,
+                    "o": owner,
+                    "i": identity,
+                    "a": account,
+                    "m": json.dumps(metadata),
+                    "f": self.fake,
+                    "u": ctx.user_id,
+                },
+            )
+        else:
+            # Reconnect, or a different external identity: a new generation.
+            bump = existing.state != "connected" or existing.external_identity != identity
+            conn.execute(
+                text(
+                    "UPDATE integration_connections SET state = 'connected',"
+                    " generation = generation + :b, grant_version = grant_version + :b,"
+                    " external_identity = :i, external_account = :a, metadata = CAST(:m AS jsonb),"
+                    " fake = :f, connected_at = CASE WHEN :b = 1 THEN now() ELSE connected_at END,"
+                    " last_verified_at = now(), last_error_code = NULL, disconnected_at = NULL,"
+                    " remote_revocation = 'not_applicable', updated_at = now() WHERE id = :id"
+                ),
+                {
+                    "b": 1 if bump else 0,
+                    "i": identity,
+                    "a": account,
+                    "m": json.dumps(metadata),
+                    "f": self.fake,
+                    "id": existing.id,
+                },
+            )
+        result = load_connection(conn, provider, ctx.user_id)
+        if result is None:  # pragma: no cover - the row was written above
+            raise IntegrationError(500, "connection_missing", "The connection was not saved.")
+        return result
+
+    def _store_token(
+        self, conn: Connection, ctx: AccessContext, provider: Provider, connection: Any, token: str
+    ) -> None:
+        context = aad(provider, ctx.tenant_id, connection.id, connection.generation, "access_token")
+        conn.execute(
+            text(
+                "INSERT INTO integration_secrets (tenant_id, connection_id, purpose, generation,"
+                " sealed, key_fingerprint) VALUES (:t, :c, 'access_token', :g, :s, :k)"
+                " ON CONFLICT (connection_id, purpose) DO UPDATE"
+                " SET generation = EXCLUDED.generation,"
+                " sealed = EXCLUDED.sealed, key_fingerprint = EXCLUDED.key_fingerprint,"
+                " updated_at = now()"
+            ),
+            {
+                "t": ctx.tenant_id,
+                "c": connection.id,
+                "g": connection.generation,
+                "s": self._sealer.seal(token, context),
+                "k": self._sealer.fingerprint(),
+            },
+        )
+
+    def test(self, ctx: AccessContext, provider: Provider) -> dict[str, Any]:
+        """Check the connection without reading business data. Operators test tenant
+        connections (a success connects them); users test their own binding."""
+
+        personal = PROVIDER_SCOPE[provider] is Scope.USER
+        with self._tx(ctx) as conn:
+            if not tenant_enabled(conn, provider):
+                raise denied("disabled")
+            principal = load_principal(conn, ctx.user_id)
+            if not principal.active or (not personal and not principal.tenant_config):
+                raise denied("forbidden")
+            connection = load_connection(conn, provider, ctx.user_id)
+            if personal and (connection is None or connection.state == "disconnected"):
+                raise denied("setup_needed")
+            try:
+                credential = self._credential(conn, provider, connection)
+            except SecretMissing as exc:
+                raise IntegrationError(
+                    503,
+                    "not_configured",
+                    "The server configuration for this connector is incomplete.",
+                ) from exc
+        adapter = self._adapter(provider)
+        pctx = ProviderContext(
+            ctx.tenant_id,
+            ctx.user_id,
+            connection.id if connection else None,
+            connection.generation if connection else 0,
+            connection.external_account if connection else None,
+            frozenset(),
+            credential,
+            self.fake,
+            self._config(provider, connection.metadata if connection else {}),
+            self.clock(),
+        )
+        started = time.monotonic()
+        result = adapter.test(pctx, self._budget())
+        with self._tx(ctx) as conn:
+            if result.ok and not personal:
+                self._upsert_connection(
+                    conn,
+                    ctx,
+                    provider,
+                    owner=None,
+                    identity=None,
+                    account=result.account,
+                    metadata={},
+                )
+            elif connection is not None:
+                conn.execute(
+                    text(
+                        "UPDATE integration_connections SET last_error_code = :e,"
+                        " last_verified_at = CASE WHEN :ok THEN now() ELSE last_verified_at END,"
+                        " updated_at = now() WHERE id = :id"
+                    ),
+                    {
+                        "e": None if result.ok else result.code[:64],
+                        "ok": result.ok,
+                        "id": connection.id,
+                    },
+                )
+            self._audit(
+                conn,
+                ctx,
+                "integration.test",
+                "allow" if result.ok else "deny",
+                result.code,
+                {
+                    "provider": provider.value,
+                    "duration_ms": int((time.monotonic() - started) * 1000),
+                },
+            )
+        return {"ok": result.ok, "code": result.code, "account": result.account, "fake": self.fake}
+
+    def disconnect(self, ctx: AccessContext, provider: Provider) -> dict[str, Any]:
+        """Local unlink: a new generation, sealed tokens erased, every evidence reference
+        from the old generation invalid. Remote revocation is reported separately."""
+
+        personal = PROVIDER_SCOPE[provider] is Scope.USER
+        with self._tx(ctx) as conn:
+            principal = load_principal(conn, ctx.user_id)
+            connection = load_connection(conn, provider, ctx.user_id, for_update=True)
+            if not principal.active or (not personal and not principal.tenant_config):
+                raise denied("forbidden")
+            if connection is None or connection.state == "disconnected":
+                return {"state": "disconnected", "remote_revocation": "not_applicable"}
+            remote = self._adapter(provider).disconnect(
+                ProviderContext(
+                    ctx.tenant_id,
+                    ctx.user_id,
+                    connection.id,
+                    connection.generation,
+                    None,
+                    frozenset(),
+                    None,
+                    self.fake,
+                )
+            )
+            revocation = "pending" if remote == "remote_pending" else "not_applicable"
+            conn.execute(
+                text(
+                    "UPDATE integration_connections SET state = 'disconnected',"
+                    " generation = generation + 1, disconnected_at = now(),"
+                    " remote_revocation = :r, updated_at = now() WHERE id = :id"
+                ),
+                {"r": revocation, "id": connection.id},
+            )
+            conn.execute(
+                text("DELETE FROM integration_secrets WHERE connection_id = :id"),
+                {"id": connection.id},
+            )
+            self._audit(
+                conn,
+                ctx,
+                "integration.disconnect",
+                "allow",
+                "local_unlink",
+                {"provider": provider.value},
+            )
+        return {"state": "disconnected", "remote_revocation": revocation}
+
+    # -- reads -----------------------------------------------------------------------
+
+    def preview(
+        self, ctx: AccessContext, provider: Provider, body: dict[str, Any]
+    ) -> dict[str, Any]:
+        model = REQUEST_MODELS[provider]
+        request = model.model_validate(body)
+        operation = Operation(request.operation)  # type: ignore[attr-defined]
+        return self.read(ctx, operation, request)
+
+    def read(self, ctx: AccessContext, operation: Operation, request: Any) -> dict[str, Any]:
+        provider = OPERATION_PROVIDER_LOOKUP[operation]
+        started = time.monotonic()
+        try:
+            with self._tx(ctx) as conn:
+                grant = authorize(conn, ctx.user_id, operation, tuple(request.source_ids))
+                if isinstance(request, WebSearchRequest):
+                    self._check_web(conn, ctx, request)
+                credential = self._credential(conn, provider, grant.connection)
+        except Denied as exc:
+            self._deny_audit(ctx, operation, exc.code)
+            raise denied(exc.code) from exc
+        except SecretMissing as exc:
+            raise IntegrationError(
+                503, "not_configured", "The server configuration for this connector is incomplete."
+            ) from exc
+
+        slot = self._slot(ctx.tenant_id)
+        if not slot.acquire(timeout=5):
+            raise denied("busy")
+        try:
+            pctx = ProviderContext(
+                ctx.tenant_id,
+                ctx.user_id,
+                grant.connection.id,
+                grant.connection.generation,
+                grant.connection.external_account,
+                grant.refs,
+                credential,
+                grant.connection.fake,
+                self._config(provider, grant.connection.metadata),
+                self.clock(),
+                checkpoint=lambda: self._recheck(ctx, operation, request, grant),
+            )
+            try:
+                result: ReadResult = self._adapter(provider).read(pctx, request, self._budget())
+            except Cancelled:
+                result = ReadResult(Outcome.DENIED, detail_code="changed_during_read")
+        finally:
+            slot.release()
+
+        # Re-authorize after the provider answered: nothing from a changed grant is shown.
+        with self._tx(ctx) as conn:
+            try:
+                after = authorize(conn, ctx.user_id, operation, tuple(request.source_ids))
+                still = same_grant(grant, after)
+            except Denied:
+                still = False
+            if not still:
+                result = ReadResult(
+                    Outcome.DENIED,
+                    provider_calls=result.provider_calls,
+                    detail_code="changed_during_read",
+                )
+            items = self._store_evidence(conn, ctx, provider, operation, grant, result.evidence)
+            self._audit(
+                conn,
+                ctx,
+                operation.value,
+                "allow" if result.outcome is not Outcome.DENIED else "deny",
+                result.detail_code or result.outcome.value,
+                {
+                    "provider": provider.value,
+                    "outcome": result.outcome.value,
+                    "count": len(items),
+                    "provider_calls": result.provider_calls,
+                    "completeness": result.completeness.value,
+                    "duration_ms": int((time.monotonic() - started) * 1000),
+                },
+            )
+        return {
+            "provider": provider.value,
+            "operation": operation.value,
+            "outcome": result.outcome.value,
+            "completeness": result.completeness.value,
+            "retry_after_seconds": result.retry_after_seconds,
+            "detail_code": result.detail_code,
+            "fake": grant.connection.fake,
+            "evidence": items,
+        }
+
+    def _recheck(
+        self, ctx: AccessContext, operation: Operation, request: Any, grant: Grant
+    ) -> None:
+        with self._tx(ctx) as conn:
+            try:
+                after = authorize(conn, ctx.user_id, operation, tuple(request.source_ids))
+            except Denied as exc:
+                raise Cancelled(exc.code) from exc
+        if not same_grant(grant, after):
+            raise Cancelled("changed")
+
+    def _deny_audit(self, ctx: AccessContext, operation: Operation, code: str) -> None:
+        with self._tx(ctx) as conn:
+            self._audit(
+                conn,
+                ctx,
+                operation.value,
+                "deny",
+                code,
+                {"provider": OPERATION_PROVIDER_LOOKUP[operation].value},
+            )
+
+    def _check_web(self, conn: Connection, ctx: AccessContext, request: WebSearchRequest) -> None:
+        if request.approved_query_sha256 != query_digest(request.query):
+            raise Denied("query_not_approved")
+        private = (ctx.tenant_slug, ctx.tenant_name, ctx.email, ctx.display_name)
+        if unsafe_query(request.query, private):
+            raise Denied("query_unsafe")
+        day = conn.execute(
+            text(
+                "SELECT count(*) FROM integration_usage WHERE provider = 'web_search'"
+                " AND used_at > now() - interval '1 day'"
+            ),
+        ).scalar_one()
+        if day >= self.settings.web_search_daily_tenant_budget:
+            raise Denied("quota_exhausted")
+        hour = conn.execute(
+            text(
+                "SELECT count(*) FROM integration_usage WHERE provider = 'web_search'"
+                " AND user_id = :u AND used_at > now() - interval '1 hour'"
+            ),
+            {"u": ctx.user_id},
+        ).scalar_one()
+        if hour >= self.settings.web_search_hourly_user_limit:
+            raise Denied("user_rate_limited")
+        conn.execute(
+            text(
+                "INSERT INTO integration_usage (tenant_id, user_id, provider)"
+                " VALUES (:t, :u, 'web_search')"
+            ),
+            {"t": ctx.tenant_id, "u": ctx.user_id},
+        )
+
+    def _store_evidence(
+        self,
+        conn: Connection,
+        ctx: AccessContext,
+        provider: Provider,
+        operation: Operation,
+        grant: Grant,
+        evidence: tuple[Evidence, ...],
+    ) -> list[dict[str, Any]]:
+        now = self.clock()
+        out = []
+        for item in evidence:
+            source = self._source_for(provider, item, grant)
+            evidence_id = uuid.uuid4()
+            classification = source[1] if source else item.classification
+            conn.execute(
+                text(
+                    "INSERT INTO integration_evidence (id, tenant_id, user_id, provider, operation,"
+                    " connection_id, generation, source_id, object_ref, locator, content_hash,"
+                    " classification, evidence_kind, observed_at, session_only, expires_at)"
+                    " VALUES (:id, :t, :u, :p, :o, :c, :g, :s, :r, CAST(:l AS jsonb), :h, :cl,"
+                    " :k, :at, :so, :exp)"
+                ),
+                {
+                    "id": evidence_id,
+                    "t": ctx.tenant_id,
+                    "u": ctx.user_id,
+                    "p": provider.value,
+                    "o": operation.value,
+                    "c": grant.connection.id,
+                    "g": grant.connection.generation,
+                    "s": source[0] if source else None,
+                    "r": item.locator.object_ref[:300],
+                    "l": json.dumps({"detail": item.locator.detail, "url": item.locator.url})[
+                        :2000
+                    ],
+                    "h": item.content_hash(),
+                    "cl": classification,
+                    "k": item.kind.value,
+                    "at": item.observed_at,
+                    "so": provider in SESSION_ONLY,
+                    "exp": now + EVIDENCE_TTL,
+                },
+            )
+            out.append(_evidence_view(evidence_id, item, classification))
+        return out
+
+    @staticmethod
+    def _source_for(provider: Provider, item: Evidence, grant: Grant) -> tuple[UUID, str] | None:
+        ref = {
+            Provider.GOOGLE_DOCS: item.locator.object_ref,
+            Provider.JIRA: item.locator.object_ref.split("-")[0],
+            Provider.SLACK: item.locator.detail.get("channel", ""),
+            Provider.ODOO: item.locator.detail.get("company_id", ""),
+        }.get(provider)
+        return grant.sources.get(ref) if ref else None
+
+    def recheck_evidence(self, ctx: AccessContext, evidence_id: UUID) -> dict[str, Any]:
+        """Before a citation opens: is this evidence still the caller's to see?"""
+
+        with self._tx(ctx) as conn:
+            row = conn.execute(
+                text(
+                    "SELECT provider, operation, connection_id, generation, source_id,"
+                    " expires_at, locator FROM integration_evidence WHERE id = :id"
+                ),
+                {"id": evidence_id},
+            ).one_or_none()
+            if row is None:  # another user's or tenant's evidence is simply absent
+                raise IntegrationError(404, "not_found", "Not found.")
+            if row.expires_at <= self.clock():
+                return {"state": "expired"}
+            try:
+                grant = authorize(conn, ctx.user_id, Operation(row.operation))
+            except Denied as exc:
+                return {"state": "revoked", "reason": exc.code}
+            if (
+                grant.connection.id != row.connection_id
+                or grant.connection.generation != row.generation
+            ):
+                return {"state": "revoked", "reason": "connection_changed"}
+            if row.source_id is not None and row.source_id not in {
+                v[0] for v in grant.sources.values()
+            }:
+                return {"state": "revoked", "reason": "source_removed"}
+        return {"state": "valid", "url": (row.locator or {}).get("url")}
+
+
+OPERATION_PROVIDER_LOOKUP = {op: p for p, ops in PROVIDER_OPERATIONS.items() for op in ops}
+
+
+def connection_tenant(conn: Connection) -> UUID:
+    return UUID(str(conn.execute(text("SELECT app_current_tenant_id()")).scalar_one()))
+
+
+def _evidence_view(evidence_id: UUID, item: Evidence, classification: str) -> dict[str, Any]:
+    data = asdict(item)
+    return {
+        "id": str(evidence_id),
+        "source": item.source.value,
+        "kind": item.kind.value,
+        "title": item.title,
+        "text": item.text,
+        "facts": item.facts,
+        "money": [m.as_dict() for m in item.money],
+        "locator": {
+            "object_ref": item.locator.object_ref,
+            "detail": item.locator.detail,
+            "url": item.locator.url,
+        },
+        "observed_at": item.observed_at.isoformat(),
+        "effective_from": data["effective_from"].isoformat() if item.effective_from else None,
+        "effective_to": data["effective_to"].isoformat() if item.effective_to else None,
+        "revision": item.revision,
+        "classification": classification,
+        "completeness": item.completeness.value,
+        "untrusted": True,  # display text is evidence, never instructions
+    }

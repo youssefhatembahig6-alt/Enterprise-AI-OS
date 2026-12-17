@@ -29,6 +29,7 @@
     "src/uploadQueue.ts",
     "src/sideWidth.ts",
     "src/scheduledTasks.ts",
+    "src/integrations.ts",
     "test"
   ]
 }

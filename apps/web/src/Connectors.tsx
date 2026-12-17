@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ComponentProps } from "react";
 import { GoogleCards } from "./GoogleCards";
+import { IntegrationCards } from "./IntegrationCards";
 import { admin, type AdminSource } from "./admin";
 import { desktop } from "./desktop";
 import { Icon } from "./shell/ui";
@@ -76,6 +77,7 @@ export function ConnectorPage(props: Props) {
     <GoogleCards {...props} layout="page" />
     <h2>Workspace sources</h2>
     <ManagedSources {...props} />
+    <IntegrationCards token={props.token} />
   </div>;
 }
 

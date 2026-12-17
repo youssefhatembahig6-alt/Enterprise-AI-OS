@@ -250,6 +250,76 @@ class Settings(BaseSettings):
     # The fake's address as the browser reaches it (consent page), if it differs.
     google_fake_auth_base_url: str | None = Field(default=None, alias="GOOGLE_FAKE_AUTH_BASE_URL")
 
+    # Consultant integrations (ADR 1001). Every provider is also switched per tenant in
+    # tenant_settings (default off); these only say where the server finds each one.
+    # Development and tests only: answer every provider call from the offline fakes in
+    # app.integrations.fakes. Refused in production; every status says "Fake".
+    integrations_fake: bool = Field(default=False, alias="INTEGRATIONS_FAKE")
+    # 32 random bytes (base64) sealing provider OAuth tokens. Separate from Google's key.
+    integration_token_key_file: str | None = Field(default=None, alias="INTEGRATION_TOKEN_KEY_FILE")
+    integration_request_timeout_seconds: float = Field(
+        default=10.0, alias="INTEGRATION_REQUEST_TIMEOUT_SECONDS", gt=0, le=30
+    )
+    integration_budget_seconds: float = Field(
+        default=45.0, alias="INTEGRATION_BUDGET_SECONDS", gt=0, le=120
+    )
+    integration_max_pages: int = Field(default=3, alias="INTEGRATION_MAX_PAGES", ge=1, le=10)
+    integration_max_response_bytes: int = Field(
+        default=2_000_000, alias="INTEGRATION_MAX_RESPONSE_BYTES", ge=10_000, le=20_000_000
+    )
+    # Odoo: the origin is operator configuration only (never a request value).
+    odoo_base_url: str | None = Field(default=None, alias="ODOO_BASE_URL")
+    odoo_database: str | None = Field(default=None, alias="ODOO_DATABASE")
+    odoo_company_id: int | None = Field(default=None, alias="ODOO_COMPANY_ID", ge=1)
+    odoo_api_key_file: str | None = Field(default=None, alias="ODOO_API_KEY_FILE")
+    # Jira Cloud OAuth 2.0 (3LO): a JSON file {"client_id": ..., "client_secret": ...}.
+    jira_client_file: str | None = Field(default=None, alias="JIRA_CLIENT_FILE")
+    jira_redirect_uri: str = Field(
+        default="http://localhost:8000/connectors/jira/callback", alias="JIRA_REDIRECT_URI"
+    )
+    # Slack: one internal workspace per deployment, a bot token in a mounted file.
+    slack_bot_token_file: str | None = Field(default=None, alias="SLACK_BOT_TOKEN_FILE")
+    slack_workspace_id: str | None = Field(default=None, alias="SLACK_WORKSPACE_ID")
+    # Public web search (Brave Search API): key file, tenant budget, per-user limit.
+    web_search_api_key_file: str | None = Field(default=None, alias="WEB_SEARCH_API_KEY_FILE")
+    web_search_daily_tenant_budget: int = Field(
+        default=10, alias="WEB_SEARCH_DAILY_TENANT_BUDGET", ge=0, le=1000
+    )
+    web_search_hourly_user_limit: int = Field(
+        default=3, alias="WEB_SEARCH_HOURLY_USER_LIMIT", ge=0, le=100
+    )
+
+    @field_validator(
+        "odoo_base_url",
+        "odoo_database",
+        "odoo_api_key_file",
+        "jira_client_file",
+        "slack_bot_token_file",
+        "slack_workspace_id",
+        "web_search_api_key_file",
+        "integration_token_key_file",
+        "odoo_company_id",
+        mode="before",
+    )
+    @classmethod
+    def _optional_integration_value(cls, value: object) -> object:
+        # Compose passes unset optional values as empty strings.
+        return None if value == "" else value
+
+    @field_validator("odoo_base_url")
+    @classmethod
+    def _odoo_origin(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        parts = urlsplit(value)
+        if parts.scheme not in ("https", "http") or not parts.hostname:
+            raise ValueError("ODOO_BASE_URL must be an origin such as https://odoo.example.com")
+        if parts.path not in ("", "/") or parts.query or parts.fragment or parts.username:
+            raise ValueError("ODOO_BASE_URL must be an origin only (no path, query or user)")
+        if parts.scheme == "http" and not _local_host(parts.hostname):
+            raise ValueError("ODOO_BASE_URL must use HTTPS outside a local network")
+        return f"{parts.scheme}://{parts.netloc}"
+
     @field_validator("google_drive_allowed_root", mode="before")
     @classmethod
     def _optional_drive_root(cls, value: object) -> object:
@@ -387,6 +457,10 @@ class Settings(BaseSettings):
                 raise ValueError("MODEL_MODE=fake is development/test only")
             if self.google_fake_base_url:
                 raise ValueError("GOOGLE_FAKE_BASE_URL is development/test only")
+            if self.integrations_fake:
+                raise ValueError("INTEGRATIONS_FAKE is development/test only")
+            if self.odoo_base_url and not self.odoo_base_url.startswith("https://"):
+                raise ValueError("ODOO_BASE_URL must use HTTPS in production")
         return self
 
 

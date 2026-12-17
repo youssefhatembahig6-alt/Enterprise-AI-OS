@@ -662,6 +662,29 @@
         "title": "DisconnectIn",
         "type": "object"
       },
+      "DocumentSelectionIn": {
+        "additionalProperties": false,
+        "properties": {
+          "document": {
+            "maxLength": 300,
+            "minLength": 20,
+            "title": "Document",
+            "type": "string"
+          },
+          "label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "document",
+          "label"
+        ],
+        "title": "DocumentSelectionIn",
+        "type": "object"
+      },
       "DraftCreate": {
         "additionalProperties": false,
         "properties": {
@@ -1395,6 +1418,94 @@
         "title": "IdentityResponse",
         "type": "object"
       },
+      "IntegrationPolicyIn": {
+        "additionalProperties": false,
+        "properties": {
+          "allowed_groups": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "title": "Allowed Groups",
+            "type": "array"
+          },
+          "allowed_roles": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "title": "Allowed Roles",
+            "type": "array"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "operation": {
+            "$ref": "#/components/schemas/Operation"
+          }
+        },
+        "required": [
+          "operation",
+          "enabled"
+        ],
+        "title": "IntegrationPolicyIn",
+        "type": "object"
+      },
+      "IntegrationSourceIn": {
+        "additionalProperties": false,
+        "properties": {
+          "allowed_groups": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Allowed Groups",
+            "type": "array"
+          },
+          "classification": {
+            "default": "internal",
+            "enum": [
+              "public",
+              "internal",
+              "confidential",
+              "restricted"
+            ],
+            "title": "Classification",
+            "type": "string"
+          },
+          "external_ref": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "External Ref",
+            "type": "string"
+          },
+          "label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Label",
+            "type": "string"
+          },
+          "provider": {
+            "enum": [
+              "odoo",
+              "jira",
+              "slack"
+            ],
+            "title": "Provider",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "external_ref",
+          "label",
+          "allowed_groups"
+        ],
+        "title": "IntegrationSourceIn",
+        "type": "object"
+      },
       "LivenessResponse": {
         "additionalProperties": false,
         "properties": {
@@ -1656,6 +1767,19 @@
         "title": "OccurrenceOut",
         "type": "object"
       },
+      "Operation": {
+        "description": "Read operations. ``test`` (connection check) is separate and admin-only.",
+        "enum": [
+          "docs.read_document",
+          "odoo.read_sales_orders",
+          "odoo.read_invoices",
+          "jira.search_issues",
+          "slack.read_channel_history",
+          "web.search"
+        ],
+        "title": "Operation",
+        "type": "string"
+      },
       "PermissionsIn": {
         "additionalProperties": false,
         "properties": {
@@ -1696,6 +1820,17 @@
         ],
         "title": "PermissionsIn",
         "type": "object"
+      },
+      "Provider": {
+        "enum": [
+          "google_docs",
+          "odoo",
+          "jira",
+          "slack",
+          "web_search"
+        ],
+        "title": "Provider",
+        "type": "string"
       },
       "ReadinessResponse": {
         "additionalProperties": false,
@@ -2457,6 +2592,27 @@
           "quarter"
         ],
         "title": "SheetRequest",
+        "type": "object"
+      },
+      "SlackMappingIn": {
+        "additionalProperties": false,
+        "properties": {
+          "external_user_id": {
+            "pattern": "^[UW][A-Z0-9]{8,12}$",
+            "title": "External User Id",
+            "type": "string"
+          },
+          "user_id": {
+            "format": "uuid",
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id",
+          "external_user_id"
+        ],
+        "title": "SlackMappingIn",
         "type": "object"
       },
       "SourceIn": {
@@ -4906,6 +5062,278 @@
         ]
       }
     },
+    "/api/v1/admin/integrations": {
+      "get": {
+        "operationId": "admin_overview_api_v1_admin_integrations_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Admin Overview Api V1 Admin Integrations Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Admin Overview",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
+    "/api/v1/admin/integrations/policies": {
+      "put": {
+        "operationId": "admin_policy_api_v1_admin_integrations_policies_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IntegrationPolicyIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Admin Policy Api V1 Admin Integrations Policies Put",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Admin Policy",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
+    "/api/v1/admin/integrations/slack-mappings": {
+      "put": {
+        "operationId": "admin_map_api_v1_admin_integrations_slack_mappings_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SlackMappingIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Admin Map Api V1 Admin Integrations Slack Mappings Put",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Admin Map",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
+    "/api/v1/admin/integrations/slack-mappings/{user_id}": {
+      "delete": {
+        "operationId": "admin_unmap_api_v1_admin_integrations_slack_mappings__user_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "User Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Admin Unmap Api V1 Admin Integrations Slack Mappings  User Id  Delete",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Admin Unmap",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
+    "/api/v1/admin/integrations/sources": {
+      "post": {
+        "operationId": "admin_add_source_api_v1_admin_integrations_sources_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IntegrationSourceIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Admin Add Source Api V1 Admin Integrations Sources Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Admin Add Source",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
+    "/api/v1/admin/integrations/sources/{source_id}": {
+      "delete": {
+        "operationId": "admin_remove_source_api_v1_admin_integrations_sources__source_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Source Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Admin Remove Source Api V1 Admin Integrations Sources  Source Id  Delete",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Admin Remove Source",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
     "/api/v1/admin/roles": {
       "get": {
         "operationId": "list_roles_api_v1_admin_roles_get",
@@ -6342,6 +6770,56 @@
         ]
       }
     },
+    "/api/v1/connectors/evidence/{evidence_id}": {
+      "get": {
+        "operationId": "evidence_api_v1_connectors_evidence__evidence_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "evidence_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Evidence Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Evidence Api V1 Connectors Evidence  Evidence Id  Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Evidence",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
     "/api/v1/connectors/google/calendar/drafts": {
       "post": {
         "operationId": "calendar_preview_api_v1_connectors_google_calendar_drafts_post",
@@ -6696,6 +7174,415 @@
         "summary": "Status",
         "tags": [
           "google"
+        ]
+      }
+    },
+    "/api/v1/connectors/google_docs/documents": {
+      "get": {
+        "operationId": "my_documents_api_v1_connectors_google_docs_documents_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "title": "Response My Documents Api V1 Connectors Google Docs Documents Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "My Documents",
+        "tags": [
+          "integrations"
+        ]
+      },
+      "post": {
+        "operationId": "select_document_api_v1_connectors_google_docs_documents_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DocumentSelectionIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Select Document Api V1 Connectors Google Docs Documents Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Select Document",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
+    "/api/v1/connectors/sources/{source_id}": {
+      "delete": {
+        "operationId": "remove_source_api_v1_connectors_sources__source_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Source Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Remove Source Api V1 Connectors Sources  Source Id  Delete",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Remove Source",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
+    "/api/v1/connectors/status": {
+      "get": {
+        "operationId": "all_status_api_v1_connectors_status_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response All Status Api V1 Connectors Status Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "All Status",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
+    "/api/v1/connectors/{provider}/disconnect": {
+      "post": {
+        "operationId": "disconnect_api_v1_connectors__provider__disconnect_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Provider"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Disconnect Api V1 Connectors  Provider  Disconnect Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Disconnect",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
+    "/api/v1/connectors/{provider}/preview": {
+      "post": {
+        "description": "One typed, bounded read through every policy check. The body is validated against\nthe provider's own request model (unknown fields are refused).",
+        "operationId": "preview_api_v1_connectors__provider__preview_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Provider"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "maxProperties": 20,
+                "title": "Body",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Preview Api V1 Connectors  Provider  Preview Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Preview",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
+    "/api/v1/connectors/{provider}/start": {
+      "post": {
+        "operationId": "start_api_v1_connectors__provider__start_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Provider"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Start Api V1 Connectors  Provider  Start Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Start",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
+    "/api/v1/connectors/{provider}/status": {
+      "get": {
+        "operationId": "provider_status_api_v1_connectors__provider__status_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Provider"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Provider Status Api V1 Connectors  Provider  Status Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Provider Status",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
+    "/api/v1/connectors/{provider}/test": {
+      "post": {
+        "operationId": "test_api_v1_connectors__provider__test_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Provider"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Test Api V1 Connectors  Provider  Test Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Test",
+        "tags": [
+          "integrations"
         ]
       }
     },

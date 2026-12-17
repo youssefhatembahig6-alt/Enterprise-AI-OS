@@ -1,0 +1,558 @@
+"""ADR 1001 PR 0: provider contract, transport rules and the five offline fakes.
+
+These run without PostgreSQL. The fakes are MOCKED evidence for the adapters' own
+parsing and bounds; live provider behaviour is checked separately (docs/consultant).
+"""
+
+from __future__ import annotations
+
+import re
+import time
+import uuid
+from dataclasses import replace
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from pydantic import ValidationError
+
+from app.config import Settings
+from app.integrations import fakes
+from app.integrations.adapters import (
+    GoogleDocsAdapter,
+    JiraAdapter,
+    OdooAdapter,
+    SlackAdapter,
+    WebSearchAdapter,
+    build_jql,
+    safe_result_url,
+)
+from app.integrations.contracts import (
+    PROVIDER_OPERATIONS,
+    Budget,
+    Cancelled,
+    Completeness,
+    DocsReadRequest,
+    EvidenceKind,
+    JiraSearchRequest,
+    OdooReadRequest,
+    Operation,
+    Outcome,
+    Provider,
+    ProviderContext,
+    SlackHistoryRequest,
+    WebSearchRequest,
+    query_digest,
+)
+from app.integrations.http import Deadline, ProviderError, ProviderHttp, check_origin
+from app.integrations.secrets import TokenSealer, aad, read_secret_file
+from app.integrations.service import unsafe_query
+from app.tenancy.config import CONNECTORS, PACKS
+
+ROOT = Path(__file__).resolve().parents[3]
+BUDGET = Budget(request_timeout=5, total_seconds=20, max_pages=3, max_bytes=2_000_000)
+NOW = fakes.fixed_now()
+
+
+BASE_SETTINGS = {
+    "DATABASE_URL": "postgresql+psycopg://u:p@127.0.0.1:5432/db",
+    "REDIS_URL": "redis://127.0.0.1:6379/0",
+    "QDRANT_URL": "http://127.0.0.1:6333",
+    "S3_ENDPOINT_URL": "http://127.0.0.1:8333",
+    "JWT_SECRET": "x" * 40,
+}
+
+
+def settings(**kw: Any) -> Settings:
+    return Settings(**{**BASE_SETTINGS, **kw})
+
+
+def ctx(provider: Provider, refs: set[str], credential: str | None, **kw: Any) -> ProviderContext:
+    configs: dict[Provider, dict[str, Any]] = {
+        Provider.ODOO: {"database": "fake", "company_id": fakes.ODOO_COMPANY},
+        Provider.JIRA: {"cloud_id": fakes.JIRA_CLOUD_ID, "site_url": fakes.JIRA_SITE},
+        Provider.SLACK: {"workspace_id": fakes.SLACK_TEAM},
+    }
+    config = configs.get(provider, {})
+    base = ProviderContext(
+        uuid.uuid4(),
+        uuid.uuid4(),
+        uuid.uuid4(),
+        1,
+        "acct",
+        frozenset(refs),
+        credential,
+        True,
+        config,
+        NOW,
+    )
+    return replace(base, **kw)
+
+
+def http(fake: fakes.FakeProviders, origin: str, max_bytes: int = 2_000_000) -> ProviderHttp:
+    return ProviderHttp(
+        origin, transport=fake.transport(), allow_local_http=False, max_bytes=max_bytes
+    )
+
+
+# -- vocabularies stay in step -----------------------------------------------------------
+
+
+def test_vocabularies_match_migration_tenancy_and_web_client() -> None:
+    migration = (
+        ROOT / "backend/app/db/migrations/versions/0032_consultant_integrations.py"
+    ).read_text()
+    client = (ROOT / "apps/web/src/integrations.ts").read_text()
+    assert "consultant" in PACKS
+    for provider in Provider:
+        assert provider.value in CONNECTORS
+        assert f"'{provider.value}'" in migration
+        assert f'"{provider.value}"' in client
+        for op in PROVIDER_OPERATIONS[provider]:
+            assert f"('{provider.value}', '{op.value}')" in migration
+            assert f'"{op.value}"' in client
+    assert set(Operation) == {op for ops in PROVIDER_OPERATIONS.values() for op in ops}
+
+
+# -- typed requests ------------------------------------------------------------------------
+
+
+def test_docs_request_accepts_ids_and_canonical_links_only() -> None:
+    link = f"https://docs.google.com/document/d/{fakes.DOC_FORECAST}/edit?tab=t.0"
+    assert DocsReadRequest(document=link).document == fakes.DOC_FORECAST
+    assert DocsReadRequest(document=fakes.DOC_FORECAST).document == fakes.DOC_FORECAST
+    for bad in (
+        f"http://docs.google.com/document/d/{fakes.DOC_FORECAST}",
+        f"https://docs.google.com.attacker.invalid/document/d/{fakes.DOC_FORECAST}",
+        f"https://drive.google.com/file/d/{fakes.DOC_FORECAST}",
+        f"https://attacker.invalid/?u=https://docs.google.com/document/d/{fakes.DOC_FORECAST}",
+        "../../etc/passwd/aaaaaaaaaaaaaaaaaaaaaaaa",
+    ):
+        with pytest.raises(ValidationError):
+            DocsReadRequest(document=bad)
+
+
+def test_requests_refuse_identity_and_passthrough_fields() -> None:
+    for field_name in ("tenant_id", "user_id", "role", "jql", "domain", "url", "model"):
+        with pytest.raises(ValidationError):
+            JiraSearchRequest.model_validate({field_name: "x"})
+    with pytest.raises(ValidationError):
+        JiraSearchRequest(projects=('NT") OR project = "HR',))
+    with pytest.raises(ValidationError):
+        OdooReadRequest(
+            operation="odoo.read_invoices", date_from=date(2027, 3, 1), date_to=date(2026, 1, 1)
+        )
+    with pytest.raises(ValidationError):
+        SlackHistoryRequest(days=30)
+    with pytest.raises(ValidationError):
+        WebSearchRequest(query="x" * 201, approved_query_sha256="0" * 64)
+
+
+def test_jql_is_built_from_validated_values_and_allowed_projects() -> None:
+    request = JiraSearchRequest(
+        projects=("NT", "HR"),
+        issue_keys=("NT-1", "HR-2"),
+        statuses=("open",),
+        due_before=date(2027, 3, 15),
+    )
+    jql = build_jql(request, frozenset({"NT"}))
+    assert jql == (
+        'project in ("NT") AND key in ("NT-1") AND statusCategory != "Done"'
+        ' AND duedate < "2027-03-15" ORDER BY key ASC'
+    )
+    with pytest.raises(ValueError, match="no allowed project"):
+        build_jql(JiraSearchRequest(projects=("HR",)), frozenset({"NT"}))
+
+
+# -- transport rules -----------------------------------------------------------------------
+
+
+def test_origins_are_https_and_never_carry_paths() -> None:
+    assert check_origin("https://api.example.com", allow_local_http=False) == (
+        "https://api.example.com"
+    )
+    for bad in ("http://api.example.com", "https://api.example.com/x", "https://u@h.example"):
+        with pytest.raises(ValueError):
+            check_origin(bad, allow_local_http=True)
+    assert check_origin("http://127.0.0.1:8069", allow_local_http=True).startswith("http://")
+    with pytest.raises(ValueError):
+        check_origin("http://127.0.0.1:8069", allow_local_http=False)
+
+
+def _client(handler: Any, max_bytes: int = 1000) -> ProviderHttp:
+    return ProviderHttp(
+        "https://p.example",
+        transport=httpx.MockTransport(handler),
+        allow_local_http=False,
+        max_bytes=max_bytes,
+    )
+
+
+def test_redirects_are_refused_and_rate_limits_return_retry_after() -> None:
+    redirect = _client(lambda r: httpx.Response(302, headers={"Location": "https://x.invalid"}))
+    with pytest.raises(ProviderError, match="redirect_refused"):
+        redirect.request("GET", "/a", deadline=Deadline.start(BUDGET))
+    limited = _client(lambda r: httpx.Response(429, headers={"Retry-After": "17"}))
+    with pytest.raises(ProviderError) as caught:
+        limited.request("GET", "/a", deadline=Deadline.start(BUDGET))
+    assert caught.value.retry_after == 17
+    assert limited.calls == 1  # 429 is never retried
+
+
+def test_one_retry_for_transient_failures_and_size_bound() -> None:
+    answers = iter([httpx.Response(503), httpx.Response(200, json={"ok": True})])
+    flaky = _client(lambda r: next(answers))
+    assert flaky.request("GET", "/a", deadline=Deadline.start(BUDGET)) == {"ok": True}
+    assert flaky.calls == 2
+    big = _client(lambda r: httpx.Response(200, content=b"[" + b"1," * 2000 + b"1]"))
+    with pytest.raises(ProviderError, match="response_too_large"):
+        big.request("GET", "/a", deadline=Deadline.start(BUDGET))
+    with pytest.raises(ProviderError, match="bad_path"):
+        big.request("GET", "//attacker.invalid/x", deadline=Deadline.start(BUDGET))
+
+
+def test_exhausted_budget_stops_before_calling() -> None:
+    client = _client(lambda r: httpx.Response(200, json={}))
+    deadline = Deadline(replace(BUDGET, total_seconds=0.01), time.monotonic() - 1)
+    with pytest.raises(ProviderError, match="budget_exhausted"):
+        client.request("GET", "/a", deadline=deadline)
+    assert client.calls == 0
+
+
+# -- Google Docs ---------------------------------------------------------------------------
+
+
+def test_docs_nested_tabs_and_tables_without_suggestions() -> None:
+    fake = fakes.FakeProviders()
+    adapter = GoogleDocsAdapter(http(fake, fakes.DOCS_ORIGIN))
+    result = adapter.read(
+        ctx(Provider.GOOGLE_DOCS, {fakes.DOC_FORECAST}, "fake-google:u1"),
+        DocsReadRequest(document=fakes.DOC_FORECAST),
+        BUDGET,
+    )
+    assert result.outcome is Outcome.OK
+    texts = [e.text or "" for e in result.evidence]
+    assert "Current plan | 1,950,000 | First 18 months, all categories" in texts
+    assert "Phased plan | 1,720,000 | First 18 months, all categories" in texts
+    assert not any("9,999,999" in t for t in texts)  # suggestions excluded
+    nested = next(e for e in result.evidence if "unknown" in (e.text or ""))
+    assert nested.locator.detail["tab"] == "Assumptions"
+    assert nested.locator.detail["heading"] == "Assumptions"
+    row = next(e for e in result.evidence if "Phased" in (e.text or ""))
+    assert row.locator.detail["table_row"] == "2"
+    assert row.locator.url and row.locator.url.endswith("?tab=t.costs")
+    assert {e.revision for e in result.evidence} == {"rev-a"}
+    assert all(e.kind is EvidenceKind.INTERNAL_RECORD for e in result.evidence)
+    sent = fake.requests[-1]
+    assert sent.query["suggestionsViewMode"] == ["PREVIEW_WITHOUT_SUGGESTIONS"]
+
+
+def test_docs_refuses_unselected_and_maps_denial() -> None:
+    fake = fakes.FakeProviders()
+    adapter = GoogleDocsAdapter(http(fake, fakes.DOCS_ORIGIN))
+    request = DocsReadRequest(document=fakes.DOC_PRIVATE)
+    unselected = adapter.read(ctx(Provider.GOOGLE_DOCS, {fakes.DOC_FORECAST}, "t"), request, BUDGET)
+    assert unselected.outcome is Outcome.DENIED and not fake.requests
+    denied = adapter.read(
+        ctx(Provider.GOOGLE_DOCS, {fakes.DOC_PRIVATE}, "fake-google:u1"), request, BUDGET
+    )
+    assert denied.outcome is Outcome.DENIED and denied.detail_code == "forbidden"
+
+
+def test_changed_document_changes_revision_and_hashes() -> None:
+    fake = fakes.FakeProviders()
+    adapter = GoogleDocsAdapter(http(fake, fakes.DOCS_ORIGIN))
+    c = ctx(Provider.GOOGLE_DOCS, {fakes.DOC_FORECAST}, "fake-google:u1")
+    before = adapter.read(c, DocsReadRequest(document=fakes.DOC_FORECAST), BUDGET)
+    fake.phased_cost = "1,850,000"
+    after = adapter.read(c, DocsReadRequest(document=fakes.DOC_FORECAST), BUDGET)
+    assert {e.revision for e in after.evidence} == {"rev-b"}
+    assert {e.content_hash() for e in before.evidence} != {e.content_hash() for e in after.evidence}
+
+
+# -- Odoo ----------------------------------------------------------------------------------
+
+
+def odoo_read(fake: fakes.FakeProviders, operation: str, page: int = 40, **kw: Any) -> Any:
+    adapter = OdooAdapter(http(fake, fakes.FAKE_ODOO_ORIGIN))
+    adapter.page_size = page
+    request = OdooReadRequest(
+        operation=operation, date_from=date(2027, 1, 1), date_to=date(2027, 3, 31), **kw
+    )
+    return adapter.read(ctx(Provider.ODOO, {"1"}, "fake-odoo-key"), request, BUDGET)
+
+
+def test_odoo_invoices_are_posted_customer_invoices_with_separate_currencies() -> None:
+    fake = fakes.FakeProviders()
+    result = odoo_read(fake, "odoo.read_invoices")
+    assert result.outcome is Outcome.OK
+    facts = {e.facts["record"]: e.facts for e in result.evidence}
+    assert set(facts) == {"INV/2027/00001", "INV/2027/00002"}  # no draft, no refund
+    usd = facts["INV/2027/00001"]
+    assert (usd["currency"], usd["amount_untaxed"], usd["amount_tax"]) == (
+        "USD",
+        "1000.00",
+        "150.00",
+    )
+    assert usd["amount_residual"] == "750.00" and usd["residual_observed_at"]
+    assert facts["INV/2027/00002"]["currency"] == "EUR"
+    assert {m.currency for e in result.evidence for m in e.money} == {"USD", "EUR"}
+    assert all(isinstance(m.amount, Decimal) for e in result.evidence for m in e.money)
+    body = fake.requests[-1].body
+    assert '"partner_id"' not in body and '"state", "=", "posted"' in body.replace('","', '", "')
+
+
+def test_odoo_orders_exclude_cancelled_and_other_companies_and_page_stably() -> None:
+    fake = fakes.FakeProviders()
+    result = odoo_read(fake, "odoo.read_sales_orders")
+    assert [e.facts["record"] for e in result.evidence] == ["S00011"]
+    assert result.completeness is Completeness.COMPLETE
+    fake = fakes.FakeProviders()
+    invoices = odoo_read(fake, "odoo.read_invoices", page=1)
+    assert invoices.completeness is Completeness.NON_ATOMIC
+    assert [e.locator.object_ref for e in invoices.evidence] == [
+        "account.move:21",
+        "account.move:22",
+    ]
+    assert [r.body.count('"offset"') for r in fake.requests] == [1, 1, 1]
+    truncated = odoo_read(fakes.FakeProviders(), "odoo.read_invoices", page=1, limit=1)
+    assert truncated.outcome is Outcome.TRUNCATED  # never a total from a cut result
+
+
+def test_odoo_company_must_be_allowlisted() -> None:
+    fake = fakes.FakeProviders()
+    adapter = OdooAdapter(http(fake, fakes.FAKE_ODOO_ORIGIN))
+    request = OdooReadRequest(
+        operation="odoo.read_invoices", date_from=date(2027, 1, 1), date_to=date(2027, 3, 31)
+    )
+    result = adapter.read(ctx(Provider.ODOO, {"2"}, "fake-odoo-key"), request, BUDGET)
+    assert result.outcome is Outcome.DENIED and not fake.requests
+
+
+# -- Jira ----------------------------------------------------------------------------------
+
+
+def test_jira_restricted_issue_and_blocker_links_do_not_leak() -> None:
+    fake = fakes.FakeProviders(jira_restricted={"restricted"}, page_size=2)
+    adapter = JiraAdapter(http(fake, fakes.JIRA_ORIGIN))
+    request = JiraSearchRequest(statuses=("open",))
+    full = adapter.read(ctx(Provider.JIRA, {"NT"}, "fake-jira:reader"), request, BUDGET)
+    keys = {e.locator.object_ref for e in full.evidence}
+    assert keys == {"NT-1", "NT-3", "NT-4", "NT-5"}
+    assert full.completeness is Completeness.NON_ATOMIC
+    blocked = next(e for e in full.evidence if e.locator.object_ref == "NT-5")
+    assert blocked.facts["blocked_by"] == "NT-1,NT-3"
+    limited = adapter.read(ctx(Provider.JIRA, {"NT"}, "fake-jira:restricted"), request, BUDGET)
+    blocked = next(e for e in limited.evidence if e.locator.object_ref == "NT-5")
+    assert blocked.facts["blocked_by"] == "NT-1"  # NT-3 is neither named nor counted
+    assert "NT-3" not in repr(limited)
+    reg = next(e for e in full.evidence if e.locator.object_ref == "NT-1")
+    assert (
+        reg.facts["due_date"] == "2027-03-10"
+        and reg.locator.url == f"{fakes.JIRA_SITE}/browse/NT-1"
+    )
+    malicious = next(e for e in full.evidence if e.locator.object_ref == "NT-4")
+    assert malicious.text == fakes.INJECTION  # carried as display text only
+
+
+# -- Slack ---------------------------------------------------------------------------------
+
+
+def test_slack_reads_people_messages_only_with_locators() -> None:
+    fake = fakes.FakeProviders(page_size=2)
+    adapter = SlackAdapter(http(fake, fakes.SLACK_ORIGIN))
+    c = ctx(Provider.SLACK, {fakes.SLACK_CHANNEL}, "xoxb-fake-bot", now=NOW)
+    result = adapter.read(c, SlackHistoryRequest(days=14), BUDGET)
+    texts = [e.text for e in result.evidence]
+    assert "Registration cleared for Riyadh." in texts and fakes.INJECTION in texts
+    assert "Daily digest" not in texts and "joined" not in texts
+    assert all(e.kind is EvidenceKind.CONVERSATION for e in result.evidence)
+    edited = next(e for e in result.evidence if "edited" in (e.text or ""))
+    assert edited.facts["edited"] is True
+    assert result.evidence[0].locator.detail == {
+        "channel": fakes.SLACK_CHANNEL,
+        "ts": "1805025600.000100",
+    }
+
+
+def test_slack_rate_limit_and_wrong_workspace() -> None:
+    fake = fakes.FakeProviders(fail={"slack": "rate_limited"})
+    adapter = SlackAdapter(http(fake, fakes.SLACK_ORIGIN))
+    result = adapter.read(
+        ctx(Provider.SLACK, {fakes.SLACK_CHANNEL}, "xoxb-fake-bot"), SlackHistoryRequest(), BUDGET
+    )
+    assert result.outcome is Outcome.RATE_LIMITED and result.retry_after_seconds == 17
+    ok = SlackAdapter(http(fakes.FakeProviders(), fakes.SLACK_ORIGIN))
+    wrong = ok.test(
+        ctx(Provider.SLACK, set(), "xoxb-fake-bot", config={"workspace_id": "T9"}), BUDGET
+    )
+    assert (wrong.ok, wrong.code) == (False, "wrong_workspace")
+    two = ok.read(
+        ctx(Provider.SLACK, {fakes.SLACK_CHANNEL, fakes.SLACK_OTHER_CHANNEL}, "x"),
+        SlackHistoryRequest(),
+        BUDGET,
+    )
+    assert two.outcome is Outcome.DENIED
+
+
+def test_checkpoint_cancels_before_the_next_page() -> None:
+    fake = fakes.FakeProviders(page_size=1)
+    adapter = SlackAdapter(http(fake, fakes.SLACK_ORIGIN))
+    calls = {"n": 0}
+
+    def checkpoint() -> None:
+        calls["n"] += 1
+        if calls["n"] > 1:
+            raise Cancelled("changed")
+
+    c = ctx(Provider.SLACK, {fakes.SLACK_CHANNEL}, "xoxb-fake-bot", checkpoint=checkpoint, now=NOW)
+    with pytest.raises(Cancelled):
+        adapter.read(c, SlackHistoryRequest(days=14), BUDGET)
+    assert len(fake.requests) == 1
+
+
+# -- web search ----------------------------------------------------------------------------
+
+
+def test_web_results_are_safe_deduplicated_public_leads() -> None:
+    fake = fakes.FakeProviders()
+    adapter = WebSearchAdapter(http(fake, fakes.BRAVE_ORIGIN))
+    query = "business registration official guidance"
+    request = WebSearchRequest(query=query, approved_query_sha256=query_digest(query))
+    result = adapter.read(ctx(Provider.WEB_SEARCH, set(), "fake-brave-key"), request, BUDGET)
+    urls = [e.locator.object_ref for e in result.evidence]
+    assert urls == [
+        "https://registration.example.gov/guide",
+        "https://news.example.com/registration-times",
+    ]
+    assert all(
+        e.kind is EvidenceKind.PUBLIC_LEAD and e.facts["page_read"] is False
+        for e in result.evidence
+    )
+    assert result.evidence[1].facts["published"] is None  # undated stays undated
+    sent = fake.requests[-1]
+    assert sent.query["q"] == [query] and sent.headers["x-subscription-token"] == "fake-brave-key"
+    assert len(fake.requests) == 1
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://example.com",
+        "javascript:alert(1)",
+        "https://127.0.0.1/",
+        "https://10.0.0.5/x",
+        "https://localhost/",
+        "https://printer.local/",
+        "https://user:pw@example.com/",
+        "https://[::1]/",
+        "file:///etc/passwd",
+    ],
+)
+def test_unsafe_result_links_are_dropped(url: str) -> None:
+    assert safe_result_url(url) is None
+
+
+def test_local_query_screen_keeps_private_values_local() -> None:
+    private = ("niletech", "NileTech Solutions", "finance.reader@niletech.example")
+    assert not unsafe_query("Saudi Arabia business registration official guidance", private)
+    for bad in (
+        "NileTech Riyadh registration",
+        "cost USD 1,950,000 plan",
+        "send to a@b.example",
+        "https://intranet.example/x",
+        "xoxb-123 token",
+    ):
+        assert unsafe_query(bad, private), bad
+
+
+# -- secrets and configuration -------------------------------------------------------------
+
+
+def test_sealed_tokens_bind_provider_tenant_connection_and_generation(tmp_path: Path) -> None:
+    key = tmp_path / "key"
+    key.write_text("MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
+    sealer = TokenSealer(settings(INTEGRATION_TOKEN_KEY_FILE=str(key)))
+    t, c = uuid.uuid4(), uuid.uuid4()
+    sealed = sealer.seal("secret-token", aad(Provider.JIRA, t, c, 1, "access_token"))
+    assert sealer.open(sealed, aad(Provider.JIRA, t, c, 1, "access_token")) == "secret-token"
+    from app.integrations.secrets import SecretMissing
+
+    for other in (
+        aad(Provider.JIRA, t, c, 2, "access_token"),
+        aad(Provider.GOOGLE_DOCS, t, c, 1, "access_token"),
+        aad(Provider.JIRA, uuid.uuid4(), c, 1, "access_token"),
+    ):
+        with pytest.raises(SecretMissing):
+            sealer.open(sealed, other)
+    assert b"secret-token" not in sealed
+
+
+def test_secret_files_are_bounded(tmp_path: Path) -> None:
+    from app.integrations.secrets import SecretMissing
+
+    with pytest.raises(SecretMissing):
+        read_secret_file(None)
+    empty = tmp_path / "empty"
+    empty.write_text("  \n")
+    with pytest.raises(SecretMissing):
+        read_secret_file(str(empty))
+
+
+def test_production_refuses_fakes_and_plain_http_odoo() -> None:
+    prod = {"EAIOS_ENV": "production", "JWT_SECRET": "p" * 48}
+    with pytest.raises(ValidationError, match="INTEGRATIONS_FAKE"):
+        settings(**prod, INTEGRATIONS_FAKE="true")
+    with pytest.raises(ValidationError, match="HTTPS"):
+        settings(**prod, ODOO_BASE_URL="http://10.0.0.8:8069")
+    with pytest.raises(ValidationError, match="origin only"):
+        settings(ODOO_BASE_URL="https://odoo.example.com/web?db=x")
+    assert settings(ODOO_BASE_URL="").odoo_base_url is None
+
+
+def test_defaults_are_off_and_bounded() -> None:
+    s = settings()
+    assert s.integrations_fake is False
+    assert (s.integration_request_timeout_seconds, s.integration_budget_seconds) == (10.0, 45.0)
+    assert s.integration_max_pages == 3
+    assert re.fullmatch(r"https?://localhost:8000/connectors/jira/callback", s.jira_redirect_uri)
+
+
+def test_readiness_report_never_prints_secret_values(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from app.integrations.readiness import print_report
+
+    canary = "CANARY-SECRET-7f3a"
+    files = {}
+    for name in ("odoo", "slack", "brave"):
+        path = tmp_path / name
+        path.write_text(canary)
+        path.chmod(0o600)
+        files[name] = str(path)
+    jira = tmp_path / "jira.json"
+    jira.write_text(f'{{"client_id": "{canary}", "client_secret": "{canary}"}}')
+    jira.chmod(0o600)
+    missing = print_report(
+        settings(
+            ODOO_BASE_URL="https://odoo.example.com",
+            ODOO_DATABASE=canary,
+            ODOO_COMPANY_ID="7",
+            ODOO_API_KEY_FILE=files["odoo"],
+            SLACK_BOT_TOKEN_FILE=files["slack"],
+            SLACK_WORKSPACE_ID=canary,
+            WEB_SEARCH_API_KEY_FILE=files["brave"],
+            JIRA_CLIENT_FILE=str(jira),
+        )
+    )
+    out = capsys.readouterr().out
+    assert canary not in out and "odoo.example.com" not in out
+    assert "ok      ODOO_API_KEY_FILE: present" in out
+    assert "ok      JIRA_CLIENT_FILE: present (client_id and client_secret)" in out
+    assert missing > 0  # Google files, token key and HTTPS callback are not set here
+    (tmp_path / "odoo").chmod(0o644)
+    print_report(settings(ODOO_API_KEY_FILE=files["odoo"]))
+    assert "readable by every user" in capsys.readouterr().out

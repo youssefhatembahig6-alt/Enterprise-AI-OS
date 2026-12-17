@@ -30,6 +30,8 @@
     python scripts/dev.py google-fake-client  write the fake Google's client file (development
                                               only; no real credentials)
     python scripts/dev.py google-status       is the Google setup complete? (no secret values)
+    python scripts/dev.py integrations-status consultant integrations readiness in the api
+                                              container (no secret values)
     python scripts/dev.py google-allow        let the containers read the client file and key
     python scripts/dev.py DESTROY-LOCAL-DATA --yes-delete-my-local-eaios-data
                                               DESTRUCTIVE: removes this project's containers
@@ -298,6 +300,12 @@ def google_status() -> None:
         print("GOOGLE_FAKE_BASE_URL is set: the app talks to the FAKE Google")
 
 
+def integrations_status() -> None:
+    """Consultant integrations readiness, from inside the api container (redacted)."""
+
+    compose("exec", "-T", "api", "python", "-m", "app.cli", "integrations-status")
+
+
 def google_allow() -> None:
     """Give the container user read access to the secrets folder, client file and key
     (an ACL entry for uid 10001 only; the files stay private to everyone else)."""
@@ -403,6 +411,7 @@ def main() -> None:
         "google-key": google_key,
         "google-fake-client": google_fake_client,
         "google-status": google_status,
+        "integrations-status": integrations_status,
         "google-allow": google_allow,
     }
     if command == "DESTROY-LOCAL-DATA":
