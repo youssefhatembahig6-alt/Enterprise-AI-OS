@@ -79,4 +79,6 @@ Assignment: `../planning/claude-consultant.md`. Owner tasks: `../planning/owner-
 
 ## PR 7 — Cross-source evaluation and release
 
-- ☐ 30+ deterministic scenarios, bilingual, live smoke per provider, rehearsal, rollback drill
+- ☑ 33 deterministic Riyadh scenarios (7 Arabic): `docs/consultant/riyadh-evaluation.md`
+- ☑ Fix: "approved budget" no longer read as a policy question
+- ⧗ Live smoke per provider (Odoo done, Slack auth.test done, Jira and Tavily pending), rehearsal, rollback drill

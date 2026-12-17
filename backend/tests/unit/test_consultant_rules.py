@@ -500,3 +500,21 @@ def test_brief_schema_rejects_malformed_output() -> None:
         Brief.model_validate(
             {**brief, "recommendation": {**brief["recommendation"], "kind": "verified_fact"}}
         )
+
+
+@pytest.mark.parametrize(
+    ("question", "kind"),
+    [
+        (
+            "Should we proceed with Riyadh as planned, phase hiring, or delay? "
+            "Our approved budget is USD 2,000,000.",
+            "financial",
+        ),
+        ("Is a 25% discount approved for this customer?", "policy"),
+        ("Who approves an exception to the travel policy?", "policy"),
+    ],
+)
+def test_an_approved_budget_is_not_a_policy_question(question: str, kind: str) -> None:
+    from app.consultant.understand import read_frame
+
+    assert read_frame(question, None).decision_type == kind
