@@ -34,6 +34,12 @@ export interface ProviderStatus {
   operations: Partial<Record<Operation, boolean>>;
   sources: number;
   identity_mapped?: boolean | null;
+  /** Jira only (the owner's card): sites the grant reaches and the chosen one. */
+  sites?: {
+    available: { cloud_id: string; site_url: string; name: string | null }[];
+    selected: string | null;
+    site_url: string | null;
+  } | null;
   connection: {
     account: string | null;
     fake: boolean;
@@ -47,6 +53,13 @@ export interface ProviderStatus {
   can_manage: boolean;
   can_disconnect: boolean;
   fake: boolean;
+}
+
+export interface AccountMapping { user_id: string; email: string; external_user_id: string; account?: string | null }
+export interface AdminOverview {
+  jira_mappings: AccountMapping[];
+  jira_pending: AccountMapping[];
+  slack_mappings: AccountMapping[];
 }
 
 export interface IntegrationsStatus {
@@ -87,6 +100,27 @@ export interface ReadResult {
   detail_code: string | null;
   fake: boolean;
   evidence: Evidence[];
+  /** Odoo only: per-document-kind, per-currency sums of a whole read (never mixed). */
+  summary?: OdooTotal[] | null;
+}
+
+export interface OdooTotal {
+  document: "customer_invoice" | "customer_refund" | "sales_order";
+  currency: string;
+  count: number;
+  amount_untaxed: string;
+  amount_tax: string;
+  amount_total: string;
+  amount_residual?: string;
+}
+
+/** One line per Odoo total, e.g. "2 customer invoices · USD · 2,300.00 total · 750.00 open". */
+export function odooTotalText(t: OdooTotal): string {
+  const kind = { customer_invoice: "customer invoice", customer_refund: "customer refund", sales_order: "confirmed sales order" }[t.document];
+  const fmt = (v: string) => Number(v).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const parts = [`${t.count} ${kind}${t.count === 1 ? "" : "s"}`, t.currency, `${fmt(t.amount_untaxed)} before tax`, `${fmt(t.amount_total)} total`];
+  if (t.amount_residual !== undefined) parts.push(`${fmt(t.amount_residual)} open`);
+  return parts.join(" · ");
 }
 
 export const NAMES: Record<Provider, string> = {
@@ -103,6 +137,10 @@ const post = <T>(path: string, token: string, body?: unknown) =>
 
 export const integrations = {
   status: (token: string) => request<IntegrationsStatus>(`${base}/status`, {}, token),
+  /** Ask the server for a single-use approval: it screens the text first and refuses
+   *  (query_unsafe, quota_exhausted, ...) before anything is stored or sent. */
+  approveWeb: (token: string, query: string, purpose: "preview" | "consultant") =>
+    post<WebApprovalOut>(`${base}/web_search/approvals`, token, { query: approvalText(query), purpose }),
   test: (token: string, provider: Provider) =>
     post<{ ok: boolean; code: string; account: string | null; fake: boolean }>(`${base}/${provider}/test`, token),
   start: (token: string, provider: "google_docs" | "jira") =>
@@ -120,6 +158,23 @@ export const integrations = {
     request<{ source_id: string; document: string; label: string }[]>(`${base}/google_docs/documents`, {}, token),
   compareDocument: (token: string, run: string, source_id: string) =>
     post<DocsCheck>(`/api/v1/consultant/runs/${encodeURIComponent(run)}/google-docs`, token, { source_id }),
+  selectJiraSite: (token: string, cloud_id: string) =>
+    request<{ cloud_id: string; site_url: string; name: string | null }>(
+      `${base}/jira/site`, { method: "PUT", body: JSON.stringify({ cloud_id }) }, token),
+  adminOverview: (token: string) =>
+    request<AdminOverview>("/api/v1/admin/integrations", {}, token),
+  approveJira: (token: string, user_id: string, external_user_id: string) =>
+    request<{ mapped: boolean }>("/api/v1/admin/integrations/jira-mappings",
+      { method: "PUT", body: JSON.stringify({ user_id, external_user_id }) }, token),
+  mapSlack: (token: string, user_id: string, external_user_id: string) =>
+    request<{ mapped: boolean }>("/api/v1/admin/integrations/slack-mappings",
+      { method: "PUT", body: JSON.stringify({ user_id, external_user_id }) }, token),
+  unmapSlack: (token: string, user_id: string) =>
+    request<{ mapped: boolean }>(`/api/v1/admin/integrations/slack-mappings/${encodeURIComponent(user_id)}`,
+      { method: "DELETE" }, token),
+  removeJiraApproval: (token: string, user_id: string) =>
+    request<{ mapped: boolean }>(`/api/v1/admin/integrations/jira-mappings/${encodeURIComponent(user_id)}`,
+      { method: "DELETE" }, token),
   /** Operators only: turn one provider on or off for the whole workspace. */
   setSwitch: (token: string, provider: Provider, enabled: boolean) =>
     request<{ provider: Provider; enabled: boolean; seeded_policies: Operation[] }>(
@@ -129,6 +184,22 @@ export const integrations = {
 };
 
 // -- pure view logic ---------------------------------------------------------------------
+
+export const LIVE_KEYS: Record<Provider, true> = {
+  google_docs: true, odoo: true, jira: true, slack: true, web_search: true,
+};
+
+/** Which providers this person could read in a consultant run right now: switched on,
+ * connected, and at least one operation allowed. Web search also needs a per-run query
+ * approval, so it is offered here but only sent with an approved query. */
+export function liveAvailability(s: IntegrationsStatus): Partial<Record<Provider, boolean>> {
+  const out: Partial<Record<Provider, boolean>> = {};
+  for (const p of PROVIDERS) {
+    const st = s.providers[p];
+    out[p] = Boolean(st && st.state === "connected" && Object.values(st.operations).some(Boolean));
+  }
+  return out;
+}
 
 export interface CardView {
   label: string;
@@ -145,7 +216,7 @@ export function cardView(status: ProviderStatus | undefined): CardView {
   const account = status.connection?.account ? ` · ${status.connection.account}` : "";
   const canRead = Object.values(status.operations).some(Boolean);
   const personal = status.scope === "user";
-  const connectable = personal && canRead && (status.fake || status.provider === "google_docs");
+  const connectable = personal && canRead;
   const actions: CardView["actions"] = [];
   switch (status.state) {
     case "disabled":
@@ -162,14 +233,25 @@ export function cardView(status: ProviderStatus | undefined): CardView {
         actions,
       };
     case "connected":
+      if (status.provider === "jira" && status.identity_mapped === false) {
+        if (status.can_disconnect) actions.push("disconnect");
+        return { label: "Waiting for approval", tone: "warn", detail: "An administrator must approve this Atlassian account before Jira is read" + account + ".", actions };
+      }
+      if (status.provider === "slack" && status.identity_mapped === false && !status.can_manage) {
+        return { label: "Not linked", tone: "warn", detail: "Ask an administrator to link your Slack account before Slack is read.", actions };
+      }
+      if (status.provider === "jira" && status.sites && !status.sites.selected) {
+        if (status.can_disconnect) actions.push("disconnect");
+        return { label: "Choose a site", tone: "warn", detail: "Pick the Jira site to read. Nothing is read until you choose.", actions };
+      }
       if (status.can_manage || personal) actions.push("test");
       if (canRead) actions.push("preview");
       if (status.can_disconnect) actions.push("disconnect");
-      return { label: "Connected" + fake, tone: "ok", detail: freshness(status) + account, actions };
+      return { label: "Connected" + fake, tone: "ok", detail: freshness(status) + account + (status.sites?.site_url ? ` · ${status.sites.site_url.replace("https://", "")}` : ""), actions };
     case "expired":
       if (connectable) actions.push("connect");
       if (status.can_disconnect) actions.push("disconnect");
-      return { label: "Expired", tone: "warn", detail: "Reauthorize to keep reading.", actions };
+      return { label: "Expired", tone: "warn", detail: status.connection?.last_error_code === "identity_changed" ? "A different Atlassian account answered. Reconnect with your own account." : "Reauthorize to keep reading.", actions };
     case "disconnected":
       if (connectable) actions.push("connect");
       if (!personal && status.can_manage) actions.push("test");
@@ -207,22 +289,46 @@ export function outcomeText(result: Pick<ReadResult, "outcome" | "retry_after_se
 }
 
 /** Default preview requests. Web search is built separately: its query must be approved. */
-export function previewBody(provider: Exclude<Provider, "web_search">, input = ""): Record<string, unknown> {
+export function previewBody(provider: Exclude<Provider, "web_search">, input = "", today = new Date()): Record<string, unknown> {
   switch (provider) {
     case "google_docs": return { document: input.trim() };
-    case "odoo": return { operation: "odoo.read_invoices", date_from: "2027-01-01", date_to: "2027-03-31", limit: 20 };
+    case "odoo": {
+      // The last 365 days up to today; input picks orders or (finance only) invoices.
+      const end = today.toISOString().slice(0, 10);
+      const start = new Date(today.getTime() - 365 * 86400000).toISOString().slice(0, 10);
+      const operation = input === "odoo.read_sales_orders" ? input : "odoo.read_invoices";
+      return { operation, date_from: start, date_to: end, limit: 80 };
+    }
     case "jira": return { projects: ["NT"], statuses: ["open"], limit: 20 };
     case "slack": return { days: 7, limit: 50 };
   }
 }
 
-/** SHA-256 of the exact approved query, bound to the request (the server recomputes it). */
-export async function approvedQueryDigest(query: string): Promise<string> {
-  const bytes = new TextEncoder().encode(query.trim());
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, "0")).join("");
+/** The exact text an approval covers: trimmed, inner spaces collapsed (as the server does). */
+export function approvalText(query: string): string {
+  return query.trim().split(/\s+/).join(" ");
 }
 
-export function webSearchBody(query: string, digest: string): Record<string, unknown> {
-  return { query: query.trim(), approved_query_sha256: digest, count: 5 };
+/** A single-use approval the server issued for one exact query. */
+export interface WebApprovalOut {
+  approval_id: string;
+  query: string;
+  provider: string;
+  destination: string;
+  credits: number;
+  purpose: "preview" | "consultant";
+  expires_at: string;
+  used_today: number;
+  daily_budget: number;
+}
+
+/** The body of one approved web preview: the approved text and the server's approval ID. */
+export function webSearchBody(approval: { query: string; approval_id: string }): Record<string, unknown> {
+  return { query: approval.query, approval_id: approval.approval_id, count: 5 };
+}
+
+/** A Slack member ID as Slack shows it (U… or W…), checked before it is sent. */
+export function slackMemberId(raw: string): string | null {
+  const v = raw.trim().toUpperCase();
+  return /^[UW][A-Z0-9]{8,12}$/.test(v) ? v : null;
 }

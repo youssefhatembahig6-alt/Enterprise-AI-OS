@@ -107,6 +107,7 @@ class Item:
     facts: dict[str, str] = field(default_factory=dict)
     retrieved_at: str = ""
     authorization: str = ""
+    completeness: str = "complete"  # connector reads can be partial (PR 3)
 
     @property
     def is_budget(self) -> bool:

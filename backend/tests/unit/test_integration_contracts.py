@@ -6,6 +6,7 @@ parsing and bounds; live provider behaviour is checked separately (docs/consulta
 
 from __future__ import annotations
 
+import json
 import re
 import time
 import uuid
@@ -29,6 +30,7 @@ from app.integrations.adapters import (
     SlackAdapter,
     WebSearchAdapter,
     build_jql,
+    odoo_summary,
     safe_result_url,
 )
 from app.integrations.contracts import (
@@ -47,11 +49,10 @@ from app.integrations.contracts import (
     ReadResult,
     SlackHistoryRequest,
     WebSearchRequest,
-    query_digest,
 )
 from app.integrations.http import Deadline, ProviderError, ProviderHttp, check_origin
 from app.integrations.secrets import TokenSealer, aad, read_secret_file
-from app.integrations.service import unsafe_query
+from app.integrations.web_screen import normalize, screen
 from app.tenancy.config import CONNECTORS, PACKS
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -76,7 +77,7 @@ def ctx(provider: Provider, refs: set[str], credential: str | None, **kw: Any) -
     configs: dict[Provider, dict[str, Any]] = {
         Provider.ODOO: {"database": "fake", "company_id": fakes.ODOO_COMPANY},
         Provider.JIRA: {"cloud_id": fakes.JIRA_CLOUD_ID, "site_url": fakes.JIRA_SITE},
-        Provider.SLACK: {"workspace_id": fakes.SLACK_TEAM},
+        Provider.SLACK: {"workspace_id": fakes.SLACK_TEAM, "member_id": fakes.SLACK_MEMBER},
     }
     config = configs.get(provider, {})
     base = ProviderContext(
@@ -150,7 +151,7 @@ def test_requests_refuse_identity_and_passthrough_fields() -> None:
     with pytest.raises(ValidationError):
         SlackHistoryRequest(days=30)
     with pytest.raises(ValidationError):
-        WebSearchRequest(query="x" * 201, approved_query_sha256="0" * 64)
+        WebSearchRequest(query="x" * 201, approval_id=uuid.uuid4())
 
 
 def test_jql_is_built_from_validated_values_and_allowed_projects() -> None:
@@ -292,7 +293,10 @@ def test_odoo_invoices_are_posted_customer_invoices_with_separate_currencies() -
     result = odoo_read(fake, "odoo.read_invoices")
     assert result.outcome is Outcome.OK
     facts = {e.facts["record"]: e.facts for e in result.evidence}
-    assert set(facts) == {"INV/2027/00001", "INV/2027/00002"}  # no draft, no refund
+    # No draft; the refund comes back as its own kind of document.
+    assert set(facts) == {"INV/2027/00001", "INV/2027/00002", "RINV/2027/00001"}
+    assert facts["RINV/2027/00001"]["document"] == "customer_refund"
+    assert facts["INV/2027/00001"]["document"] == "customer_invoice"
     usd = facts["INV/2027/00001"]
     assert (usd["currency"], usd["amount_untaxed"], usd["amount_tax"]) == (
         "USD",
@@ -313,15 +317,78 @@ def test_odoo_orders_exclude_cancelled_and_other_companies_and_page_stably() -> 
     assert [e.facts["record"] for e in result.evidence] == ["S00011"]
     assert result.completeness is Completeness.COMPLETE
     fake = fakes.FakeProviders()
-    invoices = odoo_read(fake, "odoo.read_invoices", page=1)
+    invoices = odoo_read(fake, "odoo.read_invoices", page=2)
     assert invoices.completeness is Completeness.NON_ATOMIC
     assert [e.locator.object_ref for e in invoices.evidence] == [
         "account.move:21",
         "account.move:22",
+        "account.move:24",
     ]
-    assert [r.body.count('"offset"') for r in fake.requests] == [1, 1, 1]
+    reads = [r for r in fake.requests if r.path.endswith("/search_read")]
+    assert [r.body.count('"offset"') for r in reads] == [1, 1]
+    # A short last page is confirmed by a count before the read is called complete.
+    assert [r.path.rsplit("/", 1)[1] for r in fake.requests][-1] == "search_count"
     truncated = odoo_read(fakes.FakeProviders(), "odoo.read_invoices", page=1, limit=1)
     assert truncated.outcome is Outcome.TRUNCATED  # never a total from a cut result
+
+
+def test_odoo_outstanding_is_exactly_750_and_totals_never_mix_currencies_or_refunds() -> None:
+    result = odoo_read(fakes.FakeProviders(), "odoo.read_invoices")
+    usd = next(e.facts for e in result.evidence if e.facts["record"] == "INV/2027/00001")
+    # USD 1,000 untaxed + USD 150 tax, USD 400 applied: USD 750 open.
+    assert (usd["amount_total"], usd["amount_settled"], usd["amount_residual"]) == (
+        "1150.00",
+        "400.00",
+        "750.00",
+    )
+    summary = odoo_summary(result.evidence, complete=True)
+    by = {(g["document"], g["currency"]): g for g in summary}
+    assert set(by) == {
+        ("customer_invoice", "USD"),
+        ("customer_invoice", "EUR"),
+        ("customer_refund", "USD"),
+    }
+    assert by[("customer_invoice", "USD")]["amount_residual"] == "750.00"
+    assert by[("customer_invoice", "EUR")]["amount_residual"] == "500.00"
+    assert by[("customer_refund", "USD")]["amount_total"] == "115.00"
+    assert odoo_summary(result.evidence, complete=False) is None
+    orders = odoo_read(fakes.FakeProviders(), "odoo.read_sales_orders")
+    assert "amount_residual" not in odoo_summary(orders.evidence, complete=True)[0]
+
+
+def test_odoo_order_dates_include_the_whole_last_day() -> None:
+    fake = fakes.FakeProviders()
+    adapter = OdooAdapter(http(fake, fakes.FAKE_ODOO_ORIGIN))
+    request = OdooReadRequest(
+        operation="odoo.read_sales_orders", date_from=date(2027, 2, 1), date_to=date(2027, 2, 10)
+    )
+    result = adapter.read(ctx(Provider.ODOO, {"1"}, "fake-odoo-key"), request, BUDGET)
+    assert [e.facts["record"] for e in result.evidence] == ["S00011"]  # 10 Feb 09:00
+    assert '"2027-02-11 00:00:00"' in fake.requests[-1].body
+
+
+def test_odoo_test_checks_schema_and_company_without_res_company() -> None:
+    fake = fakes.FakeProviders()
+    adapter = OdooAdapter(http(fake, fakes.FAKE_ODOO_ORIGIN))
+    result = adapter.test(ctx(Provider.ODOO, {"1"}, "fake-odoo-key"), BUDGET)
+    assert (result.ok, result.code) == (True, "ok")
+    assert result.account and "NileTech KSA" in result.account
+    assert [r.path.rsplit("/", 1)[-1] for r in fake.requests] == [
+        "fields_get",
+        "fields_get",
+        "search_read",
+    ]
+    assert not any("res.company" in r.path for r in fake.requests)
+    wrong = adapter.test(ctx(Provider.ODOO, {"1"}, "wrong-key"), BUDGET)
+    assert not wrong.ok
+
+
+def test_odoo_rejects_amounts_that_do_not_add_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    rows = fakes._odoo_moves()
+    rows[0]["amount_tax"] = 151.0
+    monkeypatch.setattr(fakes, "_odoo_moves", lambda: rows)
+    result = odoo_read(fakes.FakeProviders(), "odoo.read_invoices")
+    assert (result.outcome, result.detail_code) == (Outcome.UNAVAILABLE, "invalid_response")
 
 
 def test_odoo_company_must_be_allowlisted() -> None:
@@ -364,13 +431,21 @@ def test_jira_restricted_issue_and_blocker_links_do_not_leak() -> None:
 
 
 def test_slack_reads_people_messages_only_with_locators() -> None:
-    fake = fakes.FakeProviders(page_size=2)
+    fake = fakes.FakeProviders(page_size=3)
     adapter = SlackAdapter(http(fake, fakes.SLACK_ORIGIN))
     c = ctx(Provider.SLACK, {fakes.SLACK_CHANNEL}, "xoxb-fake-bot", now=NOW)
     result = adapter.read(c, SlackHistoryRequest(days=14), BUDGET)
     texts = [e.text for e in result.evidence]
     assert "Registration cleared for Riyadh." in texts and fakes.INJECTION in texts
     assert "Daily digest" not in texts and "joined" not in texts
+    # No thread replies, file shares or deleted-message tombstones.
+    assert not {
+        "Reply inside a thread",
+        "Here is the lease scan",
+        "This message was deleted.",
+    } & set(texts)
+    other = next(e for e in result.evidence if e.text == "Fit-out budget looks fine to me.")
+    assert other.facts["author_is_reader"] is False and other.facts["author"] == "U0FAKEMEM2"
     assert all(e.kind is EvidenceKind.CONVERSATION for e in result.evidence)
     edited = next(e for e in result.evidence if "edited" in (e.text or ""))
     assert edited.facts["edited"] is True
@@ -378,6 +453,97 @@ def test_slack_reads_people_messages_only_with_locators() -> None:
         "channel": fakes.SLACK_CHANNEL,
         "ts": "1805025600.000100",
     }
+    assert result.evidence[0].locator.url == (
+        "https://nt-demo.slack.com/archives/C0RIYADH001/p1805025600000100"
+    )
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        (lambda f: f.slack_users[fakes.SLACK_MEMBER].update(deleted=True), "member_not_eligible"),
+        (
+            lambda f: f.slack_users[fakes.SLACK_MEMBER].update(is_restricted=True),
+            "member_not_eligible",
+        ),
+        (
+            lambda f: f.slack_users[fakes.SLACK_MEMBER].update(is_ultra_restricted=True),
+            "member_not_eligible",
+        ),
+        (
+            lambda f: f.slack_users[fakes.SLACK_MEMBER].update(team_id="T0OTHER001"),
+            "member_not_eligible",
+        ),
+        (lambda f: f.slack_users.pop(fakes.SLACK_MEMBER), "member_not_eligible"),
+        (
+            lambda f: f.slack_channels[fakes.SLACK_CHANNEL].update(is_private=True),
+            "channel_not_eligible",
+        ),
+        (
+            lambda f: f.slack_channels[fakes.SLACK_CHANNEL].update(is_archived=True),
+            "channel_not_eligible",
+        ),
+        (
+            lambda f: f.slack_channels[fakes.SLACK_CHANNEL].update(is_ext_shared=True),
+            "channel_not_eligible",
+        ),
+        (
+            lambda f: f.slack_channels[fakes.SLACK_CHANNEL].update(is_shared=True),
+            "channel_not_eligible",
+        ),
+        (
+            lambda f: f.slack_channels[fakes.SLACK_CHANNEL].update(is_im=True),
+            "channel_not_eligible",
+        ),
+        (lambda f: f.slack_channels.pop(fakes.SLACK_CHANNEL), "channel_not_eligible"),
+        (
+            lambda f: f.slack_members[fakes.SLACK_CHANNEL].discard(fakes.SLACK_MEMBER),
+            "not_a_member",
+        ),
+        (
+            lambda f: f.slack_members[fakes.SLACK_CHANNEL].discard(fakes.SLACK_BOT_USER),
+            "bot_not_in_channel",
+        ),
+    ],
+)
+def test_slack_fails_closed_before_reading_history(change: Any, expected: str) -> None:
+    fake = fakes.FakeProviders(page_size=1)  # members are paged too
+    change(fake)
+    adapter = SlackAdapter(http(fake, fakes.SLACK_ORIGIN))
+    result = adapter.read(
+        ctx(Provider.SLACK, {fakes.SLACK_CHANNEL}, "xoxb-fake-bot"), SlackHistoryRequest(), BUDGET
+    )
+    assert (result.outcome, result.detail_code) == (Outcome.DENIED, expected)
+    assert not result.evidence
+    assert "/api/conversations.history" not in {r.path for r in fake.requests}
+
+
+def test_slack_guest_or_unmapped_identity_and_wrong_workspace_are_refused() -> None:
+    fake = fakes.FakeProviders()
+    adapter = SlackAdapter(http(fake, fakes.SLACK_ORIGIN))
+    guest = ctx(
+        Provider.SLACK,
+        {fakes.SLACK_CHANNEL},
+        "xoxb-fake-bot",
+        config={"workspace_id": fakes.SLACK_TEAM, "member_id": fakes.SLACK_GUEST},
+    )
+    assert adapter.read(guest, SlackHistoryRequest(), BUDGET).detail_code == "member_not_eligible"
+    unmapped = ctx(
+        Provider.SLACK,
+        {fakes.SLACK_CHANNEL},
+        "xoxb-fake-bot",
+        config={"workspace_id": fakes.SLACK_TEAM},
+    )
+    assert (
+        adapter.read(unmapped, SlackHistoryRequest(), BUDGET).detail_code == "identity_not_mapped"
+    )
+    other = ctx(
+        Provider.SLACK,
+        {fakes.SLACK_CHANNEL},
+        "xoxb-fake-bot",
+        config={"workspace_id": "T0OTHER001", "member_id": fakes.SLACK_MEMBER},
+    )
+    assert adapter.read(other, SlackHistoryRequest(), BUDGET).detail_code == "wrong_workspace"
 
 
 def test_slack_rate_limit_and_wrong_workspace() -> None:
@@ -413,7 +579,7 @@ def test_checkpoint_cancels_before_the_next_page() -> None:
     c = ctx(Provider.SLACK, {fakes.SLACK_CHANNEL}, "xoxb-fake-bot", checkpoint=checkpoint, now=NOW)
     with pytest.raises(Cancelled):
         adapter.read(c, SlackHistoryRequest(days=14), BUDGET)
-    assert len(fake.requests) == 1
+    assert [r.path for r in fake.requests].count("/api/conversations.history") == 1
 
 
 # -- web search ----------------------------------------------------------------------------
@@ -421,10 +587,10 @@ def test_checkpoint_cancels_before_the_next_page() -> None:
 
 def test_web_results_are_safe_deduplicated_public_leads() -> None:
     fake = fakes.FakeProviders()
-    adapter = WebSearchAdapter(http(fake, fakes.BRAVE_ORIGIN))
+    adapter = WebSearchAdapter(http(fake, fakes.TAVILY_ORIGIN))
     query = "business registration official guidance"
-    request = WebSearchRequest(query=query, approved_query_sha256=query_digest(query))
-    result = adapter.read(ctx(Provider.WEB_SEARCH, set(), "fake-brave-key"), request, BUDGET)
+    request = WebSearchRequest(query=query, approval_id=uuid.uuid4())
+    result = adapter.read(ctx(Provider.WEB_SEARCH, set(), "fake-tavily-key"), request, BUDGET)
     urls = [e.locator.object_ref for e in result.evidence]
     assert urls == [
         "https://registration.example.gov/guide",
@@ -434,10 +600,77 @@ def test_web_results_are_safe_deduplicated_public_leads() -> None:
         e.kind is EvidenceKind.PUBLIC_LEAD and e.facts["page_read"] is False
         for e in result.evidence
     )
+    assert result.evidence[0].facts["published"] == "2026-10-01"
     assert result.evidence[1].facts["published"] is None  # undated stays undated
-    sent = fake.requests[-1]
-    assert sent.query["q"] == [query] and sent.headers["x-subscription-token"] == "fake-brave-key"
-    assert len(fake.requests) == 1
+    assert result.evidence[1].facts["published_known"] is False
+    assert {e.facts["provider"] for e in result.evidence} == {"Tavily"}
+    (sent,) = fake.requests
+    assert (sent.host, sent.method, sent.path) == ("api.tavily.com", "POST", "/search")
+    assert sent.headers["authorization"] == "Bearer fake-tavily-key"
+    assert not sent.query  # nothing in the URL
+    assert json.loads(sent.body) == {
+        "query": query,
+        "max_results": 5,
+        "search_depth": "basic",
+        "topic": "general",
+        "include_answer": False,
+        "include_raw_content": False,
+        "include_images": False,
+    }
+
+
+def test_web_search_sends_only_a_tavily_shaped_key_and_handles_429() -> None:
+    query = "business registration official guidance"
+    request = WebSearchRequest(query=query, approval_id=uuid.uuid4())
+    fake = fakes.FakeProviders()
+    adapter = WebSearchAdapter(http(fake, fakes.TAVILY_ORIGIN))
+    live = ctx(Provider.WEB_SEARCH, set(), "xoxb-not-a-tavily-key", fake=False)
+    assert adapter.read(live, request, BUDGET).detail_code == "invalid_key_format"
+    assert adapter.test(live, BUDGET).code == "invalid_key_format"
+    assert not fake.requests  # a wrong key never leaves the server
+    limited = fakes.FakeProviders(fail={"web_search": "rate_limited"})
+    result = WebSearchAdapter(http(limited, fakes.TAVILY_ORIGIN)).read(
+        ctx(Provider.WEB_SEARCH, set(), "fake-tavily-key"), request, BUDGET
+    )
+    assert result.outcome is Outcome.RATE_LIMITED and result.retry_after_seconds == 17
+    assert len(limited.requests) == 1  # never retried: every call spends quota
+    redirected = fakes.FakeProviders(fail={"web_search": "redirect"})
+    result = WebSearchAdapter(http(redirected, fakes.TAVILY_ORIGIN)).read(
+        ctx(Provider.WEB_SEARCH, set(), "fake-tavily-key"), request, BUDGET
+    )
+    assert result.outcome is Outcome.UNAVAILABLE
+    assert {r.host for r in redirected.requests} == {"api.tavily.com"}
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Riyadh 1.8M budget",
+        "phased hiring $150,000",
+        "office cost \u0661\u0665\u0660\u0660\u0660\u0660\u0660 ريال",
+        "NT-1 registration status",
+        "contact ops@example.com",
+        "tvly-abcdefgh1234 usage",
+        "intranet 10.0.0.5 portal",
+        "wiki.corp riyadh plan",
+        "channel C0RIYADH001 notes",
+        "invoice INV/2027/00001",
+        "confidential expansion memo",
+        "https://example.com/report",
+    ],
+)
+def test_web_query_screen_blocks_private_content(query: str) -> None:
+    assert unsafe_query(query, [])
+
+
+def test_web_query_screen_allows_plain_public_questions() -> None:
+    for query in (
+        "Saudi Arabia foreign company commercial registration steps",
+        "Riyadh office lease market trends",
+        "تسجيل شركة أجنبية في السعودية",
+    ):
+        assert not unsafe_query(query, ["Acme Holdings Ltd"])
+    assert unsafe_query("acme holdings ltd riyadh", ["Acme Holdings Ltd"])
 
 
 @pytest.mark.parametrize(
@@ -449,6 +682,17 @@ def test_web_results_are_safe_deduplicated_public_leads() -> None:
         "https://10.0.0.5/x",
         "https://localhost/",
         "https://printer.local/",
+        "https://printer.local./",
+        "https://127.1/",
+        "https://8.8.8.8/",
+        "https://[2001:4860:4860::8888]/",
+        "https://company.example:invalid/",
+        "https://example.org%2elocal/",
+        "https://example.org\\@public.example/",
+        "https://wiki.corp/",
+        "https://intranet.internal/x",
+        "https://[::1]/",
+        "https://169.254.169.254/latest",
         "https://user:pw@example.com/",
         "https://[::1]/",
         "file:///etc/passwd",
@@ -456,6 +700,10 @@ def test_web_results_are_safe_deduplicated_public_leads() -> None:
 )
 def test_unsafe_result_links_are_dropped(url: str) -> None:
     assert safe_result_url(url) is None
+
+
+def unsafe_query(query: str, names: list[str] | tuple[str, ...]) -> bool:
+    return screen(query, list(names)).reason is not None
 
 
 def test_local_query_screen_keeps_private_values_local() -> None:
@@ -469,6 +717,88 @@ def test_local_query_screen_keeps_private_values_local() -> None:
         "xoxb-123 token",
     ):
         assert unsafe_query(bad, private), bad
+
+
+# The names below stand for a tenant's private lists; all synthetic.
+SCREEN_NAMES = [
+    "niletech",
+    "NileTech Solutions",
+    "finance.reader@niletech.test",
+    "Finance Reader",
+    "Canary Trading Company",
+    "ACM",
+    "\u0634\u0631\u0643\u0629 \u0627\u0644\u0646\u062e\u0628\u0629",  # Arabic customer
+    "U0FAKEMEM1",
+]
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        # English and Arabic amounts, Arabic-Indic and Persian digits
+        "Riyadh 1.8M budget",
+        "phased hiring $150,000",
+        "budget 2 million",
+        "\u0645\u064a\u0632\u0627\u0646\u064a\u0629 \u0661\u066b\u0668 \u0645\u0644\u064a\u0648\u0646",
+        "\u0662 \u0645\u0644\u064a\u0648\u0646 \u062f\u0648\u0644\u0627\u0631",
+        "cost \u06f1\u06f5\u06f0\u06f0\u06f0\u06f0 total",
+        # identifiers
+        "NT-12 status",
+        "order S00011",
+        "employee U0FAKEMEM1",
+        "atlassian 5b10ac8d82e05b22cc7d4ef5",
+        "fe80::1 admin",
+        # confidential phrases, English and Arabic (with and without diacritics)
+        "internal use only plan",
+        "under NDA terms",
+        "\u0645\u0630\u0643\u0631\u0629 \u0633\u0631\u064a\u0629",
+        "\u0633\u0650\u0631\u0651\u064a\u0651\u0629 \u0627\u0644\u062e\u0637\u0629",
+        "\u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631 \u0644\u0644\u0646\u0638\u0627\u0645",
+        # private names: spacing, case, full-width, zero-width and look-alike letters
+        "nile tech riyadh",
+        "NILETECH riyadh",
+        "\uff2e\uff49\uff4c\uff45\uff34\uff45\uff43\uff48",
+        "Nile\u200bTech riyadh",
+        "N\u0456leTech riyadh",  # Cyrillic i
+        "acm riyadh",  # a short customer name, as a whole word
+        "finance reader role",
+        "finance.reader profile",
+        "\u0634\u0631\u0643\u0647 \u0627\u0644\u0646\u062e\u0628\u0647 \u0627\u0644\u0631\u064a\u0627\u0636",
+        "\u0634\u0631\u0643\u0629 \u0627\u0644\u0646\u0640\u0640\u062e\u0628\u0629",  # tatweel
+    ],
+)
+def test_screen_blocks_private_content_in_any_script(query: str) -> None:
+    assert unsafe_query(query, SCREEN_NAMES), query
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Saudi Arabia foreign company commercial registration steps",
+        "Riyadh office lease market trends 2027",
+        "\u062a\u0633\u062c\u064a\u0644 \u0634\u0631\u0643\u0629 \u0623\u062c\u0646\u0628\u064a\u0629 \u0641\u064a \u0627\u0644\u0633\u0639\u0648\u062f\u064a\u0629",
+        "academy riyadh office",  # contains "acm" letters but not the word
+        "community hiring guidance Riyadh",
+        "\u0637\u0631\u064a\u0642 \u0633\u0631\u064a\u0639",  # "fast road": not "secret"
+        "Vision 2030 business licensing",
+    ],
+)
+def test_screen_allows_plain_public_questions_in_any_script(query: str) -> None:
+    assert not unsafe_query(query, SCREEN_NAMES), query
+
+
+def test_private_names_include_single_letters_and_underscore_delimited_words() -> None:
+    assert unsafe_query("X office", ["X"])
+    assert unsafe_query("ACM_riyadh office", ["ACM"])
+    assert not unsafe_query("expansion", ["X"])
+
+
+def test_normalize_folds_scripts_and_controls() -> None:
+    assert normalize("\uff2e\uff49\uff4c\uff45 \u200b Tech") == "nile tech"
+    assert normalize("\u0661\u0662\u06f3") == "123"
+    assert normalize("\u0625\u0633\u0644\u0627\u0645\u064f") == normalize(
+        "\u0627\u0633\u0644\u0627\u0645"
+    )
 
 
 # -- secrets and configuration -------------------------------------------------------------
@@ -530,7 +860,7 @@ def test_readiness_report_never_prints_secret_values(
 
     canary = "CANARY-SECRET-7f3a"
     files = {}
-    for name in ("odoo", "slack", "brave"):
+    for name in ("odoo", "slack", "tavily.key"):
         path = tmp_path / name
         path.write_text(canary)
         path.chmod(0o600)
@@ -546,7 +876,7 @@ def test_readiness_report_never_prints_secret_values(
             ODOO_API_KEY_FILE=files["odoo"],
             SLACK_BOT_TOKEN_FILE=files["slack"],
             SLACK_WORKSPACE_ID=canary,
-            WEB_SEARCH_API_KEY_FILE=files["brave"],
+            WEB_SEARCH_API_KEY_FILE=files["tavily.key"],
             JIRA_CLIENT_FILE=str(jira),
         )
     )
@@ -570,7 +900,7 @@ def test_readiness_accepts_https_or_local_origins() -> None:
     assert not _secure_origin(None)[0]
 
 
-def test_tavily_key_is_never_configured_for_the_brave_adapter() -> None:
+def test_web_search_key_file_must_be_the_tavily_key() -> None:
     from pydantic import ValidationError
 
     from app.config import Settings
@@ -582,8 +912,11 @@ def test_tavily_key_is_never_configured_for_the_brave_adapter() -> None:
         "S3_ENDPOINT_URL": "http://localhost:8333",
         "JWT_SECRET": "unit-test-only-not-a-real-secret-0000000",
     }
-    with pytest.raises(ValidationError):
-        Settings(**base, WEB_SEARCH_API_KEY_FILE="/run/secrets/eaios-integrations/tavily.key")
+    tavily = "/run/secrets/eaios-integrations/tavily.key"
+    assert Settings(**base, WEB_SEARCH_API_KEY_FILE=tavily).web_search_api_key_file == tavily
+    for other in ("brave.key", "slack-bot.token", "odoo.key", "jira-client.json"):
+        with pytest.raises(ValidationError):
+            Settings(**base, WEB_SEARCH_API_KEY_FILE=f"/run/secrets/eaios-integrations/{other}")
     assert Settings(**base).web_search_api_key_file is None
 
 
@@ -637,3 +970,13 @@ def test_docs_clipped_text_and_unsupported_runs_are_visible() -> None:
     assert result.evidence[1].completeness is Completeness.PARTIAL
     assert result.evidence[2].locator.detail["unsupported"] == "inline"
     assert (result.evidence[1].locator.url or "").endswith("?tab=t.costs%26other%3D1")
+
+
+def test_odoo_server_page_cap_is_never_mistaken_for_a_complete_read() -> None:
+    """A provider that returns fewer rows than asked (a server cap) while more exist:
+    the count shows it, the read is truncated and no total can be built from it."""
+
+    fake = fakes.FakeProviders(page_size=1)
+    result = odoo_read(fake, "odoo.read_invoices", page=80, limit=80)
+    assert result.outcome is Outcome.TRUNCATED
+    assert result.completeness is Completeness.PARTIAL

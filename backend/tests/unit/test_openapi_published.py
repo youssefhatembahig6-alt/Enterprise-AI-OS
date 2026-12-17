@@ -112,6 +112,7 @@ def test_published_openapi_matches_app() -> None:
         "/api/v1/connectors/{provider}/status",
         "/api/v1/connectors/{provider}/test",
         "/api/v1/connectors/{provider}/preview",
+        "/api/v1/connectors/web_search/approvals",
         "/api/v1/connectors/{provider}/start",
         "/api/v1/connectors/{provider}/disconnect",
         "/api/v1/connectors/evidence/{evidence_id}",
@@ -124,6 +125,11 @@ def test_published_openapi_matches_app() -> None:
         "/api/v1/admin/integrations/sources/{source_id}",
         "/api/v1/admin/integrations/slack-mappings",
         "/api/v1/admin/integrations/slack-mappings/{user_id}",
+        # Consultant PR 4: personal Jira 3LO (read-only scopes)
+        "/api/v1/connectors/jira/site",
+        "/connectors/jira/callback",
+        "/api/v1/admin/integrations/jira-mappings",
+        "/api/v1/admin/integrations/jira-mappings/{user_id}",
     }
     chat = generated["paths"]["/api/v1/chat"]["post"]["responses"]["200"]["content"]
     assert "text/event-stream" in chat

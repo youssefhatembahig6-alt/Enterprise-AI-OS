@@ -35,7 +35,8 @@ import {
 import { actions, type Schedule } from "./actions";
 import { history } from "./history";
 import { cancelReport, recalculateBrief, type ChatStart, type SourceScope } from "./reports";
-import type { ConsultantInput, ConsultantSource } from "./consultant";
+import { approvalCovers, webRefusal, type ConsultantInput, type ConsultantSource, type LiveSource, type WebApproval } from "./consultant";
+import { integrations, liveAvailability, LIVE_KEYS } from "./integrations";
 import { ConnectorMenu, ConnectorPage } from "./Connectors";
 import { GoogleCards } from "./GoogleCards";
 import { useGoogleStatus } from "./useGoogleStatus";
@@ -181,6 +182,35 @@ export function ChatPage({
   // PR 1: explicit Consultant mode; automatic routing never chooses it.
   const [consult, setConsult] = useState(false);
   const [consultSources, setConsultSources] = useState<ConsultantSource[]>(["documents", "policies", "sales_reports"]);
+  const [liveSources, setLiveSources] = useState<Partial<Record<LiveSource, boolean>>>({});
+  const [webQuery, setWebQuery] = useState("");
+  const [webApproval, setWebApproval] = useState<WebApproval | null>(null);
+  // The server screens the query and issues a single-use approval (purpose "consultant").
+  const requestWebApproval = useCallback(
+    async (query: string): Promise<WebApproval> => {
+      try {
+        const a = await integrations.approveWeb(token, query, "consultant");
+        return { query: a.query, approval_id: a.approval_id, expires_at: a.expires_at };
+      } catch (err) {
+        throw new Error(webRefusal(err instanceof ApiError ? err.code : undefined));
+      }
+    },
+    [token],
+  );
+  useEffect(() => {
+    if (!consult || !consultantOn) return;
+    let stale = false;
+    integrations
+      .status(token)
+      .then((s) => {
+        if (stale) return;
+        setLiveSources(liveAvailability(s));
+      })
+      .catch(() => setLiveSources({}));
+    return () => {
+      stale = true;
+    };
+  }, [consult, consultantOn, token]);
   useEffect(() => {
     if (!consultantOn && consult) setConsult(false);
   }, [consultantOn, consult]);
@@ -387,7 +417,16 @@ export function ChatPage({
       let serverId = current?.serverId ?? null;
       const scope: SourceScope = sources === "drive" && driveReady ? "drive" : "company";
       const consultInput: ConsultantInput | null =
-        consult && consultantOn ? { sources: consultSources.length ? consultSources : ["documents"] } : null;
+        consult && consultantOn
+          ? { sources: consultSources.filter((k) => !(k in LIVE_KEYS) || liveSources[k as LiveSource]).length
+              ? consultSources.filter((k) => !(k in LIVE_KEYS) || liveSources[k as LiveSource])
+              : ["documents"],
+              // One approved query per approval: sent with this question, then voided.
+              ...(consultSources.includes("web_search") && approvalCovers(webApproval, webQuery)
+                ? { web_query: webApproval.query, web_approval_id: webApproval.approval_id }
+                : {}) }
+          : null;
+      if (consultInput?.web_query) setWebApproval(null);
       // One message may hold several questions: the server answers the first and names the
       // others, which are asked here one after another in the same chat.
       const turn = async (asked: string, quiet: boolean, cited: string | null = null): Promise<string[]> => {
@@ -454,7 +493,7 @@ export function ChatPage({
         }
       })();
     },
-    [state, token, sendable, sources, driveReady, consult, consultantOn, consultSources],
+    [state, token, sendable, sources, driveReady, consult, consultantOn, consultSources, liveSources, webQuery, webApproval],
   );
 
   // Reopen a chat (every time, not only the first): hide its saved answers at once, fetch
@@ -1178,6 +1217,12 @@ export function ChatPage({
                   onChange={setConsult}
                   sources={consultSources}
                   onSources={setConsultSources}
+                  live={liveSources}
+                  webQuery={webQuery}
+                  onWebQuery={setWebQuery}
+                  webApproval={webApproval}
+                  onWebApproval={setWebApproval}
+                  requestWebApproval={requestWebApproval}
                 />
               ) : null}
               {googleStatus?.available ? (

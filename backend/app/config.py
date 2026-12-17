@@ -280,8 +280,8 @@ class Settings(BaseSettings):
     # Slack: one internal workspace per deployment, a bot token in a mounted file.
     slack_bot_token_file: str | None = Field(default=None, alias="SLACK_BOT_TOKEN_FILE")
     slack_workspace_id: str | None = Field(default=None, alias="SLACK_WORKSPACE_ID")
-    # Public web search: key file, tenant budget, per-user limit. The PR 0 adapter calls
-    # the Brave Search API; PR 6 replaces it with Tavily (decision recorded in PR 1).
+    # Public web search (Tavily, consultant PR 6): key file, tenant budget, per-user limit.
+    # The key is sent only to https://api.tavily.com.
     web_search_api_key_file: str | None = Field(default=None, alias="WEB_SEARCH_API_KEY_FILE")
     web_search_daily_tenant_budget: int = Field(
         default=10, alias="WEB_SEARCH_DAILY_TENANT_BUDGET", ge=0, le=1000
@@ -309,13 +309,15 @@ class Settings(BaseSettings):
 
     @field_validator("web_search_api_key_file")
     @classmethod
-    def _no_tavily_key_for_brave(cls, value: str | None) -> str | None:
-        # Until PR 6 ships the Tavily adapter, the only web search adapter sends its key to
-        # Brave. A Tavily key file must never be configured for it.
-        if value and "tavily" in Path(value).name.lower():
+    def _web_search_key_is_tavily(cls, value: str | None) -> str | None:
+        # The web search adapter is Tavily. A key file named for another provider (the
+        # retired Brave adapter, or any other service) is refused, so no other provider's
+        # key is ever sent to Tavily and the Tavily key is never sent anywhere else.
+        name = Path(value).name.lower() if value else ""
+        if value and any(other in name for other in ("brave", "slack", "odoo", "jira", "google")):
             raise ValueError(
-                "WEB_SEARCH_API_KEY_FILE names a Tavily key, but the current web search "
-                "adapter is Brave; leave it unset until the Tavily adapter (PR 6) is installed"
+                "WEB_SEARCH_API_KEY_FILE must hold the Tavily key (e.g. tavily.key), not "
+                "another provider's key"
             )
         return value
 

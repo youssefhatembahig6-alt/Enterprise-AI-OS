@@ -4,6 +4,10 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import {
   citationFor,
+  inputSourceText,
+  LIVE_SOURCES,
+  sourceLabel,
+  verificationLabel,
   kindLabel,
   localized,
   parseAmount,
@@ -168,4 +172,24 @@ test("option names and assumption labels use the checked Arabic, and quotes neve
   });
   assert.equal(localized(b, ["options", 0, "name"], "Phase recruitment"), "التوظيف على مراحل");
   assert.equal(localized(b, ["facts", 0, "text"], "Budget: USD 1.8 million"), "Budget: USD 1.8 million");
+});
+
+test("live evidence says where it came from and that chats and search results are not proof", () => {
+  assert.equal(sourceLabel("odoo", false), "Odoo");
+  assert.equal(sourceLabel("web_search", true), "البحث على الويب");
+  assert.equal(sourceLabel("sql_report", false), "Verified sales report");
+  assert.equal(verificationLabel("conversation", false), "conversation: a signal, not an approval");
+  assert.match(verificationLabel("public_lead", false), /not verified/);
+  assert.equal(verificationLabel("provider_record", false), "live record, read with your access");
+  assert.deepEqual(LIVE_SOURCES.map((s) => s.key), ["google_docs", "odoo", "jira", "slack", "web_search"]);
+});
+
+test("a calculation input without a reference (a fixed as-of date) is shown, never a crash", () => {
+  // Found in the browser pass: the Jira days-past-due calculation's as-of date has no
+  // evidence id, and the brief view called .startsWith on null and blanked the page.
+  assert.equal(inputSourceText(null), "fixed value");
+  assert.equal(inputSourceText(null, true), "قيمة ثابتة");
+  assert.equal(inputSourceText("a1"), "your assumption a1");
+  assert.equal(inputSourceText("e3"), "evidence e3");
+  assert.equal(citationFor(brief(), null), null);
 });

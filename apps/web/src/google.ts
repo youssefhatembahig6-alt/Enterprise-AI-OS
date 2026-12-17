@@ -120,6 +120,8 @@ export function consentUrlAllowed(url: string, fake: boolean): boolean {
   }
   if (parsed.username || parsed.password || parsed.hash) return false;
   if (`${parsed.origin}${parsed.pathname}` === GOOGLE_AUTH) return true;
+  // Consultant PR 4: Atlassian's consent page for a personal Jira Cloud connection.
+  if (`${parsed.origin}${parsed.pathname}` === "https://auth.atlassian.com/authorize") return true;
   return (
     fake &&
     parsed.protocol === "http:" &&

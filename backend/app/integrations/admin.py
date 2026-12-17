@@ -13,6 +13,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import Connection, text
+from sqlalchemy.exc import IntegrityError
 
 from app.integrations.contracts import (
     EXTERNAL_REF,
@@ -78,6 +79,14 @@ class SlackMappingIn(BaseModel):
     external_user_id: str = Field(pattern=r"^[UW][A-Z0-9]{8,12}$")
 
 
+class JiraMappingIn(BaseModel):
+    """Approve one employee's Atlassian account (the ID ``/me`` verified at connect)."""
+
+    model_config = ConfigDict(extra="forbid")
+    user_id: UUID
+    external_user_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9:_-]{5,127}$")
+
+
 class DocumentSelectionIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     document: str = Field(min_length=20, max_length=300)
@@ -139,8 +148,21 @@ class IntegrationAdmin:
             ).all()
             mappings = conn.execute(
                 text(
-                    "SELECT m.user_id, u.email, m.external_user_id, m.verified_at"
+                    "SELECT m.provider, m.user_id, u.email, m.external_user_id, m.verified_at"
                     " FROM integration_identity_mappings m JOIN users u ON u.id = m.user_id"
+                    " ORDER BY u.email"
+                )
+            ).all()
+            # Connected Jira accounts that no approval names yet (or names differently).
+            pending = conn.execute(
+                text(
+                    "SELECT c.owner_user_id, u.email, c.external_identity, c.external_account"
+                    " FROM integration_connections c JOIN users u ON u.id = c.owner_user_id"
+                    " LEFT JOIN integration_identity_mappings m ON m.provider = 'jira'"
+                    " AND m.user_id = c.owner_user_id"
+                    " WHERE c.provider = 'jira' AND c.state = 'connected'"
+                    " AND c.external_identity IS NOT NULL"
+                    " AND m.external_user_id IS DISTINCT FROM c.external_identity"
                     " ORDER BY u.email"
                 )
             ).all()
@@ -173,14 +195,27 @@ class IntegrationAdmin:
                 }
                 for s in sources
             ],
-            "slack_mappings": [
+            **{
+                f"{provider}_mappings": [
+                    {
+                        "user_id": str(m.user_id),
+                        "email": m.email,
+                        "external_user_id": m.external_user_id,
+                        "verified_at": m.verified_at.isoformat(),
+                    }
+                    for m in mappings
+                    if m.provider == provider
+                ]
+                for provider in ("slack", "jira")
+            },
+            "jira_pending": [
                 {
-                    "user_id": str(m.user_id),
-                    "email": m.email,
-                    "external_user_id": m.external_user_id,
-                    "verified_at": m.verified_at.isoformat(),
+                    "user_id": str(p.owner_user_id),
+                    "email": p.email,
+                    "external_user_id": p.external_identity,
+                    "account": p.external_account,
                 }
-                for m in mappings
+                for p in pending
             ],
             "configured": {p.value: self.service.configured(p) for p in Provider},
             "fake": self.service.fake,
@@ -304,24 +339,34 @@ class IntegrationAdmin:
                         409, "one_channel_only", "Only one Slack channel can be allowed in v1."
                     )
             source_id = uuid.uuid4()
-            conn.execute(
-                text(
-                    "INSERT INTO integration_sources (id, tenant_id, provider, object_kind,"
-                    " external_ref, label, classification, allowed_groups, created_by)"
-                    " VALUES (:id, :t, :p, :k, :r, :l, :c, :g, :u)"
-                ),
-                {
-                    "id": source_id,
-                    "t": ctx.tenant_id,
-                    "p": provider.value,
-                    "k": SOURCE_KINDS[provider],
-                    "r": body.external_ref,
-                    "l": body.label,
-                    "c": body.classification,
-                    "g": sorted(set(body.allowed_groups)),
-                    "u": ctx.user_id,
-                },
-            )
+            try:
+                # The count above answers the usual case; the partial unique index
+                # (migration 0037) decides a concurrent add of another Slack channel.
+                with conn.begin_nested():
+                    conn.execute(
+                        text(
+                            "INSERT INTO integration_sources (id, tenant_id, provider, object_kind,"
+                            " external_ref, label, classification, allowed_groups, created_by)"
+                            " VALUES (:id, :t, :p, :k, :r, :l, :c, :g, :u)"
+                        ),
+                        {
+                            "id": source_id,
+                            "t": ctx.tenant_id,
+                            "p": provider.value,
+                            "k": SOURCE_KINDS[provider],
+                            "r": body.external_ref,
+                            "l": body.label,
+                            "c": body.classification,
+                            "g": sorted(set(body.allowed_groups)),
+                            "u": ctx.user_id,
+                        },
+                    )
+            except IntegrityError as exc:
+                if provider is Provider.SLACK:
+                    raise IntegrationError(
+                        409, "one_channel_only", "Only one Slack channel can be allowed in v1."
+                    ) from exc
+                raise
             self._audit(conn, ctx, "integration.source_add", {"provider": provider.value})
         return {"source_id": str(source_id)}
 
@@ -408,7 +453,9 @@ class IntegrationAdmin:
 
     # -- Slack identity mappings -----------------------------------------------------
 
-    def map_identity(self, ctx: AccessContext, body: SlackMappingIn) -> dict[str, Any]:
+    def map_identity(
+        self, ctx: AccessContext, body: SlackMappingIn | JiraMappingIn, provider: str = "slack"
+    ) -> dict[str, Any]:
         with self.service._tx(ctx) as conn:
             self._operator(conn, ctx)
             exists = conn.execute(
@@ -418,35 +465,37 @@ class IntegrationAdmin:
                 raise IntegrationError(404, "not_found", "Not found.")
             conn.execute(
                 text(
-                    "DELETE FROM integration_identity_mappings WHERE provider = 'slack'"
+                    "DELETE FROM integration_identity_mappings WHERE provider = :p"
                     " AND (user_id = :u OR external_user_id = :x)"
                 ),
-                {"u": body.user_id, "x": body.external_user_id},
+                {"p": provider, "u": body.user_id, "x": body.external_user_id},
             )
             conn.execute(
                 text(
                     "INSERT INTO integration_identity_mappings (tenant_id, provider, user_id,"
-                    " external_user_id, verified_by) VALUES (:t, 'slack', :u, :x, :v)"
+                    " external_user_id, verified_by) VALUES (:t, :p, :u, :x, :v)"
                 ),
                 {
+                    "p": provider,
                     "t": ctx.tenant_id,
                     "u": body.user_id,
                     "x": body.external_user_id,
                     "v": ctx.user_id,
                 },
             )
-            self._audit(conn, ctx, "integration.mapping_set", {"provider": "slack"})
+            self._audit(conn, ctx, "integration.mapping_set", {"provider": provider})
         return {"mapped": True}
 
-    def unmap_identity(self, ctx: AccessContext, user_id: UUID) -> dict[str, Any]:
+    def unmap_identity(
+        self, ctx: AccessContext, user_id: UUID, provider: str = "slack"
+    ) -> dict[str, Any]:
         with self.service._tx(ctx) as conn:
             self._operator(conn, ctx)
             conn.execute(
                 text(
-                    "DELETE FROM integration_identity_mappings WHERE provider = 'slack'"
-                    " AND user_id = :u"
+                    "DELETE FROM integration_identity_mappings WHERE provider = :p AND user_id = :u"
                 ),
-                {"u": user_id},
+                {"p": provider, "u": user_id},
             )
-            self._audit(conn, ctx, "integration.mapping_remove", {"provider": "slack"})
+            self._audit(conn, ctx, "integration.mapping_remove", {"provider": provider})
         return {"mapped": False}

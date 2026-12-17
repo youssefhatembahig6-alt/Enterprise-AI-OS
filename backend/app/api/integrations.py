@@ -4,8 +4,11 @@
 * ``GET  /api/v1/connectors/{provider}/status``        one provider's card
 * ``POST /api/v1/connectors/{provider}/test``          connection check (no business data)
 * ``POST /api/v1/connectors/{provider}/preview``       one bounded, typed read
+* ``POST /api/v1/connectors/web_search/approvals``  single-use consent to one web query
 * ``POST /api/v1/connectors/{provider}/start``         personal binding (Docs, Jira)
 * ``POST /api/v1/connectors/{provider}/disconnect``    local unlink (new generation)
+* ``PUT  /api/v1/connectors/jira/site``                choose one of the listed Jira sites
+* ``GET  /connectors/jira/callback``                   Atlassian's redirect (registered URI)
 * ``GET  /api/v1/connectors/evidence/{id}``            recheck before a citation opens
 * ``GET|POST /api/v1/connectors/google_docs/documents`` the caller's selected documents
 * ``DELETE /api/v1/connectors/sources/{id}``           remove a selection (owner) or entry
@@ -19,11 +22,13 @@ JQL or SQL. Errors never echo request values.
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Annotated, Any
+from html import escape
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, Request, Response
-from pydantic import ValidationError
+from fastapi import APIRouter, Body, Depends, Query, Request, Response
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.api.deps import CurrentContext
 from app.api.errors import ApiError
@@ -34,12 +39,19 @@ from app.integrations.admin import (
     IntegrationPolicyIn,
     IntegrationSourceIn,
     IntegrationSwitchIn,
+    JiraMappingIn,
     SlackMappingIn,
 )
 from app.integrations.contracts import Provider
 from app.integrations.service import IntegrationError, IntegrationService
 
 router = APIRouter(prefix="/api/v1", tags=["integrations"])
+callback_router = APIRouter(tags=["integrations"])
+
+
+class JiraSiteIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    cloud_id: str = Field(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 
 def get_service(request: Request) -> IntegrationService:
@@ -96,6 +108,59 @@ def remove_source(source_id: UUID, ctx: CurrentContext, service: Service) -> dic
     return _call(lambda: IntegrationAdmin(service).remove_source(ctx, source_id))
 
 
+@router.put("/connectors/jira/site")
+def jira_site(body: JiraSiteIn, ctx: CurrentContext, service: Service) -> dict[str, Any]:
+    return _call(lambda: service.jira.select_site(ctx, body.cloud_id))
+
+
+_JIRA_MESSAGES = {
+    "connected": "Jira is connected. Return to the app.",
+    "choose_site": "Jira is connected. Return to the app and choose your Jira site.",
+    "access_denied": "Access was not granted. Return to the app to try again.",
+    "state_expired": "This link expired. Return to the app and connect again.",
+    "invalid_state": "This link was already used or is not valid. Return to the app.",
+    "superseded": "A newer connection request replaced this one. Return to the app.",
+    "session_ended": "Your sign-in ended. Sign in again, then connect Jira.",
+    "unexpected_scope": "Atlassian granted more access than requested, so it was not used.",
+    "scope_not_granted": "Jira read access was not granted. Connect again and allow it.",
+    "no_jira_site": "This Atlassian account cannot read any Jira site.",
+    "account_in_use": "This Atlassian account is already connected by another employee.",
+}
+
+
+@callback_router.get("/connectors/jira/callback", response_class=HTMLResponse)
+def jira_callback(
+    request: Request,
+    state: Annotated[str | None, Query(max_length=200)] = None,
+    code: Annotated[str | None, Query(max_length=2048)] = None,
+    error: Annotated[str | None, Query(max_length=100)] = None,
+) -> HTMLResponse:
+    service: IntegrationService = request.app.state.integrations
+    outcome = service.jira.callback(state, code, error)
+    message = _JIRA_MESSAGES.get(outcome, "Jira could not be connected. Return to the app.")
+    ok = outcome in ("connected", "choose_site")
+    page = (
+        "<!doctype html><html lang='en'><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+        "<meta name='referrer' content='no-referrer'>"
+        "<title>NileTech Assistant · Jira</title>"
+        "<body style='font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:15vh auto;"
+        "padding:0 1rem;color:#1f2a24;background:#f2efe6'>"
+        f"<h1 style='font-size:1.4rem'>{'Connected' if ok else 'Not connected'}</h1>"
+        f"<p>{escape(message)}</p><p style='color:#636b63;font-size:.9rem'>"
+        f"Reference: {escape(outcome)}</p></body></html>"
+    )
+    return HTMLResponse(
+        page,
+        status_code=200 if ok else 400,
+        headers={
+            "Cache-Control": "no-store",
+            "Referrer-Policy": "no-referrer",
+            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
+        },
+    )
+
+
 @router.get("/connectors/{provider}/status")
 def provider_status(provider: Provider, ctx: CurrentContext, service: Service) -> dict[str, Any]:
     return _call(lambda: service.provider_status(ctx, provider))
@@ -117,6 +182,21 @@ def preview(
     the provider's own request model (unknown fields are refused)."""
 
     return _call(lambda: service.preview(ctx, provider, body))
+
+
+class WebApprovalIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    query: str = Field(min_length=3, max_length=200)
+    purpose: Literal["preview", "consultant"]
+
+
+@router.post("/connectors/web_search/approvals")
+def approve_web_query(body: WebApprovalIn, ctx: CurrentContext, service: Service) -> dict[str, Any]:
+    """The employee approves sending exactly this text to Tavily once (1 credit). Refused
+    with nothing stored when the query is not safe, search is not allowed or the budget
+    is used; otherwise a single-use approval valid for 10 minutes."""
+
+    return _call(lambda: service.approve_web(ctx, body.query, body.purpose))
 
 
 @router.post("/connectors/{provider}/start")
@@ -172,3 +252,13 @@ def admin_map(body: SlackMappingIn, ctx: CurrentContext, service: Service) -> di
 @router.delete("/admin/integrations/slack-mappings/{user_id}")
 def admin_unmap(user_id: UUID, ctx: CurrentContext, service: Service) -> dict[str, Any]:
     return _call(lambda: IntegrationAdmin(service).unmap_identity(ctx, user_id))
+
+
+@router.put("/admin/integrations/jira-mappings")
+def admin_jira_map(body: JiraMappingIn, ctx: CurrentContext, service: Service) -> dict[str, Any]:
+    return _call(lambda: IntegrationAdmin(service).map_identity(ctx, body, "jira"))
+
+
+@router.delete("/admin/integrations/jira-mappings/{user_id}")
+def admin_jira_unmap(user_id: UUID, ctx: CurrentContext, service: Service) -> dict[str, Any]:
+    return _call(lambda: IntegrationAdmin(service).unmap_identity(ctx, user_id, "jira"))

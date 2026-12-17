@@ -41,7 +41,7 @@ Sequence for one fake read (operator = `access.admin@niletech.example`, reader =
 2. Operator: `PUT /api/v1/admin/integrations/policies` `{"operation":"odoo.read_invoices","enabled":true,"allowed_groups":["finance-team"]}`.
 3. Operator: Connectors → Business sources → Odoo → **Test** (connects the tenant link).
 4. Operator: `POST /api/v1/admin/integrations/sources` `{"provider":"odoo","external_ref":"1","label":"NileTech KSA","allowed_groups":["finance-team"]}`.
-5. Reader: Connectors → Business sources → Odoo → **Preview**: two posted invoices, USD 750 open and a separate EUR invoice; no draft, refund or cancelled record.
+5. Reader: Connectors → Business sources → Odoo → **Preview**: two posted invoices (USD 750 open, a separate EUR invoice) and the posted refund listed apart, with totals per currency; no draft or cancelled record.
 6. Sales reader: the Odoo card says "No access"; the API answers `403 operation_not_allowed`.
 
 ## 4. Disable, disconnect, roll back
@@ -123,7 +123,7 @@ Values are never written here. Check presence with `python3 scripts/dev.py integ
 | Odoo 19 | sandbox database `niletech_demo`, company 1, its own compose project `../niletech-odoo`, reachable from the app network through `COMPOSE_FILE=compose.yaml:../niletech-odoo/link.yaml` (keep this); read-only reporting user and API key file (expires 7 March 2027). Do not reinstall Odoo, merge its database with the app's or count the same financial record from both systems | PR 3 |
 | Jira Cloud | test site and project NT; resource-level 3LO app with `read:jira-work`, `read:me` (`offline_access` to be added for refresh); callback `/connectors/jira/callback` on localhost | PR 4 |
 | Slack | internal app (`channels:read`, `channels:history`, `users:read`), bot token file present; do not request another token | PR 5 |
-| Web search | **Tavily** (replaces Brave). Key file prepared; `WEB_SEARCH_API_KEY_FILE` stays unset until PR 6, and the settings refuse a Tavily key file for the current Brave adapter | PR 6 |
+| Web search | **Tavily** (the Brave adapter was removed in PR 6). `WEB_SEARCH_API_KEY_FILE` must name the Tavily key; a key file named for another provider is refused | PR 6 |
 
 ### Roll back PR 1
 
@@ -147,3 +147,162 @@ Never run the downgrade against the running application. If a downgrade is requi
 3. Rehearse the downgrade on a copy restored into a disposable database, and compare row counts of the tables other than `consultant_requests`.
 4. Run the downgrade on the stopped stack, then start it with the PR 1 code reverted.
 5. To undo, restore the backup into the stopped stack's database (`pg_restore --clean`). It replaces all data with the state at backup time.
+
+## 8. Odoo 19 (PR 3)
+
+### What is read
+
+| Operation | Model and fixed domain | Fields (verified with `fields_get` on the sandbox, 17 Dec 2026) |
+|---|---|---|
+| `odoo.read_sales_orders` | `sale.order`, `state = sale`, `date_order` from the first day 00:00 to before the day after the last | name, company, order date, state, currency, untaxed, tax, total |
+| `odoo.read_invoices` | `account.move`, `move_type in (out_invoice, out_refund)`, `state = posted`, invoice date in range | name, company, type, invoice and due dates, state, currency, untaxed, tax, total, residual, payment state, origin |
+
+No partner, contact, product or line data. Requests carry only a date range (at most 400 days) and a limit (at most 80); the model, method, fields, domain and context are fixed in code. Pages are ordered by `id`, deduplicated, at most 3 per read; a cut result is `truncated` and never totalled. Amounts are `Decimal`; `untaxed + tax` must equal `total` and the residual must be within the total, otherwise the read is `unavailable`. Totals are per document kind (invoice, refund, order) and per currency; currencies are never converted. The open amount is Odoo's residual at retrieval time: a receivable, not revenue and not cash.
+
+The connection **Test** checks the key, the database, every field of both models (`fields_get`) and that a record of the configured company is visible. The reporting user cannot read `res.company` or `res.partner` (by design), so the test never uses them.
+
+### Configure (operator)
+
+1. `.env`: `ODOO_BASE_URL` (container-reachable origin, e.g. `http://172.30.84.10:8069` on the `niletech_erp_link` network; HTTPS is required in production), `ODOO_DATABASE=niletech_demo`, `ODOO_COMPANY_ID=1`, `ODOO_API_KEY_FILE=/run/secrets/eaios-integrations/odoo.key`. Keep `COMPOSE_FILE=compose.yaml:../niletech-odoo/link.yaml`.
+2. Recreate `api`, `worker`, `worker-background`; run `python3 scripts/dev.py integrations-status`.
+3. Connectors → Business sources → Odoo: turn the switch on (an operator's first switch-on grants invoices to `finance-team` and orders to finance, sales and executive teams; adjust with the policies API), press **Test**, then allowlist the company: `POST /api/v1/admin/integrations/sources` `{"provider":"odoo","external_ref":"1","label":"NileTech Solutions","allowed_groups":["finance-team","executive-management-team"]}`.
+
+### Live check (17 Dec 2026, real adapter against the sandbox from the host)
+
+`test` → ok, "NileTech Solutions · niletech_demo". Invoices 2026: `INV/2026/00001` USD 1,150 total, 400 settled, **750 open**; `INV/2026/00002` EUR 230 open, totalled separately; the draft invoice excluded. Orders: `S00001` only (the cancelled `S00002` and draft `S00004` excluded). Company 2 → denied without a call.
+
+### In the Consultant
+
+Select **Odoo** under *Live business sources* in the Consultant menu. The brief lists each record as a live record with its retrieval time; per-currency open totals cite their invoices; overdue invoices get a days-past-due calculation; open amounts are stated as receivables and excluded from option costs. When verified sales and Odoo orders cover the same quarter and differ by more than 0.5%, the brief shows a value conflict and the verified report governs; the two are never added. A non-finance employee's run reads orders only (coverage `partial`); nothing about invoices appears.
+
+### Troubleshooting
+
+| Symptom | Cause | Action |
+|---|---|---|
+| Test: `schema_mismatch` | a field was renamed or removed in Odoo | compare with `fields_get`; update the adapter and this runbook before enabling |
+| Test: `forbidden` | key revoked, user lost its read group | check the reporting user in Odoo |
+| Test: `unreachable` | containers not on `niletech_erp_link`, or Odoo stopped | `docker compose ps` in `../niletech-odoo`; recreate the app containers |
+| Preview `unavailable` / `invalid_response` | amounts did not add up or a residual outside the total | inspect the record in Odoo; nothing is shown until it is consistent |
+| Consultant coverage `partial` | one of the two reads was denied or cut | expected for non-finance employees |
+
+### Roll back PR 3
+
+Switch Odoo off on its card (or remove `odoo` from the connectors). No migration is added by PR 3; reverting the code leaves stored evidence references that expire after 12 hours.
+
+## 9. Jira Cloud (PR 4)
+
+### How an employee connects
+
+1. Connectors → Business sources → Jira Cloud → **Connect**. The app opens Atlassian's consent page (`https://auth.atlassian.com/authorize`, scopes `read:jira-work read:me offline_access`) in a pop-up, or the system browser in the desktop app.
+2. Atlassian redirects to `/connectors/jira/callback`. The request is one-use, expires after 10 minutes and is bound to the tenant, the employee, their sign-in session and the connection generation at the start. A newer **Connect**, a disconnect, an ended session, the switch turned off or the permission removed in between stops it (the code is never exchanged).
+3. The callback refuses scopes beyond the three above, verifies the account with `/me`, lists the sites the grant reaches (`accessible-resources`), and stores the access and rotating refresh tokens sealed under `INTEGRATION_TOKEN_KEY_FILE` (associated data: provider, tenant, connection, generation, purpose). One Atlassian account binds to one employee per tenant.
+4. The card shows **Waiting for approval** until an operator approves the account (the operator sees it on the same card: email, account name, Atlassian account ID → **Approve**). Then **Choose a site**: nothing is read until the employee picks one. Changing the site is a new generation: earlier Jira citations stop opening.
+
+   **Issue visibility after a read.** Before a Jira citation opens, and before a stored brief with Jira evidence is replayed, the server runs a fixed `project in (...) AND key in (...)` search with the reader's own grant.
+   - An issue the reader can no longer see is `revoked` and no link is returned. A brief that used it is hidden whole, so no key, title, count or fact leaks.
+   - If the check cannot run (outage, expired grant), the result is also hidden.
+   - A "blocked by" link to an issue the reader did not get back is never shown.
+
+### Token lifecycle
+
+- The access token is refreshed under the connection's row lock (one refresh for concurrent reads); Atlassian's new refresh token replaces the old one in the same transaction.
+- Refused refresh (`invalid_grant`, revoked at Atlassian, 90 days unused) or a different `/me` account → the connection is `expired`, tokens are erased, the card says **Reconnect**. A transient failure (timeout, 5xx) keeps the connection.
+- **Disconnect** erases the tokens here; Atlassian has no revocation call for these apps, so the card reports *revocation pending*: the employee removes the app at `id.atlassian.com` → Profile → Connected apps.
+
+### What is read
+
+`/rest/api/3/search/jql` with `nextPageToken`, JQL built only from validated values (allowlisted project keys, issue keys, open/done, a due-before date): never user-written JQL. Fields: summary, status, due date, updated, issue links. A blocker is an explicit *is blocked by* link to an issue visible in the same read; restricted or inaccessible linked issues are omitted without key, title or count.
+
+### In the Consultant
+
+Overdue = open issue whose due date is before the run's as-of date (whole calendar days, cited calculation). A Done issue is never overdue. Completion comes only from the Jira status, never from a summary or a mention in Slack or a document. Issue text that reads like an instruction is flagged as a risk and ignored.
+
+### Configure (operator)
+
+- `.env`: `JIRA_CLIENT_FILE=/run/secrets/eaios-integrations/jira-client.json` (`client_id`, `client_secret`), `INTEGRATION_TOKEN_KEY_FILE=/run/secrets/eaios-integrations/token.key`, `JIRA_REDIRECT_URI=http://localhost:8000/connectors/jira/callback` (must equal the Atlassian app's callback URL).
+- Migration `0036_jira_oauth` (requests table, lookup function, `jira` identity mappings), on top of `0035_evidence_verification`. Roll back: `alembic downgrade 0035_evidence_verification` removes Jira approvals and pending requests. Connections and evidence stay but stop reading, because there is no approval. Disconnect first and revoke the app at Atlassian by hand.
+- Allowlist the project: `POST /api/v1/admin/integrations/sources` `{"provider":"jira","external_ref":"NT","label":"Riyadh expansion","allowed_groups":["all-staff"]}`.
+
+### Live check
+
+Pending: it needs a person to approve the consent page in a browser with the test Atlassian account. Offline, the live code path is tested against Atlassian doubles (`tests/integration/test_jira_oauth.py`).
+
+## 10. Slack (PR 5)
+
+### Upgrade check
+
+Before upgrading past 0036, run this check with the migration role on the approved database copy, then again during the maintenance window. It must return no rows. If it returns a tenant, have its operator choose the one channel to keep and remove the extra source through the admin API before retrying. Migration 0037 refuses duplicates.
+
+```sql
+SELECT tenant_id, count(*) FROM integration_sources
+WHERE provider = 'slack' AND active AND owner_user_id IS NULL
+GROUP BY tenant_id HAVING count(*) > 1;
+```
+
+### What is read
+
+One workspace (`SLACK_WORKSPACE_ID`), one allowlisted public channel, for one employee whose Slack member ID an operator has linked (Connectors → Business sources → Slack → *Slack account links*). The existing bot token (`SLACK_BOT_TOKEN_FILE`) is used. No posting, no search, no DMs, no files.
+
+Before **every** read, and again before a Slack citation opens, the app checks at Slack and fails closed:
+
+| Call | Must hold |
+|---|---|
+| `auth.test` | the token's workspace is the configured one; the workspace URL is `https://<name>.slack.com/` |
+| `users.info` (linked member) | exists in this workspace; not deleted, not a guest (`is_restricted`/`is_ultra_restricted`), not external (`is_stranger`), not a bot |
+| `conversations.info` | public channel of this workspace; not archived, private, shared (`is_shared`, `is_ext_shared`, `is_org_shared`, pending), DM or group DM |
+| `conversations.members` (paged) | both the bot and the linked member are members now |
+
+Then `conversations.history`: last 7 days (at most 14), at most 50 messages, cursor-paginated, de-duplicated. Kept: people's top-level messages. Dropped: bots, joins and other subtypes, thread replies, file shares, deleted-message tombstones. Edited messages are marked. Each item has a permalink built from the verified workspace URL and is shown as *Conversation, not approval*. A 429 returns `rate_limited` with Retry-After (never retried).
+
+### In the Consultant
+
+Slack messages are conversation: they never approve anything or change a Jira status. A message that claims completion ("cleared", "done", "approved" …) about an issue Jira still shows open is a **status conflict** (Jira governs) and keeps the brief conditional. Text that reads like an instruction is flagged and ignored. Outage, a removed member, a deactivated or guest account, or a non-matching link leave Slack `unavailable` in coverage; the rest of the brief stands.
+
+### Configure (operator)
+
+1. `.env`: `SLACK_BOT_TOKEN_FILE=/run/secrets/eaios-integrations/slack-bot.token`, `SLACK_WORKSPACE_ID=T…`. Bot scopes: `channels:read`, `channels:history`, `users:read`.
+2. Switch Slack on, **Test** (`auth.test`), allowlist the channel: `POST /api/v1/admin/integrations/sources` `{"provider":"slack","external_ref":"C…","label":"#nt-riyadh-demo","allowed_groups":["all-staff"]}`. Only one channel is allowed: migration `0037_slack_one_channel` enforces one active shared channel per tenant, so a concurrent second add is refused with 409 `one_channel_only`. The upgrade stops if a tenant already has two; remove one first. Then invite the bot to the channel and link employees' member IDs.
+3. **After publication.** Replay of a stored brief and every Slack citation run the full eligibility check again at Slack: workspace, linked member active and not a guest, channel public, unarchived and unshared, and both the bot and the member in it. Removal from the channel, archiving, deactivation or an unreachable Slack hides the whole brief and refuses the link.
+
+### Live check (17 Dec 2026)
+
+`auth.test` with the configured bot token: ok, workspace matches `SLACK_WORKSPACE_ID` (1 call, read-only). Channel and member checks and history are offline-tested only: the demo channel ID and member IDs are still pending.
+
+## 11. Public web search with Tavily (PR 6)
+
+### What is sent
+
+Only the exact query the employee approved, to `https://api.tavily.com/search` (POST, `Authorization: Bearer` with the Tavily key, no redirects), with fixed options: `max_results ≤ 5`, `search_depth: basic` (1 API credit), `topic: general`, no generated answer, no raw page content, no images. Nothing from the conversation, documents, Slack, Jira, Odoo or financial results is ever added. The key must look like a Tavily key (`tvly-…`) or it is not sent.
+
+### Consent
+
+- The employee ticks *Web search* in the Consultant menu (or uses the card preview), types a public query and presses **Approve this query**. The dialog states the exact text, the provider (Tavily, api.tavily.com) and the cost (1 search credit of today's budget).
+- **The approval is issued and kept by the server** (`POST /api/v1/connectors/web_search/approvals`, migration `0038_web_approvals`). Pressing the button asks the server; it checks the employee may search, screens the text and checks the budget, and only then records an approval bound to the tenant, the employee, the SHA-256 of the exact text (inner spaces collapsed), the provider and destination (`web_search`, `api.tavily.com`), the purpose (`preview` for the connector card, `consultant` for one Consultant question) and an expiry 10 minutes later. The approval row stores no query text. The Consultant request can still contain it. Submit the exact query returned by the approval endpoint, including its inner spacing. Rows are tenant-isolated and personal under row-level security; the app role can only set `consumed_at`.
+- **Single use, atomically.** Before the one outbound call the server takes a per-tenant transaction advisory lock, screens again, checks both limits, marks the approval consumed (`UPDATE … WHERE consumed_at IS NULL AND expires_at > now … RETURNING`) and reserves the quota slot, all in one transaction that commits before Tavily is called. A reused, concurrent, edited, expired, other-purpose or another employee's approval is refused (`approval_used` or `query_not_approved`) and nothing is sent: one approval allows at most one outbound query, across every API and worker process. A client-made SHA-256 is no longer accepted.
+- **Screen** (`app/integrations/web_screen.py`), applied when approving and again at use, whatever the approval. Text is normalized first (Unicode NFKC, case folding, zero-width and bidi controls removed, Cyrillic and Greek look-alikes mapped to Latin, Arabic diacritics and tatweel removed, alef/yaa/taa marbuta unified, Arabic-Indic and Persian digits mapped). Refused: emails, links, internal host names, IPv4/IPv6 addresses, UUIDs, long numbers, money and amounts with scale words (English and Arabic), secrets and key prefixes, Jira keys, Slack and Atlassian account IDs, invoice and order numbers, confidential wording (English and Arabic), and private names matched as whole words or phrases at any length: the tenant's name and slug, every user's full name, email and mailbox name, every customer name (`sales_customers`), and every linked Slack or Atlassian account. A name of six or more letters also matches with the spaces removed. There is no 2,000-user or 5,000-customer cut-off: every row is read under the tenant's row-level security, and if any list cannot be read whole (an error, or more than 200,000 names) nothing is sent (`query_check_unavailable`). A first name alone is not a private term; the full name is.
+- Limits: `WEB_SEARCH_DAILY_TENANT_BUDGET` per tenant per day, `WEB_SEARCH_HOURLY_USER_LIMIT` per employee per hour, checked when approving and again, under the lock, at use. A 429 from Tavily returns Retry-After and is never retried.
+
+### Retention and processing (owner to confirm)
+
+- **On our side:** the approval row keeps only the SHA-256 of the query, never its text; the audit log records the decision without the text; results are stored as integration evidence (title, domain, URL, snippet, dates) under the same personal, tenant-isolated retention as other connector evidence, and are deleted with it.
+- **At Tavily:** the query text and our API key reach Tavily. How long Tavily keeps queries, whether it uses them for training or analytics, and where it processes them were **not verified** in this work: no Tavily terms or data processing agreement were reviewed and no live call was made. Before switching web search on for real staff, the owner should confirm Tavily's retention, processing location and sub-processors against the company's policy and record the decision here.
+
+### Results
+
+At most five HTTPS links to public hosts (no IP literals, `localhost`, `.local`, `.internal`, `.corp`, `.lan`, `.intranet`, private or link-local addresses), de-duplicated by host and path. Each shows title, domain, URL, retrieval time and publication date or "date not stated". Snippets are **public leads, not verified evidence**: pages are never fetched, and leads never enter a figure, a status or the recommendation. Instruction-like snippets are flagged and ignored.
+
+### Configure
+
+`.env`: `WEB_SEARCH_API_KEY_FILE=/run/secrets/eaios-integrations/tavily.key`; recreate the API and workers; switch *Web search* on and **Test** (checks the key's presence and shape only: a test query would spend credit). Roll back: switch it off or unset the key file.
+
+### Live check
+
+Not run by default, because one minimal live query spends a credit. To run it, use the card preview with a public query such as "Saudi Arabia foreign company commercial registration steps".
+
+## 12. Live sources in the Consultant (PRs 3–6)
+
+- Off unless the employee ticks a live source in the Consultant menu; only connected sources with an allowed operation can be ticked.
+- Each read is `IntegrationService.read` with the run owner's identity (all six policy layers, rechecks between pages and after).
+- Connector text never reaches the explanation model; the rules turn records into typed statements in English and Arabic.
+- The brief stores the IDs of the connector evidence it used. Publication, every replay and every **Check and open** re-check them against the current switch, policy, connection generation and allowlist; evidence older than 12 hours expires. One lost source hides the whole brief.
+- Coverage per source: `complete`, `partial`, `none` (nothing matched), `unavailable` (off, denied, broken or busy, deliberately not distinguished), `not_requested`.

@@ -500,3 +500,37 @@ def test_brief_schema_rejects_malformed_output() -> None:
         Brief.model_validate(
             {**brief, "recommendation": {**brief["recommendation"], "kind": "verified_fact"}}
         )
+
+
+@pytest.mark.parametrize(
+    ("question", "kind"),
+    [
+        (
+            "Should we proceed with Riyadh as planned, phase hiring, or delay? "
+            "Our approved budget is USD 2,000,000.",
+            "financial",
+        ),
+        ("Is a 25% discount approved for this customer?", "policy"),
+        ("Who approves an exception to the travel policy?", "policy"),
+    ],
+)
+def test_an_approved_budget_is_not_a_policy_question(question: str, kind: str) -> None:
+    from app.consultant.understand import read_frame
+
+    assert read_frame(question, None).decision_type == kind
+
+
+def test_days_past_due_shows_dates_not_day_numbers() -> None:
+    """Found in the browser pass: the inputs read "due date 2027-03-10: 740050". The day
+    numbers stay for the subtraction; people see the dates, and the as-of date has no ref."""
+
+    c = calc.days_past("c1", date(2027, 3, 10), date(2027, 3, 15), "NT-1", "NT-1", "e8")
+    out = c.as_dict()
+    inputs = out["inputs"]
+    assert isinstance(inputs, list)
+    assert [(i["label"], i["shown"], i["ref"]) for i in inputs] == [
+        ("due date", "2027-03-10", "e8"),
+        ("as-of date", "2027-03-15", None),
+    ]
+    assert c.result == 5
+    assert not any("740" in str(i["shown"]) for i in inputs)  # day numbers never shown

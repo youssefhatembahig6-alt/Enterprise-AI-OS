@@ -31,6 +31,7 @@ from app.documents.storage import FileSystemStore, ObjectStore, S3Store
 from app.general.workflow import GeneralAnswerWorkflow
 from app.google.wiring import allowed_roots, build_google
 from app.google.wiring import drive_clients as google_drive_clients
+from app.integrations.service import IntegrationService
 from app.legal.workflow import LegalAnswerWorkflow
 from app.reporting.executor import ReportExecutor, create_report_engine
 from app.reporting.model_client import ModelClient, build_model_client
@@ -49,6 +50,7 @@ class Components:
     drive_sync: DriveSyncService | None = None
     github_sync: GitHubSyncService | None = None
     sync_router: ConnectorSyncRouter | None = None
+    integrations: IntegrationService | None = None
 
     def close(self) -> None:
         self.qdrant.close()
@@ -77,6 +79,7 @@ def build_components(
     ingest_dispatch: Callable[[UUID, UUID], None] | None = None,
     github_clients: GitHubClientFactory | None = None,
     google_transport: httpx.BaseTransport | None = None,
+    integrations_transport: httpx.BaseTransport | None = None,
 ) -> Components:
     model = model or build_model_client(settings)
     objects = objects or build_object_store(settings)
@@ -99,6 +102,10 @@ def build_components(
         qdrant,
         lambda: collection_name(settings, model),
     )
+    # ADR 0604: OAuth demo sources read Drive through the tenant's Google connection.
+    google = build_google(app_engine, settings, google_transport)
+    # ADR 1001/1003: live business sources for the consultant (each read re-authorized).
+    integrations = IntegrationService(app_engine, settings, integrations_transport, google=google)
     doc_deps = WorkflowDeps(app_engine=app_engine, executor=None, model=model, settings=settings)
     collection = lambda: collection_name(settings, model)  # noqa: E731
     extra = {
@@ -107,7 +114,7 @@ def build_components(
         "general": GeneralAnswerWorkflow(doc_deps),
         # PR 1: reuses the document retrieval above and the sales analysis (``deps`` has
         # the report executor).
-        "consultant": ConsultantWorkflow(deps, documents),
+        "consultant": ConsultantWorkflow(deps, documents, integrations),
     }
     runner = ReportRunner(app_engine, ReportWorkflow(deps), settings, documents, extra)
     ingestion = IngestionRunner(app_engine, settings, objects, qdrant, model)
@@ -124,8 +131,6 @@ def build_components(
         lease_seconds=settings.drive_sync_lease_seconds,
         roots=connector_config.allowed_roots,
     )
-    # ADR 0604: OAuth demo sources read Drive through the tenant's Google connection.
-    google = build_google(app_engine, settings, google_transport)
     drive_sync.use_google(
         google_drive_clients(google, settings, google_transport), allowed_roots(settings)
     )
@@ -143,7 +148,16 @@ def build_components(
     )
     router = ConnectorSyncRouter(app_engine, {"google_drive": drive_sync, "github": github_sync})
     return Components(
-        model, objects, qdrant, runner, ingestion, report_engine, drive_sync, github_sync, router
+        model,
+        objects,
+        qdrant,
+        runner,
+        ingestion,
+        report_engine,
+        drive_sync,
+        github_sync,
+        router,
+        integrations,
     )
 
 

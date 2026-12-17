@@ -19,7 +19,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Protocol
 from uuid import UUID
 
 import httpx
@@ -30,7 +30,7 @@ from app.db.engine import tenant_transaction
 from app.google.service import GoogleError, GoogleService, GoogleUnavailable
 from app.google.wiring import build_google
 from app.integrations import fakes
-from app.integrations.adapters import build_adapters
+from app.integrations.adapters import build_adapters, odoo_summary
 from app.integrations.contracts import (
     PROVIDER_OPERATIONS,
     PROVIDER_SCOPE,
@@ -41,6 +41,7 @@ from app.integrations.contracts import (
     ConnectionState,
     DocsReadRequest,
     Evidence,
+    JiraSearchRequest,
     Operation,
     Outcome,
     Provider,
@@ -50,7 +51,9 @@ from app.integrations.contracts import (
     WebSearchRequest,
     query_digest,
 )
+from app.integrations.jira_oauth import JiraConnect, JiraUnavailable
 from app.integrations.policy import (
+    REMOTE_ACCESS,
     Denied,
     Grant,
     authorize,
@@ -66,6 +69,7 @@ from app.integrations.secrets import (
     aad,
     static_credential,
 )
+from app.integrations.web_screen import ScreenIncomplete, private_names, screen
 from app.repositories.audit import record_audit_event
 from app.security.context import AccessContext
 
@@ -74,6 +78,11 @@ logger = logging.getLogger("eaios.integrations")
 EVIDENCE_TTL = timedelta(hours=12)
 # v1: sensitive external results are session-only (never in history, exports or tasks).
 SESSION_ONLY = frozenset(Provider)
+# Providers that decide access themselves (sharing, issue security, channel membership):
+# local state cannot see a remote removal, so their stored evidence is shown again only
+# after the provider confirms it (``reverify``); see ``policy.REMOTE_ACCESS``.
+EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+_ISSUE_KEY = re.compile(r"[A-Z][A-Z0-9]{1,9}-\d{1,9}")
 MAX_CONCURRENT_PER_TENANT = 2
 
 
@@ -97,6 +106,8 @@ _DENIAL_MESSAGES = {
     "query_not_approved": "Approve the exact query before it is sent.",
     "query_unsafe": "This query may contain private information and was kept local.",
     "quota_exhausted": "The search budget for today is used up.",
+    "query_check_unavailable": "The query could not be checked, so it was not sent.",
+    "approval_used": "This approval was already used. Approve the query again.",
     "user_rate_limited": "You have reached the hourly search limit.",
     "busy": "Other connector reads are running. Try again in a moment.",
     "changed_during_read": "Access changed while reading. Nothing from this read is shown.",
@@ -108,21 +119,30 @@ def denied(code: str) -> IntegrationError:
     return IntegrationError(403, code, _DENIAL_MESSAGES.get(code, "Access denied."))
 
 
-# Basic local screen for PR 0. PR 6 adds the full sanitizer and confirmation binding.
-_UNSAFE_QUERY = [
-    re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+"),  # email
-    re.compile(r"(?i)\b(?:https?://|www\.)"),  # URLs
-    re.compile(r"\d[\d,.\s]{5,}\d"),  # long numbers (amounts, IDs, phones)
-    re.compile(r"(?i)\b(?:usd|eur|sar|egp|\$|€)\s?\d"),  # money
-    re.compile(r"(?i)\b(?:password|secret|token|api[_ -]?key|xox[abp]-)"),
-]
+WEB_APPROVAL_TTL = timedelta(minutes=10)
+WEB_DESTINATION = "api.tavily.com"
 
 
-def unsafe_query(query: str, private_terms: tuple[str, ...]) -> bool:
-    lowered = query.lower()
-    if any(p.search(query) for p in _UNSAFE_QUERY):
-        return True
-    return any(term and term.lower() in lowered for term in private_terms)
+class Caller(Protocol):
+    """Who a read is for: a signed-in request (``AccessContext``) or a consultant run
+    acting for its owner (``app.consultant.connectors.Caller``). Never a browser value."""
+
+    @property
+    def tenant_id(self) -> UUID: ...
+    @property
+    def user_id(self) -> UUID: ...
+    @property
+    def request_id(self) -> str | None: ...
+    @property
+    def session_id(self) -> UUID: ...
+    @property
+    def tenant_slug(self) -> str: ...
+    @property
+    def tenant_name(self) -> str: ...
+    @property
+    def email(self) -> str: ...
+    @property
+    def display_name(self) -> str: ...
 
 
 class IntegrationService:
@@ -142,15 +162,17 @@ class IntegrationService:
         self.fake_providers = fakes.FakeProviders() if self.fake and transport is None else None
         if self.fake_providers is not None:
             transport = self.fake_providers.transport()
+        self.transport = transport
         self._adapters = build_adapters(settings, transport)
         self._sealer = TokenSealer(settings)
         self.clock = clock or (lambda: datetime.now(UTC))
         self._slots: dict[UUID, threading.BoundedSemaphore] = {}
         self._slots_lock = threading.Lock()
+        self.jira = JiraConnect(self)
 
     # -- helpers ---------------------------------------------------------------------
 
-    def _tx(self, ctx: AccessContext) -> Any:
+    def _tx(self, ctx: Caller) -> Any:
         return tenant_transaction(self.engine, ctx.tenant_id, ctx.user_id)
 
     def _budget(self) -> Budget:
@@ -201,6 +223,26 @@ class IntegrationService:
             return {k: grant_metadata.get(k) for k in ("cloud_id", "site_url")}
         return {}
 
+    def _jira_token(self, ctx: Caller, connection: Any) -> str:
+        """The live Jira access token, refreshed outside the read's own transaction."""
+
+        try:
+            return self.jira.access_token(ctx, connection.id, connection.generation)
+        except JiraUnavailable as exc:
+            if exc.code == "changed":
+                raise denied("changed_during_read") from exc
+            if exc.code in ("reconnect_required", "identity_changed", "unexpected_scope"):
+                raise IntegrationError(
+                    409, "reconnect_required", "Reconnect Jira to keep using it."
+                ) from exc
+            raise IntegrationError(
+                503, "provider_unavailable", "Jira did not answer. Retry later."
+            ) from exc
+        except SecretMissing as exc:
+            raise IntegrationError(
+                503, "not_configured", "The server configuration for Jira is incomplete."
+            ) from exc
+
     def _google_call(self, ctx: AccessContext, *, disconnect: bool = False) -> dict[str, Any]:
         try:
             if disconnect:
@@ -210,7 +252,7 @@ class IntegrationService:
         except GoogleError as exc:
             raise IntegrationError(exc.status, exc.code, exc.message) from exc
 
-    def _docs_token(self, ctx: AccessContext, connection: Any) -> str:
+    def _docs_token(self, ctx: Caller, connection: Any) -> str:
         if connection.fake or self.fake or self.google.unavailable_reason(ctx.tenant_slug):
             raise denied("setup_needed")
         try:
@@ -231,6 +273,10 @@ class IntegrationService:
                 raise denied("setup_needed")
             # Resolve the real Google token only outside the integration transaction.
             return f"fake-google:{connection.owner_user_id}" if self.fake else ""
+        if not connection.fake:
+            if self.fake:
+                raise denied("setup_needed")
+            return ""  # resolved (and refreshed) outside this transaction: _jira_token
         row = conn.execute(
             text(
                 "SELECT sealed, generation FROM integration_secrets"
@@ -258,7 +304,7 @@ class IntegrationService:
     def _audit(
         self,
         conn: Connection,
-        ctx: AccessContext,
+        ctx: Caller,
         action: str,
         decision: str,
         reason: str,
@@ -318,16 +364,17 @@ class IntegrationService:
 
                 n_sources = len(allowed_sources(conn, provider, principal))
             mapped = None
-            if provider is Provider.SLACK:
-                mapped = (
-                    conn.execute(
-                        text(
-                            "SELECT 1 FROM integration_identity_mappings WHERE provider = 'slack'"
-                            " AND user_id = :u"
-                        ),
-                        {"u": ctx.user_id},
-                    ).first()
-                    is not None
+            if provider in (Provider.SLACK, Provider.JIRA):
+                approved = conn.execute(
+                    text(
+                        "SELECT external_user_id FROM integration_identity_mappings"
+                        " WHERE provider = :p AND user_id = :u"
+                    ),
+                    {"p": provider.value, "u": ctx.user_id},
+                ).scalar_one_or_none()
+                mapped = approved is not None and (
+                    provider is Provider.SLACK
+                    or (connection is not None and approved == connection.external_identity)
                 )
         if not enabled:
             state = ConnectionState.DISABLED
@@ -362,11 +409,27 @@ class IntegrationService:
                 if visible and connection is not None
                 else None
             ),
+            # Jira: the owner's own sites to choose from, and the chosen one.
+            "sites": self._sites(connection)
+            if provider is Provider.JIRA and connection is not None and visible
+            else None,
             "can_manage": can_manage,
             "can_disconnect": connection is not None
             and connection.state != "disconnected"
             and (can_manage if not personal else connection.owner_user_id == ctx.user_id),
             "fake": self.fake,
+        }
+
+    @staticmethod
+    def _sites(connection: Any) -> dict[str, Any]:
+        meta = connection.metadata or {}
+        return {
+            "available": [
+                {k: s.get(k) for k in ("cloud_id", "site_url", "name")}
+                for s in meta.get("sites") or []
+            ],
+            "selected": meta.get("cloud_id"),
+            "site_url": meta.get("site_url"),
         }
 
     def _times(self, ctx: AccessContext, connection_id: UUID) -> dict[str, Any]:
@@ -409,14 +472,20 @@ class IntegrationService:
         if not self.fake and provider is Provider.GOOGLE_DOCS:
             return self._google_call(ctx)
         if not self.fake:
-            raise IntegrationError(
-                501,
-                "live_connect_pending",
-                "Live connection for this provider is not available yet.",
-            )
+            return self.jira.start(ctx)
         identity = f"fake-{provider.value}-{str(ctx.user_id)[:8]}"
         metadata = (
-            {"cloud_id": fakes.JIRA_CLOUD_ID, "site_url": fakes.JIRA_SITE}
+            {
+                "cloud_id": fakes.JIRA_CLOUD_ID,
+                "site_url": fakes.JIRA_SITE,
+                "sites": [
+                    {
+                        "cloud_id": fakes.JIRA_CLOUD_ID,
+                        "site_url": fakes.JIRA_SITE,
+                        "name": "nt-demo",
+                    }
+                ],
+            }
             if provider is Provider.JIRA
             else {}
         )
@@ -550,6 +619,8 @@ class IntegrationService:
                 ) from exc
         if provider is Provider.GOOGLE_DOCS and not self.fake:
             credential = self._docs_token(ctx, connection)
+        if provider is Provider.JIRA and connection is not None and not connection.fake:
+            credential = self._jira_token(ctx, connection)
         adapter = self._adapter(provider)
         pctx = ProviderContext(
             ctx.tenant_id,
@@ -658,11 +729,14 @@ class IntegrationService:
     ) -> dict[str, Any]:
         model = REQUEST_MODELS[provider]
         request = model.model_validate(body)
+        if isinstance(request, WebSearchRequest):
+            # A preview spends only a preview approval, whatever the body says.
+            request = request.model_copy(update={"purpose": "preview"})
         operation = Operation(request.operation)  # type: ignore[attr-defined]
         return self.read(ctx, operation, request)
 
     def read(
-        self, ctx: AccessContext, operation: Operation, request: Any, *, verify_only: bool = False
+        self, ctx: Caller, operation: Operation, request: Any, *, verify_only: bool = False
     ) -> dict[str, Any]:
         provider = OPERATION_PROVIDER_LOOKUP[operation]
         started = time.monotonic()
@@ -686,6 +760,8 @@ class IntegrationService:
         try:
             if provider is Provider.GOOGLE_DOCS and not self.fake:
                 credential = self._docs_token(ctx, grant.connection)
+            if provider is Provider.JIRA and not grant.connection.fake:
+                credential = self._jira_token(ctx, grant.connection)
             pctx = ProviderContext(
                 ctx.tenant_id,
                 ctx.user_id,
@@ -695,7 +771,10 @@ class IntegrationService:
                 grant.refs,
                 credential,
                 grant.connection.fake,
-                self._config(provider, grant.connection.metadata),
+                {
+                    **self._config(provider, grant.connection.metadata),
+                    **({"member_id": grant.external_user_id} if provider is Provider.SLACK else {}),
+                },
                 self.clock(),
                 checkpoint=lambda: self._recheck(ctx, operation, request, grant),
             )
@@ -720,7 +799,14 @@ class IntegrationService:
                     detail_code="changed_during_read",
                 )
             items = (
-                [{"hash": item.content_hash(), "url": item.locator.url} for item in result.evidence]
+                [
+                    {
+                        "hash": item.content_hash(),
+                        "url": item.locator.url,
+                        "ref": item.locator.object_ref,
+                    }
+                    for item in result.evidence
+                ]
                 if verify_only
                 else self._store_evidence(conn, ctx, provider, operation, grant, result.evidence)
             )
@@ -748,11 +834,38 @@ class IntegrationService:
             "detail_code": result.detail_code,
             "fake": grant.connection.fake,
             "evidence": items,
+            # Odoo only: per-currency sums of a whole (not truncated) read; never mixed.
+            "summary": odoo_summary(result.evidence, result.outcome is Outcome.OK)
+            if provider is Provider.ODOO and not verify_only
+            else None,
         }
 
-    def _recheck(
-        self, ctx: AccessContext, operation: Operation, request: Any, grant: Grant
-    ) -> None:
+    def _slack_eligible(self, ctx: Caller, grant: Grant, credential: str) -> str | None:
+        from app.integrations.adapters import Refused, SlackAdapter  # noqa: PLC0415
+        from app.integrations.http import Deadline, ProviderError  # noqa: PLC0415
+
+        adapter: SlackAdapter = self._adapter(Provider.SLACK)
+        pctx = ProviderContext(
+            ctx.tenant_id,
+            ctx.user_id,
+            grant.connection.id,
+            grant.connection.generation,
+            grant.connection.external_account,
+            grant.refs,
+            credential,
+            grant.connection.fake,
+            {**self._config(Provider.SLACK, {}), "member_id": grant.external_user_id},
+            self.clock(),
+        )
+        try:
+            adapter.verify(pctx, Deadline.start(self._budget()))
+        except Refused as exc:
+            return exc.code
+        except ProviderError:
+            return "unavailable"  # fail closed: cannot confirm, so it does not open
+        return None
+
+    def _recheck(self, ctx: Caller, operation: Operation, request: Any, grant: Grant) -> None:
         with self._tx(ctx) as conn:
             try:
                 after = authorize(conn, ctx.user_id, operation, tuple(request.source_ids))
@@ -761,7 +874,7 @@ class IntegrationService:
         if not same_grant(grant, after):
             raise Cancelled("changed")
 
-    def _deny_audit(self, ctx: AccessContext, operation: Operation, code: str) -> None:
+    def _deny_audit(self, ctx: Caller, operation: Operation, code: str) -> None:
         with self._tx(ctx) as conn:
             self._audit(
                 conn,
@@ -772,19 +885,79 @@ class IntegrationService:
                 {"provider": OPERATION_PROVIDER_LOOKUP[operation].value},
             )
 
-    def _check_web(self, conn: Connection, ctx: AccessContext, request: WebSearchRequest) -> None:
-        if request.approved_query_sha256 != query_digest(request.query):
-            raise Denied("query_not_approved")
-        private = (ctx.tenant_slug, ctx.tenant_name, ctx.email, ctx.display_name)
-        if unsafe_query(request.query, private):
+    # -- web search approvals (Codex review) ---------------------------------------------
+
+    def _screen_web(self, conn: Connection, ctx: Caller, query: str) -> None:
+        try:
+            names = private_names(conn, ctx.tenant_slug, ctx.tenant_name)
+        except ScreenIncomplete as exc:
+            raise Denied("query_check_unavailable") from exc
+        names += [ctx.email, ctx.display_name]
+        if screen(query, names).reason is not None:
             raise Denied("query_unsafe")
-        day = conn.execute(
-            text(
-                "SELECT count(*) FROM integration_usage WHERE provider = 'web_search'"
-                " AND used_at > now() - interval '1 day'"
-            ),
-        ).scalar_one()
-        if day >= self.settings.web_search_daily_tenant_budget:
+
+    def approve_web(self, ctx: AccessContext, query: str, purpose: str) -> dict[str, Any]:
+        """Record the employee's consent to send exactly ``query`` to Tavily once.
+
+        Refused before anything is stored when the employee may not search, the query is
+        not safe to send, or today's budget is used up. The text itself is not stored."""
+
+        text_ = " ".join(query.split())
+        now = self.clock()
+        try:
+            with self._tx(ctx) as conn:
+                authorize(conn, ctx.user_id, Operation.WEB_SEARCH)
+                if len(text_) < 3:
+                    raise Denied("query_unsafe")
+                self._screen_web(conn, ctx, text_)
+                used, budget = self._web_quota(conn, ctx)
+                approval = uuid.uuid4()
+                conn.execute(
+                    text(
+                        "INSERT INTO integration_web_approvals (id, tenant_id, user_id,"
+                        " query_sha256, provider, destination, purpose, created_at, expires_at)"
+                        " VALUES (:id, :t, :u, :h, 'web_search', :d, :p, :now, :exp)"
+                    ),
+                    {
+                        "id": approval,
+                        "t": ctx.tenant_id,
+                        "u": ctx.user_id,
+                        "h": query_digest(text_),
+                        "d": WEB_DESTINATION,
+                        "p": purpose,
+                        "now": now,
+                        "exp": now + WEB_APPROVAL_TTL,
+                    },
+                )
+                self._audit(conn, ctx, "web.search", "allow", "approved", {"purpose": purpose})
+        except Denied as exc:
+            self._deny_audit(ctx, Operation.WEB_SEARCH, exc.code)
+            raise denied(exc.code) from exc
+        return {
+            "approval_id": str(approval),
+            "query": text_,
+            "provider": "Tavily",
+            "destination": WEB_DESTINATION,
+            "credits": 1,
+            "purpose": purpose,
+            "expires_at": (now + WEB_APPROVAL_TTL).isoformat(),
+            "used_today": used,
+            "daily_budget": budget,
+        }
+
+    def _web_quota(self, conn: Connection, ctx: Caller) -> tuple[int, int]:
+        """Tenant day and user hour counts, refused when either limit is reached."""
+
+        budget = self.settings.web_search_daily_tenant_budget
+        day = int(
+            conn.execute(
+                text(
+                    "SELECT count(*) FROM integration_usage WHERE provider = 'web_search'"
+                    " AND used_at > now() - interval '1 day'"
+                ),
+            ).scalar_one()
+        )
+        if day >= budget:
             raise Denied("quota_exhausted")
         hour = conn.execute(
             text(
@@ -795,6 +968,46 @@ class IntegrationService:
         ).scalar_one()
         if hour >= self.settings.web_search_hourly_user_limit:
             raise Denied("user_rate_limited")
+        return day, budget
+
+    def _check_web(self, conn: Connection, ctx: Caller, request: WebSearchRequest) -> None:
+        """Before the one outbound call: screen again, then, serialized per tenant across
+        every worker (transaction advisory lock), check quota, consume the approval and
+        reserve the quota slot in the same transaction. A failure rolls all of it back; a
+        success commits both before Tavily is called, so a reused, concurrent, edited,
+        expired or another user's approval never reaches the network."""
+
+        conn.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+            {"k": f"web_search:{ctx.tenant_id}"},
+        )
+        self._screen_web(conn, ctx, request.query)
+        self._web_quota(conn, ctx)
+        consumed = conn.execute(
+            text(
+                "UPDATE integration_web_approvals SET consumed_at = clock_timestamp()"
+                " WHERE id = :id AND user_id = :u AND provider = 'web_search'"
+                " AND destination = :d AND purpose = :p AND query_sha256 = :h"
+                " AND consumed_at IS NULL AND expires_at > :now RETURNING id"
+            ),
+            {
+                "id": request.approval_id,
+                "u": ctx.user_id,
+                "d": WEB_DESTINATION,
+                "p": request.purpose,
+                "h": query_digest(request.query),
+                "now": self.clock(),
+            },
+        ).first()
+        if consumed is None:
+            used = conn.execute(
+                text(
+                    "SELECT 1 FROM integration_web_approvals WHERE id = :id AND user_id = :u"
+                    " AND consumed_at IS NOT NULL"
+                ),
+                {"id": request.approval_id, "u": ctx.user_id},
+            ).first()
+            raise Denied("approval_used" if used else "query_not_approved")
         conn.execute(
             text(
                 "INSERT INTO integration_usage (tenant_id, user_id, provider)"
@@ -806,7 +1019,7 @@ class IntegrationService:
     def _store_evidence(
         self,
         conn: Connection,
-        ctx: AccessContext,
+        ctx: Caller,
         provider: Provider,
         operation: Operation,
         grant: Grant,
@@ -828,9 +1041,10 @@ class IntegrationService:
                 text(
                     "INSERT INTO integration_evidence (id, tenant_id, user_id, provider, operation,"
                     " connection_id, generation, source_id, object_ref, locator, content_hash,"
-                    " classification, evidence_kind, observed_at, session_only, expires_at)"
+                    " classification, evidence_kind, observed_at, session_only, expires_at,"
+                    " verified_at)"
                     " VALUES (:id, :t, :u, :p, :o, :c, :g, :s, :r, CAST(:l AS jsonb), :h, :cl,"
-                    " :k, :at, :so, :exp)"
+                    " :k, :at, :so, :exp, :now)"
                 ),
                 {
                     "id": evidence_id,
@@ -849,6 +1063,7 @@ class IntegrationService:
                     "at": item.observed_at,
                     "so": provider in SESSION_ONLY,
                     "exp": now + EVIDENCE_TTL,
+                    "now": now,
                 },
             )
             out.append(_evidence_view(evidence_id, item, classification))
@@ -864,7 +1079,146 @@ class IntegrationService:
         }.get(provider)
         return grant.sources.get(ref) if ref else None
 
-    def recheck_evidence(self, ctx: AccessContext, evidence_id: UUID) -> dict[str, Any]:
+    # -- remote re-verification (Codex review) ------------------------------------------
+
+    def reverify(self, ctx: Caller, evidence_ids: list[str]) -> str | None:
+        """Ask each remote-access provider whether the owner may still see the objects
+        behind stored evidence, before a stored brief is replayed or opened.
+
+        Confirmed evidence gets ``verified_at = now``; anything refused, unreachable or
+        failing gets the epoch, so ``evidence_still_allowed`` hides it at once (also on a
+        timeout). Returns None when everything was confirmed, else the first reason."""
+
+        wanted = sorted({str(i) for i in evidence_ids})
+        if not wanted:
+            return None
+        with self._tx(ctx) as conn:
+            rows = conn.execute(
+                text(
+                    "SELECT id, provider, operation, object_ref, source_id, locator"
+                    " FROM integration_evidence WHERE id = ANY(CAST(:ids AS uuid[]))"
+                    " AND user_id = :u AND provider = ANY(:p)"
+                ),
+                {"ids": wanted, "u": ctx.user_id, "p": sorted(p.value for p in REMOTE_ACCESS)},
+            ).all()
+        by_provider: dict[Provider, list[Any]] = {}
+        for row in rows:
+            by_provider.setdefault(Provider(row.provider), []).append(row)
+        first: str | None = None
+        for provider, group in by_provider.items():
+            try:
+                verdicts = self._remote_check(ctx, provider, group)
+            except Exception:
+                logger.warning("evidence_reverify_failed", extra={"provider": provider.value})
+                verdicts = {row.id: "unavailable" for row in group}
+            self._mark_verified(ctx, verdicts)
+            for row in group:
+                reason = verdicts.get(row.id, "unverified")
+                if reason is not None and first is None:
+                    first = reason
+        return first
+
+    def _mark_verified(self, ctx: Caller, verdicts: dict[Any, str | None]) -> None:
+        ok = [str(i) for i, reason in verdicts.items() if reason is None]
+        bad = [str(i) for i, reason in verdicts.items() if reason is not None]
+        with self._tx(ctx) as conn:
+            for ids, at in ((ok, self.clock()), (bad, EPOCH)):
+                if ids:
+                    conn.execute(
+                        text(
+                            "UPDATE integration_evidence SET verified_at = :at"
+                            " WHERE id = ANY(CAST(:ids AS uuid[])) AND user_id = :u"
+                        ),
+                        {"at": at, "ids": ids, "u": ctx.user_id},
+                    )
+
+    def _remote_check(
+        self, ctx: Caller, provider: Provider, rows: list[Any]
+    ) -> dict[Any, str | None]:
+        """Per evidence row: None when the provider confirms access now, else a reason.
+        A provider without a remote check here fails closed."""
+
+        check = {
+            Provider.GOOGLE_DOCS: self._docs_still_shared,
+            Provider.JIRA: self._jira_issues_visible,
+            Provider.SLACK: self._slack_still_member,
+        }.get(provider)
+        if check is None:
+            return {row.id: "no_remote_check" for row in rows}
+        return check(ctx, rows)
+
+    def _slack_still_member(self, ctx: Caller, rows: list[Any]) -> dict[Any, str | None]:
+        """Membership, identity, workspace and channel eligibility can all change at Slack
+        without any change here: the full eligibility check runs again (fail closed)."""
+
+        with self._tx(ctx) as conn:
+            try:
+                grant = authorize(conn, ctx.user_id, Operation.SLACK_HISTORY)
+            except Denied as exc:
+                return {row.id: exc.code for row in rows}
+            credential = self._credential(conn, Provider.SLACK, grant.connection)
+        reason = self._slack_eligible(ctx, grant, credential)
+        return {row.id: reason for row in rows}
+
+    def _jira_issues_visible(self, ctx: Caller, rows: list[Any]) -> dict[Any, str | None]:
+        """Each stored issue must still be returned to this user's own grant by a fixed
+        ``key in (...)`` search over allowlisted projects (no stored text is trusted)."""
+
+        keys = sorted({row.object_ref for row in rows if _ISSUE_KEY.fullmatch(row.object_ref)})
+        out: dict[Any, str | None] = {
+            row.id: "invalid_reference" for row in rows if row.object_ref not in keys
+        }
+        visible: set[str] = set()
+        reason: str | None = None
+        for start in range(0, len(keys), 20):
+            chunk = tuple(keys[start : start + 20])
+            projects = tuple(sorted({k.split("-")[0] for k in chunk}))[:3]
+            try:
+                result = self.read(
+                    ctx,
+                    Operation.JIRA_SEARCH,
+                    JiraSearchRequest(projects=projects, issue_keys=chunk, limit=20),
+                    verify_only=True,
+                )
+            except IntegrationError as exc:
+                reason = exc.code
+                break
+            if result["outcome"] not in ("ok", "empty"):
+                reason = str(result["outcome"])
+                break
+            visible |= {str(e["ref"]) for e in result["evidence"]}
+        for row in rows:
+            if row.id in out:
+                continue
+            if reason is not None:
+                out[row.id] = reason
+            else:
+                out[row.id] = None if row.object_ref in visible else "issue_not_visible"
+        return out
+
+    def _docs_still_shared(self, ctx: Caller, rows: list[Any]) -> dict[Any, str | None]:
+        out: dict[Any, str | None] = {}
+        for document in sorted({row.object_ref for row in rows}):
+            mine = [row for row in rows if row.object_ref == document]
+            source = next((row.source_id for row in mine if row.source_id), None)
+            try:
+                result = self.read(
+                    ctx,
+                    Operation.DOCS_READ,
+                    DocsReadRequest(document=document, source_ids=(source,) if source else ()),
+                    verify_only=True,
+                )
+                reason = (
+                    None
+                    if result["outcome"] in ("ok", "empty", "truncated")
+                    else str(result["outcome"])
+                )
+            except IntegrationError as exc:
+                reason = exc.code
+            out.update({row.id: reason for row in mine})
+        return out
+
+    def recheck_evidence(self, ctx: Caller, evidence_id: UUID) -> dict[str, Any]:
         """Before a citation opens: is this evidence still the caller's to see?"""
 
         with self._tx(ctx) as conn:
@@ -908,15 +1262,19 @@ class IntegrationService:
                     verify_only=True,
                 )
             except IntegrationError:
+                self._mark_verified(ctx, {evidence_id: "revoked"})
                 return {"state": "revoked"}
+            readable = current["outcome"] in ("ok", "empty", "truncated")
+            self._mark_verified(ctx, {evidence_id: None if readable else "revoked"})
             for candidate in current["evidence"]:
                 if candidate["hash"] == row.content_hash:
                     return {"state": "valid", "url": candidate["url"]}
-            return {
-                "state": "changed"
-                if current["outcome"] in ("ok", "empty", "truncated")
-                else "revoked"
-            }
+            return {"state": "changed" if readable else "revoked"}
+        if Provider(row.provider) in REMOTE_ACCESS:
+            # Never hand out a stored link before the provider confirms access now.
+            reason = self.reverify(ctx, [str(evidence_id)])
+            if reason is not None:
+                return {"state": "revoked", "reason": reason}
         return {"state": "valid", "url": (row.locator or {}).get("url")}
 
 

@@ -1,12 +1,13 @@
 // ADR 1001 PR 0: consultant integration cards, outcomes, request bodies and the web search
 // approval digest, against mocked fetch.
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { afterEach, test } from "node:test";
 import {
-  approvedQueryDigest,
+  approvalText,
   cardView,
   integrations,
+  liveAvailability,
+  odooTotalText,
   outcomeText,
   previewBody,
   PROVIDERS,
@@ -60,12 +61,28 @@ test("every state has a card and a missing status breaks only its own card", () 
   assert.equal(cardView(status({ state: "error" })).tone, "crit");
 });
 
-test("personal Docs supports live consent, while Jira is still offline", () => {
+test("personal Docs and Jira both connect through the provider's own consent", () => {
   const docs = { provider: "google_docs" as const, scope: "user" as const, operations: { "docs.read_document": true }, connection: null };
   assert.deepEqual(cardView(status({ ...docs, state: "setup_needed" })).actions, ["connect"]);
-  assert.deepEqual(cardView(status({ ...docs, provider:"jira", state:"setup_needed" })).actions, []);
+  assert.deepEqual(cardView(status({ ...docs, provider:"jira", state:"setup_needed" })).actions, ["connect"]);
   assert.deepEqual(cardView(status({ ...docs, state: "setup_needed", fake: true })).actions, ["connect"]);
   assert.match(cardView(status({ ...docs, state: "connected", fake: true, can_disconnect: true })).label, /Fake/);
+});
+
+test("Jira reads wait for an approved account and a chosen site", () => {
+  const jira = { provider: "jira" as const, scope: "user" as const, operations: { "jira.search_issues": true }, can_disconnect: true };
+  const site = { cloud_id: "11111111-2222-4333-8444-555555555555", site_url: "https://nt-demo.atlassian.net", name: "nt-demo" };
+  const waiting = cardView(status({ ...jira, state: "connected", identity_mapped: false }));
+  assert.equal(waiting.label, "Waiting for approval");
+  assert.deepEqual(waiting.actions, ["disconnect"]);
+  const choose = cardView(status({ ...jira, state: "connected", identity_mapped: true, sites: { available: [site], selected: null, site_url: null } }));
+  assert.equal(choose.label, "Choose a site");
+  assert.ok(!choose.actions.includes("preview"));
+  const ready = cardView(status({ ...jira, state: "connected", identity_mapped: true, sites: { available: [site], selected: site.cloud_id, site_url: site.site_url } }));
+  assert.ok(ready.actions.includes("preview"));
+  assert.match(ready.detail, /nt-demo\.atlassian\.net/);
+  const expired = cardView(status({ ...jira, state: "expired" }));
+  assert.ok(expired.actions.includes("connect"));
 });
 
 test("disconnect distinguishes local unlink from remote revocation", () => {
@@ -93,12 +110,38 @@ test("request bodies carry no identity, origin or passthrough fields", () => {
   }
 });
 
-test("the approval digest is the SHA-256 of the exact trimmed query", async () => {
-  const query = "  Saudi Arabia business registration official guidance ";
-  const expected = createHash("sha256").update(query.trim()).digest("hex");
-  const digest = await approvedQueryDigest(query);
-  assert.equal(digest, expected);
-  assert.deepEqual(webSearchBody(query, digest), { query: query.trim(), approved_query_sha256: expected, count: 5 });
+test("a web preview sends the server's approval ID with the exact approved text", () => {
+  const query = "  Saudi Arabia   business registration official guidance ";
+  assert.equal(approvalText(query), "Saudi Arabia business registration official guidance");
+  const body = webSearchBody({ query: approvalText(query), approval_id: "11111111-1111-4111-8111-111111111111" });
+  assert.deepEqual(body, {
+    query: "Saudi Arabia business registration official guidance",
+    approval_id: "11111111-1111-4111-8111-111111111111",
+    count: 5,
+  });
+  assert.equal("approved_query_sha256" in body, false); // a client hash is no approval
+});
+
+test("approving asks the server, which screens the text first", async () => {
+  const calls: { url: string; init: RequestInit }[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    calls.push({ url, init });
+    return new Response(JSON.stringify({ error: { code: "query_unsafe", message: "x", request_id: null } }), {
+      status: 403,
+      headers: { "Content-Type": "application/json" },
+    });
+  }) as typeof fetch;
+  try {
+    await assert.rejects(integrations.approveWeb("tok", " NileTech  Riyadh ", "preview"), (e: unknown) => (e as { code?: string }).code === "query_unsafe");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  assert.equal(calls.length, 1);
+  const [call] = calls;
+  assert.ok(call);
+  assert.match(call.url, /\/api\/v1\/connectors\/web_search\/approvals$/);
+  assert.deepEqual(JSON.parse(String(call.init.body)), { query: "NileTech Riyadh", purpose: "preview" });
 });
 
 test("preview posts to the provider route with the bearer token only", async () => {
@@ -113,4 +156,56 @@ test("preview posts to the provider route with the bearer token only", async () 
   assert.match(url, /\/api\/v1\/connectors\/jira\/preview$/);
   assert.equal(init.method, "POST");
   assert.equal(new Headers(init.headers).get("Authorization"), "Bearer tok");
+});
+
+test("odoo totals read per currency and never claim totals for partial reads", () => {
+  assert.equal(
+    odooTotalText({ document: "customer_invoice", currency: "USD", count: 1, amount_untaxed: "1000.00", amount_tax: "150.00", amount_total: "1150.00", amount_residual: "750.00" }),
+    "1 customer invoice · USD · 1,000.00 before tax · 1,150.00 total · 750.00 open",
+  );
+  assert.equal(
+    odooTotalText({ document: "sales_order", currency: "EUR", count: 2, amount_untaxed: "10.00", amount_tax: "0.00", amount_total: "10.00" }),
+    "2 confirmed sales orders · EUR · 10.00 before tax · 10.00 total",
+  );
+  const body = previewBody("odoo", "odoo.read_sales_orders", new Date("2027-03-15T12:00:00Z"));
+  assert.deepEqual(body, { operation: "odoo.read_sales_orders", date_from: "2026-03-15", date_to: "2027-03-15", limit: 80 });
+  assert.equal(previewBody("odoo", "anything", new Date("2027-03-15T12:00:00Z")).operation, "odoo.read_invoices");
+});
+
+test("live availability needs a connected provider with an allowed operation", () => {
+  const avail = liveAvailability({
+    fake: true,
+    providers: {
+      odoo: status({ provider: "odoo", state: "connected", operations: { "odoo.read_invoices": false, "odoo.read_sales_orders": true } }),
+      jira: status({ provider: "jira", state: "setup_needed" }),
+      slack: status({ provider: "slack", state: "connected", operations: { "slack.read_channel_history": false } }),
+    },
+  });
+  assert.equal(avail.odoo, true);
+  assert.equal(avail.jira, false);
+  assert.equal(avail.slack, false);
+  assert.equal(avail.web_search, false);
+});
+
+test("web search approval names Tavily, the exact text and the cost, and any edit voids it", async () => {
+  const { approvalCovers, webApprovalText } = await import("../src/consultant.js");
+  const text = webApprovalText("  Saudi commercial registration steps ");
+  assert.match(text, /“Saudi commercial registration steps”/);
+  assert.match(text, /Tavily \(api\.tavily\.com\)/);
+  assert.match(text, /1 search credit/);
+  assert.doesNotMatch(text, /Brave/);
+  const { webRefusal } = await import("../src/consultant.js");
+  assert.match(webRefusal("query_unsafe"), /Not sent/);
+  assert.match(webRefusal("approval_used"), /already used/);
+  const now = Date.parse("2027-03-15T12:00:00Z");
+  const approval = {
+    query: "Saudi commercial registration steps",
+    approval_id: "11111111-1111-4111-8111-111111111111",
+    expires_at: "2027-03-15T12:10:00Z",
+  };
+  assert.equal(approvalCovers(approval, " Saudi commercial registration steps ", now), true);
+  assert.equal(approvalCovers(approval, "Saudi commercial registration steps 2027", now), false);
+  assert.equal(approvalCovers(null, "anything here", now), false);
+  // An expired approval covers nothing: the employee approves again.
+  assert.equal(approvalCovers(approval, "Saudi commercial registration steps", now + 11 * 60000), false);
 });

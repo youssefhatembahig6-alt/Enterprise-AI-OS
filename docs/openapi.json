@@ -533,7 +533,7 @@
       },
       "ConsultantInput": {
         "additionalProperties": false,
-        "description": "Optional structure for a consultant question. Sources can only narrow what the\nserver would use; web search is never a consultant source in PR 1.",
+        "description": "Optional structure for a consultant question. Sources can only narrow what the\nserver would use; live connectors are read only when listed here, and only through\nthe employee's own access.",
         "properties": {
           "alternatives": {
             "items": {
@@ -594,11 +594,16 @@
                   "enum": [
                     "documents",
                     "policies",
-                    "sales_reports"
+                    "sales_reports",
+                    "google_docs",
+                    "odoo",
+                    "jira",
+                    "slack",
+                    "web_search"
                   ],
                   "type": "string"
                 },
-                "maxItems": 3,
+                "maxItems": 8,
                 "type": "array"
               },
               {
@@ -606,6 +611,31 @@
               }
             ],
             "title": "Sources"
+          },
+          "web_approval_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Web Approval Id"
+          },
+          "web_query": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 3,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Web Query"
           }
         },
         "title": "ConsultantInput",
@@ -1686,6 +1716,43 @@
           "enabled"
         ],
         "title": "IntegrationSwitchIn",
+        "type": "object"
+      },
+      "JiraMappingIn": {
+        "additionalProperties": false,
+        "description": "Approve one employee's Atlassian account (the ID ``/me`` verified at connect).",
+        "properties": {
+          "external_user_id": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9:_-]{5,127}$",
+            "title": "External User Id",
+            "type": "string"
+          },
+          "user_id": {
+            "format": "uuid",
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id",
+          "external_user_id"
+        ],
+        "title": "JiraMappingIn",
+        "type": "object"
+      },
+      "JiraSiteIn": {
+        "additionalProperties": false,
+        "properties": {
+          "cloud_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Cloud Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cloud_id"
+        ],
+        "title": "JiraSiteIn",
         "type": "object"
       },
       "LivenessResponse": {
@@ -3624,6 +3691,31 @@
         ],
         "title": "VersionRef",
         "type": "object"
+      },
+      "WebApprovalIn": {
+        "additionalProperties": false,
+        "properties": {
+          "purpose": {
+            "enum": [
+              "preview",
+              "consultant"
+            ],
+            "title": "Purpose",
+            "type": "string"
+          },
+          "query": {
+            "maxLength": 200,
+            "minLength": 3,
+            "title": "Query",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query",
+          "purpose"
+        ],
+        "title": "WebApprovalIn",
+        "type": "object"
       }
     },
     "securitySchemes": {
@@ -5342,6 +5434,104 @@
           }
         ],
         "summary": "Admin Overview",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
+    "/api/v1/admin/integrations/jira-mappings": {
+      "put": {
+        "operationId": "admin_jira_map_api_v1_admin_integrations_jira_mappings_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JiraMappingIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Admin Jira Map Api V1 Admin Integrations Jira Mappings Put",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Admin Jira Map",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
+    "/api/v1/admin/integrations/jira-mappings/{user_id}": {
+      "delete": {
+        "operationId": "admin_jira_unmap_api_v1_admin_integrations_jira_mappings__user_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "User Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Admin Jira Unmap Api V1 Admin Integrations Jira Mappings  User Id  Delete",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Admin Jira Unmap",
         "tags": [
           "integrations"
         ]
@@ -7570,6 +7760,54 @@
         ]
       }
     },
+    "/api/v1/connectors/jira/site": {
+      "put": {
+        "operationId": "jira_site_api_v1_connectors_jira_site_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JiraSiteIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Jira Site Api V1 Connectors Jira Site Put",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Jira Site",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
     "/api/v1/connectors/sources/{source_id}": {
       "delete": {
         "operationId": "remove_source_api_v1_connectors_sources__source_id__delete",
@@ -7643,6 +7881,55 @@
           }
         ],
         "summary": "All Status",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
+    "/api/v1/connectors/web_search/approvals": {
+      "post": {
+        "description": "The employee approves sending exactly this text to Tavily once (1 credit). Refused\nwith nothing stored when the query is not safe, search is not allowed or the budget\nis used; otherwise a single-use approval valid for 10 minutes.",
+        "operationId": "approve_web_query_api_v1_connectors_web_search_approvals_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebApprovalIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Approve Web Query Api V1 Connectors Web Search Approvals Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Approve Web Query",
         "tags": [
           "integrations"
         ]
@@ -10442,6 +10729,90 @@
         "summary": "Callback",
         "tags": [
           "google"
+        ]
+      }
+    },
+    "/connectors/jira/callback": {
+      "get": {
+        "operationId": "jira_callback_connectors_jira_callback_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "State"
+            }
+          },
+          {
+            "in": "query",
+            "name": "code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 2048,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Code"
+            }
+          },
+          {
+            "in": "query",
+            "name": "error",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 100,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Error"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Jira Callback",
+        "tags": [
+          "integrations"
         ]
       }
     },
