@@ -11,6 +11,7 @@ from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Protocol
 from uuid import UUID
 
@@ -237,6 +238,14 @@ def content_decision(conn: Any, user_id: UUID, run: store.RunRow) -> Decision:
             return Decision.deny(Reason.NO_GRANT)
         if not pack_enabled(conn, "consultant"):
             return Decision.deny(Reason.NO_GRANT)
+        # PR 3: live connector evidence the brief used must still be the owner's to see
+        # (switch, policy, connection generation, allowlisted object, 12-hour lifetime).
+        connector_ids = list((run.result or {}).get("connector_evidence") or [])
+        if connector_ids:
+            from app.integrations.policy import evidence_still_allowed  # noqa: PLC0415
+
+            if evidence_still_allowed(conn, user_id, connector_ids, datetime.now(UTC)):
+                return Decision.deny(Reason.RESOURCE_INACTIVE)
         if run.resource_id is not None:
             decision = authorize_dataset(conn, user_id, run.resource_id)
             if not decision.allowed:

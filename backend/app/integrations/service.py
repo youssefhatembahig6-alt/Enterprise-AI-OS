@@ -19,7 +19,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Protocol
 from uuid import UUID
 
 import httpx
@@ -30,7 +30,7 @@ from app.db.engine import tenant_transaction
 from app.google.service import GoogleError, GoogleService, GoogleUnavailable
 from app.google.wiring import build_google
 from app.integrations import fakes
-from app.integrations.adapters import build_adapters
+from app.integrations.adapters import build_adapters, odoo_summary
 from app.integrations.contracts import (
     PROVIDER_OPERATIONS,
     PROVIDER_SCOPE,
@@ -125,6 +125,28 @@ def unsafe_query(query: str, private_terms: tuple[str, ...]) -> bool:
     return any(term and term.lower() in lowered for term in private_terms)
 
 
+class Caller(Protocol):
+    """Who a read is for: a signed-in request (``AccessContext``) or a consultant run
+    acting for its owner (``app.consultant.connectors.Caller``). Never a browser value."""
+
+    @property
+    def tenant_id(self) -> UUID: ...
+    @property
+    def user_id(self) -> UUID: ...
+    @property
+    def request_id(self) -> str | None: ...
+    @property
+    def session_id(self) -> UUID: ...
+    @property
+    def tenant_slug(self) -> str: ...
+    @property
+    def tenant_name(self) -> str: ...
+    @property
+    def email(self) -> str: ...
+    @property
+    def display_name(self) -> str: ...
+
+
 class IntegrationService:
     def __init__(
         self,
@@ -150,7 +172,7 @@ class IntegrationService:
 
     # -- helpers ---------------------------------------------------------------------
 
-    def _tx(self, ctx: AccessContext) -> Any:
+    def _tx(self, ctx: Caller) -> Any:
         return tenant_transaction(self.engine, ctx.tenant_id, ctx.user_id)
 
     def _budget(self) -> Budget:
@@ -210,7 +232,7 @@ class IntegrationService:
         except GoogleError as exc:
             raise IntegrationError(exc.status, exc.code, exc.message) from exc
 
-    def _docs_token(self, ctx: AccessContext, connection: Any) -> str:
+    def _docs_token(self, ctx: Caller, connection: Any) -> str:
         if connection.fake or self.fake or self.google.unavailable_reason(ctx.tenant_slug):
             raise denied("setup_needed")
         try:
@@ -258,7 +280,7 @@ class IntegrationService:
     def _audit(
         self,
         conn: Connection,
-        ctx: AccessContext,
+        ctx: Caller,
         action: str,
         decision: str,
         reason: str,
@@ -662,7 +684,7 @@ class IntegrationService:
         return self.read(ctx, operation, request)
 
     def read(
-        self, ctx: AccessContext, operation: Operation, request: Any, *, verify_only: bool = False
+        self, ctx: Caller, operation: Operation, request: Any, *, verify_only: bool = False
     ) -> dict[str, Any]:
         provider = OPERATION_PROVIDER_LOOKUP[operation]
         started = time.monotonic()
@@ -748,11 +770,13 @@ class IntegrationService:
             "detail_code": result.detail_code,
             "fake": grant.connection.fake,
             "evidence": items,
+            # Odoo only: per-currency sums of a whole (not truncated) read; never mixed.
+            "summary": odoo_summary(result.evidence, result.outcome is Outcome.OK)
+            if provider is Provider.ODOO and not verify_only
+            else None,
         }
 
-    def _recheck(
-        self, ctx: AccessContext, operation: Operation, request: Any, grant: Grant
-    ) -> None:
+    def _recheck(self, ctx: Caller, operation: Operation, request: Any, grant: Grant) -> None:
         with self._tx(ctx) as conn:
             try:
                 after = authorize(conn, ctx.user_id, operation, tuple(request.source_ids))
@@ -761,7 +785,7 @@ class IntegrationService:
         if not same_grant(grant, after):
             raise Cancelled("changed")
 
-    def _deny_audit(self, ctx: AccessContext, operation: Operation, code: str) -> None:
+    def _deny_audit(self, ctx: Caller, operation: Operation, code: str) -> None:
         with self._tx(ctx) as conn:
             self._audit(
                 conn,
@@ -772,7 +796,7 @@ class IntegrationService:
                 {"provider": OPERATION_PROVIDER_LOOKUP[operation].value},
             )
 
-    def _check_web(self, conn: Connection, ctx: AccessContext, request: WebSearchRequest) -> None:
+    def _check_web(self, conn: Connection, ctx: Caller, request: WebSearchRequest) -> None:
         if request.approved_query_sha256 != query_digest(request.query):
             raise Denied("query_not_approved")
         private = (ctx.tenant_slug, ctx.tenant_name, ctx.email, ctx.display_name)
@@ -806,7 +830,7 @@ class IntegrationService:
     def _store_evidence(
         self,
         conn: Connection,
-        ctx: AccessContext,
+        ctx: Caller,
         provider: Provider,
         operation: Operation,
         grant: Grant,
@@ -864,7 +888,7 @@ class IntegrationService:
         }.get(provider)
         return grant.sources.get(ref) if ref else None
 
-    def recheck_evidence(self, ctx: AccessContext, evidence_id: UUID) -> dict[str, Any]:
+    def recheck_evidence(self, ctx: Caller, evidence_id: UUID) -> dict[str, Any]:
         """Before a citation opens: is this evidence still the caller's to see?"""
 
         with self._tx(ctx) as conn:

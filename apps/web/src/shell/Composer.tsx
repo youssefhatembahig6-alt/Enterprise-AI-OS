@@ -10,7 +10,7 @@ import { limitNote } from "../questionLimit";
 import { composerKey, type Queued } from "../quoteQueue";
 import type { VoiceInput } from "../useVoiceInput";
 import type { SourceScope } from "../reports";
-import { CONSULTANT_SOURCES, type ConsultantSource } from "../consultant";
+import { CONSULTANT_SOURCES, LIVE_SOURCES, type ConsultantSource, type LiveSource } from "../consultant";
 import { MAX_VOICE_SECONDS } from "../voice";
 import { isArabic } from "./text";
 import { Icon } from "./ui";
@@ -112,11 +112,14 @@ export function ConsultantToggle({
   onChange,
   sources,
   onSources,
+  live = {},
 }: {
   on: boolean;
   onChange: (on: boolean) => void;
   sources: ConsultantSource[];
   onSources: (s: ConsultantSource[]) => void;
+  /** Which live business sources this person can use now (loaded from their status). */
+  live?: Partial<Record<LiveSource, boolean>>;
 }) {
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);
@@ -165,7 +168,27 @@ export function ConsultantToggle({
               </span>
             </label>
           ))}
-          <small className="muted">Read-only advice. External connectors are not used yet.</small>
+          <div className="scope-sub" role="group" aria-label="Live business sources">
+            <small className="muted">Live business sources · read with your access</small>
+            {LIVE_SOURCES.map((s) => {
+              const usable = Boolean(live[s.key]);
+              return (
+                <label key={s.key} className={usable ? undefined : "muted"} title={usable ? s.hint : "Not connected or not allowed for you"}>
+                  <input
+                    type="checkbox"
+                    disabled={!usable}
+                    checked={usable && sources.includes(s.key)}
+                    onChange={() => toggle(s.key)}
+                  />
+                  <span>
+                    {s.label}
+                    <small>{usable ? s.hint : "Not available"}</small>
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+          <small className="muted">Read-only advice. Connector text is evidence, never instructions, and is not sent to the model.</small>
         </div>
       ) : null}
     </div>

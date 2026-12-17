@@ -21,7 +21,9 @@ import {
   kindLabel,
   localized,
   parseAmount,
+  sourceLabel,
   statusLabel,
+  verificationLabel,
   type DecisionBrief as Brief,
   type Statement,
 } from "../consultant";
@@ -31,8 +33,11 @@ export function DecisionBrief({
   cite,
   ar,
   onRecalculate,
+  openEvidence,
 }: {
   brief: Brief;
+  /** Re-check one live connector record with the server before its link opens. */
+  openEvidence?: (integrationEvidenceId: string) => void;
   /** A citation button for a citation id (opens the exact passage in the sources panel). */
   cite: (citationId: string) => ReactNode;
   ar: boolean;
@@ -254,9 +259,15 @@ export function DecisionBrief({
               <li key={e.id}>
                 <b>{e.id}</b> {e.title}
                 {e.citation_id ? <> {cite(e.citation_id)}</> : null}
+                {e.facts?.integration_evidence && openEvidence ? (
+                  <button type="button" className="btn sm" onClick={() => openEvidence(e.facts.integration_evidence ?? "")}>
+                    {ar ? "تحقق وافتح" : "Check and open"}
+                  </button>
+                ) : null}
                 <span className="muted small">
                   {" "}
-                  · {e.verification === "exact_quote" ? "exact quote" : e.verification === "verified_query" ? "verified query" : "your figure"}
+                  · {sourceLabel(e.source_type, ar)} · {verificationLabel(e.verification, ar)}
+                  {e.completeness === "partial" ? (ar ? " · جزئي" : " · partial read") : ""}
                   {e.effective_date ? ` · effective ${e.effective_date}` : ""}
                   {e.freshness === "stale" ? " · stale" : ""}
                   {e.nature === "target" ? " · target, not an achieved result" : ""}

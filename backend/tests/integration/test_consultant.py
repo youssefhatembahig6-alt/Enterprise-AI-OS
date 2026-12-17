@@ -975,3 +975,191 @@ def test_migration_0034_round_trip_and_shared_connection_cannot_enable_docs() ->
             assert owner_exec(db, column).scalar_one() == 0
             command.upgrade(config, "0034_personal_docs")
         assert owner_exec(db, column).scalar_one() == 2
+
+
+# -- PR 3: live business sources (Odoo; Docs costs) through the consultant -----------------
+
+
+@pytest.fixture
+def live(env: Env, monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., None]]:
+    """Switch connectors on with policies and sources; the scenario clock (15 March 2027)
+    for the run and the integration service. Everything is reset afterwards."""
+
+    from app.integrations import fakes
+
+    tenant = env.db.foundation.tenants["niletech"].id
+    service = env.client.app.state.integrations  # type: ignore[attr-defined]
+    monkeypatch.setattr(service, "clock", fakes.fixed_now)
+    monkeypatch.setattr(env.workflow, "_now", fakes.fixed_now)
+    monkeypatch.setattr(service.fake_providers, "phased_cost", "1,720,000")
+    assert env.workflow.integrations is service  # one service for the API and the runner
+
+    def on(provider: str, policies: dict[str, list[str]], source: str | None = None) -> None:
+        owner_exec(
+            env.db,
+            "UPDATE tenant_settings SET enabled_connectors = array_append("
+            " array_remove(enabled_connectors, :p), :p) WHERE tenant_id = :t",
+            {"p": provider, "t": tenant},
+        )
+        for operation, groups in policies.items():
+            owner_exec(
+                env.db,
+                "INSERT INTO integration_policies (tenant_id, provider, operation, enabled,"
+                " allowed_groups) VALUES (:t, :p, :o, true, :g) ON CONFLICT (tenant_id,"
+                " operation) DO UPDATE SET enabled = true, allowed_groups = EXCLUDED.allowed_groups",
+                {"t": tenant, "p": provider, "o": operation, "g": groups},
+            )
+        if source is not None:
+            r = env.client.post(
+                "/api/v1/admin/integrations/sources",
+                json={
+                    "provider": provider,
+                    "external_ref": source,
+                    "label": "Demo",
+                    "allowed_groups": sorted({g for gs in policies.values() for g in gs}),
+                },
+                headers=auth(env.token("niletech/access-admin")),
+            )
+            assert r.status_code == 200, r.text
+        if provider in ("odoo", "slack"):
+            r = env.client.post(
+                f"/api/v1/connectors/{provider}/test",
+                headers=auth(env.token("niletech/access-admin")),
+            )
+            assert r.status_code == 200 and r.json()["ok"], r.text
+
+    yield on
+    for table in (
+        "integration_evidence",
+        "integration_usage",
+        "integration_identity_mappings",
+        "integration_sources",
+        "integration_policies",
+        "integration_connections",
+    ):
+        owner_exec(env.db, f"DELETE FROM {table}")  # noqa: S608 - fixed names
+    owner_exec(
+        env.db,
+        "UPDATE tenant_settings SET enabled_connectors = (SELECT coalesce(array_agg(c), '{}')"
+        " FROM unnest(enabled_connectors) c WHERE c NOT IN ('google_docs', 'odoo', 'jira',"
+        " 'slack', 'web_search')) WHERE tenant_id = :t",
+        {"t": tenant},
+    )
+
+
+ODOO_POLICIES = {
+    "odoo.read_invoices": ["finance-team"],
+    "odoo.read_sales_orders": ["finance-team", "executive-management-team"],
+}
+PLAN = {
+    "alternatives": ["full expansion", "phased expansion"],
+    "assumptions": [
+        {"label": "full expansion", "value": "1950000", "currency": "USD"},
+        {"label": "phased expansion", "value": "1720000", "currency": "USD"},
+    ],
+}
+
+
+def by_source(brief: dict[str, Any], source: str) -> list[dict[str, Any]]:
+    return [e for e in brief["evidence"] if e["source_type"] == source]
+
+
+def test_odoo_open_invoices_are_finance_only_per_currency_and_not_option_costs(
+    env: Env, live: Callable[..., None]
+) -> None:
+    live("odoo", ODOO_POLICIES, "1")
+    question = "Should NileTech go ahead with the Riyadh office plan?"
+    stream = env.consult(FINANCE, question, consultant={**PLAN, "sources": ["odoo"]})
+    brief = brief_of(stream)
+    coverage = {c["source"]: c["state"] for c in brief["coverage"]}
+    assert coverage["odoo"] == "complete" and coverage["documents"] == "not_requested"
+    odoo = by_source(brief, "odoo")
+    records = {e["facts"]["record"] for e in odoo}
+    # Posted invoices, the refund and the confirmed order; never the draft or the cancelled.
+    assert records == {"INV/2027/00001", "INV/2027/00002", "RINV/2027/00001", "S00011"}
+    assert all(e["verification"] == "provider_record" for e in odoo)
+    totals = {c["label"]: c for c in brief["calculations"] if c["kind"] == "total"}
+    usd = totals["Open customer invoices in Odoo (USD): USD 750"]
+    assert usd["result"] == "750.00" and usd["currency"] == "USD"
+    assert totals["Open customer invoices in Odoo (EUR): EUR 500"]["result"] == "500.00"
+    # Each total cites its invoices; currencies never meet.
+    assert all(len({i["currency"] for i in c["inputs"]}) == 1 for c in totals.values())
+    text = json.dumps(brief["facts"])
+    assert "not a cost of this decision" in text and "receivable" in text
+    # The option costs are the employee's own figures, untouched by Odoo.
+    costs = {o["name"]: o["cost"] for o in brief["options"]}
+    assert costs == {"Full expansion": "USD 1,950,000", "Phased expansion": "USD 1,720,000"}
+    # The USD invoice was due 15 March 2027: 0 days late on the scenario date, not overdue.
+    assert not [c for c in brief["calculations"] if c["kind"] == "days_past_due"]
+    assert stream.done["outcome"] == "published"
+    # Replay re-checks the Odoo evidence: removing finance's access hides the brief.
+    token = env.token(FINANCE)
+    assert brief_of(replay(env.client, token, str(stream.run_id))) == brief
+    owner_exec(
+        env.db,
+        "UPDATE integration_policies SET enabled = false WHERE operation = 'odoo.read_invoices'",
+    )
+    hidden = replay(env.client, token, str(stream.run_id))
+    assert not hidden.of("token") and "750" not in hidden.raw
+
+
+def test_odoo_invoices_are_never_read_for_a_non_finance_employee(
+    env: Env, live: Callable[..., None]
+) -> None:
+    live("odoo", ODOO_POLICIES, "1")
+    stream = env.consult(
+        EXEC, "Should NileTech go ahead with the Riyadh office plan?",
+        consultant={**PLAN, "sources": ["odoo"]},
+    )  # fmt: skip
+    brief = brief_of(stream)
+    odoo = by_source(brief, "odoo")
+    # Sales orders only: no invoice, no open amount, nothing about invoices at all.
+    assert {e["facts"]["document"] for e in odoo} == {"sales_order"}
+    assert not [c for c in brief["calculations"] if c["kind"] == "total"]
+    assert "INV/" not in json.dumps(brief) and "750" not in json.dumps(brief["facts"])
+    assert {c["source"]: c["state"] for c in brief["coverage"]}["odoo"] == "partial"
+
+
+def test_selected_forecast_document_supplies_option_costs_against_the_approved_budget(
+    env: Env, live: Callable[..., None]
+) -> None:
+    from app.integrations import fakes
+
+    live("google_docs", {"docs.read_document": ["all-staff"]})
+    token = env.token(EXEC)
+    base = "/api/v1/connectors/google_docs"
+    assert env.client.post(base + "/start", headers=auth(token)).status_code == 200
+    r = env.client.post(
+        base + "/documents",
+        json={"document": fakes.DOC_FORECAST, "label": "Riyadh forecast"},
+        headers=auth(token),
+    )
+    assert r.status_code == 200, r.text
+    question = (
+        "Should NileTech continue with the Riyadh expansion, phase recruitment or postpone "
+        "the project?"
+    )
+    stream = env.consult(
+        EXEC, question, consultant={"sources": ["documents", "policies", "google_docs"]}
+    )
+    brief = brief_of(stream)
+    docs = {e["id"]: e for e in by_source(brief, "google_docs")}
+    assert docs and {e["verification"] for e in docs.values()} == {"provider_record"}
+    options = {o["name"]: o for o in brief["options"]}
+    phased = next(o for n, o in options.items() if "phase" in n.lower())
+    full = next(o for n, o in options.items() if "continue" in n.lower())
+    assert (full["cost"], phased["cost"]) == ("USD 1,950,000", "USD 1,720,000")
+    assert full["cost_ref"] in docs and phased["cost_ref"] in docs
+    assert (full["feasibility"], phased["feasibility"]) == ("infeasible", "feasible")
+    results = {c["result"] for c in brief["calculations"]}
+    assert {"150000.00", "80000.00"} <= results
+    assert brief["recommendation"]["preferred_option"] == phased["name"]
+    # Suggested edits are never read (the fake adds USD 9,999,999 only as a suggestion).
+    assert "9,999,999" not in json.dumps(brief)
+    # The budget comes from the approved internal brief, never from the document.
+    assert not any(c["ref"] in docs for c in brief["constraints"])
+    # A material change in the document makes the old brief stale on replay only after
+    # access ends; a disconnect hides it at once.
+    assert env.client.post(base + "/disconnect", headers=auth(token)).status_code == 200
+    hidden = replay(env.client, env.token(EXEC), str(stream.run_id))
+    assert not hidden.of("token") and "1,720,000" not in hidden.raw

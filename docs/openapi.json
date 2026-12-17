@@ -533,7 +533,7 @@
       },
       "ConsultantInput": {
         "additionalProperties": false,
-        "description": "Optional structure for a consultant question. Sources can only narrow what the\nserver would use; web search is never a consultant source in PR 1.",
+        "description": "Optional structure for a consultant question. Sources can only narrow what the\nserver would use; live connectors are read only when listed here, and only through\nthe employee's own access.",
         "properties": {
           "alternatives": {
             "items": {
@@ -594,11 +594,16 @@
                   "enum": [
                     "documents",
                     "policies",
-                    "sales_reports"
+                    "sales_reports",
+                    "google_docs",
+                    "odoo",
+                    "jira",
+                    "slack",
+                    "web_search"
                   ],
                   "type": "string"
                 },
-                "maxItems": 3,
+                "maxItems": 8,
                 "type": "array"
               },
               {

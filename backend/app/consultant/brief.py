@@ -96,6 +96,7 @@ def _evidence(
     sql: list[SqlEvidence],
     frame: Frame,
     now: str,
+    external: list[Item] | None = None,
 ) -> list[dict[str, object]]:
     by_item = {c["evidence_id"]: cid for cid, c in cited.items()}
     out: list[dict[str, object]] = []
@@ -119,6 +120,27 @@ def _evidence(
                 "verification": "exact_quote",
                 "status": i.status if i.status in auth.AUTHORITIES else "unknown",
                 "nature": i.nature if i.nature in ("target", "actual") else "unknown",
+            }
+        )
+    for i in external or []:
+        # Live connector evidence: typed facts and short permitted text, re-checked on
+        # publication, replay and before its link opens.
+        out.append(
+            {
+                "id": i.id,
+                "source_type": i.source_type,
+                "title": i.title,
+                "quote": i.shown,
+                "facts": i.facts,
+                "effective_date": i.effective_date,
+                "retrieved_at": i.retrieved_at,
+                "currency": i.money[0][1] if i.money else None,
+                "unit": "money" if i.money else None,
+                "authorization": i.authorization,
+                "completeness": "partial" if i.completeness == "partial" else "complete",
+                "freshness": "current",
+                "verification": i.verification,
+                "nature": "actual" if i.source_type == "odoo" else "unknown",
             }
         )
     for s in sql:
@@ -188,6 +210,7 @@ def compose(
     as_of: str,
     now: str,
     language: str,
+    external: list[Item] | None = None,
 ) -> Composed:
     del sales  # the sales facts are already the draft's verified facts
     cited = citations(items)
@@ -277,7 +300,7 @@ def compose(
             for c in every_conflict
         ],
         "coverage": [{"source": k, "state": v} for k, v in coverage.items()],
-        "evidence": _evidence(items, cited, sql, frame, now),
+        "evidence": _evidence(items, cited, sql, frame, now, external),
         "authored_by": "model" if lists.model else "rules",
     }
     if language == "ar":

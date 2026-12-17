@@ -29,6 +29,7 @@ from app.integrations.adapters import (
     SlackAdapter,
     WebSearchAdapter,
     build_jql,
+    odoo_summary,
     safe_result_url,
 )
 from app.integrations.contracts import (
@@ -292,7 +293,10 @@ def test_odoo_invoices_are_posted_customer_invoices_with_separate_currencies() -
     result = odoo_read(fake, "odoo.read_invoices")
     assert result.outcome is Outcome.OK
     facts = {e.facts["record"]: e.facts for e in result.evidence}
-    assert set(facts) == {"INV/2027/00001", "INV/2027/00002"}  # no draft, no refund
+    # No draft; the refund comes back as its own kind of document.
+    assert set(facts) == {"INV/2027/00001", "INV/2027/00002", "RINV/2027/00001"}
+    assert facts["RINV/2027/00001"]["document"] == "customer_refund"
+    assert facts["INV/2027/00001"]["document"] == "customer_invoice"
     usd = facts["INV/2027/00001"]
     assert (usd["currency"], usd["amount_untaxed"], usd["amount_tax"]) == (
         "USD",
@@ -313,15 +317,75 @@ def test_odoo_orders_exclude_cancelled_and_other_companies_and_page_stably() -> 
     assert [e.facts["record"] for e in result.evidence] == ["S00011"]
     assert result.completeness is Completeness.COMPLETE
     fake = fakes.FakeProviders()
-    invoices = odoo_read(fake, "odoo.read_invoices", page=1)
+    invoices = odoo_read(fake, "odoo.read_invoices", page=2)
     assert invoices.completeness is Completeness.NON_ATOMIC
     assert [e.locator.object_ref for e in invoices.evidence] == [
         "account.move:21",
         "account.move:22",
+        "account.move:24",
     ]
-    assert [r.body.count('"offset"') for r in fake.requests] == [1, 1, 1]
+    assert [r.body.count('"offset"') for r in fake.requests] == [1, 1]
     truncated = odoo_read(fakes.FakeProviders(), "odoo.read_invoices", page=1, limit=1)
     assert truncated.outcome is Outcome.TRUNCATED  # never a total from a cut result
+
+
+def test_odoo_outstanding_is_exactly_750_and_totals_never_mix_currencies_or_refunds() -> None:
+    result = odoo_read(fakes.FakeProviders(), "odoo.read_invoices")
+    usd = next(e.facts for e in result.evidence if e.facts["record"] == "INV/2027/00001")
+    # USD 1,000 untaxed + USD 150 tax, USD 400 applied: USD 750 open.
+    assert (usd["amount_total"], usd["amount_settled"], usd["amount_residual"]) == (
+        "1150.00",
+        "400.00",
+        "750.00",
+    )
+    summary = odoo_summary(result.evidence, complete=True)
+    by = {(g["document"], g["currency"]): g for g in summary}
+    assert set(by) == {
+        ("customer_invoice", "USD"),
+        ("customer_invoice", "EUR"),
+        ("customer_refund", "USD"),
+    }
+    assert by[("customer_invoice", "USD")]["amount_residual"] == "750.00"
+    assert by[("customer_invoice", "EUR")]["amount_residual"] == "500.00"
+    assert by[("customer_refund", "USD")]["amount_total"] == "115.00"
+    assert odoo_summary(result.evidence, complete=False) is None
+    orders = odoo_read(fakes.FakeProviders(), "odoo.read_sales_orders")
+    assert "amount_residual" not in odoo_summary(orders.evidence, complete=True)[0]
+
+
+def test_odoo_order_dates_include_the_whole_last_day() -> None:
+    fake = fakes.FakeProviders()
+    adapter = OdooAdapter(http(fake, fakes.FAKE_ODOO_ORIGIN))
+    request = OdooReadRequest(
+        operation="odoo.read_sales_orders", date_from=date(2027, 2, 1), date_to=date(2027, 2, 10)
+    )
+    result = adapter.read(ctx(Provider.ODOO, {"1"}, "fake-odoo-key"), request, BUDGET)
+    assert [e.facts["record"] for e in result.evidence] == ["S00011"]  # 10 Feb 09:00
+    assert '"2027-02-11 00:00:00"' in fake.requests[-1].body
+
+
+def test_odoo_test_checks_schema_and_company_without_res_company() -> None:
+    fake = fakes.FakeProviders()
+    adapter = OdooAdapter(http(fake, fakes.FAKE_ODOO_ORIGIN))
+    result = adapter.test(ctx(Provider.ODOO, {"1"}, "fake-odoo-key"), BUDGET)
+    assert (result.ok, result.code) == (True, "ok")
+    assert result.account and "NileTech KSA" in result.account
+    assert [r.path.rsplit("/", 1)[-1] for r in fake.requests] == [
+        "fields_get",
+        "fields_get",
+        "search_read",
+    ]
+    assert not any("res.company" in r.path for r in fake.requests)
+    wrong = adapter.test(ctx(Provider.ODOO, {"1"}, "wrong-key"), BUDGET)
+    assert not wrong.ok
+
+
+def test_odoo_rejects_amounts_that_do_not_add_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    rows = fakes._odoo_moves()
+    rows[0]["amount_tax"] = 151.0
+    monkeypatch.setattr(fakes, "_odoo_moves", lambda: rows)
+    result = odoo_read(fakes.FakeProviders(), "odoo.read_invoices")
+    assert (result.outcome, result.detail_code) == (Outcome.UNAVAILABLE, "invalid_response")
 
 
 def test_odoo_company_must_be_allowlisted() -> None:

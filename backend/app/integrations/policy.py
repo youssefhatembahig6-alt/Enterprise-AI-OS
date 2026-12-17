@@ -234,3 +234,43 @@ def same_grant(before: Grant, after: Grant) -> bool:
         and before.refs <= after.refs
         and before.external_user_id == after.external_user_id
     )
+
+
+def evidence_still_allowed(
+    conn: Connection, user_id: UUID, evidence_ids: list[str], now: Any
+) -> str | None:
+    """None when every stored connector evidence item is still this user's to see now;
+    otherwise a short private reason. Database only (no provider call): used when a brief
+    built from connector evidence is published, replayed or exported."""
+
+    wanted = sorted({str(i) for i in evidence_ids})
+    if not wanted:
+        return None
+    rows = conn.execute(
+        text(
+            "SELECT id, operation, connection_id, generation, source_id, expires_at"
+            " FROM integration_evidence WHERE id = ANY(CAST(:ids AS uuid[])) AND user_id = :u"
+        ),
+        {"ids": wanted, "u": user_id},
+    ).all()
+    if len(rows) != len(wanted):
+        return "evidence_missing"
+    grants: dict[str, Grant] = {}
+    for row in rows:
+        if row.expires_at <= now:
+            return "evidence_expired"
+        try:
+            grant = grants.get(row.operation) or authorize(conn, user_id, Operation(row.operation))
+        except Denied as exc:
+            return exc.code
+        grants[row.operation] = grant
+        if (
+            grant.connection.id != row.connection_id
+            or grant.connection.generation != row.generation
+        ):
+            return "connection_changed"
+        if row.source_id is not None and row.source_id not in {
+            v[0] for v in grant.sources.values()
+        }:
+            return "source_removed"
+    return None

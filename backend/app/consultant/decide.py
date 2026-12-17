@@ -469,6 +469,52 @@ def _cost_inputs(frame: Frame, names: list[str]) -> tuple[dict[str, calc.Input],
     return costs, extra
 
 
+# Plain words that name the same kind of option in a question and in a cost table.
+_CONCEPTS = {
+    "full": ("full", "current", "planned", "plan as", "as planned", "original", "proceed",
+             "continue", "go ahead",
+             "as is", "كامل", "زي ما هي", "كما هي"),
+    "phased": ("phase", "phased", "staged", "stage", "gradual", "مراحل", "مرحلي"),
+    "delay": ("delay", "defer", "postpone", "pause", "wait", "نأجل", "نأجّل", "تأجيل"),
+}  # fmt: skip
+
+
+def _concepts(text: str) -> set[str]:
+    lowered = text.lower()
+    return {k for k, words in _CONCEPTS.items() if any(w in lowered for w in words)}
+
+
+def _estimate_costs(
+    names: list[str], estimates: list[calc.Input]
+) -> tuple[dict[str, calc.Input], list[str]]:
+    """Attach each cost estimate read from a document (``Current plan`` -> ``Proceed as
+    planned``) to at most one option, by its plain meaning first and then by shared words.
+    An estimate that matches nothing becomes its own option; an estimate that matches
+    several options equally is not used (ambiguous)."""
+
+    out: dict[str, calc.Input] = {}
+    extra: list[str] = []
+    for est in estimates:
+        concepts = _concepts(est.label)
+        free = [n for n in names if n not in out]
+        scored = [
+            (len(concepts & _concepts(n)) - len(_concepts(n) - concepts) / 2, n)
+            for n in free
+            if concepts & _concepts(n)
+        ]
+        if scored:
+            best = max(score for score, _ in scored)
+            hits = [n for score, n in scored if score == best]
+        else:
+            hits = [n for n in free if _words(est.label) & _words(n)]
+        if len(hits) == 1:
+            out[hits[0]] = est
+        elif not hits and est.label not in names:
+            extra.append(est.label)
+            out[est.label] = est
+    return out, extra
+
+
 class _Missing:
     def __init__(self) -> None:
         self.en: list[str] = []
@@ -490,7 +536,11 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
     conflicts: list[Conflict],
     sales: list[SalesFact],
     today: date | None = None,
+    estimates: list[calc.Input] | None = None,
 ) -> Draft:
+    """``estimates``: option costs read from a selected business document (Google Docs),
+    each citing its table row. The employee's own figures for an option come first."""
+
     today = today or datetime.now(UTC).date()
     calcs: list[calc.Calculation] = []
 
@@ -516,6 +566,10 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
     names = list(frame.alternatives)
     costs, extra = _cost_inputs(frame, names)
     names += [e for e in extra if e not in names]
+    if estimates:
+        found, more = _estimate_costs([n for n in names if n not in costs], estimates)
+        costs.update(found)
+        names += [m for m in more if m not in names]
     options = [OptionDraft(n, costs.get(n), defer=bool(_DEFER.search(n))) for n in names]
 
     choice = choose_budget(frame, items, today)

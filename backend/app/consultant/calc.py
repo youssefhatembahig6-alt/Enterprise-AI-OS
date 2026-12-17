@@ -11,6 +11,7 @@ no verified conversion rule, so amounts in different currencies are reported sid
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import date
 from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation
 from typing import Literal
 
@@ -283,3 +284,43 @@ __all__ = [
     "show",
     "variance",
 ]
+
+
+def total(cid: str, parts: tuple[Input, ...], label: str, label_ar: str) -> Calculation:
+    """The sum of same-currency amounts (each part cites its record). Mixed currencies are
+    refused, never converted."""
+
+    if not parts:
+        raise CalculationError("nothing_to_add")
+    currency = _same_currency(*parts)
+    result = money(sum((p.value for p in parts), Decimal(0)))
+    return Calculation(
+        cid,
+        "total",
+        f"{label}: {show(result, 'money', currency)}",
+        "sum of the listed amounts",
+        parts,
+        result,
+        "money",
+        currency,
+        label_ar=f"{label_ar}: {show(result, 'money', currency)}",
+    )
+
+
+def days_past(cid: str, due: date, as_of: date, what: str, what_ar: str, ref: str) -> Calculation:
+    """Whole calendar days from a due date to the as-of date (positive: overdue)."""
+
+    days = Decimal((as_of - due).days)
+    return Calculation(
+        cid,
+        "days_past_due",
+        f"{what} is {days} calendar days past its due date ({due.isoformat()})",
+        "as-of date - due date (calendar days)",
+        (
+            Input(f"due date {due.isoformat()}", Decimal(due.toordinal()), "count", None, ref),
+            Input(f"as-of date {as_of.isoformat()}", Decimal(as_of.toordinal()), "count"),
+        ),
+        days,
+        "count",
+        label_ar=f"{what_ar} متأخرة {days} يومًا عن تاريخ الاستحقاق ({due.isoformat()})",
+    )
