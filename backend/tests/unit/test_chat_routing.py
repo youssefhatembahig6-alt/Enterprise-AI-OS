@@ -118,7 +118,7 @@ def test_the_clarifying_question_names_only_enabled_handlers() -> None:
 
 
 def test_every_route_has_a_label() -> None:
-    assert set(HANDLER_LABELS) == {"general", "documents", "report", "legal", "code", "clarify"}
+    assert set(HANDLER_LABELS) == {"general", "documents", "report", "legal", "code", "clarify", "consultant"}
     assert HANDLER_LABELS["report"] == "Sales report (SQL)"
 
 
