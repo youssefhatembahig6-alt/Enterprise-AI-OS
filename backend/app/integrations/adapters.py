@@ -18,6 +18,7 @@ import re
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
+from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import quote, urlsplit
 
@@ -915,7 +916,9 @@ def safe_result_url(raw: str) -> str | None:
     host = (parts.hostname or "").lower()
     if parts.scheme != "https" or not host or parts.username or parts.password:
         return None
-    if host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
+    if host == "localhost" or host.endswith(
+        (".localhost", ".local", ".internal", ".lan", ".home", ".corp", ".intranet", ".invalid")
+    ):
         return None
     try:
         address = ipaddress.ip_address(host)
@@ -925,53 +928,93 @@ def safe_result_url(raw: str) -> str | None:
 
 
 class WebSearchAdapter(_Base):
-    """Brave web search: one approved query, at most five results, snippets as leads."""
+    """Public web search through Tavily (consultant PR 6; replaces the PR 0 Brave adapter).
+
+    One approved query per call, at most five results, ``search_depth: basic`` (1 API
+    credit). The request body carries the query and fixed options only: no answer
+    generation, no raw page content, no images, no domains, nothing from the
+    conversation. The key travels only to ``https://api.tavily.com`` in the
+    ``Authorization`` header (no redirects). Result links are HTTPS public hosts only;
+    snippets are public leads, never verified evidence, and pages are never fetched.
+    """
 
     provider = Provider.WEB_SEARCH
     operations = (Operation.WEB_SEARCH,)
+    PROVIDER_NAME = "Tavily"
+    CREDITS_PER_QUERY = 1
+    KEY = re.compile(r"^tvly-[A-Za-z0-9_-]{8,200}$")
 
     def reauthorize(self, ctx: ProviderContext) -> str:
         return "not_applicable"
 
+    def _key_ok(self, ctx: ProviderContext) -> bool:
+        # Only a Tavily-shaped key is ever sent (the offline fake uses its own marker).
+        return bool(ctx.credential) and (ctx.fake or bool(self.KEY.fullmatch(str(ctx.credential))))
+
     def test(self, ctx: ProviderContext, budget: Budget) -> TestResult:
-        # A test query would spend quota; only the key's presence is checked.
-        ok = bool(ctx.credential)
-        return TestResult(ok, "ok" if ok else "not_configured", "Brave Search API")
+        # A test query would spend quota; only the key's presence and shape are checked.
+        if not ctx.credential:
+            return TestResult(False, "not_configured")
+        if not self._key_ok(ctx):
+            return TestResult(False, "invalid_key_format")
+        return TestResult(True, "ok", "Tavily Search API")
 
     def read(self, ctx: ProviderContext, request: WebSearchRequest, budget: Budget) -> ReadResult:
         if not ctx.credential:
             return ReadResult(Outcome.UNAVAILABLE, detail_code="not_configured")
+        if not self._key_ok(ctx):
+            return ReadResult(Outcome.UNAVAILABLE, detail_code="invalid_key_format")
         try:
             ctx.checkpoint()
             body = self.http.request(
-                "GET",
-                "/res/v1/web/search",
+                "POST",
+                "/search",
                 deadline=Deadline.start(budget),
-                headers={"X-Subscription-Token": ctx.credential},
-                params={"q": request.query, "count": request.count, "safesearch": "strict"},
+                headers={"Authorization": f"Bearer {ctx.credential}"},
+                json_body={
+                    "query": request.query,
+                    "max_results": request.count,
+                    "search_depth": "basic",
+                    "topic": "general",
+                    "include_answer": False,
+                    "include_raw_content": False,
+                    "include_images": False,
+                },
                 retry=False,  # every call spends quota
             )
         except ProviderError as exc:
             return _failure(exc, self.http.calls)
+        if not isinstance(body, dict) or not isinstance(body.get("results"), list):
+            return ReadResult(
+                Outcome.UNAVAILABLE, provider_calls=self.http.calls, detail_code="invalid_response"
+            )
         seen: set[str] = set()
         items = []
-        for result in ((body or {}).get("web") or {}).get("results") or []:
-            url = safe_result_url(str(result.get("url", "")))
-            if url is None or url in seen:
+        for result in body["results"]:
+            if not isinstance(result, dict):
                 continue
-            seen.add(url)
-            published = str(result.get("page_age") or "")[:10] or None
+            url = safe_result_url(str(result.get("url", "")))
+            if url is None:
+                continue
+            key = _dedupe_key(url)
+            if key in seen:
+                continue
+            seen.add(key)
+            published = _published(result.get("published_date"))
+            host = urlsplit(url).hostname or ""
             items.append(
                 self._evidence(
                     ctx,
-                    locator=Locator(url, {"domain": urlsplit(url).hostname or ""}, url),
+                    locator=Locator(url, {"domain": host}, url),
                     classification="public",
-                    title=_clip(str(result.get("title", "")), 200),
-                    text=_clip(str(result.get("description", "")), 300),
+                    title=_clip(str(result.get("title") or host), 200),
+                    text=_clip(str(result.get("content") or ""), 300),
                     facts={
                         "page_read": False,
                         "published": published,
-                        "domain": urlsplit(url).hostname,
+                        "published_known": published is not None,
+                        "domain": host,
+                        "provider": self.PROVIDER_NAME,
                     },
                 )
             )
@@ -980,6 +1023,26 @@ class WebSearchAdapter(_Base):
         if not items:
             return ReadResult(Outcome.EMPTY, provider_calls=self.http.calls)
         return ReadResult(Outcome.OK, tuple(items), provider_calls=self.http.calls)
+
+
+def _dedupe_key(url: str) -> str:
+    parts = urlsplit(url)
+    return f"{(parts.hostname or '').lower().removeprefix('www.')}{parts.path.rstrip('/')}"
+
+
+def _published(raw: Any) -> str | None:
+    """A publication date only when the provider states one that parses."""
+
+    text = str(raw or "").strip()
+    for candidate in (text[:10], text):
+        try:
+            return date.fromisoformat(candidate).isoformat()
+        except ValueError:
+            continue
+    try:
+        return parsedate_to_datetime(text).date().isoformat()
+    except (TypeError, ValueError, IndexError):
+        return None
 
 
 # -- factory -------------------------------------------------------------------------------
@@ -1005,5 +1068,5 @@ def build_adapters(
         Provider.ODOO: (lambda: OdooAdapter(http(odoo_origin))) if odoo_origin else None,
         Provider.JIRA: lambda: JiraAdapter(http(fakes.JIRA_ORIGIN)),
         Provider.SLACK: lambda: SlackAdapter(http(fakes.SLACK_ORIGIN)),
-        Provider.WEB_SEARCH: lambda: WebSearchAdapter(http(fakes.BRAVE_ORIGIN)),
+        Provider.WEB_SEARCH: lambda: WebSearchAdapter(http(fakes.TAVILY_ORIGIN)),
     }

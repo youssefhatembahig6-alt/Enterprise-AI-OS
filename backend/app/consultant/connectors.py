@@ -57,6 +57,7 @@ from app.integrations.contracts import (
     Operation,
     Provider,
     SlackHistoryRequest,
+    WebSearchRequest,
 )
 from app.integrations.policy import Denied, allowed_sources, load_principal
 from app.integrations.service import IntegrationError, IntegrationService
@@ -146,6 +147,7 @@ class Gathered:
     conflicts: list[tuple[str, str, str, tuple[str, ...]]] = field(default_factory=list)
     missing: list[tuple[str, str]] = field(default_factory=list)
     fake: bool = False
+    web: tuple[str, str] | None = None  # approved query and digest (PR 6)
 
 
 def _state(outcomes: list[str]) -> str:
@@ -224,10 +226,13 @@ def gather(
     evidence_start: int,
     calc_start: int,
     cancelled: Callable[[], bool] = lambda: False,
+    web: tuple[str, str] | None = None,
 ) -> Gathered:
-    """Read each selected connector once, within the service's own budgets."""
+    """Read each selected connector once, within the service's own budgets. ``web`` is
+    the employee's approved public query and its digest (nothing else is searched)."""
 
     out = Gathered()
+    out.web = web
     ids = _Ids(evidence_start, calc_start)
 
     def read(operation: Operation, request: Any) -> dict[str, Any]:
@@ -707,11 +712,84 @@ def _slack(
     return _state([outcome])
 
 
+# -- public web search (Tavily) --------------------------------------------------------------
+
+
+def _web(
+    service: IntegrationService,
+    caller: Caller,
+    read: Read,
+    out: Gathered,
+    ids: _Ids,
+    today: date,
+) -> str:
+    del service, caller, today
+    if out.web is None:  # selected without an approved query: nothing is sent
+        out.missing.append(
+            (
+                "Public web search was selected without an approved query, so nothing was "
+                "searched.",
+                "اختير البحث العام على الويب دون استعلام معتمد، لذلك لم يُجرَ أي بحث.",
+            )
+        )
+        return "unavailable"
+    query, digest = out.web
+    result = read(
+        Operation.WEB_SEARCH,
+        WebSearchRequest(query=query, approved_query_sha256=digest, count=5),
+    )
+    outcome = str(result["outcome"])
+    if outcome not in ("ok", "truncated"):
+        return _state([outcome])
+    leads: list[Item] = []
+    for view in result["evidence"]:
+        f = view.get("facts") or {}
+        published = f.get("published") or "date not stated"
+        shown = (
+            f"Web result ({f.get('domain')}, published {published}): "
+            f"{str(view.get('title') or '')[:150]}"
+        )
+        item = _item("web_search", view, shown)
+        item.id = ids.evidence()
+        out.items.append(item)
+        leads.append(item)
+    if leads:
+        n = len(leads)
+        out.signals.append(
+            Signal(
+                f"{n} public web result{'s' if n != 1 else ''} for the approved query "
+                f"“{query}” {'are' if n != 1 else 'is'} listed as leads only: the pages were "
+                "not read, the snippets are not verified, and none of it is used in a figure, "
+                "a status or the recommendation.",
+                f"تُعرض {n} من نتائج الويب العامة للاستعلام المعتمد «{query}» كخيوط فقط: لم "
+                "تُقرأ الصفحات ولم يُتحقق من المقتطفات، ولا يُستخدم شيء منها في رقم أو حالة "
+                "أو في التوصية.",
+                "rule_judgment",
+                [i.id for i in leads],
+            )
+        )
+        undated = [i for i in leads if not i.facts.get("published")]
+        if undated:
+            out.signals.append(
+                Signal(
+                    f"{len(undated)} of these web results state no publication date; their "
+                    "freshness is unknown.",
+                    f"لا يذكر {len(undated)} من نتائج الويب تاريخ نشر، لذا حداثتها غير معروفة.",
+                    "rule_judgment",
+                    [i.id for i in undated],
+                    where="risks",
+                )
+            )
+    _flag_instructions(out, "web_search", "web", "الويب")
+    return _state([outcome])
+
+
 _READERS: dict[str, Callable[..., str]] = {
     "google_docs": _docs,
     "odoo": _odoo,
     "jira": _jira,
     "slack": _slack,
+    "web_search": _web,
 }
 
 

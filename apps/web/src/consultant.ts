@@ -56,6 +56,28 @@ export interface ConsultantInput {
   constraints?: string[];
   horizon?: string;
   sources?: ConsultantSource[];
+  /** PR 6: the exact public query the employee approved, and its SHA-256. */
+  web_query?: string;
+  web_query_sha256?: string;
+}
+
+/** An approval of one exact public web query. Editing the text voids it. */
+export interface WebApproval {
+  query: string;
+  sha256: string;
+}
+
+export const WEB_PROVIDER = { name: "Tavily", host: "api.tavily.com", creditsPerQuery: 1 } as const;
+
+/** What the employee approves, word for word. */
+export function webApprovalText(query: string): string {
+  return `Sends exactly “${query.trim()}” to ${WEB_PROVIDER.name} (${WEB_PROVIDER.host}). ` +
+    `Uses ${WEB_PROVIDER.creditsPerQuery} search credit of today’s budget. Nothing else from this chat, your documents or your sources is sent.`;
+}
+
+/** The approval still covers this exact text (trimmed). */
+export function approvalCovers(approval: WebApproval | null, query: string): approval is WebApproval {
+  return approval !== null && approval.query === query.trim() && query.trim().length >= 3;
 }
 
 export type BriefStatus = "recommend" | "conditional" | "insufficient_evidence" | "clarify";

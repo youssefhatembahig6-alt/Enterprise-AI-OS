@@ -114,4 +114,4 @@ Personal Google identity binding and consent (PR 2), Odoo field verification aga
 
 ## Note (17 December 2026, PR 1)
 
-Public web search will use **Tavily**, not Brave; PR 6 replaces the adapter and its fake. Until then `WEB_SEARCH_API_KEY_FILE` stays unset and the settings refuse a Tavily key file for the Brave adapter. PR 1 also fixed `integrations-status` reporting the private-network Odoo origin and the localhost Jira callback as missing HTTPS; it now applies the same HTTPS-or-local rule as the settings. See [ADR 1002](1002-consultant-internal-evidence.md).
+Public web search will use **Tavily**, not Brave; PR 6 replaces the adapter and its fake (done: see the runbook, section 11). Until then `WEB_SEARCH_API_KEY_FILE` stays unset and the settings refuse a Tavily key file for the Brave adapter. PR 1 also fixed `integrations-status` reporting the private-network Odoo origin and the localhost Jira callback as missing HTTPS; it now applies the same HTTPS-or-local rule as the settings. See [ADR 1002](1002-consultant-internal-evidence.md).

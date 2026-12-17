@@ -2,13 +2,14 @@
 integrations, through the real API, PostgreSQL row-level security and the offline fakes.
 
 MOCKED provider evidence: the fakes in ``app.integrations.fakes`` stand in for Google Docs,
-Odoo, Jira, Slack and Brave Search. This proves the application's own policy, isolation
+Odoo, Jira, Slack and Tavily web search. This proves the application's own policy, isolation
 and evidence rules, not live provider behaviour (live smoke tests are pending per PR).
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -452,7 +453,9 @@ def test_web_search_needs_exact_approval_safe_query_and_budget(h: H) -> None:
     assert ok.status_code == 200 and ok.json()["outcome"] == "ok"
     assert {e["kind"] for e in ok.json()["evidence"]} == {"public_lead"}
     (sent,) = h.fake.requests
-    assert set(sent.query) == {"q", "count", "safesearch"} and sent.query["q"] == [query]
+    assert (sent.host, sent.method, sent.path) == ("api.tavily.com", "POST", "/search")
+    assert not sent.query and json.loads(sent.body)["query"] == query
+    assert h.fake.web_queries == [query]  # exactly the approved text, nothing added
     assert "niletech" not in (sent.body + str(sent.query)).lower()
     assert (
         h.preview(
@@ -517,3 +520,51 @@ def test_migration_0032_upgrades_and_downgrades_cleanly() -> None:
                 owner_exec(db, "UPDATE tenant_settings SET enabled_connectors = '{odoo}'")
             command.upgrade(config, "head")
         assert owner_exec(db, tables).scalar_one() == 7
+
+
+def test_web_search_canaries_never_leave_the_server(h: H) -> None:
+    """Staff names and emails, the tenant and customers are blocked even when approved."""
+
+    h.enable("web_search")
+    assert h.post(OPERATOR, "/web_search/test").json()["ok"] is True
+    h.policy("web.search", ["all-staff"])
+    owner_exec(
+        h.db,
+        "INSERT INTO sales_customers (tenant_id, id, name, region, country, since_date)"
+        " VALUES (:t, gen_random_uuid(), 'Canary Trading Company', 'Gulf', 'SA', '2025-01-01')",
+        {"t": h.tenant("niletech")},
+    )
+    operator = h.db.foundation.tenants["niletech"].users["access-admin"]
+    try:
+        for q in (
+            "canary trading company riyadh expansion",
+            f"{operator.display_name} riyadh",
+            "niletech solutions riyadh",
+            f"{operator.email.split('@')[0]} profile",
+        ):
+            r = h.preview(
+                FINANCE,
+                "web_search",
+                {"query": q, "approved_query_sha256": hashlib.sha256(q.encode()).hexdigest()},
+            )
+            assert code(r) == "query_unsafe", q
+        assert not h.fake.requests and not h.fake.web_queries
+    finally:
+        owner_exec(h.db, "DELETE FROM sales_customers WHERE name = 'Canary Trading Company'")
+
+
+def test_web_search_tenant_daily_quota(h: H, monkeypatch: pytest.MonkeyPatch) -> None:
+    h.enable("web_search")
+    assert h.post(OPERATOR, "/web_search/test").json()["ok"] is True
+    h.policy("web.search", ["all-staff"])
+    service = h.client.app.state.integrations  # type: ignore[attr-defined]
+    monkeypatch.setattr(
+        service,
+        "settings",
+        service.settings.model_copy(update={"web_search_daily_tenant_budget": 1}),
+    )
+    q = "Saudi Arabia commercial registration steps"
+    body = {"query": q, "approved_query_sha256": hashlib.sha256(q.encode()).hexdigest()}
+    assert h.preview(FINANCE, "web_search", body).status_code == 200
+    assert code(h.preview(SALES, "web_search", body)) == "quota_exhausted"
+    assert len(h.fake.web_queries) == 1

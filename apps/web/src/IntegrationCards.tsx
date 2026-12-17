@@ -9,6 +9,7 @@ import { useCallback, useEffect, useId, useState } from "react";
 import { openConsent, preopen } from "./GoogleCards";
 import { ApiError } from "./api";
 import { admin, type AdminUser } from "./admin";
+import { webApprovalText } from "./consultant";
 import { BusinessLogo } from "./BusinessLogos";
 import {
   approvedQueryDigest,
@@ -56,7 +57,8 @@ export function Preview({ result, token, invalidate }: { result: Pick<ReadResult
           win?.close();
           invalidate();
         }}>{[item.locator.detail.tab,item.locator.detail.heading,"Open in Docs"].filter(Boolean).join(" · ")}</button>}
-        {item.kind === "public_lead" ? <small> · Public lead (page not read)</small> : null}
+        {item.kind === "public_lead" ? <small> · Public lead, not verified (page not read) · {String(item.facts.domain ?? "")} · {item.facts.published ? `published ${String(item.facts.published)}` : "publication date not stated"} · retrieved {new Date(item.observed_at).toLocaleString()}</small> : null}
+        {item.kind === "public_lead" && item.locator.url?.startsWith("https://") ? <a href={item.locator.url} target="_blank" rel="noopener noreferrer nofollow" referrerPolicy="no-referrer">{item.locator.url}</a> : null}
         {item.kind === "conversation" ? <small> · Conversation, not approval{item.facts.edited ? " · edited" : ""}</small> : null}
         {item.source === "slack" && item.locator.url?.startsWith("https://") && /^https:\/\/[a-z0-9-]+\.slack\.com\/archives\//.test(item.locator.url) ? <button className="btn sm" type="button" onClick={async()=>{
           const win = window.open("about:blank", "_blank");
@@ -264,7 +266,7 @@ export function IntegrationCards({ token }: { token: string }) {
               <input value={query} onChange={e => { setQuery(e.target.value); setApproved(null); }} maxLength={200} />
             </label>
             {query.trim().length >= 3 && approved !== query.trim() ? <p className="muted">
-              Sends exactly “{query.trim()}” to Brave Search (api.search.brave.com). Uses 1 of today’s searches.
+              {webApprovalText(query)}
               <button type="button" className="btn sm" onClick={() => setApproved(query.trim())}>Approve this query</button>
             </p> : null}
           </div> : null}

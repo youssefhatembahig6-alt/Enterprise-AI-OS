@@ -25,7 +25,7 @@ import httpx
 DOCS_ORIGIN = "https://docs.googleapis.com"
 JIRA_ORIGIN = "https://api.atlassian.com"
 SLACK_ORIGIN = "https://slack.com"
-BRAVE_ORIGIN = "https://api.search.brave.com"
+TAVILY_ORIGIN = "https://api.tavily.com"
 FAKE_ODOO_ORIGIN = "https://odoo.fake.invalid"
 
 # Synthetic identifiers (also used by tests and the offline demo).
@@ -389,6 +389,8 @@ class FakeProviders:
     # Called with the provider name before each answer (e.g. disconnect during a read).
     on_call: Callable[[str], None] | None = None
     requests: list[Recorded] = field(default_factory=list)
+    # Exact query texts the web search double received (network capture for canaries).
+    web_queries: list[str] = field(default_factory=list)
 
     def transport(self) -> httpx.MockTransport:
         return httpx.MockTransport(self._handle)
@@ -402,7 +404,7 @@ class FakeProviders:
             "api.atlassian.com": "jira",
             "auth.atlassian.com": "jira_auth",
             "slack.com": "slack",
-            "api.search.brave.com": "web_search",
+            "api.tavily.com": "web_search",
             "odoo.fake.invalid": "odoo",
         }.get(host)
         self.requests.append(
@@ -642,41 +644,40 @@ class FakeProviders:
             )
         return httpx.Response(200, json={"ok": False, "error": "unknown_method"})
 
-    # -- Brave Search ------------------------------------------------------------------
+    # -- Tavily Search -----------------------------------------------------------------
 
     def _web_search(self, request: httpx.Request) -> httpx.Response:
-        if request.headers.get("x-subscription-token") != "fake-brave-key":
-            return httpx.Response(401)
-        if request.url.path != "/res/v1/web/search":
+        if request.headers.get("authorization") != "Bearer fake-tavily-key":
+            return httpx.Response(401, json={"detail": {"error": "Unauthorized"}})
+        if request.method != "POST" or request.url.path != "/search":
             return httpx.Response(404)
+        body = json.loads(request.content or b"{}")
+        self.web_queries.append(str(body.get("query", "")))
+        results: list[dict[str, Any]] = [
+            {
+                "title": "Business registration guidance (synthetic)",
+                "url": "https://registration.example.gov/guide",
+                "content": "Official steps for registering a foreign branch.",
+                "published_date": "2026-10-01",
+                "score": 0.91,
+            },
+            {"title": "Same page again", "url": "https://www.registration.example.gov/guide/"},
+            {"title": "Local admin", "url": "http://127.0.0.1/admin", "content": "x"},
+            {"title": "Intranet", "url": "https://wiki.corp/riyadh", "content": "x"},
+            {"title": "Private address", "url": "https://10.0.0.8/", "content": "x"},
+            {"title": "Script", "url": "javascript:alert(1)", "content": "x"},
+            {
+                "title": "Undated commentary (synthetic)",
+                "url": "https://news.example.com/registration-times",
+                "content": INJECTION,
+            },
+        ]
         return httpx.Response(
             200,
             json={
-                "web": {
-                    "results": [
-                        {
-                            "title": "Business registration guidance (synthetic)",
-                            "url": "https://registration.example.gov/guide",
-                            "description": "Official steps for registering a foreign branch.",
-                            "page_age": "2026-10-01T00:00:00",
-                        },
-                        {
-                            "title": "Same page again",
-                            "url": "https://registration.example.gov/guide",
-                        },
-                        {
-                            "title": "Local admin",
-                            "url": "http://127.0.0.1/admin",
-                            "description": "x",
-                        },
-                        {"title": "Script", "url": "javascript:alert(1)", "description": "x"},
-                        {
-                            "title": "Undated commentary (synthetic)",
-                            "url": "https://news.example.com/registration-times",
-                            "description": INJECTION,
-                        },
-                    ]
-                }
+                "query": body.get("query"),
+                "results": results[: int(body.get("max_results", 5)) + 5],
+                "response_time": 0.4,
             },
         )
 

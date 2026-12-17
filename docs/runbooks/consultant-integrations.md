@@ -118,7 +118,7 @@ Values are never written here. Check presence with `python3 scripts/dev.py integ
 | Odoo 19 | sandbox database `niletech_demo`, company 1, its own compose project `../niletech-odoo`, reachable from the app network through `COMPOSE_FILE=compose.yaml:../niletech-odoo/link.yaml` (keep this); read-only reporting user and API key file (expires 7 March 2027). Do not reinstall Odoo, merge its database with the app's or count the same financial record from both systems | PR 3 |
 | Jira Cloud | test site and project NT; resource-level 3LO app with `read:jira-work`, `read:me` (`offline_access` to be added for refresh); callback `/connectors/jira/callback` on localhost | PR 4 |
 | Slack | internal app (`channels:read`, `channels:history`, `users:read`), bot token file present; do not request another token | PR 5 |
-| Web search | **Tavily** (replaces Brave). Key file prepared; `WEB_SEARCH_API_KEY_FILE` stays unset until PR 6, and the settings refuse a Tavily key file for the current Brave adapter | PR 6 |
+| Web search | **Tavily** (the Brave adapter was removed in PR 6). `WEB_SEARCH_API_KEY_FILE` must name the Tavily key; a key file named for another provider is refused | PR 6 |
 
 ### Roll back PR 1
 
@@ -247,7 +247,32 @@ Slack messages are conversation: they never approve anything or change a Jira st
 
 `auth.test` with the configured bot token: ok, workspace matches `SLACK_WORKSPACE_ID` (1 call, read-only). Channel and member checks and history are offline-tested only: the demo channel ID and member IDs are still pending.
 
-## 11. Live sources in the Consultant (PRs 3–6)
+## 11. Public web search with Tavily (PR 6)
+
+### What is sent
+
+Only the exact query the employee approved, to `https://api.tavily.com/search` (POST, `Authorization: Bearer` with the Tavily key, no redirects), with fixed options: `max_results ≤ 5`, `search_depth: basic` (1 API credit), `topic: general`, no generated answer, no raw page content, no images. Nothing from the conversation, documents, Slack, Jira, Odoo or financial results is ever added. The key must look like a Tavily key (`tvly-…`) or it is not sent.
+
+### Consent
+
+- The employee ticks *Web search* in the Consultant menu (or uses the card preview), types a public query and presses **Approve this query**. The dialog states the exact text, the provider (Tavily, api.tavily.com) and the cost (1 search credit of today's budget).
+- The approval is bound to that text: the browser sends the text with its SHA-256 and the server recomputes it. Any edit voids the approval; one approval covers one question.
+- The server screens the text again whatever the approval: emails, links, internal host names, IP addresses, UUIDs, long numbers, amounts and currencies (Latin and Arabic digits), secrets and key prefixes, Jira keys, Slack IDs, invoice and order numbers, "confidential", and the names of the tenant, its staff (full names, emails, mailbox names) and its customers (`sales_customers`). If the screen cannot run, nothing is sent (`query_check_unavailable`).
+- Limits: `WEB_SEARCH_DAILY_TENANT_BUDGET` per tenant per day, `WEB_SEARCH_HOURLY_USER_LIMIT` per employee per hour. A 429 from Tavily returns Retry-After and is never retried.
+
+### Results
+
+At most five HTTPS links to public hosts (no IP literals, `localhost`, `.local`, `.internal`, `.corp`, `.lan`, `.intranet`, private or link-local addresses), de-duplicated by host and path. Each shows title, domain, URL, retrieval time and publication date or "date not stated". Snippets are **public leads, not verified evidence**: pages are never fetched, and leads never enter a figure, a status or the recommendation. Instruction-like snippets are flagged and ignored.
+
+### Configure
+
+`.env`: `WEB_SEARCH_API_KEY_FILE=/run/secrets/eaios-integrations/tavily.key`; recreate the API and workers; switch *Web search* on and **Test** (checks the key's presence and shape only: a test query would spend credit). Roll back: switch it off or unset the key file.
+
+### Live check
+
+Not run by default, because one minimal live query spends a credit. To run it, use the card preview with a public query such as "Saudi Arabia foreign company commercial registration steps".
+
+## 12. Live sources in the Consultant (PRs 3–6)
 
 - Off unless the employee ticks a live source in the Consultant menu; only connected sources with an allowed operation can be ticked.
 - Each read is `IntegrationService.read` with the run owner's identity (all six policy layers, rechecks between pages and after).

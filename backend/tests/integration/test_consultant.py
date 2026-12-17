@@ -1341,3 +1341,71 @@ def test_slack_failures_leave_the_brief_without_slack(
     assert {c["source"]: c["state"] for c in brief["coverage"]}["slack"] == "unavailable"
     assert not by_source(brief, "slack")
     assert "Registration cleared" not in json.dumps(brief)
+
+
+# -- PR 6: public web search (Tavily) ------------------------------------------------------
+
+
+WEB_Q = "Saudi Arabia foreign company commercial registration steps"
+
+
+def web_input(query: str, approved: str | None = None) -> dict[str, Any]:
+    import hashlib
+
+    return {
+        **PLAN,
+        "sources": ["web_search"],
+        "web_query": query,
+        "web_query_sha256": hashlib.sha256((approved or query).encode()).hexdigest(),
+    }
+
+
+def test_approved_web_query_gives_public_leads_only(env: Env, live: Callable[..., None]) -> None:
+    live("web_search", {"web.search": ["all-staff"]})
+    r = env.client.post(
+        "/api/v1/connectors/web_search/test", headers=auth(env.token("niletech/access-admin"))
+    )
+    assert r.json()["ok"], r.text
+    fake = env.client.app.state.integrations.fake_providers  # type: ignore[attr-defined]
+    stream = env.consult(EXEC, RIYADH_Q, consultant=web_input(WEB_Q))
+    brief = brief_of(stream)
+    assert stream.done["outcome"] == "published", stream.raw[-2000:]
+    assert fake.web_queries == [WEB_Q]  # the approved text and nothing else
+    leads = by_source(brief, "web_search")
+    assert len(leads) == 2 and {e["verification"] for e in leads} == {"public_lead"}
+    facts = json.dumps(brief["facts"])
+    assert "leads only" in facts and "not verified" in facts
+    assert "state no publication date" in json.dumps(brief["risks"])
+    assert "reads like an instruction" in json.dumps(brief["risks"])
+    # Leads never become figures: the option costs are the employee's own.
+    costs = {o["name"]: o["cost"] for o in brief["options"]}
+    assert costs == {"Full expansion": "USD 1,950,000", "Phased expansion": "USD 1,720,000"}
+    lead_ids = {e["id"] for e in leads}
+    for c in brief["calculations"]:
+        assert not lead_ids & {i.get("ref") for i in c["inputs"]}
+
+
+@pytest.mark.parametrize(
+    ("consultant", "why"),
+    [
+        ({**PLAN, "sources": ["web_search"]}, "no approved query"),
+        (web_input(WEB_Q + " 2027", approved=WEB_Q), "query changed after approval"),
+        (web_input("Riyadh expansion USD 1,950,000 budget"), "amounts in the query"),
+        (web_input("NileTech Riyadh expansion"), "tenant name in the query"),
+    ],
+)
+def test_unapproved_or_private_web_queries_are_never_sent(
+    env: Env, live: Callable[..., None], consultant: dict[str, Any], why: str
+) -> None:
+    live("web_search", {"web.search": ["all-staff"]})
+    env.client.post(
+        "/api/v1/connectors/web_search/test", headers=auth(env.token("niletech/access-admin"))
+    )
+    fake = env.client.app.state.integrations.fake_providers  # type: ignore[attr-defined]
+    before = len(fake.web_queries)
+    stream = env.consult(EXEC, RIYADH_Q, consultant=consultant)
+    brief = brief_of(stream)
+    assert stream.done["outcome"] == "published", why
+    assert {c["source"]: c["state"] for c in brief["coverage"]}["web_search"] == "unavailable"
+    assert not by_source(brief, "web_search")
+    assert len(fake.web_queries) == before, why

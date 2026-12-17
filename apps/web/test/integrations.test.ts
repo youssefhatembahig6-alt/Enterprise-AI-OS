@@ -159,3 +159,16 @@ test("live availability needs a connected provider with an allowed operation", (
   assert.equal(avail.slack, false);
   assert.equal(avail.web_search, false);
 });
+
+test("web search approval names Tavily, the exact text and the cost, and any edit voids it", async () => {
+  const { approvalCovers, webApprovalText } = await import("../src/consultant.js");
+  const text = webApprovalText("  Saudi commercial registration steps ");
+  assert.match(text, /“Saudi commercial registration steps”/);
+  assert.match(text, /Tavily \(api\.tavily\.com\)/);
+  assert.match(text, /1 search credit/);
+  assert.doesNotMatch(text, /Brave/);
+  const approval = { query: "Saudi commercial registration steps", sha256: "a".repeat(64) };
+  assert.equal(approvalCovers(approval, " Saudi commercial registration steps "), true);
+  assert.equal(approvalCovers(approval, "Saudi commercial registration steps 2027"), false);
+  assert.equal(approvalCovers(null, "anything here"), false);
+});

@@ -611,6 +611,31 @@
               }
             ],
             "title": "Sources"
+          },
+          "web_query": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 3,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Web Query"
+          },
+          "web_query_sha256": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Web Query Sha256"
           }
         },
         "title": "ConsultantInput",

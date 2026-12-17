@@ -72,8 +72,9 @@ Assignment: `../planning/claude-consultant.md`. Owner tasks: `../planning/owner-
 
 ## PR 6 — Public web search with Tavily (depends on 0, 1)
 
-- ☐ Replace the PR 0 Brave adapter and fake with Tavily; never send the Tavily key anywhere else
-- ☐ Full sanitizer, confirmation dialog bound to the exact query, daily budget UI, storage rights
+- ☑ Brave adapter and fake replaced by Tavily (POST /search, fixed options, key shape check, no redirects)
+- ☑ Full sanitizer (staff, customers, tenant, amounts, IDs, hosts, secrets), approval bound to the exact query with provider and cost shown, tenant/day and user/hour limits
+- ⧗ One minimal live Tavily query (spends a credit; on request)
 - ☑ Owner: Tavily key prepared at `var/secrets/integrations/tavily.key` (`/run/secrets/eaios-integrations/tavily.key`); `WEB_SEARCH_API_KEY_FILE` deliberately unset until PR 6
 
 ## PR 7 — Cross-source evaluation and release

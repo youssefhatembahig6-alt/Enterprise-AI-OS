@@ -98,6 +98,7 @@ _DENIAL_MESSAGES = {
     "query_not_approved": "Approve the exact query before it is sent.",
     "query_unsafe": "This query may contain private information and was kept local.",
     "quota_exhausted": "The search budget for today is used up.",
+    "query_check_unavailable": "The query could not be checked, so it was not sent.",
     "user_rate_limited": "You have reached the hourly search limit.",
     "busy": "Other connector reads are running. Try again in a moment.",
     "changed_during_read": "Access changed while reading. Nothing from this read is shown.",
@@ -109,13 +110,34 @@ def denied(code: str) -> IntegrationError:
     return IntegrationError(403, code, _DENIAL_MESSAGES.get(code, "Access denied."))
 
 
-# Basic local screen for PR 0. PR 6 adds the full sanitizer and confirmation binding.
+# The web search screen (consultant PR 6). A query leaves only if it carries nothing
+# private: the employee approves the exact text, and this screen refuses it if it
+# contains any of these, whatever the approval.
 _UNSAFE_QUERY = [
     re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+"),  # email
-    re.compile(r"(?i)\b(?:https?://|www\.)"),  # URLs
-    re.compile(r"\d[\d,.\s]{5,}\d"),  # long numbers (amounts, IDs, phones)
-    re.compile(r"(?i)\b(?:usd|eur|sar|egp|\$|€)\s?\d"),  # money
-    re.compile(r"(?i)\b(?:password|secret|token|api[_ -]?key|xox[abp]-)"),
+    re.compile(r"(?i)\b(?:https?://|www\.|ftp://)"),  # URLs
+    re.compile(r"(?i)\b[a-z0-9-]+\.(?:local|internal|corp|lan|intranet|localhost)\b"),
+    re.compile(r"(?i)\blocalhost\b"),
+    re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b"),  # IPv4
+    re.compile(r"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b"),  # UUID
+    re.compile(
+        r"[\d\u0660-\u0669][\d\u0660-\u0669,.\s]{4,}[\d\u0660-\u0669]"
+    ),  # long numbers: amounts, IDs, phones
+    re.compile(
+        r"(?i)(?:usd|eur|sar|egp|aed|gbp|\$|€|£|ريال|جنيه|دولار)\s?[\d\u0660-\u0669]"
+    ),  # money
+    re.compile(
+        r"(?i)[\d\u0660-\u0669][\d\u0660-\u0669.,]*\s?(?:k|m|bn|mn|million|billion|thousand|مليون|ألف)\b"
+    ),
+    re.compile(r"(?i)[\d\u0660-\u0669]\s?(?:usd|eur|sar|egp|aed|gbp|ريال|جنيه|دولار)"),
+    re.compile(
+        r"(?i)\b(?:password|passwd|secret|token|bearer|api[_ -]?key|private key|"
+        r"xox[abpr]-|tvly-|sk-[a-z0-9]|ghp_|akia[0-9a-z]{4})"
+    ),
+    re.compile(r"\b[A-Z][A-Z0-9]{1,9}-\d+\b"),  # issue keys (NT-1)
+    re.compile(r"\b[CUWGT][A-Z0-9]{8,12}\b"),  # Slack IDs
+    re.compile(r"(?i)\b(?:INV|RINV|BILL|S)/?\d{2,}"),  # invoice and order numbers
+    re.compile(r"(?i)\b(?:confidential|internal only|restricted)\b"),
 ]
 
 
@@ -123,7 +145,31 @@ def unsafe_query(query: str, private_terms: tuple[str, ...]) -> bool:
     lowered = query.lower()
     if any(p.search(query) for p in _UNSAFE_QUERY):
         return True
-    return any(term and term.lower() in lowered for term in private_terms)
+    return any(term and len(term) >= 3 and term.lower() in lowered for term in private_terms)
+
+
+def private_terms(conn: Connection, ctx: Caller) -> tuple[str, ...]:
+    """Names this tenant must not send to a search provider: the tenant, its people and
+    its customers (read now, under the tenant's row-level security)."""
+
+    terms = [ctx.tenant_slug, ctx.tenant_name, ctx.email, ctx.display_name]
+    rows = conn.execute(
+        text("SELECT email, display_name FROM users ORDER BY email LIMIT 2000")
+    ).all()
+    for row in rows:
+        terms += [str(row.email), str(row.email).split("@")[0], str(row.display_name or "")]
+    try:
+        with conn.begin_nested():
+            terms += [
+                str(name)
+                for name in conn.execute(
+                    text("SELECT name FROM sales_customers ORDER BY name LIMIT 5000")
+                ).scalars()
+            ]
+    except Exception as exc:
+        raise Denied("query_check_unavailable") from exc
+    # A first name alone is too common to block; a full name or a company name is not.
+    return tuple(t.strip() for t in terms if t and (" " in t.strip() or len(t.strip()) >= 6))
 
 
 class Caller(Protocol):
@@ -881,8 +927,7 @@ class IntegrationService:
     def _check_web(self, conn: Connection, ctx: Caller, request: WebSearchRequest) -> None:
         if request.approved_query_sha256 != query_digest(request.query):
             raise Denied("query_not_approved")
-        private = (ctx.tenant_slug, ctx.tenant_name, ctx.email, ctx.display_name)
-        if unsafe_query(request.query, private):
+        if unsafe_query(request.query, private_terms(conn, ctx)):
             raise Denied("query_unsafe")
         day = conn.execute(
             text(

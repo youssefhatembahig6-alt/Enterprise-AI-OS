@@ -414,6 +414,13 @@ class ConsultantWorkflow(ReportWorkflow):
             caller = live.load_caller(
                 conn, state["user_id"], state["tenant_id"], f"consultant:{state['run_id']}"
             )
+            raw = requests_store.load(conn, state["run_id"])
+        extra = ConsultantInput.model_validate(raw) if raw else None
+        web = (
+            (extra.web_query, extra.web_query_sha256)
+            if extra and extra.web_query and extra.web_query_sha256
+            else None
+        )
         external = live.gather(
             self.integrations,
             caller,
@@ -422,6 +429,7 @@ class ConsultantWorkflow(ReportWorkflow):
             evidence_start=start,
             calc_start=0,
             cancelled=lambda: self._is_cancelled(state),
+            web=web,
         )
         self._timing(state, "retrieve_connectors", time.monotonic() - started)
         self._status(state, Step.CONSULT_EVIDENCE, "completed")

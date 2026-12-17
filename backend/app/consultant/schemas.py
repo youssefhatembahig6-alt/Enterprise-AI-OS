@@ -79,6 +79,11 @@ class ConsultantInput(BaseModel):
     horizon: str | None = Field(default=None, max_length=60)
     sources: list[SourceKey] | None = Field(default=None, max_length=8)
     assumptions: list[AssumptionIn] = Field(default_factory=list, max_length=8)
+    # Public web search (PR 6): the exact query the employee approved and its SHA-256.
+    # Sent only when "web_search" is a selected source; the server recomputes the digest
+    # and screens the text again. Nothing else from the run is ever sent.
+    web_query: str | None = Field(default=None, min_length=3, max_length=200)
+    web_query_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     overrides: dict[str, Decimal] = Field(
         default_factory=dict,
         max_length=8,
