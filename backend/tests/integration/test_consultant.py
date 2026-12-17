@@ -1353,6 +1353,47 @@ def test_slack_citation_stops_opening_after_membership_removal(
         service.fake_providers.slack_members[fakes.SLACK_CHANNEL].add(fakes.SLACK_MEMBER)
 
 
+@pytest.mark.parametrize("change", ["removed", "outage", "archived"])
+def test_slack_change_after_publication_hides_the_stored_brief(
+    env: Env, live: Callable[..., None], change: str
+) -> None:
+    """Removal from the channel, an unreachable Slack or an archived channel after the
+    brief was published: the local link is intact, yet replay and the citation refuse."""
+
+    from app.integrations import fakes
+
+    live("slack", {"slack.read_channel_history": ["all-staff"]}, fakes.SLACK_CHANNEL)
+    map_slack(env, EXEC)
+    stream = env.consult(
+        EXEC,
+        "Should we proceed with Riyadh as planned, phase hiring, or delay?",
+        consultant={**PLAN, "sources": ["slack"]},
+    )
+    brief = brief_of(stream)
+    assert by_source(brief, "slack")
+    token = env.token(EXEC)
+    assert brief_of(replay(env.client, token, str(stream.run_id))) == brief
+    fake = env.client.app.state.integrations.fake_providers  # type: ignore[attr-defined]
+    item = by_source(brief, "slack")[0]["facts"]["integration_evidence"]
+    if change == "removed":
+        fake.slack_members[fakes.SLACK_CHANNEL].discard(fakes.SLACK_MEMBER)
+    elif change == "outage":
+        fake.fail["slack"] = "unavailable"
+    else:
+        fake.slack_channels[fakes.SLACK_CHANNEL]["is_archived"] = True
+    try:
+        hidden = replay(env.client, token, str(stream.run_id))
+        opened = env.client.get(f"/api/v1/connectors/evidence/{item}", headers=auth(token))
+    finally:
+        fake.slack_members[fakes.SLACK_CHANNEL].add(fakes.SLACK_MEMBER)
+        fake.fail.pop("slack", None)
+        fake.slack_channels[fakes.SLACK_CHANNEL]["is_archived"] = False
+    assert not hidden.of("token") and "Registration cleared" not in hidden.raw
+    assert opened.json()["state"] == "revoked" and "url" not in opened.json()
+    # Everything restored at Slack: the brief opens again after a fresh confirmation.
+    assert brief_of(replay(env.client, token, str(stream.run_id))) == brief
+
+
 @pytest.mark.parametrize("failure", ["outage", "deactivated", "identity_mismatch"])
 def test_slack_failures_leave_the_brief_without_slack(
     env: Env, live: Callable[..., None], failure: str

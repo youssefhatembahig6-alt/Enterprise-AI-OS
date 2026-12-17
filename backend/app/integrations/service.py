@@ -1048,10 +1048,24 @@ class IntegrationService:
         check = {
             Provider.GOOGLE_DOCS: self._docs_still_shared,
             Provider.JIRA: self._jira_issues_visible,
+            Provider.SLACK: self._slack_still_member,
         }.get(provider)
         if check is None:
             return {row.id: "no_remote_check" for row in rows}
         return check(ctx, rows)
+
+    def _slack_still_member(self, ctx: Caller, rows: list[Any]) -> dict[Any, str | None]:
+        """Membership, identity, workspace and channel eligibility can all change at Slack
+        without any change here: the full eligibility check runs again (fail closed)."""
+
+        with self._tx(ctx) as conn:
+            try:
+                grant = authorize(conn, ctx.user_id, Operation.SLACK_HISTORY)
+            except Denied as exc:
+                return {row.id: exc.code for row in rows}
+            credential = self._credential(conn, Provider.SLACK, grant.connection)
+        reason = self._slack_eligible(ctx, grant, credential)
+        return {row.id: reason for row in rows}
 
     def _jira_issues_visible(self, ctx: Caller, rows: list[Any]) -> dict[Any, str | None]:
         """Each stored issue must still be returned to this user's own grant by a fixed
@@ -1146,13 +1160,6 @@ class IntegrationService:
                 v[0] for v in grant.sources.values()
             }:
                 return {"state": "revoked", "reason": "source_removed"}
-            if row.provider == Provider.SLACK.value:
-                credential = self._credential(conn, Provider.SLACK, grant.connection)
-        if row.provider == Provider.SLACK.value:
-            # Membership and identity can change at Slack without any change here.
-            reason = self._slack_eligible(ctx, grant, credential)
-            if reason is not None:
-                return {"state": "revoked", "reason": reason}
         if row.provider == Provider.GOOGLE_DOCS.value:
             try:
                 current = self.read(

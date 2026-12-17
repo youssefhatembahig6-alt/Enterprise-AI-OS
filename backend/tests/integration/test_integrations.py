@@ -517,3 +517,91 @@ def test_migration_0032_upgrades_and_downgrades_cleanly() -> None:
                 owner_exec(db, "UPDATE tenant_settings SET enabled_connectors = '{odoo}'")
             command.upgrade(config, "head")
         assert owner_exec(db, tables).scalar_one() == 7
+
+
+def test_only_one_active_slack_channel_even_under_concurrent_adds(h: H) -> None:
+    """Two operators adding different Slack channels at once: one wins, the other gets
+    one_channel_only; the database index enforces it whatever the timing."""
+
+    import threading
+
+    h.enable("slack")
+    token = auth(h.token(OPERATOR))
+    statuses: list[int] = []
+    barrier = threading.Barrier(2)
+
+    def add(channel: str) -> None:
+        barrier.wait()
+        r = h.client.post(
+            "/api/v1/admin/integrations/sources",
+            json={
+                "provider": "slack",
+                "external_ref": channel,
+                "label": channel,
+                "allowed_groups": ["all-staff"],
+            },
+            headers=token,
+        )
+        statuses.append(r.status_code)
+
+    threads = [threading.Thread(target=add, args=(c,)) for c in ("C0RIYADH001", "C0OTHER0001")]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(30)
+    assert sorted(statuses) == [200, 409]
+    active = owner_exec(
+        h.db,
+        "SELECT count(*) FROM integration_sources WHERE provider = 'slack' AND active"
+        " AND owner_user_id IS NULL AND tenant_id = :t",
+        {"t": h.tenant("niletech")},
+    ).scalar_one()
+    assert active == 1
+    # The invariant holds below the service too: a second direct insert is refused.
+    with pytest.raises(Exception, match="integration_sources_one_slack_channel"):
+        owner_exec(
+            h.db,
+            "INSERT INTO integration_sources (id, tenant_id, provider, object_kind,"
+            " external_ref, label, classification, allowed_groups, created_by)"
+            " SELECT gen_random_uuid(), tenant_id, 'slack', object_kind, 'C0THIRD0001', 'x',"
+            " classification, allowed_groups, created_by FROM integration_sources"
+            " WHERE provider = 'slack' AND tenant_id = :t",
+            {"t": h.tenant("niletech")},
+        )
+
+
+def test_migration_0037_refuses_duplicates_and_round_trips() -> None:
+    from alembic import command
+    from alembic.config import Config
+
+    index = (
+        "SELECT count(*) FROM pg_indexes WHERE indexname = 'integration_sources_one_slack_channel'"
+    )
+    with disposable_database(seed=True, revision="0036_jira_oauth") as db:
+        tenant = db.foundation.tenants["niletech"]
+        creator = next(iter(tenant.users.values())).id
+        for channel in ("C0RIYADH001", "C0OTHER0001"):
+            owner_exec(
+                db,
+                "INSERT INTO integration_sources (id, tenant_id, provider, object_kind,"
+                " external_ref, label, classification, allowed_groups, created_by)"
+                " VALUES (gen_random_uuid(), :t, 'slack', 'channel', :c, :c, 'internal',"
+                " '{all-staff}', :u)",
+                {"t": tenant.id, "c": channel, "u": creator},
+            )
+        with pytest.raises(Exception, match="more than one active Slack channel"):
+            migrate(db, "0037_slack_one_channel")
+        owner_exec(
+            db, "UPDATE integration_sources SET active = false WHERE external_ref = 'C0OTHER0001'"
+        )
+        migrate(db, "0037_slack_one_channel")
+        assert owner_exec(db, index).scalar_one() == 1
+        config = Config("alembic.ini")
+        config.attributes["url"] = db.owner_url
+        with pytest.MonkeyPatch.context() as env:
+            env.setenv("EAIOS_APP_DB_ROLE", db.app_role)
+            env.setenv("EAIOS_REPORT_DB_ROLE", db.report_role)
+            command.downgrade(config, "0036_jira_oauth")
+            assert owner_exec(db, index).scalar_one() == 0
+            command.upgrade(config, "0037_slack_one_channel")
+        assert owner_exec(db, index).scalar_one() == 1

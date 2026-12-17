@@ -246,7 +246,8 @@ Slack messages are conversation: they never approve anything or change a Jira st
 ### Configure (operator)
 
 1. `.env`: `SLACK_BOT_TOKEN_FILE=/run/secrets/eaios-integrations/slack-bot.token`, `SLACK_WORKSPACE_ID=T…`. Bot scopes: `channels:read`, `channels:history`, `users:read`.
-2. Switch Slack on, **Test** (`auth.test`), allowlist the channel: `POST /api/v1/admin/integrations/sources` `{"provider":"slack","external_ref":"C…","label":"#nt-riyadh-demo","allowed_groups":["all-staff"]}` (one channel only), invite the bot to the channel, link employees' member IDs.
+2. Switch Slack on, **Test** (`auth.test`), allowlist the channel: `POST /api/v1/admin/integrations/sources` `{"provider":"slack","external_ref":"C…","label":"#nt-riyadh-demo","allowed_groups":["all-staff"]}`. Only one channel is allowed: migration `0037_slack_one_channel` enforces one active shared channel per tenant, so a concurrent second add is refused with 409 `one_channel_only`. The upgrade stops if a tenant already has two; remove one first. Then invite the bot to the channel and link employees' member IDs.
+3. **After publication.** Replay of a stored brief and every Slack citation run the full eligibility check again at Slack: workspace, linked member active and not a guest, channel public, unarchived and unshared, and both the bot and the member in it. Removal from the channel, archiving, deactivation or an unreachable Slack hides the whole brief and refuses the link.
 
 ### Live check (17 Dec 2026)
 
