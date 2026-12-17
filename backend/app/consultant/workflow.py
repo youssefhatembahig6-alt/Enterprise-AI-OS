@@ -784,6 +784,18 @@ class ConsultantWorkflow(ReportWorkflow):
             # Stored connector evidence this brief used: re-checked on every replay.
             "connector_evidence": list((state.get("external") or live.Gathered()).evidence_ids),
         }
+        # Retrieval may precede a slow explanation or translation. Recheck with
+        # the provider outside the publication transaction, then check local grants
+        # under the run lock as usual.
+        ids = result["connector_evidence"]
+        if ids and self.integrations is not None:
+            with self._tx(state) as conn:
+                caller = live.load_caller(
+                    conn, state["user_id"], state["tenant_id"], f"consultant:{state['run_id']}"
+                )
+            reason = self.integrations.reverify(caller, ids)
+            if reason is not None:
+                return {"terminal": self._revoked(f"connector_{reason}", "publication")}
         with self._tx(state) as conn:
             run = runs.lock_run(conn, state["run_id"])
             if run is None or run.status in TERMINAL_STATUSES:
