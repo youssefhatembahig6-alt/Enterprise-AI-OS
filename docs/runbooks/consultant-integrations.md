@@ -32,7 +32,12 @@ or inside any backend container: `python -m app.cli integrations-status`.
 
 Sequence for one fake read (operator = `access.admin@niletech.example`, reader = `finance.reader@niletech.example`):
 
-1. Operator: Admin → Tenant settings → switch on **odoo**.
+1. Operator: switch on **odoo** (its Business sources card, or Admin → Tenant settings).
+
+   Concurrency rules:
+   - A card switch changes only its own provider, in one statement on the locked settings row, so two operators switching different providers both win.
+   - The settings page sends the version it loaded, and a stale save is refused with 409 `settings_changed`. It can never re-enable a connector that someone else just turned off.
+   - A first switch-on seeds only missing policies, and never touches an existing policy or an explicit denial. Web search is seeded **off** because it is paid and leaves the company, so enable its policy explicitly.
 2. Operator: `PUT /api/v1/admin/integrations/policies` `{"operation":"odoo.read_invoices","enabled":true,"allowed_groups":["finance-team"]}`.
 3. Operator: Connectors → Business sources → Odoo → **Test** (connects the tenant link).
 4. Operator: `POST /api/v1/admin/integrations/sources` `{"provider":"odoo","external_ref":"1","label":"NileTech KSA","allowed_groups":["finance-team"]}`.

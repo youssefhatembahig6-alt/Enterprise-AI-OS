@@ -17,6 +17,9 @@ class TenantSettingsIn(StrictModel):
     enabled_packs: list[str] | None = Field(default=None, max_length=20)
     enabled_connectors: list[str] | None = Field(default=None, max_length=20)
     sync_mode: Literal["demo", "nightly"] | None = None
+    # The settings version the caller edited (from GET /tenant/settings). When given, a
+    # newer stored version is refused with 409 settings_changed instead of overwritten.
+    expected_version: int | None = Field(default=None, ge=1)
 
 
 class UserPatchIn(StrictModel):

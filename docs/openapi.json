@@ -3194,6 +3194,18 @@
             ],
             "title": "Enabled Packs"
           },
+          "expected_version": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Version"
+          },
           "sync_mode": {
             "anyOf": [
               {

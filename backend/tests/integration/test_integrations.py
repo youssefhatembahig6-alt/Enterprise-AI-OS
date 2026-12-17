@@ -18,6 +18,7 @@ from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 
 from app.integrations import fakes
 from app.main import create_app
@@ -221,6 +222,109 @@ def test_card_switch_is_operator_only_seeds_defaults_once_and_keeps_policies(h: 
     ).scalar_one()
     assert events == 3
     assert not h.fake.requests
+
+
+def test_concurrent_switches_never_lose_or_undo_another_operators_change(h: H) -> None:
+    """Two operators switching different providers at once both win; a switch-off is
+    never undone by a concurrent switch of another provider (lost-update regression)."""
+
+    import threading
+
+    providers = ["google_docs", "odoo", "jira", "slack", "web_search"]
+    token = h.token(OPERATOR)
+    # Hold the settings row lock so every switch below queues behind it, then release:
+    # the writers then run truly concurrently against the same row.
+    blocker = h.db.owner_engine.connect()
+    tx = blocker.begin()
+    blocker.execute(
+        text("SELECT 1 FROM tenant_settings WHERE tenant_id = :t FOR UPDATE"),
+        {"t": h.tenant("niletech")},
+    )
+    results: list[int] = []
+
+    def flip(provider: str) -> None:
+        r = h.client.put(
+            f"/api/v1/admin/integrations/{provider}/switch",
+            json={"enabled": True},
+            headers=auth(token),
+        )
+        results.append(r.status_code)
+
+    threads = [threading.Thread(target=flip, args=(p,)) for p in providers]
+    for t in threads:
+        t.start()
+    threading.Event().wait(0.5)
+    tx.rollback()
+    blocker.close()
+    for t in threads:
+        t.join(30)
+    assert results == [200] * 5
+    enabled = owner_exec(
+        h.db,
+        "SELECT enabled_connectors FROM tenant_settings WHERE tenant_id = :t",
+        {"t": h.tenant("niletech")},
+    ).scalar_one()
+    assert sorted(set(enabled) & set(providers)) == sorted(providers)
+
+    # Operator A turns Slack off while operator B turns Jira off: both stay off.
+    def off(provider: str) -> None:
+        h.client.put(
+            f"/api/v1/admin/integrations/{provider}/switch",
+            json={"enabled": False},
+            headers=auth(token),
+        )
+
+    pair = [threading.Thread(target=off, args=(p,)) for p in ("slack", "jira")]
+    for t in pair:
+        t.start()
+    for t in pair:
+        t.join(30)
+    enabled = owner_exec(
+        h.db,
+        "SELECT enabled_connectors FROM tenant_settings WHERE tenant_id = :t",
+        {"t": h.tenant("niletech")},
+    ).scalar_one()
+    assert sorted(set(enabled) & set(providers)) == ["google_docs", "odoo", "web_search"]
+    # Each seeded operation exists exactly once.
+    seeded = owner_exec(
+        h.db,
+        "SELECT operation, count(*) FROM integration_policies WHERE tenant_id = :t"
+        " GROUP BY operation",
+        {"t": h.tenant("niletech")},
+    ).all()
+    assert seeded and all(n == 1 for _, n in seeded)
+
+
+def test_settings_page_cannot_reenable_a_connector_from_a_stale_copy(h: H) -> None:
+    token = auth(h.token(OPERATOR))
+    h.admin("PUT", "/odoo/switch", {"enabled": True})
+    seen = h.client.get("/api/v1/tenant/settings", headers=token).json()
+    assert "odoo" in seen["enabled_connectors"]
+    # Another operator switches Odoo off ...
+    h.admin("PUT", "/odoo/switch", {"enabled": False})
+    # ... and the settings page saves its stale copy (with Odoo on) at its old version.
+    r = h.client.put(
+        "/api/v1/admin/tenant/settings",
+        json={
+            "enabled_connectors": seen["enabled_connectors"],
+            "expected_version": seen["version"],
+        },
+        headers=token,
+    )
+    assert (r.status_code, code(r)) == (409, "settings_changed")
+    now = h.client.get("/api/v1/tenant/settings", headers=token).json()
+    assert "odoo" not in now["enabled_connectors"]
+
+
+def test_web_search_is_seeded_switched_off(h: H) -> None:
+    """Paid external search is never usable just because its card was switched on."""
+
+    on = h.admin("PUT", "/web_search/switch", {"enabled": True})
+    assert on["seeded_policies"] == ["web.search"]
+    policies = {p["operation"]: p for p in h.admin("GET", "")["policies"]}
+    assert policies["web.search"]["enabled"] is False
+    r = h.preview(FINANCE, "web_search", {"query": "x" * 5, "approved_query_sha256": "0" * 64})
+    assert r.status_code == 403
 
 
 def test_requests_cannot_name_identity_or_unknown_fields(h: H) -> None:
