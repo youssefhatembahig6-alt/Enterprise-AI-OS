@@ -193,6 +193,11 @@ Switch Odoo off on its card (or remove `odoo` from the connectors). No migration
 3. The callback refuses scopes beyond the three above, verifies the account with `/me`, lists the sites the grant reaches (`accessible-resources`), and stores the access and rotating refresh tokens sealed under `INTEGRATION_TOKEN_KEY_FILE` (associated data: provider, tenant, connection, generation, purpose). One Atlassian account binds to one employee per tenant.
 4. The card shows **Waiting for approval** until an operator approves the account (the operator sees it on the same card: email, account name, Atlassian account ID → **Approve**). Then **Choose a site**: nothing is read until the employee picks one. Changing the site is a new generation: earlier Jira citations stop opening.
 
+   **Issue visibility after a read.** Before a Jira citation opens, and before a stored brief with Jira evidence is replayed, the server runs a fixed `project in (...) AND key in (...)` search with the reader's own grant.
+   - An issue the reader can no longer see is `revoked` and no link is returned. A brief that used it is hidden whole, so no key, title, count or fact leaks.
+   - If the check cannot run (outage, expired grant), the result is also hidden.
+   - A "blocked by" link to an issue the reader did not get back is never shown.
+
 ### Token lifecycle
 
 - The access token is refreshed under the connection's row lock (one refresh for concurrent reads); Atlassian's new refresh token replaces the old one in the same transaction.
@@ -210,7 +215,7 @@ Overdue = open issue whose due date is before the run's as-of date (whole calend
 ### Configure (operator)
 
 - `.env`: `JIRA_CLIENT_FILE=/run/secrets/eaios-integrations/jira-client.json` (`client_id`, `client_secret`), `INTEGRATION_TOKEN_KEY_FILE=/run/secrets/eaios-integrations/token.key`, `JIRA_REDIRECT_URI=http://localhost:8000/connectors/jira/callback` (must equal the Atlassian app's callback URL).
-- Migration `0035_jira_oauth` (requests table, lookup function, `jira` identity mappings). Roll back: `alembic downgrade 0034_personal_docs` removes Jira approvals and pending requests; connections and evidence stay and stop reading (no approval).
+- Migration `0036_jira_oauth` (requests table, lookup function, `jira` identity mappings), on top of `0035_evidence_verification`. Roll back: `alembic downgrade 0035_evidence_verification` removes Jira approvals and pending requests. Connections and evidence stay but stop reading, because there is no approval. Disconnect first and revoke the app at Atlassian by hand.
 - Allowlist the project: `POST /api/v1/admin/integrations/sources` `{"provider":"jira","external_ref":"NT","label":"Riyadh expansion","allowed_groups":["all-staff"]}`.
 
 ### Live check

@@ -305,8 +305,12 @@ class ReportService:
         settings: Settings,
         dispatcher: Dispatcher | None,
         reauthenticate: Callable[[str], AccessContext],
+        connector_verifier: Callable[[AccessContext, list[str]], object] | None = None,
     ) -> None:
         self._engine = app_engine
+        # Asks remote-access providers (Docs, Jira, Slack) to confirm stored evidence
+        # before a consultant brief is replayed; without it such briefs stay hidden.
+        self._verify_connectors = connector_verifier
         self._settings = settings
         self._dispatcher = dispatcher
         self._reauthenticate = reauthenticate
@@ -600,7 +604,25 @@ class ReportService:
     def open_stream(self, token: str, run_id: UUID) -> AccessContext:
         """Authorize before any byte is streamed (raises RunNotFound for foreign runs)."""
 
-        return self._check_access(token, run_id, content=False)
+        ctx = self._check_access(token, run_id, content=False)
+        self._reverify_connectors(ctx, run_id)
+        return ctx
+
+    def _reverify_connectors(self, ctx: AccessContext, run_id: UUID) -> None:
+        """Before a stored consultant brief is shown: the providers that decide access
+        themselves confirm it now (outside any database transaction). A refusal or an
+        unreachable provider leaves the evidence unconfirmed, so the content is withheld
+        by ``content_decision``; nothing else changes."""
+
+        if self._verify_connectors is None:
+            return
+        with tenant_transaction(self._engine, ctx.tenant_id, ctx.user_id) as conn:
+            run = store.load_run(conn, run_id, ctx.user_id)
+        if run is None or run.kind != "consultant" or run.owner_user_id != ctx.user_id:
+            return
+        ids = [str(i) for i in (run.result or {}).get("connector_evidence") or []]
+        if ids:
+            self._verify_connectors(ctx, ids)
 
     @staticmethod
     def _carries_content(event: store.EventRow) -> bool:
@@ -770,6 +792,10 @@ class ReportService:
     # -- evidence ------------------------------------------------------------------
 
     def evidence(self, ctx: AccessContext, evidence_id: UUID) -> dict[str, Any]:
+        with tenant_transaction(self._engine, ctx.tenant_id, ctx.user_id) as conn:
+            found = store.load_evidence(conn, evidence_id, ctx.user_id)
+        if found is not None:
+            self._reverify_connectors(ctx, found.run_id)
         with tenant_transaction(self._engine, ctx.tenant_id, ctx.user_id) as conn:
             row = store.load_evidence(conn, evidence_id, ctx.user_id)
             run = store.load_run(conn, row.run_id, ctx.user_id) if row else None

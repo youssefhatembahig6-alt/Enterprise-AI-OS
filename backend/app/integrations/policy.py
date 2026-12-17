@@ -23,6 +23,7 @@ Layers, all required:
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any
 from uuid import UUID
 
@@ -240,20 +241,31 @@ def same_grant(before: Grant, after: Grant) -> bool:
     )
 
 
+# Providers whose access is decided remotely; their stored evidence needs a recent
+# provider confirmation (``IntegrationService.reverify``) to be shown again.
+REMOTE_ACCESS = frozenset({Provider.GOOGLE_DOCS, Provider.JIRA, Provider.SLACK})
+REVERIFY_WINDOW = timedelta(minutes=5)
+
+
 def evidence_still_allowed(
     conn: Connection, user_id: UUID, evidence_ids: list[str], now: Any
 ) -> str | None:
     """None when every stored connector evidence item is still this user's to see now;
     otherwise a short private reason. Database only (no provider call): used when a brief
-    built from connector evidence is published, replayed or exported."""
+    built from connector evidence is published, replayed or exported.
+
+    Evidence from a remote-access provider also needs a provider confirmation within
+    ``REVERIFY_WINDOW``: callers that show content run ``IntegrationService.reverify``
+    first; every other path (and any failed or unreachable check) is refused."""
 
     wanted = sorted({str(i) for i in evidence_ids})
     if not wanted:
         return None
     rows = conn.execute(
         text(
-            "SELECT id, operation, connection_id, generation, source_id, expires_at"
-            " FROM integration_evidence WHERE id = ANY(CAST(:ids AS uuid[])) AND user_id = :u"
+            "SELECT id, provider, operation, connection_id, generation, source_id,"
+            " expires_at, verified_at FROM integration_evidence"
+            " WHERE id = ANY(CAST(:ids AS uuid[])) AND user_id = :u"
         ),
         {"ids": wanted, "u": user_id},
     ).all()
@@ -263,6 +275,8 @@ def evidence_still_allowed(
     for row in rows:
         if row.expires_at <= now:
             return "evidence_expired"
+        if Provider(row.provider) in REMOTE_ACCESS and row.verified_at < now - REVERIFY_WINDOW:
+            return "needs_reverification"
         try:
             grant = grants.get(row.operation) or authorize(conn, user_id, Operation(row.operation))
         except Denied as exc:

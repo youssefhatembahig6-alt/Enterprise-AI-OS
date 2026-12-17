@@ -324,7 +324,10 @@ def test_odoo_orders_exclude_cancelled_and_other_companies_and_page_stably() -> 
         "account.move:22",
         "account.move:24",
     ]
-    assert [r.body.count('"offset"') for r in fake.requests] == [1, 1]
+    reads = [r for r in fake.requests if r.path.endswith("/search_read")]
+    assert [r.body.count('"offset"') for r in reads] == [1, 1]
+    # A short last page is confirmed by a count before the read is called complete.
+    assert [r.path.rsplit("/", 1)[1] for r in fake.requests][-1] == "search_count"
     truncated = odoo_read(fakes.FakeProviders(), "odoo.read_invoices", page=1, limit=1)
     assert truncated.outcome is Outcome.TRUNCATED  # never a total from a cut result
 
@@ -800,3 +803,13 @@ def test_docs_clipped_text_and_unsupported_runs_are_visible() -> None:
     assert result.evidence[1].completeness is Completeness.PARTIAL
     assert result.evidence[2].locator.detail["unsupported"] == "inline"
     assert (result.evidence[1].locator.url or "").endswith("?tab=t.costs%26other%3D1")
+
+
+def test_odoo_server_page_cap_is_never_mistaken_for_a_complete_read() -> None:
+    """A provider that returns fewer rows than asked (a server cap) while more exist:
+    the count shows it, the read is truncated and no total can be built from it."""
+
+    fake = fakes.FakeProviders(page_size=1)
+    result = odoo_read(fake, "odoo.read_invoices", page=80, limit=80)
+    assert result.outcome is Outcome.TRUNCATED
+    assert result.completeness is Completeness.PARTIAL

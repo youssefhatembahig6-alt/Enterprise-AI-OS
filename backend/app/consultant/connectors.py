@@ -565,6 +565,8 @@ def _jira(
                 )
             )
         blockers = [b for b in (item.facts.get("blocked_by") or "").split(",") if b in by_key]
+        # A link to an issue this reader did not get back is never shown (key or count).
+        item.facts["blocked_by"] = ",".join(blockers)
         open_blockers = [b for b in blockers if by_key[b].facts.get("status_category") != "done"]
         if open_blockers:
             names = ", ".join(open_blockers)
