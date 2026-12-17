@@ -502,6 +502,24 @@ def test_brief_schema_rejects_malformed_output() -> None:
         )
 
 
+@pytest.mark.parametrize(
+    ("question", "kind"),
+    [
+        (
+            "Should we proceed with Riyadh as planned, phase hiring, or delay? "
+            "Our approved budget is USD 2,000,000.",
+            "financial",
+        ),
+        ("Is a 25% discount approved for this customer?", "policy"),
+        ("Who approves an exception to the travel policy?", "policy"),
+    ],
+)
+def test_an_approved_budget_is_not_a_policy_question(question: str, kind: str) -> None:
+    from app.consultant.understand import read_frame
+
+    assert read_frame(question, None).decision_type == kind
+
+
 def test_days_past_due_shows_dates_not_day_numbers() -> None:
     """Found in the browser pass: the inputs read "due date 2027-03-10: 740050". The day
     numbers stay for the subtraction; people see the dates, and the as-of date has no ref."""

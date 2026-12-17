@@ -68,8 +68,9 @@ _WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6}
 
 TYPES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("policy", re.compile(
-        r"\b(discount|approv\w*|policy|policies|allowed|permitted|violat\w*|complian\w*|"
-        r"free months?)\b", re.I)),
+        # "approved budget" states a figure, not a policy question.
+        r"\b(discount|approv\w*(?!\s+(?:\w+\s+)?budget)|policy|policies|allowed|permitted|"
+        r"violat\w*|complian\w*|free months?)\b", re.I)),
     ("historical", re.compile(
         r"\b(sales|revenue|orders?)\b.*\b(20\d\d|Q[1-4]|H[12]|quarter|month|year|period)", re.I)),
     ("financial", re.compile(
