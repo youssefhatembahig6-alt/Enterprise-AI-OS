@@ -7,6 +7,8 @@ import {
   approvedQueryDigest,
   cardView,
   integrations,
+  liveAvailability,
+  odooTotalText,
   outcomeText,
   previewBody,
   PROVIDERS,
@@ -111,4 +113,33 @@ test("preview posts to the provider route with the bearer token only", async () 
   assert.match(url, /\/api\/v1\/connectors\/jira\/preview$/);
   assert.equal(init.method, "POST");
   assert.equal(new Headers(init.headers).get("Authorization"), "Bearer tok");
+});
+
+test("odoo totals read per currency and never claim totals for partial reads", () => {
+  assert.equal(
+    odooTotalText({ document: "customer_invoice", currency: "USD", count: 1, amount_untaxed: "1000.00", amount_tax: "150.00", amount_total: "1150.00", amount_residual: "750.00" }),
+    "1 customer invoice · USD · 1,000.00 before tax · 1,150.00 total · 750.00 open",
+  );
+  assert.equal(
+    odooTotalText({ document: "sales_order", currency: "EUR", count: 2, amount_untaxed: "10.00", amount_tax: "0.00", amount_total: "10.00" }),
+    "2 confirmed sales orders · EUR · 10.00 before tax · 10.00 total",
+  );
+  const body = previewBody("odoo", "odoo.read_sales_orders", new Date("2027-03-15T12:00:00Z"));
+  assert.deepEqual(body, { operation: "odoo.read_sales_orders", date_from: "2026-03-15", date_to: "2027-03-15", limit: 80 });
+  assert.equal(previewBody("odoo", "anything", new Date("2027-03-15T12:00:00Z")).operation, "odoo.read_invoices");
+});
+
+test("live availability needs a connected provider with an allowed operation", () => {
+  const avail = liveAvailability({
+    fake: true,
+    providers: {
+      odoo: status({ provider: "odoo", state: "connected", operations: { "odoo.read_invoices": false, "odoo.read_sales_orders": true } }),
+      jira: status({ provider: "jira", state: "setup_needed" }),
+      slack: status({ provider: "slack", state: "connected", operations: { "slack.read_channel_history": false } }),
+    },
+  });
+  assert.equal(avail.odoo, true);
+  assert.equal(avail.jira, false);
+  assert.equal(avail.slack, false);
+  assert.equal(avail.web_search, false);
 });

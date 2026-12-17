@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import json
+import re
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -232,6 +233,8 @@ def _paragraph(paragraph: dict[str, Any]) -> tuple[str, str]:
 
 # -- Odoo ----------------------------------------------------------------------------------
 
+# Fixed models, fields and domains (checked against the Odoo 19 sandbox with fields_get on
+# 17 Dec 2026). No partner, contact or line data is requested.
 _ODOO = {
     Operation.ODOO_SALES: (
         "sale.order",
@@ -262,10 +265,13 @@ _ODOO = {
             "amount_total",
             "amount_residual",
             "payment_state",
+            "invoice_origin",
         ],
         "invoice_date",
     ),
 }
+# Customer documents only: invoices and their refunds, never vendor bills or entries.
+ODOO_MOVE_KINDS = {"out_invoice": "invoice", "out_refund": "refund"}
 
 
 def _money(value: Any) -> Decimal:
@@ -282,7 +288,12 @@ def _m2o(value: Any) -> tuple[int | None, str | None]:
 
 
 class OdooAdapter(_Base):
-    """JSON-2 search_read on fixed models, fields and domains (PR 3 verifies the sandbox)."""
+    """Odoo 19 JSON-2 ``search_read`` on fixed models, fields and domains.
+
+    The integration user is read-only in Odoo; the application still enforces its own
+    tenant, company, operation and field restrictions. Nothing a request names becomes a
+    model, method, domain or context: the request only carries a date range and a limit.
+    """
 
     provider = Provider.ODOO
     operations = (Operation.ODOO_SALES, Operation.ODOO_INVOICES)
@@ -293,22 +304,50 @@ class OdooAdapter(_Base):
         return {**self._bearer(ctx), "X-Odoo-Database": str(ctx.config.get("database", ""))}
 
     def test(self, ctx: ProviderContext, budget: Budget) -> TestResult:
+        """Check the key, the database, both models' fields and the company, without
+        reading business values. The reporting user cannot read ``res.company`` (by design),
+        so the company is confirmed through a record it owns."""
+
         company = ctx.config.get("company_id")
         if not ctx.credential or not ctx.config.get("database") or not company:
             return TestResult(False, "not_configured")
+        deadline = Deadline.start(budget)
         try:
-            rows = self.http.request(
-                "POST",
-                "/json/2/res.company/search_read",
-                deadline=Deadline.start(budget),
-                headers=self._headers(ctx),
-                json_body={"domain": [["id", "=", int(company)]], "fields": ["name"], "limit": 1},
-            )
+            for model, fields, _ in _ODOO.values():
+                found = self.http.request(
+                    "POST",
+                    f"/json/2/{model}/fields_get",
+                    deadline=deadline,
+                    headers=self._headers(ctx),
+                    json_body={"allfields": fields, "attributes": ["type"]},
+                )
+                if not isinstance(found, dict) or set(fields) - set(found):
+                    return TestResult(False, "schema_mismatch")
+            label = None
+            for model, _, _ in _ODOO.values():
+                rows = self.http.request(
+                    "POST",
+                    f"/json/2/{model}/search_read",
+                    deadline=deadline,
+                    headers=self._headers(ctx),
+                    json_body={
+                        "domain": [["company_id", "=", int(company)]],
+                        "fields": ["company_id"],
+                        "limit": 1,
+                    },
+                )
+                if not isinstance(rows, list):
+                    return TestResult(False, "invalid_response")
+                if rows:
+                    found_id, label = _m2o(rows[0].get("company_id"))
+                    if found_id != int(company):
+                        return TestResult(False, "company_not_visible")
+                    break
         except ProviderError as exc:
             return TestResult(False, exc.code)
-        if not isinstance(rows, list) or len(rows) != 1:
-            return TestResult(False, "company_not_visible")
-        return TestResult(True, "ok", _clip(str(rows[0].get("name", "")), 120))
+        database = _clip(str(ctx.config.get("database")), 60)
+        shown = f"{_clip(label, 80)} · {database}" if label else f"company {company} · {database}"
+        return TestResult(True, "ok", shown)
 
     def read(self, ctx: ProviderContext, request: OdooReadRequest, budget: Budget) -> ReadResult:
         company = int(ctx.config.get("company_id") or 0)
@@ -317,13 +356,19 @@ class OdooAdapter(_Base):
         model, fields, date_field = _ODOO[Operation(request.operation)]
         domain: list[list[Any]] = [["company_id", "=", company]]
         if model == "sale.order":
-            domain.append(["state", "=", "sale"])
+            # date_order is a datetime: the whole last day is included.
+            domain += [
+                ["state", "=", "sale"],
+                [date_field, ">=", f"{request.date_from.isoformat()} 00:00:00"],
+                [date_field, "<", f"{(request.date_to + timedelta(days=1)).isoformat()} 00:00:00"],
+            ]
         else:
-            domain += [["move_type", "=", "out_invoice"], ["state", "=", "posted"]]
-        domain += [
-            [date_field, ">=", request.date_from.isoformat()],
-            [date_field, "<=", request.date_to.isoformat()],
-        ]
+            domain += [
+                ["move_type", "in", sorted(ODOO_MOVE_KINDS)],
+                ["state", "=", "posted"],
+                [date_field, ">=", request.date_from.isoformat()],
+                [date_field, "<=", request.date_to.isoformat()],
+            ]
         deadline = Deadline.start(budget)
         seen: dict[int, dict[str, Any]] = {}
         offset, pages, more = 0, 0, True
@@ -354,10 +399,24 @@ class OdooAdapter(_Base):
                 more = len(rows) == want and len(rows) > 0
                 if more and len(seen) >= request.limit:
                     break  # the limit is reached and more rows may exist: truncated
+            if not more and seen:
+                # A short page can also be a server-side page cap: only a matching count
+                # proves the read complete (Codex review: never total a partial read).
+                ctx.checkpoint()
+                count = self.http.request(
+                    "POST",
+                    f"/json/2/{model}/search_count",
+                    deadline=deadline,
+                    headers=self._headers(ctx),
+                    json_body={"domain": domain, "context": {"allowed_company_ids": [company]}},
+                )
+                if not isinstance(count, int) or isinstance(count, bool):
+                    raise ProviderError("invalid_response")
+                more = count > len(seen)
             items = [self._record(ctx, model, row, company) for row in seen.values()]
         except ProviderError as exc:
             return _failure(exc, self.http.calls)
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError, InvalidOperation):
             return ReadResult(
                 Outcome.UNAVAILABLE, provider_calls=self.http.calls, detail_code="invalid_response"
             )
@@ -385,47 +444,104 @@ class OdooAdapter(_Base):
         row_company, _ = _m2o(row.get("company_id"))
         _, currency = _m2o(row.get("currency_id"))
         state = row.get("state")
-        if row_company != company or not currency:  # defence in depth: fixed domain only
-            return None
+        if row_company != company or not currency or not re.fullmatch(r"[A-Z]{3}", currency):
+            return None  # defence in depth: the domain is fixed
         if model == "sale.order" and state != "sale":
             return None
-        if model == "account.move" and (state != "posted" or row.get("move_type") != "out_invoice"):
+        kind = ODOO_MOVE_KINDS.get(str(row.get("move_type"))) if model == "account.move" else None
+        if model == "account.move" and (state != "posted" or kind is None):
             return None
+        untaxed, tax, total = (
+            _money(row.get("amount_untaxed")),
+            _money(row.get("amount_tax")),
+            _money(row.get("amount_total")),
+        )
+        if untaxed + tax != total:
+            raise ValueError("amounts do not add up")
         facts: dict[str, str | int | bool | None] = {
-            "record": str(row.get("name", "")),
+            "record": _clip(str(row.get("name", "")), 64),
             "state": str(state),
             "currency": currency,
-            "amount_untaxed": str(_money(row.get("amount_untaxed"))),
-            "amount_tax": str(_money(row.get("amount_tax"))),
-            "amount_total": str(_money(row.get("amount_total"))),
+            "amount_untaxed": str(untaxed),
+            "amount_tax": str(tax),
+            "amount_total": str(total),
+            "company_id": str(company),
         }
-        effective = None
         if model == "sale.order":
             effective = date.fromisoformat(str(row.get("date_order", ""))[:10])
-            facts["date_order"] = effective.isoformat()
+            facts.update({"document": "sales_order", "date_order": effective.isoformat()})
             title = f"Sales order {facts['record']}"
         else:
             effective = date.fromisoformat(str(row.get("invoice_date", ""))[:10])
+            residual = _money(row.get("amount_residual"))
+            if residual < 0 or residual > total:
+                raise ValueError("residual outside the document total")
+            due = str(row.get("invoice_date_due") or "")[:10] or None
             facts.update(
                 {
+                    "document": "customer_" + str(kind),
                     "invoice_date": effective.isoformat(),
-                    "due_date": str(row.get("invoice_date_due") or "") or None,
-                    "amount_residual": str(_money(row.get("amount_residual"))),
-                    "payment_state": str(row.get("payment_state", "")),
+                    "due_date": due,
+                    "amount_residual": str(residual),
+                    # What was applied (paid or reconciled), as Odoo reports it now.
+                    "amount_settled": str(total - residual),
+                    "payment_state": _clip(str(row.get("payment_state", "")), 20),
+                    "origin": _clip(str(row.get("invoice_origin") or ""), 64) or None,
                     "residual_observed_at": ctx.now.astimezone(UTC).isoformat(),
                 }
             )
-            title = f"Customer invoice {facts['record']}"
+            label = "Customer refund" if kind == "refund" else "Customer invoice"
+            title = f"{label} {facts['record']}"
         return self._evidence(
             ctx,
             locator=Locator(f"{model}:{int(row['id'])}", {"company_id": str(company)}),
             classification="confidential",
             title=title,
             facts=facts,
-            money=(Money(_money(row.get("amount_total")), currency),),
+            money=(Money(total, currency),),
             effective_from=effective,
             effective_to=effective,
         )
+
+
+def odoo_summary(evidence: list[dict[str, Any]] | tuple[Evidence, ...], complete: bool) -> Any:
+    """Per-document-kind, per-currency sums of a COMPLETE Odoo read, or ``None``.
+
+    Currencies are never added together; refunds are kept apart from invoices; the open
+    (outstanding) amount is Odoo's residual, which is a receivable, not revenue and not cash.
+    A truncated or partial read has no totals at all.
+    """
+
+    if not complete:
+        return None
+    groups: dict[tuple[str, str], dict[str, Any]] = {}
+    for item in evidence:
+        facts = item["facts"] if isinstance(item, dict) else item.facts
+        key = (str(facts["document"]), str(facts["currency"]))
+        g = groups.setdefault(
+            key,
+            {
+                "document": key[0],
+                "currency": key[1],
+                "count": 0,
+                "amount_untaxed": Decimal(0),
+                "amount_tax": Decimal(0),
+                "amount_total": Decimal(0),
+                "amount_residual": Decimal(0),
+            },
+        )
+        g["count"] += 1
+        for name in ("amount_untaxed", "amount_tax", "amount_total", "amount_residual"):
+            if facts.get(name) is not None:
+                g[name] += Decimal(str(facts[name]))
+    out = []
+    for key in sorted(groups):
+        g = groups[key]
+        row = {k: (f"{v:.2f}" if isinstance(v, Decimal) else v) for k, v in g.items()}
+        if g["document"] == "sales_order":
+            row.pop("amount_residual")
+        out.append(row)
+    return out
 
 
 # -- Jira Cloud ----------------------------------------------------------------------------

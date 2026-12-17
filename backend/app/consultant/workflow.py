@@ -43,6 +43,7 @@ from sqlalchemy import text
 from app.chat.arabic import to_arabic
 from app.config import ModelMode
 from app.consultant import brief as briefs
+from app.consultant import connectors as live
 from app.consultant import guard
 from app.consultant import judge as jd
 from app.consultant import store as requests_store
@@ -59,6 +60,7 @@ from app.consultant.understand import (
     read_frame,
 )
 from app.documents.store import document_heads
+from app.integrations.policy import evidence_still_allowed
 from app.reporting import analysis as an
 from app.reporting import store as runs
 from app.reporting.access import authorize_dataset
@@ -116,15 +118,23 @@ class ConsultState(TypedDict, total=False):
     profile: Any
     dataset: dict[str, Any]
     plan_attempt: int
+    external: live.Gathered
 
 
 class ConsultantWorkflow(ReportWorkflow):
     kind = "consultant"
 
-    def __init__(self, deps: WorkflowDeps, documents: Any | None) -> None:
+    def __init__(
+        self,
+        deps: WorkflowDeps,
+        documents: Any | None,
+        integrations: Any | None = None,
+    ) -> None:
         # ``documents``: the document answer workflow, whose retrieval (eligible IDs, the
         # per-document access recheck and the relevance filter) the consultant reuses.
+        # ``integrations``: the IntegrationService for live business sources (PRs 3-6).
         self.documents = documents
+        self.integrations = integrations
         super().__init__(deps)
 
     def _build(self) -> Any:
@@ -163,6 +173,15 @@ class ConsultantWorkflow(ReportWorkflow):
 
     def _now(self) -> datetime:
         return datetime.now(UTC)
+
+    def _is_cancelled(self, state: ConsultState) -> bool:
+        """Between connector reads: stop starting new provider work once cancelled."""
+
+        try:
+            self._check_cancel(state)
+        except Exception:
+            return True
+        return False
 
     # -- prepare and understand -------------------------------------------------------------
 
@@ -269,7 +288,12 @@ class ConsultantWorkflow(ReportWorkflow):
                 coverage["sales_reports"] = "unavailable"
         else:
             coverage["sales_reports"] = "not_requested"
-        coverage["connectors"] = "not_requested"  # PRs 2-6 add live provider reads here
+        chosen = tuple(k for k in live.CONNECTOR_KEYS if k in frame.sources)
+        if chosen:
+            # Read live only when the employee selected them; each read re-checks access.
+            steps.append(("connectors", ",".join(chosen)))
+        for key in live.CONNECTOR_KEYS:
+            coverage[key] = "unavailable" if key in chosen else "not_requested"
         self._stats_for(state)["plan"] = [kind for kind, _ in steps]
         return {"steps": steps, "coverage": coverage}
 
@@ -358,14 +382,50 @@ class ConsultantWorkflow(ReportWorkflow):
         base = len(items)
         for n, (fact, ev) in enumerate(zip(sales, sql, strict=True), start=1):
             fact.evidence_id = ev.id = f"e{base + n}"
+        external = self._connectors(state, now, len(items) + len(sales))
+        for provider, state_word in external.coverage.items():
+            if provider in coverage:
+                coverage[provider] = state_word
         if not state.get("steps"):
             self._status(state, Step.CONSULT_EVIDENCE, "completed")
         self._stats_for(state)["evidence"] = {
             "items": len(items),
             "sales_facts": len(sales),
+            "connector_items": len(external.items),
             "coverage": coverage,
         }
-        return {"items": items, "sales": sales, "sql": sql, "coverage": coverage}
+        return {
+            "items": items,
+            "sales": sales,
+            "sql": sql,
+            "coverage": coverage,
+            "external": external,
+        }
+
+    def _connectors(self, state: ConsultState, now: datetime, start: int) -> live.Gathered:
+        """The selected live business sources, read with the run owner's access."""
+
+        chosen = next((q for k, q in state.get("steps") or [] if k == "connectors"), None)
+        if not chosen or self.integrations is None:
+            return live.Gathered()
+        self._check_cancel(state)
+        started = time.monotonic()
+        with self._tx(state) as conn:
+            caller = live.load_caller(
+                conn, state["user_id"], state["tenant_id"], f"consultant:{state['run_id']}"
+            )
+        external = live.gather(
+            self.integrations,
+            caller,
+            tuple(chosen.split(",")),
+            now.date(),
+            evidence_start=start,
+            calc_start=0,
+            cancelled=lambda: self._is_cancelled(state),
+        )
+        self._timing(state, "retrieve_connectors", time.monotonic() - started)
+        self._status(state, Step.CONSULT_EVIDENCE, "completed")
+        return external
 
     def _sales(
         self, state: ConsultState, frame: Frame, now: datetime, epoch: int, start: int
@@ -451,7 +511,11 @@ class ConsultantWorkflow(ReportWorkflow):
         asked = {a.currency for a in frame.money_assumptions() if a.currency}
         today = self._now().date()
         conflicts = reconcile(items, today, asked)
-        draft = decide(frame, items, conflicts, sales, today)
+        external = state.get("external") or live.Gathered()
+        draft = decide(frame, items, conflicts, sales, today, estimates=external.costs)
+        if sales:
+            external.conflicts += live.sql_conflicts(external, sales[0].values)
+        live.apply(draft, external)
         values = sales[0].values if sales else {}
         if len(values) == 2:
             (first, (a, cur)), (second, (b, _)) = list(values.items())
@@ -568,6 +632,7 @@ class ConsultantWorkflow(ReportWorkflow):
             "as_of": as_of,
             "now": now.isoformat(timespec="seconds"),
             "language": language,
+            "external": (state.get("external") or live.Gathered()).items,
         }
         started = time.monotonic()
         try:
@@ -674,6 +739,13 @@ class ConsultantWorkflow(ReportWorkflow):
                 or not authorize_dataset(conn, state["user_id"], run.resource_id).allowed
             ):
                 return "dataset_access"
+        external = state.get("external")
+        if external is not None and external.evidence_ids:
+            lost = evidence_still_allowed(
+                conn, state["user_id"], external.evidence_ids, self._now()
+            )
+            if lost is not None:
+                return f"connector_{lost}"
         return None
 
     def c_publish(self, state: ConsultState) -> dict[str, Any]:
@@ -709,7 +781,21 @@ class ConsultantWorkflow(ReportWorkflow):
             "brief": brief,
             "citations": list(cited.values()),
             "verification": verification,
+            # Stored connector evidence this brief used: re-checked on every replay.
+            "connector_evidence": list((state.get("external") or live.Gathered()).evidence_ids),
         }
+        # Retrieval may precede a slow explanation or translation. Recheck with
+        # the provider outside the publication transaction, then check local grants
+        # under the run lock as usual.
+        ids = result["connector_evidence"]
+        if ids and self.integrations is not None:
+            with self._tx(state) as conn:
+                caller = live.load_caller(
+                    conn, state["user_id"], state["tenant_id"], f"consultant:{state['run_id']}"
+                )
+            reason = self.integrations.reverify(caller, ids)
+            if reason is not None:
+                return {"terminal": self._revoked(f"connector_{reason}", "publication")}
         with self._tx(state) as conn:
             run = runs.lock_run(conn, state["run_id"])
             if run is None or run.status in TERMINAL_STATUSES:

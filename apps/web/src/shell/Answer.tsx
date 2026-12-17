@@ -21,6 +21,7 @@ import { fetchRunFigure, fetchRunPdf, type RunFigure, type RunPdf } from "../rep
 import { citationKind, citationNumber, HANDLER_LABELS, quotedPassages, runKind, type RunView } from "../runView";
 import { suggestTask } from "../scheduledTasks";
 import type { TaskFields } from "../actions";
+import { integrations } from "../integrations";
 import { answerChecks, isChecked, verificationText } from "../verification";
 import { citationMeta, citationName } from "./citations";
 import { isArabic } from "./text";
@@ -64,6 +65,29 @@ function LiveElapsed({ startedAtMs, ar }: { startedAtMs: number; ar: boolean }) 
 }
 
 /** The report's chart, drawn by the server from the verified table above it. */
+/** Re-check a live connector record with the server, then open its provider link (if it
+ * has one) in a new window. Changed or revoked access never opens anything. */
+async function openConnectorEvidence(token: string, id: string): Promise<void> {
+  const win = window.open("about:blank", "_blank");
+  if (win) win.opener = null;
+  try {
+    const check = await integrations.recheck(token, id);
+    if (check.state === "valid" && check.url && check.url.startsWith("https://")) {
+      if (win) win.location.replace(check.url);
+      return;
+    }
+    win?.close();
+    window.alert(
+      check.state === "valid"
+        ? "This record is still valid. It has no link to open."
+        : "Access or the record changed. Run the brief again for current evidence.",
+    );
+  } catch {
+    win?.close();
+    window.alert("Could not check this record. Try again.");
+  }
+}
+
 function ReportFigure({ token, runId }: { token: string; runId: string }) {
   const [figure, setFigure] = useState<RunFigure | null>(null);
   useEffect(() => {
@@ -574,6 +598,7 @@ export function Answer({
               cite={cite}
               ar={ar || Boolean(view.brief.arabic)}
               onRecalculate={published && view.brief.assumptions.length ? onRecalculate : undefined}
+              openEvidence={published ? (id) => void openConnectorEvidence(token, id) : undefined}
             />
             {published && view.runId && <DocsComparison key={view.runId} token={token} runId={view.runId} />}
           </div>

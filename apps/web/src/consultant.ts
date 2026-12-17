@@ -4,13 +4,52 @@
  * send, and the recalculation call. Pure helpers, so they also run under node:test.
  */
 
-export type ConsultantSource = "documents" | "policies" | "sales_reports";
+export type InternalSource = "documents" | "policies" | "sales_reports";
+/** Live business sources (PRs 3-6): read only when selected, with your own access. */
+export type LiveSource = "google_docs" | "odoo" | "jira" | "slack" | "web_search";
+export type ConsultantSource = InternalSource | LiveSource;
 
-export const CONSULTANT_SOURCES: { key: ConsultantSource; label: string; labelAr: string }[] = [
+export const CONSULTANT_SOURCES: { key: InternalSource; label: string; labelAr: string }[] = [
   { key: "documents", label: "Company documents", labelAr: "مستندات الشركة" },
   { key: "policies", label: "Policies", labelAr: "السياسات" },
   { key: "sales_reports", label: "Verified sales reports", labelAr: "تقارير المبيعات الموثقة" },
 ];
+
+export const LIVE_SOURCES: { key: LiveSource; label: string; labelAr: string; hint: string }[] = [
+  { key: "google_docs", label: "Google Docs", labelAr: "مستندات Google", hint: "Your selected documents" },
+  { key: "odoo", label: "Odoo", labelAr: "Odoo", hint: "Orders and posted invoices" },
+  { key: "jira", label: "Jira Cloud", labelAr: "Jira", hint: "Project issues" },
+  { key: "slack", label: "Slack", labelAr: "Slack", hint: "One channel, last 7 days" },
+  { key: "web_search", label: "Web search", labelAr: "البحث على الويب", hint: "Only an approved query" },
+];
+
+/** Where a piece of brief evidence came from, in plain words. */
+export function sourceLabel(source: string, ar: boolean): string {
+  const live = LIVE_SOURCES.find((s) => s.key === source);
+  if (live) return ar ? live.labelAr : live.label;
+  const fixed: Record<string, [string, string]> = {
+    document: ["Company document", "مستند الشركة"],
+    policy: ["Policy", "سياسة"],
+    sql_report: ["Verified sales report", "تقرير مبيعات موثق"],
+    user_assumption: ["Your figure", "رقمك"],
+  };
+  const pair = fixed[source];
+  return pair ? (ar ? pair[1] : pair[0]) : source.replace(/_/g, " ");
+}
+
+/** How a piece of evidence was obtained. Conversation and search results are signals, not proof. */
+export function verificationLabel(v: Evidence["verification"], ar: boolean): string {
+  const labels: Record<Evidence["verification"], [string, string]> = {
+    exact_quote: ["exact quote", "اقتباس حرفي"],
+    verified_query: ["verified query", "استعلام موثق"],
+    user_supplied: ["your figure", "رقمك"],
+    provider_record: ["live record, read with your access", "سجل مباشر بصلاحياتك"],
+    conversation: ["conversation: a signal, not an approval", "محادثة: مؤشر وليست موافقة"],
+    public_lead: ["public search result: page not read, not verified", "نتيجة بحث عامة: لم تُقرأ الصفحة ولم يُتحقق منها"],
+  };
+  const pair = labels[v] ?? [v, v];
+  return ar ? pair[1] : pair[0];
+}
 
 export interface ConsultantInput {
   alternatives?: string[];
@@ -45,7 +84,9 @@ export interface CalcInput {
   value: string;
   unit: string;
   currency: string | null;
-  ref: string;
+  /** An evidence id ("e3"), an assumption id ("a1"), or null for a fixed value such as
+   *  the as-of date of a days-past-due calculation. */
+  ref: string | null;
   shown: string;
 }
 
@@ -100,7 +141,7 @@ export interface Evidence {
   authorization: string;
   completeness: string;
   freshness: "current" | "stale" | "unknown";
-  verification: "exact_quote" | "verified_query" | "user_supplied";
+  verification: "exact_quote" | "verified_query" | "user_supplied" | "provider_record" | "conversation" | "public_lead";
   status: string;
   nature?: "target" | "actual" | "unknown";
 }
@@ -245,8 +286,16 @@ export function constraintRole(role: Constraint["role"], ar = false): string {
   return ar ? ROLES[role].ar : ROLES[role].en;
 }
 
-export function citationFor(brief: DecisionBrief, evidenceId: string): string | null {
+export function citationFor(brief: DecisionBrief, evidenceId: string | null): string | null {
+  if (!evidenceId) return null;
   return brief.evidence.find((e) => e.id === evidenceId)?.citation_id ?? null;
+}
+
+/** Where a calculation input comes from, as shown beside it. */
+export function inputSourceText(ref: string | null, ar = false): string {
+  if (!ref) return ar ? "قيمة ثابتة" : "fixed value";
+  if (ref.startsWith("a")) return `${ar ? "افتراضك" : "your assumption"} ${ref}`;
+  return `${ar ? "دليل" : "evidence"} ${ref}`;
 }
 
 /** The numbers a recalculation changes, as the server expects them: plain decimals. */

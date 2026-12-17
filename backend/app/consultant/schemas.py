@@ -14,13 +14,34 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-SourceKey = Literal["documents", "policies", "sales_reports"]
+SourceKey = Literal[
+    "documents",
+    "policies",
+    "sales_reports",
+    # Live business sources (PRs 3-6): read only when the employee selects them.
+    "google_docs",
+    "odoo",
+    "jira",
+    "slack",
+    "web_search",
+]
+# The default when a question names no sources: company documents and data only.
 SOURCE_KEYS: tuple[SourceKey, ...] = ("documents", "policies", "sales_reports")
 Status = Literal["recommend", "conditional", "insufficient_evidence", "clarify"]
 StatementKind = Literal[
     "verified_fact", "calculated", "user_assumption", "model_judgment", "rule_judgment", "missing"
 ]
-EvidenceType = Literal["document", "policy", "sql_report", "user_assumption"]
+EvidenceType = Literal[
+    "document",
+    "policy",
+    "sql_report",
+    "user_assumption",
+    "google_docs",
+    "odoo",
+    "jira",
+    "slack",
+    "web_search",
+]
 MAX_TEXT = 300
 
 
@@ -48,14 +69,15 @@ class AssumptionIn(BaseModel):
 
 class ConsultantInput(BaseModel):
     """Optional structure for a consultant question. Sources can only narrow what the
-    server would use; web search is never a consultant source in PR 1."""
+    server would use; live connectors are read only when listed here, and only through
+    the employee's own access."""
 
     model_config = ConfigDict(extra="forbid")
 
     alternatives: list[str] = Field(default_factory=list, max_length=5)
     constraints: list[str] = Field(default_factory=list, max_length=6)
     horizon: str | None = Field(default=None, max_length=60)
-    sources: list[SourceKey] | None = Field(default=None, max_length=3)
+    sources: list[SourceKey] | None = Field(default=None, max_length=8)
     assumptions: list[AssumptionIn] = Field(default_factory=list, max_length=8)
     overrides: dict[str, Decimal] = Field(
         default_factory=dict,
@@ -131,7 +153,16 @@ class Evidence(BaseModel):
     authorization: str
     completeness: Literal["complete", "partial", "unknown"] = "complete"
     freshness: Literal["current", "stale", "unknown"] = "unknown"
-    verification: Literal["exact_quote", "verified_query", "user_supplied"]
+    # provider_record: a record read live with the employee's access (Docs, Odoo, Jira);
+    # conversation: a chat message, a signal only; public_lead: a search snippet, not read.
+    verification: Literal[
+        "exact_quote",
+        "verified_query",
+        "user_supplied",
+        "provider_record",
+        "conversation",
+        "public_lead",
+    ]
     status: Literal[
         "approved",
         "proposed",

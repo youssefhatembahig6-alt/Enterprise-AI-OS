@@ -376,18 +376,23 @@ class FakeProviders:
         if self._token(request) != "fake-odoo-key" or not request.headers.get("x-odoo-database"):
             return httpx.Response(401)
         parts = request.url.path.split("/")  # /json/2/<model>/<method>
-        if len(parts) != 5 or parts[1:3] != ["json", "2"] or parts[4] != "search_read":
+        if len(parts) != 5 or parts[1:3] != ["json", "2"]:
             return httpx.Response(404)
-        model = parts[3]
-        rows = {
-            "sale.order": _odoo_orders(),
-            "account.move": _odoo_moves(),
-            "res.company": [{"id": ODOO_COMPANY, "name": "NileTech KSA"}],
-        }.get(model)
+        model, method = parts[3], parts[4]
+        rows = {"sale.order": _odoo_orders(), "account.move": _odoo_moves()}.get(model)
         if rows is None:
-            return httpx.Response(403)
+            # Like the live reporting user: no access to companies, partners or anything else.
+            return httpx.Response(403, json={"name": "odoo.exceptions.AccessError"})
+        if method == "fields_get":
+            wanted = json.loads(request.content or b"{}").get("allfields") or []
+            known = set(rows[0]) | {"invoice_origin"}
+            return httpx.Response(200, json={f: {"type": "char"} for f in wanted if f in known})
+        if method not in ("search_read", "search_count"):
+            return httpx.Response(403, json={"name": "odoo.exceptions.AccessError"})
         body = json.loads(request.content or b"{}")
         rows = [r for r in rows if _matches(r, body.get("domain", []))]
+        if method == "search_count":
+            return httpx.Response(200, json=len(rows))
         rows.sort(key=lambda r: r["id"])
         offset = int(body.get("offset", 0))
         limit = int(body.get("limit", 80))
@@ -543,6 +548,8 @@ def _matches(row: dict[str, Any], domain: list[Any]) -> bool:
             ok = actual is not None and actual >= value
         elif op == "<=":
             ok = actual is not None and actual <= value
+        elif op == "<":
+            ok = actual is not None and actual < value
         elif op == "in":
             ok = actual in value
         else:

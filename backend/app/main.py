@@ -104,6 +104,7 @@ def create_app(  # noqa: PLR0915
             qdrant,
             github_clients=github_clients,
             google_transport=google_transport,
+            integrations_transport=integrations_transport,
         )
     runner = components.runner if components else None
     dispatcher = build_dispatcher(settings, runner, engine)
@@ -167,6 +168,7 @@ def create_app(  # noqa: PLR0915
         settings,
         dispatcher,
         reauthenticate=lambda token: identity.authenticate(token, request_id_var.get()),
+        connector_verifier=lambda ctx, ids: app.state.integrations.reverify(ctx, ids),
     )
     app.state.report_runner = runner
     app.state.chat_history = ChatHistory(engine)  # M8: private chat history
@@ -175,8 +177,11 @@ def create_app(  # noqa: PLR0915
     # ADR 0604: the tenant's Google connection (OAuth, OAuth-backed Drive, Gmail).
     google = build_google(engine, settings, google_transport)
     app.state.google = google
-    app.state.integrations = IntegrationService(
-        engine, settings, integrations_transport, google=google
+    # The inline runner's consultant and the API share one service (one clock and fake).
+    app.state.integrations = (
+        components.integrations
+        if components is not None and components.integrations is not None
+        else IntegrationService(engine, settings, integrations_transport, google=google)
     )
     delivery = EmailDelivery(
         engine,

@@ -44,9 +44,15 @@ Assignment: `../planning/claude-consultant.md`. Owner tasks: `../planning/owner-
 - ☑ Owner: demo folder with the synthetic "Riyadh Expansion Forecast" (budget 1.8M, full 1.95M, phased 1.72M, 18 months; registration pending; revenue projections unavailable)
 - ⧗ Owner: enable Docs API and add the scope
 
-## PR 3 — Odoo (depends on 0, 1)
+## PR 3 — Odoo (branch `feat/consultant-pr3-odoo`, depends on 0, 1)
 
-- ☐ Verify fields against sandbox `/doc`; read-only user; company restriction; conflict flags with SQL
+- ☑ Fields verified with `fields_get` on the live sandbox; connection test no longer needs `res.company` (forbidden to the reporting user)
+- ☑ Confirmed orders (whole last day included), posted invoices and refunds kept apart; drafts and cancelled excluded; amounts must add up
+- ☑ Per-currency, per-kind totals only for complete reads; residual is a receivable, not revenue or cash; USD 1,000 + 150 tax − 400 = 750 open (unit, integration and live)
+- ☑ Consultant: live sources selectable per run; shared connector layer (ADR 1003); Odoo records, open totals, days past due; excluded from option costs; SQL-vs-Odoo value conflicts; Google Docs cost tables become option costs against the approved budget
+- ☑ Connector evidence re-checked at publication, replay and opening; finance-only invoices; cross-company denial; revocation hides the brief
+- ☑ Web: Odoo preview with totals, invoices/orders choice, retrieval time, partial warning; brief evidence labels and "Check and open"
+- ⧗ Live Odoo through the running app (needs the owner to set `ODOO_*` in `.env` and recreate containers)
 - ☑ Owner: Odoo 19 sandbox `niletech_demo` (company 1), separate compose project `../niletech-odoo`, joined to the app network through `COMPOSE_FILE=compose.yaml:../niletech-odoo/link.yaml`; read-only reporting user; API key file (expires 7 March 2027). Do not reinstall, merge databases or double-count records with the SQL dataset
 
 ## PR 4 — Jira Cloud (depends on 0, 1)

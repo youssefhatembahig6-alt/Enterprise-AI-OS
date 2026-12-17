@@ -36,7 +36,7 @@ Sequence for one fake read (operator = `access.admin@niletech.example`, reader =
 2. Operator: `PUT /api/v1/admin/integrations/policies` `{"operation":"odoo.read_invoices","enabled":true,"allowed_groups":["finance-team"]}`.
 3. Operator: Connectors → Business sources → Odoo → **Test** (connects the tenant link).
 4. Operator: `POST /api/v1/admin/integrations/sources` `{"provider":"odoo","external_ref":"1","label":"NileTech KSA","allowed_groups":["finance-team"]}`.
-5. Reader: Connectors → Business sources → Odoo → **Preview**: two posted invoices, USD 750 open and a separate EUR invoice; no draft, refund or cancelled record.
+5. Reader: Connectors → Business sources → Odoo → **Preview**: two posted invoices (USD 750 open, a separate EUR invoice) and the posted refund listed apart, with totals per currency; no draft or cancelled record.
 6. Sales reader: the Odoo card says "No access"; the API answers `403 operation_not_allowed`.
 
 ## 4. Disable, disconnect, roll back
@@ -142,3 +142,52 @@ Never run the downgrade against the running application. If a downgrade is requi
 3. Rehearse the downgrade on a copy restored into a disposable database, and compare row counts of the tables other than `consultant_requests`.
 4. Run the downgrade on the stopped stack, then start it with the PR 1 code reverted.
 5. To undo, restore the backup into the stopped stack's database (`pg_restore --clean`). It replaces all data with the state at backup time.
+
+## 8. Odoo 19 (PR 3)
+
+### What is read
+
+| Operation | Model and fixed domain | Fields (verified with `fields_get` on the sandbox, 17 Dec 2026) |
+|---|---|---|
+| `odoo.read_sales_orders` | `sale.order`, `state = sale`, `date_order` from the first day 00:00 to before the day after the last | name, company, order date, state, currency, untaxed, tax, total |
+| `odoo.read_invoices` | `account.move`, `move_type in (out_invoice, out_refund)`, `state = posted`, invoice date in range | name, company, type, invoice and due dates, state, currency, untaxed, tax, total, residual, payment state, origin |
+
+No partner, contact, product or line data. Requests carry only a date range (at most 400 days) and a limit (at most 80); the model, method, fields, domain and context are fixed in code. Pages are ordered by `id`, deduplicated, at most 3 per read; a cut result is `truncated` and never totalled. Amounts are `Decimal`; `untaxed + tax` must equal `total` and the residual must be within the total, otherwise the read is `unavailable`. Totals are per document kind (invoice, refund, order) and per currency; currencies are never converted. The open amount is Odoo's residual at retrieval time: a receivable, not revenue and not cash.
+
+The connection **Test** checks the key, the database, every field of both models (`fields_get`) and that a record of the configured company is visible. The reporting user cannot read `res.company` or `res.partner` (by design), so the test never uses them.
+
+### Configure (operator)
+
+1. `.env`: `ODOO_BASE_URL` (container-reachable origin, e.g. `http://172.30.84.10:8069` on the `niletech_erp_link` network; HTTPS is required in production), `ODOO_DATABASE=niletech_demo`, `ODOO_COMPANY_ID=1`, `ODOO_API_KEY_FILE=/run/secrets/eaios-integrations/odoo.key`. Keep `COMPOSE_FILE=compose.yaml:../niletech-odoo/link.yaml`.
+2. Recreate `api`, `worker`, `worker-background`; run `python3 scripts/dev.py integrations-status`.
+3. Connectors → Business sources → Odoo: turn the switch on (an operator's first switch-on grants invoices to `finance-team` and orders to finance, sales and executive teams; adjust with the policies API), press **Test**, then allowlist the company: `POST /api/v1/admin/integrations/sources` `{"provider":"odoo","external_ref":"1","label":"NileTech Solutions","allowed_groups":["finance-team","executive-management-team"]}`.
+
+### Live check (17 Dec 2026, real adapter against the sandbox from the host)
+
+`test` → ok, "NileTech Solutions · niletech_demo". Invoices 2026: `INV/2026/00001` USD 1,150 total, 400 settled, **750 open**; `INV/2026/00002` EUR 230 open, totalled separately; the draft invoice excluded. Orders: `S00001` only (the cancelled `S00002` and draft `S00004` excluded). Company 2 → denied without a call.
+
+### In the Consultant
+
+Select **Odoo** under *Live business sources* in the Consultant menu. The brief lists each record as a live record with its retrieval time; per-currency open totals cite their invoices; overdue invoices get a days-past-due calculation; open amounts are stated as receivables and excluded from option costs. When verified sales and Odoo orders cover the same quarter and differ by more than 0.5%, the brief shows a value conflict and the verified report governs; the two are never added. A non-finance employee's run reads orders only (coverage `partial`); nothing about invoices appears.
+
+### Troubleshooting
+
+| Symptom | Cause | Action |
+|---|---|---|
+| Test: `schema_mismatch` | a field was renamed or removed in Odoo | compare with `fields_get`; update the adapter and this runbook before enabling |
+| Test: `forbidden` | key revoked, user lost its read group | check the reporting user in Odoo |
+| Test: `unreachable` | containers not on `niletech_erp_link`, or Odoo stopped | `docker compose ps` in `../niletech-odoo`; recreate the app containers |
+| Preview `unavailable` / `invalid_response` | amounts did not add up or a residual outside the total | inspect the record in Odoo; nothing is shown until it is consistent |
+| Consultant coverage `partial` | one of the two reads was denied or cut | expected for non-finance employees |
+
+### Roll back PR 3
+
+Switch Odoo off on its card (or remove `odoo` from the connectors). No migration is added by PR 3; reverting the code leaves stored evidence references that expire after 12 hours.
+
+## 9. Live sources in the Consultant (PRs 3–6)
+
+- Off unless the employee ticks a live source in the Consultant menu; only connected sources with an allowed operation can be ticked.
+- Each read is `IntegrationService.read` with the run owner's identity (all six policy layers, rechecks between pages and after).
+- Connector text never reaches the explanation model; the rules turn records into typed statements in English and Arabic.
+- The brief stores the IDs of the connector evidence it used. Publication, every replay and every **Check and open** re-check them against the current switch, policy, connection generation and allowlist; evidence older than 12 hours expires. One lost source hides the whole brief.
+- Coverage per source: `complete`, `partial`, `none` (nothing matched), `unavailable` (off, denied, broken or busy, deliberately not distinguished), `not_requested`.

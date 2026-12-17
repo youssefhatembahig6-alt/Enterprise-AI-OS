@@ -87,6 +87,27 @@ export interface ReadResult {
   detail_code: string | null;
   fake: boolean;
   evidence: Evidence[];
+  /** Odoo only: per-document-kind, per-currency sums of a whole read (never mixed). */
+  summary?: OdooTotal[] | null;
+}
+
+export interface OdooTotal {
+  document: "customer_invoice" | "customer_refund" | "sales_order";
+  currency: string;
+  count: number;
+  amount_untaxed: string;
+  amount_tax: string;
+  amount_total: string;
+  amount_residual?: string;
+}
+
+/** One line per Odoo total, e.g. "2 customer invoices · USD · 2,300.00 total · 750.00 open". */
+export function odooTotalText(t: OdooTotal): string {
+  const kind = { customer_invoice: "customer invoice", customer_refund: "customer refund", sales_order: "confirmed sales order" }[t.document];
+  const fmt = (v: string) => Number(v).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const parts = [`${t.count} ${kind}${t.count === 1 ? "" : "s"}`, t.currency, `${fmt(t.amount_untaxed)} before tax`, `${fmt(t.amount_total)} total`];
+  if (t.amount_residual !== undefined) parts.push(`${fmt(t.amount_residual)} open`);
+  return parts.join(" · ");
 }
 
 export const NAMES: Record<Provider, string> = {
@@ -125,6 +146,22 @@ export const integrations = {
 };
 
 // -- pure view logic ---------------------------------------------------------------------
+
+export const LIVE_KEYS: Record<Provider, true> = {
+  google_docs: true, odoo: true, jira: true, slack: true, web_search: true,
+};
+
+/** Which providers this person could read in a consultant run right now: switched on,
+ * connected, and at least one operation allowed. Web search also needs a per-run query
+ * approval, so it is offered here but only sent with an approved query. */
+export function liveAvailability(s: IntegrationsStatus): Partial<Record<Provider, boolean>> {
+  const out: Partial<Record<Provider, boolean>> = {};
+  for (const p of PROVIDERS) {
+    const st = s.providers[p];
+    out[p] = Boolean(st && st.state === "connected" && Object.values(st.operations).some(Boolean));
+  }
+  return out;
+}
 
 export interface CardView {
   label: string;
@@ -203,10 +240,16 @@ export function outcomeText(result: Pick<ReadResult, "outcome" | "retry_after_se
 }
 
 /** Default preview requests. Web search is built separately: its query must be approved. */
-export function previewBody(provider: Exclude<Provider, "web_search">, input = ""): Record<string, unknown> {
+export function previewBody(provider: Exclude<Provider, "web_search">, input = "", today = new Date()): Record<string, unknown> {
   switch (provider) {
     case "google_docs": return { document: input.trim() };
-    case "odoo": return { operation: "odoo.read_invoices", date_from: "2027-01-01", date_to: "2027-03-31", limit: 20 };
+    case "odoo": {
+      // The last 365 days up to today; input picks orders or (finance only) invoices.
+      const end = today.toISOString().slice(0, 10);
+      const start = new Date(today.getTime() - 365 * 86400000).toISOString().slice(0, 10);
+      const operation = input === "odoo.read_sales_orders" ? input : "odoo.read_invoices";
+      return { operation, date_from: start, date_to: end, limit: 80 };
+    }
     case "jira": return { projects: ["NT"], statuses: ["open"], limit: 20 };
     case "slack": return { days: 7, limit: 50 };
   }

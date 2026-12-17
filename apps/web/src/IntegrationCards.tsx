@@ -14,6 +14,7 @@ import {
   integrations,
   type IntegrationsStatus,
   NAMES,
+  odooTotalText,
   outcomeText,
   previewBody,
   PROVIDERS,
@@ -26,9 +27,14 @@ function message(e: unknown): string {
   return e instanceof ApiError ? e.message : "The request failed. Try again.";
 }
 
-export function Preview({ result, token, invalidate }: { result: Pick<ReadResult, "fake" | "provider" | "outcome" | "retry_after_seconds" | "evidence">; token:string; invalidate:()=>void }) {
+export function Preview({ result, token, invalidate }: { result: Pick<ReadResult, "fake" | "provider" | "outcome" | "retry_after_seconds" | "evidence" | "summary">; token:string; invalidate:()=>void }) {
   return <div className="integration-preview" role="region" aria-label={`${NAMES[result.provider]} preview`}>
-    <p className="muted">{result.fake ? "Fake data · " : ""}{outcomeText(result)}</p>
+    <p className="muted">{result.fake ? "Fake data · " : ""}{outcomeText(result)}{result.evidence[0] ? ` · Retrieved ${new Date(result.evidence[0].observed_at).toLocaleString()}` : ""}</p>
+    {result.provider === "odoo" && result.summary?.length ? <ul className="integration-totals" aria-label="Totals by currency">
+      {result.summary.map(t => <li key={t.document + t.currency}><strong>{odooTotalText(t)}</strong></li>)}
+      <li className="muted">Totals are per currency and never converted. Open amounts are receivables, not revenue or cash.</li>
+    </ul> : null}
+    {result.provider === "odoo" && result.outcome === "truncated" ? <p role="note" className="warn">Partial result: no totals are shown.</p> : null}
     <ul>
       {result.evidence.slice(0, result.provider === "google_docs" ? undefined : 12).map(item => <li key={item.id}>
         <strong>{item.title}</strong>
@@ -69,6 +75,7 @@ export function IntegrationCards({ token }: { token: string }) {
   const [docLabel, setDocLabel] = useState("");
   const [docInput, setDocInput] = useState("");
   const [query, setQuery] = useState("");
+  const [odooOp, setOdooOp] = useState<"odoo.read_invoices" | "odoo.read_sales_orders">("odoo.read_invoices");
   const [approved, setApproved] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
@@ -84,6 +91,10 @@ export function IntegrationCards({ token }: { token: string }) {
     }
   }, [token]);
   useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => {
+    const ops = status?.providers.odoo?.operations;
+    if (ops && !ops["odoo.read_invoices"] && ops["odoo.read_sales_orders"]) setOdooOp("odoo.read_sales_orders");
+  }, [status]);
 
   useEffect(()=>{
     if(!waiting)return;
@@ -114,6 +125,8 @@ export function IntegrationCards({ token }: { token: string }) {
       setResults(r=>({...r,google_docs:undefined}));
       const selected=await integrations.selectDocument(token,docInput.trim(),docLabel.trim() || "Selected document");
       body={...previewBody(provider,docInput),source_ids:[selected.source_id]};
+    } else if (provider === "odoo") {
+      body = previewBody(provider, odooOp);
     } else {
       body = previewBody(provider);
     }
@@ -158,6 +171,13 @@ export function IntegrationCards({ token }: { token: string }) {
             <span>Label (optional)</span>
             <input value={docLabel} maxLength={80} onChange={e => setDocLabel(e.target.value)} placeholder="Riyadh Expansion Forecast" />
           </label>}
+          {provider === "odoo" && view.actions.includes("preview") ? <label className="integration-input">
+            <span>Preview</span>
+            <select value={odooOp} onChange={e => setOdooOp(e.target.value as typeof odooOp)}>
+              {s?.operations["odoo.read_invoices"] ? <option value="odoo.read_invoices">Posted customer invoices and refunds (last 12 months)</option> : null}
+              {s?.operations["odoo.read_sales_orders"] ? <option value="odoo.read_sales_orders">Confirmed sales orders (last 12 months)</option> : null}
+            </select>
+          </label> : null}
           {provider === "web_search" && view.actions.includes("preview") ? <div className="integration-input">
             <label><span>Public query (no company names, people or amounts)</span>
               <input value={query} onChange={e => { setQuery(e.target.value); setApproved(null); }} maxLength={200} />
