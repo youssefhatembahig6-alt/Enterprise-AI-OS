@@ -98,7 +98,7 @@ def normalize(value: str) -> str:
 
 
 def words(value: str) -> tuple[str, ...]:
-    return tuple(_WORD.findall(value))
+    return tuple(_WORD.findall(value.replace("_", " ")))
 
 
 _MONEY_WORDS = (
@@ -157,7 +157,7 @@ def _phrases(names: list[str]) -> tuple[set[tuple[str, ...]], set[str]]:
     for raw in names:
         norm = normalize(raw)
         tokens = words(norm)
-        if not tokens or (len(tokens) == 1 and len(tokens[0]) < 2):
+        if not tokens:
             continue
         phrases.add(tokens[:MAX_PHRASE_WORDS])
         joined = "".join(tokens)
