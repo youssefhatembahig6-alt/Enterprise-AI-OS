@@ -310,8 +310,19 @@ def test_web_search_is_seeded_switched_off(h: H) -> None:
     assert on["seeded_policies"] == ["web.search"]
     policies = {p["operation"]: p for p in h.admin("GET", "")["policies"]}
     assert policies["web.search"]["enabled"] is False
-    r = h.preview(FINANCE, "web_search", {"query": "x" * 5, "approved_query_sha256": "0" * 64})
+    from app.integrations.contracts import WebSearchRequest
+
+    # Use the installed preview contract on both sides of the Tavily migration.
+    # Neither a fake approval ID nor a client digest may bypass a disabled policy.
+    approval = (
+        {"approval_id": "00000000-0000-0000-0000-000000000000"}
+        if "approval_id" in WebSearchRequest.model_fields
+        else {"approved_query_sha256": "0" * 64}
+    )
+    r = h.preview(FINANCE, "web_search", {"query": "x" * 5, **approval})
     assert r.status_code == 403
+    assert code(r) == "operation_not_allowed"
+    assert not h.fake.requests
 
 
 def test_requests_cannot_name_identity_or_unknown_fields(h: H) -> None:
