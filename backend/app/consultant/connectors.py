@@ -147,7 +147,7 @@ class Gathered:
     conflicts: list[tuple[str, str, str, tuple[str, ...]]] = field(default_factory=list)
     missing: list[tuple[str, str]] = field(default_factory=list)
     fake: bool = False
-    web: tuple[str, str] | None = None  # approved query and digest (PR 6)
+    web: tuple[str, str] | None = None  # approved query and its approval ID (PR 6)
 
 
 def _state(outcomes: list[str]) -> str:
@@ -229,7 +229,7 @@ def gather(
     web: tuple[str, str] | None = None,
 ) -> Gathered:
     """Read each selected connector once, within the service's own budgets. ``web`` is
-    the employee's approved public query and its digest (nothing else is searched)."""
+    the employee's approved public query and its approval ID (nothing else is searched)."""
 
     out = Gathered()
     out.web = web
@@ -735,10 +735,10 @@ def _web(
             )
         )
         return "unavailable"
-    query, digest = out.web
+    query, approval = out.web
     result = read(
         Operation.WEB_SEARCH,
-        WebSearchRequest(query=query, approved_query_sha256=digest, count=5),
+        WebSearchRequest(query=query, approval_id=approval, purpose="consultant", count=5),
     )
     outcome = str(result["outcome"])
     if outcome not in ("ok", "truncated"):

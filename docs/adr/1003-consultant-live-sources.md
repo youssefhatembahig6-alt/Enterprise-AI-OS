@@ -17,6 +17,8 @@ Status: accepted for PRs 3–7 (17 December 2026). Builds on ADR 1001 (integrati
    - **Paths that do not re-verify** (a quote of an old answer, the Docs comparison) refuse such briefs after 5 minutes.
    - **Odoo** access is decided by local groups and policies, so its evidence needs no remote step.
    - **Publication** uses the read's own confirmation, made seconds earlier in the same run.
+   - **Slack** (PR 5): the re-check is the full eligibility check (workspace, linked member active and not a guest, channel public, unarchived and unshared, bot and member both present). One active shared channel per tenant is enforced by a partial unique index (migration 0037), not only by the service.
+8. **Web search approvals are server state** (*added after the Codex review, PR 6*). The first version accepted a SHA-256 the browser computed, which proved only that the browser knew the text. Now the server issues a single-use approval (migration 0038) bound to tenant, user, the SHA-256 of the exact text, provider, destination, purpose and a 10-minute expiry, after screening the text and checking the budget. At use, a per-tenant transaction advisory lock serializes screening, both quota checks, the consume (`UPDATE … WHERE consumed_at IS NULL … RETURNING`) and the quota reservation in one committed transaction before the single outbound call. The screen normalizes Unicode and Arabic, matches private names as whole words at any length, reads every name list whole and fails closed.
 7. **Conflicts keep a brief conditional.** Material connector conflicts or gaps downgrade `recommend` to `conditional`; they never create a preference.
 
 ## Consequences
