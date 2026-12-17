@@ -145,7 +145,8 @@ const json = (method: string, body: unknown): RequestInit => ({ method, body: JS
 
 export const admin = {
   tenantSettings: (t: string) => call<TenantSettings>(t, "/tenant/settings"),
-  saveTenantSettings: (t: string, body: Partial<Pick<TenantSettings, "enabled_packs" | "enabled_connectors" | "sync_mode">>) =>
+  /** Pass ``expected_version`` (the version you loaded) so a stale copy is refused (409). */
+  saveTenantSettings: (t: string, body: Partial<Pick<TenantSettings, "enabled_packs" | "enabled_connectors" | "sync_mode">> & { expected_version?: number }) =>
     call<TenantSettings>(t, "/admin/tenant/settings", json("PUT", body)),
   users: (t: string) => call<AdminUser[]>(t, "/admin/users"),
   updateUser: (t: string, id: string, body: Partial<AdminUser>) =>

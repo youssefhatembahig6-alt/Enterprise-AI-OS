@@ -28,7 +28,7 @@ from app.schemas.admin import (
     UserRolesIn,
 )
 from app.schemas.auth import ErrorResponse
-from app.tenancy.config import CapabilityDisabled
+from app.tenancy.config import CapabilityDisabled, StaleSettings
 
 router = APIRouter(prefix="/api/v1", tags=["admin"])
 _ERRORS: dict[int | str, dict[str, Any]] = {
@@ -66,6 +66,10 @@ def _call[T](fn: Callable[[], T]) -> T:
         raise ApiError(422, exc.code, exc.message) from exc
     except CapabilityDisabled as exc:
         raise capability_disabled(exc) from exc
+    except StaleSettings as exc:
+        raise ApiError(
+            409, "settings_changed", "Settings changed since you loaded them. Reload and retry."
+        ) from exc
 
 
 @router.get("/tenant/settings", responses=_ERRORS)
@@ -83,7 +87,11 @@ def update_tenant_settings(
 
     return _call(
         lambda: admin.update_tenant_settings(
-            ctx, body.enabled_packs, body.enabled_connectors, body.sync_mode
+            ctx,
+            body.enabled_packs,
+            body.enabled_connectors,
+            body.sync_mode,
+            expected_version=body.expected_version,
         )
     )
 

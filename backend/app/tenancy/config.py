@@ -126,11 +126,54 @@ def require_pack(conn: Connection, pack: str) -> TenantSettings:
     return settings
 
 
+def set_connector(conn: Connection, *, tenant_id: Any, connector: str, enabled: bool,
+                  updated_by: Any) -> TenantSettings:  # fmt: skip
+    """Turn one connector on or off as a single statement on the locked row: concurrent
+    switches of other connectors, packs or the sync mode are never overwritten."""
+
+    if connector not in CONNECTORS:
+        raise ValueError(f"unknown connector: {connector}")
+    lock_settings(conn)
+    conn.execute(
+        text(
+            """
+            INSERT INTO tenant_settings (tenant_id, enabled_packs, enabled_connectors, sync_mode,
+                                         version, updated_by, updated_at)
+            VALUES (:t, '{}', CASE WHEN :on THEN ARRAY[:c]::text[] ELSE '{}'::text[] END,
+                    'nightly', 1, :u, now())
+            ON CONFLICT (tenant_id) DO UPDATE SET
+                enabled_connectors = CASE WHEN :on
+                    THEN array_append(array_remove(tenant_settings.enabled_connectors, :c), :c)
+                    ELSE array_remove(tenant_settings.enabled_connectors, :c) END,
+                version = tenant_settings.version + 1,
+                updated_by = EXCLUDED.updated_by,
+                updated_at = now()
+            """
+        ),
+        {"t": tenant_id, "c": connector, "on": enabled, "u": updated_by},
+    )
+    return load_settings(conn)
+
+
 def require_connector(conn: Connection, connector: str) -> TenantSettings:
     settings = load_settings(conn)
     if connector not in settings.enabled_connectors:
         raise CapabilityDisabled("connector", connector)
     return settings
+
+
+class StaleSettings(Exception):
+    """The caller edited an older settings version than the one stored now."""
+
+    def __init__(self, current: int) -> None:
+        super().__init__(f"settings changed (now version {current})")
+        self.current = current
+
+
+def lock_settings(conn: Connection) -> None:
+    """Serialize settings writers of this tenant until the transaction ends (row lock)."""
+
+    conn.execute(text("SELECT 1 FROM tenant_settings FOR UPDATE"))
 
 
 def update_settings(
@@ -141,10 +184,18 @@ def update_settings(
     connectors: list[str] | None,
     sync_mode: str | None,
     updated_by: Any,
+    expected_version: int | None = None,
 ) -> TenantSettings:
-    """Validate against the code vocabularies and store a new settings version."""
+    """Validate against the code vocabularies and store a new settings version.
 
+    Writers are serialized by a row lock, so a read-modify-write never loses a concurrent
+    change; with ``expected_version`` a caller editing a stale copy is refused instead of
+    overwriting (for example re-enabling a connector another operator just turned off)."""
+
+    lock_settings(conn)
     current = load_settings(conn)
+    if expected_version is not None and current.version != expected_version:
+        raise StaleSettings(current.version)
     new_packs = sorted(set(packs)) if packs is not None else sorted(current.enabled_packs)
     new_conns = (
         sorted(set(connectors)) if connectors is not None else sorted(current.enabled_connectors)
