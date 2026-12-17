@@ -1103,6 +1103,15 @@ def by_source(brief: dict[str, Any], source: str) -> list[dict[str, Any]]:
     return [e for e in brief["evidence"] if e["source_type"] == source]
 
 
+def assert_odoo_withheld(hidden: Stream) -> None:
+    assert hidden.status_code == 200 and hidden.run_id
+    assert not hidden.of("token") and not hidden.of("citation")
+    assert hidden.of("error")[-1].data["code"] == "access_revoked"
+    # The random run UUID itself can contain "750". Exclude only its metadata field,
+    # keeping every other byte of the response under the amount disclosure check.
+    assert "750" not in hidden.raw.replace(f'"run_id":"{hidden.run_id}"', "")
+
+
 def test_odoo_open_invoices_are_finance_only_per_currency_and_not_option_costs(
     env: Env, live: Callable[..., None]
 ) -> None:
@@ -1139,7 +1148,7 @@ def test_odoo_open_invoices_are_finance_only_per_currency_and_not_option_costs(
         "UPDATE integration_policies SET enabled = false WHERE operation = 'odoo.read_invoices'",
     )
     hidden = replay(env.client, token, str(stream.run_id))
-    assert not hidden.of("token") and "750" not in hidden.raw
+    assert_odoo_withheld(hidden)
 
 
 def test_odoo_invoices_are_never_read_for_a_non_finance_employee(
@@ -1478,6 +1487,34 @@ def _docs_brief(env: Env, live: Callable[..., None]) -> tuple[Stream, dict[str, 
     return stream, brief_of(stream)
 
 
+def test_remote_denial_before_publication_withholds_brief(
+    env: Env, live: Callable[..., None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.integrations import fakes
+
+    live("google_docs", {"docs.read_document": ["all-staff"]})
+    token = env.token(EXEC)
+    base = "/api/v1/connectors/google_docs"
+    assert env.client.post(base + "/start", headers=auth(token)).status_code == 200
+    response = env.client.post(
+        base + "/documents",
+        json={"document": fakes.DOC_FORECAST, "label": "Riyadh forecast"},
+        headers=auth(token),
+    )
+    assert response.status_code == 200
+    calls: list[list[str]] = []
+
+    def refuse(ctx: Any, ids: list[str]) -> str:
+        calls.append(ids)
+        return "unavailable"
+
+    monkeypatch.setattr(env.workflow.integrations, "reverify", refuse)
+    stream = env.consult(EXEC, RIYADH, consultant={"sources": ["documents", "google_docs"]})
+    assert calls and calls[0]
+    assert not stream.of("token") and not stream.of("citation")
+    assert stream.of("error")[-1].data["code"] == "access_revoked"
+
+
 def test_unsharing_at_google_after_publication_hides_the_stored_brief(
     env: Env, live: Callable[..., None]
 ) -> None:
@@ -1493,6 +1530,12 @@ def test_unsharing_at_google_after_publication_hides_the_stored_brief(
     # The document owner removes the reader at Google; the local link is untouched.
     fake.doc_readers[fakes.DOC_FORECAST] = set()
     try:
+        # GET must recheck independently, before SSE has invalidated the cached grant.
+        direct = env.client.get(f"/api/v1/runs/{stream.run_id}", headers=auth(token))
+        assert direct.status_code == 200
+        assert direct.json()["result"] is None
+        assert direct.json()["outcome_code"] == "access_revoked"
+        assert "1,720,000" not in direct.text
         hidden = replay(env.client, token, str(stream.run_id))
     finally:
         fake.doc_readers[fakes.DOC_FORECAST] = {"*"}
@@ -1558,7 +1601,7 @@ def test_switching_a_connector_off_after_publication_hides_the_stored_brief(
         {"t": env.db.foundation.tenants["niletech"].id},
     )
     hidden = replay(env.client, token, str(stream.run_id))
-    assert not hidden.of("token") and "750" not in hidden.raw
+    assert_odoo_withheld(hidden)
 
 
 def test_connector_text_never_reaches_the_model(
