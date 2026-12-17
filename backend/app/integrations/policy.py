@@ -13,7 +13,9 @@ Layers, all required:
 3. Operation          ``integration_policies`` enables the operation for one of the
                       user's current roles or groups (default: nobody)
 4. Connection         the tenant connection, or the user's own binding, is ``connected``
-5. Identity mapping   Slack only: an administrator-verified member mapping exists
+5. Identity mapping   Slack: an administrator-verified member mapping exists. Jira: an
+                      administrator-approved mapping names exactly the Atlassian account
+                      the connection verified with ``/me``
 6. Object allowlist   shared sources whose groups include the user, or the user's own
                       personal selections; a request may only narrow this set
 """
@@ -202,15 +204,17 @@ def authorize(
     if connection.state != "connected":
         raise Denied("temporarily_unavailable")
     external_user = None
-    if provider is Provider.SLACK:
+    if provider in (Provider.SLACK, Provider.JIRA):
         external_user = conn.execute(
             text(
                 "SELECT external_user_id FROM integration_identity_mappings"
-                " WHERE provider = 'slack' AND user_id = :u"
+                " WHERE provider = :p AND user_id = :u"
             ),
-            {"u": user_id},
+            {"p": provider.value, "u": user_id},
         ).scalar_one_or_none()
         if external_user is None:
+            raise Denied("identity_not_mapped")
+        if provider is Provider.JIRA and external_user != connection.external_identity:
             raise Denied("identity_not_mapped")
     sources: dict[str, tuple[UUID, str]] = {}
     if SOURCE_KINDS[provider] is not None:

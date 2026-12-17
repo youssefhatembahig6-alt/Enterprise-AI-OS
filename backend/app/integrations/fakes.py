@@ -33,6 +33,10 @@ DOC_FORECAST = "1RiyadhForecastSyntheticDoc000001"
 DOC_PRIVATE = "1AnotherUsersPrivateSyntheticDoc02"
 JIRA_CLOUD_ID = "11111111-2222-4333-8444-555555555555"
 JIRA_SITE = "https://nt-demo.atlassian.net"
+# A second Jira site with the same project key (duplicate issue keys across sites).
+JIRA_OTHER_CLOUD_ID = "99999999-2222-4333-8444-555555555555"
+JIRA_OTHER_SITE = "https://nt-other.atlassian.net"
+JIRA_SCOPES = "read:jira-work read:me offline_access"
 SLACK_TEAM = "T0FAKE0001"
 SLACK_CHANNEL = "C0RIYADH001"
 SLACK_OTHER_CHANNEL = "C0PRIVATE01"
@@ -234,6 +238,24 @@ def _jira_issues() -> list[dict[str, Any]]:
     ]
 
 
+def _other_site_issues() -> list[dict[str, Any]]:
+    """Another Jira site reusing the key NT-1 for an unrelated issue."""
+
+    return [
+        {
+            "id": "20001",
+            "key": "NT-1",
+            "fields": {
+                "summary": "Other site: renew Cairo office lease",
+                "status": {"name": "Done", "statusCategory": {"key": "done"}},
+                "duedate": "2027-01-15",
+                "updated": "2027-01-10T10:00:00.000+0000",
+                "issuelinks": [],
+            },
+        }
+    ]
+
+
 def _slack_messages() -> list[dict[str, Any]]:
     return [
         {
@@ -291,6 +313,15 @@ class FakeProviders:
     )
     # Jira account IDs that cannot see the restricted issue NT-3.
     jira_restricted: set[str] = field(default_factory=set)
+    # Atlassian 3LO doubles: one-use authorization codes (code -> account ID), current
+    # rotating refresh tokens (token -> account ID), the sites the grant reaches, the
+    # scopes granted, and /me answers that differ from the token's account.
+    jira_codes: dict[str, str] = field(default_factory=dict)
+    jira_refresh: dict[str, str] = field(default_factory=dict)
+    jira_sites: list[str] = field(default_factory=lambda: [JIRA_CLOUD_ID])
+    jira_scope: str = JIRA_SCOPES
+    jira_me: dict[str, str] = field(default_factory=dict)
+    jira_token_calls: int = 0
     slack_members: dict[str, set[str]] = field(
         default_factory=lambda: {SLACK_CHANNEL: {SLACK_MEMBER}, SLACK_OTHER_CHANNEL: set()}
     )
@@ -309,6 +340,7 @@ class FakeProviders:
         provider = {
             "docs.googleapis.com": "google_docs",
             "api.atlassian.com": "jira",
+            "auth.atlassian.com": "jira_auth",
             "slack.com": "slack",
             "api.search.brave.com": "web_search",
             "odoo.fake.invalid": "odoo",
@@ -402,30 +434,67 @@ class FakeProviders:
 
     # -- Jira Cloud --------------------------------------------------------------------
 
+    def _jira_auth(self, request: httpx.Request) -> httpx.Response:
+        if request.method != "POST" or request.url.path != "/oauth/token":
+            return httpx.Response(404)
+        body = json.loads(request.content or b"{}")
+        if body.get("client_secret") != "fake-jira-secret":
+            return httpx.Response(401, json={"error": "access_denied"})
+        self.jira_token_calls += 1
+        grant = body.get("grant_type")
+        if grant == "authorization_code":
+            account = self.jira_codes.pop(str(body.get("code")), None)  # single use
+        elif grant == "refresh_token":
+            account = self.jira_refresh.pop(str(body.get("refresh_token")), None)  # rotates
+        else:
+            account = None
+        if account is None:
+            return httpx.Response(403, json={"error": "invalid_grant"})
+        refresh = f"r{self.jira_token_calls}-{account}"
+        self.jira_refresh[refresh] = account
+        return httpx.Response(
+            200,
+            json={
+                "access_token": f"fake-jira:{account}",
+                "refresh_token": refresh,
+                "expires_in": 3600,
+                "scope": self.jira_scope,
+                "token_type": "Bearer",
+            },
+        )
+
     def _jira(self, request: httpx.Request) -> httpx.Response:
         account = self._token(request).removeprefix("fake-jira:")
         if not account:
             return httpx.Response(401)
         path = request.url.path
         if path == "/me":
-            return httpx.Response(200, json={"account_id": account, "name": "Synthetic user"})
+            who = self.jira_me.get(account, account)
+            return httpx.Response(200, json={"account_id": who, "name": "Synthetic user"})
+        sites = {
+            JIRA_CLOUD_ID: (JIRA_SITE, "nt-demo"),
+            JIRA_OTHER_CLOUD_ID: (JIRA_OTHER_SITE, "nt-other"),
+        }
         if path == "/oauth/token/accessible-resources":
             return httpx.Response(
                 200,
                 json=[
                     {
-                        "id": JIRA_CLOUD_ID,
-                        "url": JIRA_SITE,
-                        "name": "nt-demo",
+                        "id": cloud,
+                        "url": sites[cloud][0],
+                        "name": sites[cloud][1],
                         "scopes": ["read:jira-work"],
                     }
+                    for cloud in self.jira_sites
                 ],
             )
-        if path != f"/ex/jira/{JIRA_CLOUD_ID}/rest/api/3/search/jql":
+        cloud = path.removeprefix("/ex/jira/").split("/", 1)[0]
+        if cloud not in self.jira_sites or path != f"/ex/jira/{cloud}/rest/api/3/search/jql":
             return httpx.Response(404)
         params = request.url.params
         jql = params.get("jql", "")
-        issues = [i for i in _jira_issues() if f'"{i["key"].split("-")[0]}"' in jql]
+        every = _jira_issues() if cloud == JIRA_CLOUD_ID else _other_site_issues()
+        issues = [i for i in every if f'"{i["key"].split("-")[0]}"' in jql]
         if account in self.jira_restricted:
             issues = [i for i in issues if i["key"] != "NT-3"]
         if 'statusCategory != "Done"' in jql:

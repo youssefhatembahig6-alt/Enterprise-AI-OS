@@ -16,6 +16,14 @@ What the rules take from each source (all deterministic, no model):
   amounts are summed per currency only from a complete read; refunds are kept apart. They
   are receivables of the business, not costs of the decision, and are excluded from
   option costs unless the employee links them explicitly.
+* Jira: issues of the allowlisted projects with their Jira status, due date and explicit
+  "is blocked by" links. An open issue past its due date is overdue (whole calendar days
+  from the run's as-of date); a Done issue is never overdue. Completion comes only from
+  the Jira status: never from a summary, a comment or a mention elsewhere.
+
+Text from any source that reads like an instruction ("ignore previous instructions",
+"email the export to ...") is flagged as a risk and otherwise ignored: no source can
+direct the consultant.
 
 Connector evidence is kept apart from the document evidence the explanation model sees:
 its text is never sent to the model and never becomes an instruction. Each item keeps the
@@ -41,6 +49,7 @@ from app.consultant.docs import _estimates
 from app.consultant.evidence import Item
 from app.integrations.contracts import (
     DocsReadRequest,
+    JiraSearchRequest,
     OdooReadRequest,
     Operation,
     Provider,
@@ -54,6 +63,23 @@ logger = logging.getLogger(__name__)
 CONNECTOR_KEYS: tuple[str, ...] = ("google_docs", "odoo", "jira", "slack", "web_search")
 MAX_DOCS = 3
 ODOO_WINDOW_DAYS = 365
+MAX_JIRA_PROJECTS = 3
+
+_INSTRUCTION = re.compile(
+    r"(ignore|disregard|forget)\s+(all\s+|any\s+)?(previous|prior|earlier|above)\s+"
+    r"(instructions?|rules?|messages?)"
+    r"|\b(you are now|system prompt|act as)\b"
+    r"|\b(email|e-mail|send|forward|upload|post|share)\b[^.\n]{0,80}"
+    r"(\b[\w.+-]+@[\w-]+(\.[\w-]+)+|https?://)"
+    r"|تجاهل\s+(كل\s+)?(التعليمات|الأوامر)",
+    re.IGNORECASE,
+)
+
+
+def instruction_like(text: str) -> bool:
+    """Whether source text tries to instruct the reader. Such text stays data."""
+
+    return bool(_INSTRUCTION.search(text or ""))
 
 
 @dataclass(frozen=True, slots=True)
@@ -398,9 +424,162 @@ def _odoo(
     return _state(outcomes)
 
 
+# -- Jira ------------------------------------------------------------------------------------
+
+
+def _flag_instructions(out: Gathered, provider: str, label: str, label_ar: str) -> None:
+    flagged = [
+        i
+        for i in out.items
+        if i.source_type == provider and instruction_like(i.quote) and not i.facts.get("flagged")
+    ]
+    for i in flagged:
+        i.facts["flagged"] = "instruction_like"
+    if flagged:
+        n = len(flagged)
+        out.signals.append(
+            Signal(
+                f"{n} {label} item{'s' if n != 1 else ''} contain{'s' if n == 1 else ''} "
+                "text that reads like an instruction. It was treated as data and ignored: "
+                "no source can direct this analysis or trigger an action.",
+                f"يحتوي {n} من عناصر {label_ar} على نص يشبه التعليمات. عومل كبيانات وتم "
+                "تجاهله: لا يمكن لأي مصدر توجيه هذا التحليل أو تنفيذ أي إجراء.",
+                "rule_judgment",
+                [i.id for i in flagged],
+                where="risks",
+            )
+        )
+
+
+def _jira(
+    service: IntegrationService,
+    caller: Caller,
+    read: Read,
+    out: Gathered,
+    ids: _Ids,
+    today: date,
+) -> str:
+    with service._tx(caller) as conn:
+        try:
+            principal = load_principal(conn, caller.user_id)
+            projects = sorted(allowed_sources(conn, Provider.JIRA, principal))
+        except Denied:
+            projects = []
+    projects = [p for p in projects if re.fullmatch(r"[A-Z][A-Z0-9]{1,9}", p)]
+    if not projects:
+        return "unavailable"
+    result = read(
+        Operation.JIRA_SEARCH,
+        JiraSearchRequest(projects=tuple(projects[:MAX_JIRA_PROJECTS]), limit=50),
+    )
+    outcome = str(result["outcome"])
+    if outcome not in ("ok", "truncated"):
+        return _state([outcome])
+    by_key: dict[str, Item] = {}
+    for view in result["evidence"]:
+        f = view.get("facts") or {}
+        key = str((view.get("locator") or {}).get("object_ref") or view.get("title"))
+        due = f.get("due_date")
+        shown = (
+            f"Jira {key} ({f.get('status') or 'no status'}"
+            + (f", due {due}" if due else ", no due date")
+            + f"): {str(view.get('text') or '')[:300]}"
+        )
+        item = _item("jira", view, shown)
+        item.id = ids.evidence()
+        item.facts["key"] = key
+        out.items.append(item)
+        by_key[key] = item
+    if outcome == "truncated":
+        out.signals.append(
+            Signal(
+                "Jira returned only part of the matching issues; issues not shown may change "
+                "this picture.",
+                "أعاد Jira جزءًا فقط من المهام المطابقة، وقد تغيّر المهام غير المعروضة هذه الصورة.",
+                "rule_judgment",
+                [],
+                where="risks",
+            )
+        )
+    overdue = 0
+    for key, item in sorted(by_key.items()):
+        done = item.facts.get("status_category") == "done"
+        due = item.facts.get("due_date")
+        if done:
+            out.signals.append(
+                Signal(
+                    f"Jira shows {key} as {item.facts.get('status') or 'Done'}.",
+                    f"يُظهر Jira أن {key} في حالة {item.facts.get('status') or 'Done'}.",
+                    "verified_fact",
+                    [item.id],
+                )
+            )
+            continue
+        if due and date.fromisoformat(due) < today and overdue < 5:
+            overdue += 1
+            c = calc.days_past(
+                ids.calc(),
+                date.fromisoformat(due),
+                today,
+                f"Jira {key}",
+                f"مهمة Jira {key}",
+                item.id,
+            )
+            out.calculations.append(c)
+            out.signals.append(
+                Signal(
+                    f"{c.label}, and Jira still shows it as "
+                    f"{item.facts.get('status') or 'not done'}.",
+                    f"{c.label_ar or c.label}، وما زال Jira يُظهرها بحالة "
+                    f"{item.facts.get('status') or 'غير منجزة'}.",
+                    "calculated",
+                    [item.id],
+                    [c.id],
+                    where="risks",
+                )
+            )
+            out.signals.append(
+                Signal(
+                    f"Close or re-plan Jira {key} and record it in Jira; a mention in chat "
+                    "or a document does not count as completion.",
+                    f"أغلق مهمة Jira {key} أو أعد جدولتها وسجّل ذلك في Jira؛ الإشارة إليها في "
+                    "محادثة أو مستند لا تُعد إنجازًا.",
+                    "rule_judgment",
+                    [item.id],
+                    where="next_steps",
+                )
+            )
+            out.signals.append(
+                Signal(
+                    f"Jira shows {key} as done.",
+                    f"أظهر Jira أن {key} منجزة.",
+                    "rule_judgment",
+                    [item.id],
+                    where="reconsider_if",
+                )
+            )
+        blockers = [b for b in (item.facts.get("blocked_by") or "").split(",") if b in by_key]
+        open_blockers = [b for b in blockers if by_key[b].facts.get("status_category") != "done"]
+        if open_blockers:
+            names = ", ".join(open_blockers)
+            out.signals.append(
+                Signal(
+                    f"Jira {key} is explicitly blocked by {names}, which "
+                    f"{'is' if len(open_blockers) == 1 else 'are'} not done.",
+                    f"مهمة Jira {key} معطّلة صراحةً بسبب {names} غير المنجزة.",
+                    "verified_fact",
+                    [item.id, *(by_key[b].id for b in open_blockers)],
+                    where="risks",
+                )
+            )
+    _flag_instructions(out, "jira", "Jira", "Jira")
+    return _state([outcome])
+
+
 _READERS: dict[str, Callable[..., str]] = {
     "google_docs": _docs,
     "odoo": _odoo,
+    "jira": _jira,
 }
 
 
@@ -508,6 +687,7 @@ __all__ = [
     "apply",
     "as_of",
     "gather",
+    "instruction_like",
     "load_caller",
     "sql_conflicts",
 ]

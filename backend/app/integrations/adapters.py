@@ -562,6 +562,11 @@ class JiraAdapter(_Base):
     operations = (Operation.JIRA_SEARCH,)
     FIELDS = "summary,status,duedate,updated,issuelinks"
 
+    def disconnect(self, ctx: ProviderContext) -> str:
+        # Atlassian has no token revocation call for 3LO apps: the employee removes the
+        # app's access from their Atlassian account (shown as "pending").
+        return "local_only" if ctx.fake else "remote_pending"
+
     def test(self, ctx: ProviderContext, budget: Budget) -> TestResult:
         try:
             me = self.http.request(

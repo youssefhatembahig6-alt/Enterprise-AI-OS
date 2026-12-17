@@ -34,6 +34,12 @@ export interface ProviderStatus {
   operations: Partial<Record<Operation, boolean>>;
   sources: number;
   identity_mapped?: boolean | null;
+  /** Jira only (the owner's card): sites the grant reaches and the chosen one. */
+  sites?: {
+    available: { cloud_id: string; site_url: string; name: string | null }[];
+    selected: string | null;
+    site_url: string | null;
+  } | null;
   connection: {
     account: string | null;
     fake: boolean;
@@ -47,6 +53,13 @@ export interface ProviderStatus {
   can_manage: boolean;
   can_disconnect: boolean;
   fake: boolean;
+}
+
+export interface AccountMapping { user_id: string; email: string; external_user_id: string; account?: string | null }
+export interface AdminOverview {
+  jira_mappings: AccountMapping[];
+  jira_pending: AccountMapping[];
+  slack_mappings: AccountMapping[];
 }
 
 export interface IntegrationsStatus {
@@ -141,6 +154,17 @@ export const integrations = {
     request<{ source_id: string; document: string; label: string }[]>(`${base}/google_docs/documents`, {}, token),
   compareDocument: (token: string, run: string, source_id: string) =>
     post<DocsCheck>(`/api/v1/consultant/runs/${encodeURIComponent(run)}/google-docs`, token, { source_id }),
+  selectJiraSite: (token: string, cloud_id: string) =>
+    request<{ cloud_id: string; site_url: string; name: string | null }>(
+      `${base}/jira/site`, { method: "PUT", body: JSON.stringify({ cloud_id }) }, token),
+  adminOverview: (token: string) =>
+    request<AdminOverview>("/api/v1/admin/integrations", {}, token),
+  approveJira: (token: string, user_id: string, external_user_id: string) =>
+    request<{ mapped: boolean }>("/api/v1/admin/integrations/jira-mappings",
+      { method: "PUT", body: JSON.stringify({ user_id, external_user_id }) }, token),
+  removeJiraApproval: (token: string, user_id: string) =>
+    request<{ mapped: boolean }>(`/api/v1/admin/integrations/jira-mappings/${encodeURIComponent(user_id)}`,
+      { method: "DELETE" }, token),
   selectDocument: (token: string, document: string, label: string) =>
     post<{ source_id: string }>(`${base}/google_docs/documents`, token, { document, label }),
 };
@@ -178,7 +202,7 @@ export function cardView(status: ProviderStatus | undefined): CardView {
   const account = status.connection?.account ? ` · ${status.connection.account}` : "";
   const canRead = Object.values(status.operations).some(Boolean);
   const personal = status.scope === "user";
-  const connectable = personal && canRead && (status.fake || status.provider === "google_docs");
+  const connectable = personal && canRead;
   const actions: CardView["actions"] = [];
   switch (status.state) {
     case "disabled":
@@ -195,14 +219,22 @@ export function cardView(status: ProviderStatus | undefined): CardView {
         actions,
       };
     case "connected":
+      if (status.provider === "jira" && status.identity_mapped === false) {
+        if (status.can_disconnect) actions.push("disconnect");
+        return { label: "Waiting for approval", tone: "warn", detail: "An administrator must approve this Atlassian account before Jira is read" + account + ".", actions };
+      }
+      if (status.provider === "jira" && status.sites && !status.sites.selected) {
+        if (status.can_disconnect) actions.push("disconnect");
+        return { label: "Choose a site", tone: "warn", detail: "Pick the Jira site to read. Nothing is read until you choose.", actions };
+      }
       if (status.can_manage || personal) actions.push("test");
       if (canRead) actions.push("preview");
       if (status.can_disconnect) actions.push("disconnect");
-      return { label: "Connected" + fake, tone: "ok", detail: freshness(status) + account, actions };
+      return { label: "Connected" + fake, tone: "ok", detail: freshness(status) + account + (status.sites?.site_url ? ` · ${status.sites.site_url.replace("https://", "")}` : ""), actions };
     case "expired":
       if (connectable) actions.push("connect");
       if (status.can_disconnect) actions.push("disconnect");
-      return { label: "Expired", tone: "warn", detail: "Reauthorize to keep reading.", actions };
+      return { label: "Expired", tone: "warn", detail: status.connection?.last_error_code === "identity_changed" ? "A different Atlassian account answered. Reconnect with your own account." : "Reauthorize to keep reading.", actions };
     case "disconnected":
       if (connectable) actions.push("connect");
       if (!personal && status.can_manage) actions.push("test");

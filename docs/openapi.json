@@ -1679,6 +1679,43 @@
         "title": "IntegrationSourceIn",
         "type": "object"
       },
+      "JiraMappingIn": {
+        "additionalProperties": false,
+        "description": "Approve one employee's Atlassian account (the ID ``/me`` verified at connect).",
+        "properties": {
+          "external_user_id": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9:_-]{5,127}$",
+            "title": "External User Id",
+            "type": "string"
+          },
+          "user_id": {
+            "format": "uuid",
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id",
+          "external_user_id"
+        ],
+        "title": "JiraMappingIn",
+        "type": "object"
+      },
+      "JiraSiteIn": {
+        "additionalProperties": false,
+        "properties": {
+          "cloud_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Cloud Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cloud_id"
+        ],
+        "title": "JiraSiteIn",
+        "type": "object"
+      },
       "LivenessResponse": {
         "additionalProperties": false,
         "properties": {
@@ -5326,6 +5363,104 @@
         ]
       }
     },
+    "/api/v1/admin/integrations/jira-mappings": {
+      "put": {
+        "operationId": "admin_jira_map_api_v1_admin_integrations_jira_mappings_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JiraMappingIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Admin Jira Map Api V1 Admin Integrations Jira Mappings Put",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Admin Jira Map",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
+    "/api/v1/admin/integrations/jira-mappings/{user_id}": {
+      "delete": {
+        "operationId": "admin_jira_unmap_api_v1_admin_integrations_jira_mappings__user_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "User Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Admin Jira Unmap Api V1 Admin Integrations Jira Mappings  User Id  Delete",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Admin Jira Unmap",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
     "/api/v1/admin/integrations/policies": {
       "put": {
         "operationId": "admin_policy_api_v1_admin_integrations_policies_put",
@@ -7485,6 +7620,54 @@
           }
         ],
         "summary": "Select Document",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
+    "/api/v1/connectors/jira/site": {
+      "put": {
+        "operationId": "jira_site_api_v1_connectors_jira_site_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JiraSiteIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Jira Site Api V1 Connectors Jira Site Put",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Jira Site",
         "tags": [
           "integrations"
         ]
@@ -10362,6 +10545,90 @@
         "summary": "Callback",
         "tags": [
           "google"
+        ]
+      }
+    },
+    "/connectors/jira/callback": {
+      "get": {
+        "operationId": "jira_callback_connectors_jira_callback_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "State"
+            }
+          },
+          {
+            "in": "query",
+            "name": "code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 2048,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Code"
+            }
+          },
+          {
+            "in": "query",
+            "name": "error",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 100,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Error"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Jira Callback",
+        "tags": [
+          "integrations"
         ]
       }
     },

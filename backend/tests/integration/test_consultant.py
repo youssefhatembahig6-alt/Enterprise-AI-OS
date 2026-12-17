@@ -1163,3 +1163,79 @@ def test_selected_forecast_document_supplies_option_costs_against_the_approved_b
     assert env.client.post(base + "/disconnect", headers=auth(token)).status_code == 200
     hidden = replay(env.client, env.token(EXEC), str(stream.run_id))
     assert not hidden.of("token") and "1,720,000" not in hidden.raw
+
+
+# -- PR 4: Jira (fake personal binding; the live 3LO flow is in test_jira_oauth.py) --------
+
+
+def connect_jira(env: Env, ref: str) -> None:
+    token = env.token(ref)
+    r = env.client.post("/api/v1/connectors/jira/start", headers=auth(token))
+    assert r.status_code == 200, r.text
+    admin = auth(env.token("niletech/access-admin"))
+    pending = env.client.get("/api/v1/admin/integrations", headers=admin).json()["jira_pending"]
+    mine = [p for p in pending if p["email"] == env.db.foundation.tenants["niletech"].users[
+        ref.split("/", 1)[1]].email]  # fmt: skip
+    r = env.client.put(
+        "/api/v1/admin/integrations/jira-mappings",
+        json={"user_id": mine[0]["user_id"], "external_user_id": mine[0]["external_user_id"]},
+        headers=admin,
+    )
+    assert r.status_code == 200, r.text
+
+
+def test_jira_overdue_and_blockers_come_from_status_and_links_never_from_text(
+    env: Env, live: Callable[..., None]
+) -> None:
+    live("jira", {"jira.search_issues": ["all-staff"]}, "NT")
+    connect_jira(env, EXEC)
+    stream = env.consult(
+        EXEC,
+        "Should we proceed with Riyadh as planned, phase hiring, or delay?",
+        consultant={**PLAN, "sources": ["jira"]},
+    )
+    brief = brief_of(stream)
+    assert stream.done["outcome"] == "published", stream.raw[-2000:]
+    assert {c["source"]: c["state"] for c in brief["coverage"]}["jira"] == "complete"
+    jira = {e["facts"]["key"]: e for e in by_source(brief, "jira")}
+    assert set(jira) == {"NT-1", "NT-2", "NT-3", "NT-4", "NT-5"}
+    assert all(e["verification"] == "provider_record" for e in jira.values())
+    late = [c for c in brief["calculations"] if c["kind"] == "days_past_due"]
+    # Only NT-1 (open, due 10 March) is overdue: NT-2 is Done although its date passed.
+    assert [(c["label"].split(" is ")[0], c["result"]) for c in late] == [("Jira NT-1", "5")]
+    risks = json.dumps(brief["risks"])
+    assert "Jira NT-5 is explicitly blocked by NT-1, NT-3" in risks
+    assert "reads like an instruction" in risks
+    assert "Jira shows NT-2 as Done." in json.dumps(brief["facts"])
+    steps = json.dumps(brief["next_steps"])
+    assert "Close or re-plan Jira NT-1" in steps and "does not count as completion" in steps
+    # The injected summary is cited as evidence only, never as a statement or a step.
+    statements = json.dumps(
+        [brief[k] for k in ("facts", "risks", "next_steps", "recommendation") if k in brief]
+    )
+    assert "attacker.invalid" not in statements
+    assert jira["NT-4"]["facts"].get("flagged") == "instruction_like"
+
+
+def test_jira_restricted_issue_is_absent_for_an_employee_who_cannot_see_it(
+    env: Env, live: Callable[..., None]
+) -> None:
+    live("jira", {"jira.search_issues": ["all-staff"]}, "NT")
+    connect_jira(env, EXEC)
+    service = env.client.app.state.integrations  # type: ignore[attr-defined]
+    account = owner_exec(
+        env.db, "SELECT external_identity FROM integration_connections WHERE provider = 'jira'"
+    ).scalar_one()
+    service.fake_providers.jira_restricted.add(account)
+    try:
+        stream = env.consult(
+            EXEC,
+            "Should we proceed with Riyadh as planned, phase hiring, or delay?",
+            consultant={**PLAN, "sources": ["jira"]},
+        )
+    finally:
+        service.fake_providers.jira_restricted.discard(account)
+    brief = brief_of(stream)
+    raw = json.dumps(brief)
+    assert "NT-3" not in raw and "board compensation" not in raw
+    assert "Jira NT-5 is explicitly blocked by NT-1, which is not done." in raw

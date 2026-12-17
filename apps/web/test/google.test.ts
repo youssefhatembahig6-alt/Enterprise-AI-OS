@@ -83,6 +83,9 @@ test("Drive-only questions only once the folder is ready; polling speeds up whil
 test("only Google's consent page (or the local fake in development) may open", () => {
   assert.equal(consentUrlAllowed("https://accounts.google.com/o/oauth2/v2/auth?client_id=x", false), true);
   assert.equal(consentUrlAllowed("https://accounts.google.com.evil.test/o/oauth2/v2/auth", false), false);
+  assert.equal(consentUrlAllowed("https://auth.atlassian.com/authorize?client_id=x", false), true);
+  assert.equal(consentUrlAllowed("https://auth.atlassian.com.evil.test/authorize", false), false);
+  assert.equal(consentUrlAllowed("https://auth.atlassian.com/oauth/token", false), false);
   assert.equal(consentUrlAllowed("https://u:p@accounts.google.com/o/oauth2/v2/auth", false), false);
   assert.equal(consentUrlAllowed("http://localhost:8090/o/oauth2/v2/auth?x=1", false), false);
   assert.equal(consentUrlAllowed("http://localhost:8090/o/oauth2/v2/auth?x=1", true), true);

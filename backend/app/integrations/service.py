@@ -50,6 +50,7 @@ from app.integrations.contracts import (
     WebSearchRequest,
     query_digest,
 )
+from app.integrations.jira_oauth import JiraConnect, JiraUnavailable
 from app.integrations.policy import (
     Denied,
     Grant,
@@ -164,11 +165,13 @@ class IntegrationService:
         self.fake_providers = fakes.FakeProviders() if self.fake and transport is None else None
         if self.fake_providers is not None:
             transport = self.fake_providers.transport()
+        self.transport = transport
         self._adapters = build_adapters(settings, transport)
         self._sealer = TokenSealer(settings)
         self.clock = clock or (lambda: datetime.now(UTC))
         self._slots: dict[UUID, threading.BoundedSemaphore] = {}
         self._slots_lock = threading.Lock()
+        self.jira = JiraConnect(self)
 
     # -- helpers ---------------------------------------------------------------------
 
@@ -223,6 +226,26 @@ class IntegrationService:
             return {k: grant_metadata.get(k) for k in ("cloud_id", "site_url")}
         return {}
 
+    def _jira_token(self, ctx: Caller, connection: Any) -> str:
+        """The live Jira access token, refreshed outside the read's own transaction."""
+
+        try:
+            return self.jira.access_token(ctx, connection.id, connection.generation)
+        except JiraUnavailable as exc:
+            if exc.code == "changed":
+                raise denied("changed_during_read") from exc
+            if exc.code in ("reconnect_required", "identity_changed", "unexpected_scope"):
+                raise IntegrationError(
+                    409, "reconnect_required", "Reconnect Jira to keep using it."
+                ) from exc
+            raise IntegrationError(
+                503, "provider_unavailable", "Jira did not answer. Retry later."
+            ) from exc
+        except SecretMissing as exc:
+            raise IntegrationError(
+                503, "not_configured", "The server configuration for Jira is incomplete."
+            ) from exc
+
     def _google_call(self, ctx: AccessContext, *, disconnect: bool = False) -> dict[str, Any]:
         try:
             if disconnect:
@@ -253,6 +276,10 @@ class IntegrationService:
                 raise denied("setup_needed")
             # Resolve the real Google token only outside the integration transaction.
             return f"fake-google:{connection.owner_user_id}" if self.fake else ""
+        if not connection.fake:
+            if self.fake:
+                raise denied("setup_needed")
+            return ""  # resolved (and refreshed) outside this transaction: _jira_token
         row = conn.execute(
             text(
                 "SELECT sealed, generation FROM integration_secrets"
@@ -340,16 +367,17 @@ class IntegrationService:
 
                 n_sources = len(allowed_sources(conn, provider, principal))
             mapped = None
-            if provider is Provider.SLACK:
-                mapped = (
-                    conn.execute(
-                        text(
-                            "SELECT 1 FROM integration_identity_mappings WHERE provider = 'slack'"
-                            " AND user_id = :u"
-                        ),
-                        {"u": ctx.user_id},
-                    ).first()
-                    is not None
+            if provider in (Provider.SLACK, Provider.JIRA):
+                approved = conn.execute(
+                    text(
+                        "SELECT external_user_id FROM integration_identity_mappings"
+                        " WHERE provider = :p AND user_id = :u"
+                    ),
+                    {"p": provider.value, "u": ctx.user_id},
+                ).scalar_one_or_none()
+                mapped = approved is not None and (
+                    provider is Provider.SLACK
+                    or (connection is not None and approved == connection.external_identity)
                 )
         if not enabled:
             state = ConnectionState.DISABLED
@@ -384,11 +412,27 @@ class IntegrationService:
                 if visible and connection is not None
                 else None
             ),
+            # Jira: the owner's own sites to choose from, and the chosen one.
+            "sites": self._sites(connection)
+            if provider is Provider.JIRA and connection is not None and visible
+            else None,
             "can_manage": can_manage,
             "can_disconnect": connection is not None
             and connection.state != "disconnected"
             and (can_manage if not personal else connection.owner_user_id == ctx.user_id),
             "fake": self.fake,
+        }
+
+    @staticmethod
+    def _sites(connection: Any) -> dict[str, Any]:
+        meta = connection.metadata or {}
+        return {
+            "available": [
+                {k: s.get(k) for k in ("cloud_id", "site_url", "name")}
+                for s in meta.get("sites") or []
+            ],
+            "selected": meta.get("cloud_id"),
+            "site_url": meta.get("site_url"),
         }
 
     def _times(self, ctx: AccessContext, connection_id: UUID) -> dict[str, Any]:
@@ -431,14 +475,20 @@ class IntegrationService:
         if not self.fake and provider is Provider.GOOGLE_DOCS:
             return self._google_call(ctx)
         if not self.fake:
-            raise IntegrationError(
-                501,
-                "live_connect_pending",
-                "Live connection for this provider is not available yet.",
-            )
+            return self.jira.start(ctx)
         identity = f"fake-{provider.value}-{str(ctx.user_id)[:8]}"
         metadata = (
-            {"cloud_id": fakes.JIRA_CLOUD_ID, "site_url": fakes.JIRA_SITE}
+            {
+                "cloud_id": fakes.JIRA_CLOUD_ID,
+                "site_url": fakes.JIRA_SITE,
+                "sites": [
+                    {
+                        "cloud_id": fakes.JIRA_CLOUD_ID,
+                        "site_url": fakes.JIRA_SITE,
+                        "name": "nt-demo",
+                    }
+                ],
+            }
             if provider is Provider.JIRA
             else {}
         )
@@ -572,6 +622,8 @@ class IntegrationService:
                 ) from exc
         if provider is Provider.GOOGLE_DOCS and not self.fake:
             credential = self._docs_token(ctx, connection)
+        if provider is Provider.JIRA and connection is not None and not connection.fake:
+            credential = self._jira_token(ctx, connection)
         adapter = self._adapter(provider)
         pctx = ProviderContext(
             ctx.tenant_id,
@@ -708,6 +760,8 @@ class IntegrationService:
         try:
             if provider is Provider.GOOGLE_DOCS and not self.fake:
                 credential = self._docs_token(ctx, grant.connection)
+            if provider is Provider.JIRA and not grant.connection.fake:
+                credential = self._jira_token(ctx, grant.connection)
             pctx = ProviderContext(
                 ctx.tenant_id,
                 ctx.user_id,

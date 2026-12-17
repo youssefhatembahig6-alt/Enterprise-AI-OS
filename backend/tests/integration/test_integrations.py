@@ -337,6 +337,16 @@ def test_jira_bindings_are_personal_and_tokens_sealed(h: H) -> None:
     h.source("jira", "NT", ["all-staff"])
     assert code(h.preview(FINANCE, "jira", {"statuses": ["open"]})) == "setup_needed"
     assert h.post(FINANCE, "/jira/start").json() == {"state": "connected", "fake": True}
+    # Connected is not enough: an administrator approves the account first (layer 5).
+    assert code(h.preview(FINANCE, "jira", {"statuses": ["open"]})) == "identity_not_mapped"
+    pending = h.admin("GET", "")["jira_pending"]
+    assert [p["user_id"] for p in pending] == [h.uid(FINANCE)]
+    h.admin(
+        "PUT",
+        "/jira-mappings",
+        {"user_id": h.uid(FINANCE), "external_user_id": pending[0]["external_user_id"]},
+    )
+    assert h.admin("GET", "")["jira_pending"] == []
     r = h.preview(FINANCE, "jira", {"statuses": ["open"], "due_before": "2027-03-15"})
     assert r.status_code == 200, r.text
     keys = {e["locator"]["object_ref"] for e in r.json()["evidence"]}

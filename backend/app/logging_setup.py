@@ -57,7 +57,11 @@ class JsonFormatter(logging.Formatter):
 
 # ADR 0604: Google's redirect carries the authorization code and state in its query
 # string. The access log keeps the path and drops the query for that route.
-_REDACTED_QUERY_PATHS = ("/connectors/google/callback", "/api/v1/auth/google/callback")
+_REDACTED_QUERY_PATHS = (
+    "/connectors/google/callback",
+    "/api/v1/auth/google/callback",
+    "/connectors/jira/callback",
+)
 
 
 class _QueryRedaction(logging.Filter):
