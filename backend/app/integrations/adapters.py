@@ -12,7 +12,6 @@ mapping, membership rechecks) land in PRs 2-6; each adapter marks what is still 
 from __future__ import annotations
 
 import hashlib
-import ipaddress
 import json
 import re
 from collections.abc import Iterator
@@ -923,22 +922,38 @@ class Refused(Exception):
 def safe_result_url(raw: str) -> str | None:
     """HTTPS links to public hosts only. Never fetched by the server."""
 
+    if "\\" in raw or any(ch.isspace() or ord(ch) < 32 for ch in raw):
+        return None
     try:
         parts = urlsplit(raw)
+        if parts.scheme != "https" or "@" in parts.netloc or parts.port not in (None, 443):
+            return None
+        host = (parts.hostname or "").encode("idna").decode("ascii").lower().removesuffix(".")
     except ValueError:
         return None
-    host = (parts.hostname or "").lower()
-    if parts.scheme != "https" or not host or parts.username or parts.password:
-        return None
-    if host == "localhost" or host.endswith(
-        (".localhost", ".local", ".internal", ".lan", ".home", ".corp", ".intranet", ".invalid")
+    # Only DNS names. Browsers also parse shortened, octal and hexadecimal
+    # numeric hosts as IP literals, even if an ordinary IPv4 parser rejects them.
+    labels = host.split(".")
+    if (
+        len(labels) < 2
+        or len(host) > 253
+        or any(not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in labels)
     ):
         return None
-    try:
-        address = ipaddress.ip_address(host)
-    except ValueError:
-        return raw if "." in host else None
-    return None if not address.is_global else raw
+    if re.fullmatch(r"(?:[0-9]+|0x[0-9a-f]*)", labels[-1]):
+        return None
+    if labels[-1] in {
+        "localhost",
+        "local",
+        "internal",
+        "lan",
+        "home",
+        "corp",
+        "intranet",
+        "invalid",
+    }:
+        return None
+    return raw
 
 
 class WebSearchAdapter(_Base):
