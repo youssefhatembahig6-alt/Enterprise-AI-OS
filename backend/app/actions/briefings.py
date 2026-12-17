@@ -1,9 +1,7 @@
 """Scheduled tasks (briefings): run the owner's question with the owner's *current*
 identity and permissions, then turn a published, verified result into an email draft.
 
-A draft waits for the owner's review, unless the owner gave the task a standing approval
-(``auto_send``, ADR 0603): then it is queued for delivery here, after the same current-
-state checks as an interactive send. Each occurrence reloads the owner from PostgreSQL
+Each occurrence creates a review-only draft and reloads the owner from PostgreSQL
 (active user and tenant, packs, policy epoch); the report run then authorizes the
 dataset at every step as any run does; the draft re-checks source and recipient. A
 saved access context from schedule creation is never reused.
@@ -22,7 +20,7 @@ from sqlalchemy import Engine, text
 
 from app.actions import store
 from app.actions.delivery import EmailDelivery, due_work
-from app.actions.service import Denied, create_draft_in, queue_standing_send, upcoming
+from app.actions.service import Denied, create_draft_in, upcoming
 from app.config import Settings
 from app.db.engine import tenant_transaction
 from app.reporting import store as report_store
@@ -260,54 +258,6 @@ class BriefingRunner:
                         run_id=run.id,
                     )
                     return "blocked"
-                if schedule.auto_send and self.settings is not None:
-                    with conn.begin_nested():
-                        sent = queue_standing_send(
-                            conn,
-                            self.settings,
-                            tenant_id=tenant_id,
-                            schedule=schedule,
-                            action_id=action.id,
-                        )
-                    if sent.execution_key is not None:
-                        store.update_occurrence(
-                            conn,
-                            occurrence_id,
-                            status="sent",
-                            status_reason="queued_auto_send",
-                            action_id=action.id,
-                        )
-                        self._audit(
-                            conn,
-                            tenant_id,
-                            schedule.owner_user_id,
-                            "info",
-                            "sent_without_review",
-                            occurrence_id=occurrence_id,
-                            run_id=run.id,
-                            action_id=action.id,
-                            execution_key=sent.execution_key,
-                        )
-                        return "sent"
-                    # Not sendable now: keep the draft for review, and say why.
-                    store.update_occurrence(
-                        conn,
-                        occurrence_id,
-                        status="review",
-                        status_reason=f"auto_send_stopped:{sent.reason}"[:120],
-                        action_id=action.id,
-                    )
-                    self._audit(
-                        conn,
-                        tenant_id,
-                        schedule.owner_user_id,
-                        "deny",
-                        sent.reason or "blocked",
-                        occurrence_id=occurrence_id,
-                        run_id=run.id,
-                        action_id=action.id,
-                    )
-                    return "review"
                 store.update_occurrence(
                     conn,
                     occurrence_id,

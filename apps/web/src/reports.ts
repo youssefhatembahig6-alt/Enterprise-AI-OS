@@ -7,6 +7,7 @@
  */
 
 import { API_BASE_URL, ApiError, type ApiErrorBody, FETCH_CREDENTIALS } from "./api.js";
+import type { ConsultantInput } from "./consultant.js";
 import { bearer } from "./sessionToken.js";
 
 export type ReportEventType =
@@ -87,7 +88,7 @@ export interface DocumentCitation {
   url?: string | null;
 }
 
-export type AskMode = "auto" | "documents" | "report" | "legal" | "code" | "general";
+export type AskMode = "auto" | "documents" | "report" | "legal" | "code" | "general" | "consultant";
 /** Where an answer may come from (ADR 0604): everything the employee can open, or only the
  * connected Google Drive folder's PDFs (no fallback to any other source). */
 export type SourceScope = "company" | "drive";
@@ -253,6 +254,7 @@ export async function startReport(
   onStart?: (start: ChatStart) => void,
   quote: string | null = null,
   sources: SourceScope = "company",
+  consultant: ConsultantInput | null = null,
 ): Promise<{ runId: string | null; ended: "done" | "dropped" }> {
   const response = await fetch(`${API_BASE_URL}/api/v1/chat`, {
     method: "POST",
@@ -264,6 +266,7 @@ export async function startReport(
       ...(conversationId ? { conversation_id: conversationId } : {}),
       ...(quote ? { quote } : {}),
       ...(sources === "drive" ? { sources } : {}),
+      ...(mode === "consultant" && consultant ? { consultant } : {}),
     }),
     credentials: FETCH_CREDENTIALS,
     cache: "no-store",
@@ -509,4 +512,27 @@ export async function uploadDocument(token: string, req: UploadRequest): Promise
   });
   if (!response.ok) throw await errorFrom(response);
   return ((await response.json()) as { document_id: string }).document_id;
+}
+
+/** PR 1: run a published decision brief again with changed assumptions. The new run is
+ * saved after the original in the same chat; stream it with ``resumeReport``. */
+export async function recalculateBrief(
+  token: string,
+  runId: string,
+  changes: { id: string; value: string }[],
+  clientRequestId: string,
+): Promise<{ runId: string; conversationId: string | null }> {
+  const response = await fetch(
+    `${API_BASE_URL}/api/v1/consultant/runs/${encodeURIComponent(runId)}/recalculate`,
+    {
+      method: "POST",
+      headers: headers(token),
+      body: JSON.stringify({ changes, client_request_id: clientRequestId }),
+      credentials: FETCH_CREDENTIALS,
+      cache: "no-store",
+    },
+  );
+  if (!response.ok) throw await errorFrom(response);
+  const body = (await response.json()) as { run_id: string; conversation_id: string | null };
+  return { runId: body.run_id, conversationId: body.conversation_id };
 }

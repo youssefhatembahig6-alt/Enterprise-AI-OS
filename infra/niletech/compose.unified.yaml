@@ -19,6 +19,3 @@ volumes:
   storage-data:
     external: true
     name: ${NILETECH_VOLUME_PREFIX:-eaios-nt}_storage-data
-  mailpit-data:
-    external: true
-    name: ${NILETECH_VOLUME_PREFIX:-eaios-nt}_mailpit-data

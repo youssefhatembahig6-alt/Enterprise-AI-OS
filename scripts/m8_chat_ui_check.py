@@ -14,10 +14,8 @@ and each answer must carry the label of the handler that replied. Checks:
   sales_report     a sales question: label Sales report (SQL) and a verified table.
   email_draft      "Send email" under that report, a recipient, "Prepare draft for
                    approval": Approvals opens on a draft for exactly that report's run,
-                   labelled Pending approval, with nothing sent; Approvals has no question
-                   form (questions start in chat). With --mailpit: Approve this version,
-                   Send now, the draft is delivered and Mailpit has exactly one new
-                   message with that report's subject.
+                   labelled Review only, with nothing sent; Approvals has no question
+                   form (questions start in chat).
   clarify          a vague request ("the numbers?") gets one short clarifying question,
                    labelled as such, with no run.
   revalidation     same session, no reload: finance.reader gets a cited answer from the
@@ -284,12 +282,6 @@ def real(record: dict[str, Any], expect: str, purpose: str) -> list[str]:
     return problems
 
 
-def mailpit_messages(mailpit: str) -> list[dict[str, Any]]:
-    with urllib.request.urlopen(f"{mailpit}/api/v1/messages?limit=200", timeout=30) as resp:  # noqa: S310
-        data = json.loads(resp.read())
-    return list(data.get("messages") or [])
-
-
 def email_workflow(  # noqa: PLR0915 - one scripted scenario
     page: Page, ui: Ui, args: argparse.Namespace, tokens: dict[str, str], run_id: str | None
 ) -> dict[str, Any]:
@@ -301,7 +293,6 @@ def email_workflow(  # noqa: PLR0915 - one scripted scenario
     before = {
         d["action_id"] for d in api_json(args.api, "/api/v1/actions/email-drafts", tokens[FINANCE])
     }
-    mail_before = len(mailpit_messages(args.mailpit)) if args.mailpit else None
     send_email.click()
     form = answer.get_by_role("group", name="Email")
     form.get_by_label("Recipient").select_option(label=f"Finance Reader ({FINANCE})")
@@ -336,41 +327,12 @@ def email_workflow(  # noqa: PLR0915 - one scripted scenario
         problems.append(f"draft is for run {draft['source_run_id']}, not the report {run_id}")
     if draft["status"] != "draft" or draft["delivery"] is not None:
         problems.append(f"draft not pending: {draft['status']} {draft['delivery']}")
-    if "Pending approval" not in pill:
-        problems.append(f"Approvals does not show Pending approval: {pill!r}")
-    if "Approve this version" not in result["approvals_buttons"]:
-        problems.append("no 'Approve this version' button")
+    if "Review only" not in pill:
+        problems.append(f"Approvals does not show Review only: {pill!r}")
+    if "Approve this version" in result["approvals_buttons"]:
+        problems.append("review-only draft allowed approval")
     if result["question_forms_on_approvals"]:
         problems.append("Approvals still has a question form")
-    if args.mailpit:
-        row.get_by_role("button", name="Approve this version").click()
-        row.get_by_role("button", name="Send now").click()
-        deadline = time.monotonic() + 90
-        status = draft["status"]
-        while time.monotonic() < deadline:
-            current = api_json(
-                args.api, f"/api/v1/actions/email-drafts/{draft['action_id']}", tokens[FINANCE]
-            )
-            status = current["status"]
-            if status in ("delivered", "failed", "blocked", "cancelled"):
-                break
-            time.sleep(1)
-        time.sleep(3)  # a duplicate send would land by now
-        mails = mailpit_messages(args.mailpit)
-        mine = [m for m in mails if (m.get("Subject") or "") == draft["subject"]]
-        result.update(
-            {
-                "after_send_status": status,
-                "mailpit_before": mail_before,
-                "mailpit_after": len(mails),
-                "mailpit_matching_subject": len(mine),
-                "delivered_screenshot": ui.shot("5b-email-delivered"),
-            }
-        )
-        if status != "delivered":
-            problems.append(f"draft ended {status!r}, not delivered")
-        if mail_before is None or len(mails) != mail_before + 1:
-            problems.append(f"Mailpit went {mail_before} -> {len(mails)}, expected exactly +1")
     page.locator(".rail button[aria-label='Ask']").click()
     return {**result, "problems": problems, "pass": not problems}
 
@@ -639,12 +601,6 @@ def main() -> int:  # noqa: PLR0915
     )
     ap.add_argument("--general-question", default=GENERAL_Q, help="open-ended General question")
     ap.add_argument(
-        "--mailpit",
-        default=None,
-        help="Mailpit base URL: also approve and send the drafted email and check exactly "
-        "one delivery (omit where no Mailpit runs, e.g. Colab: stops at Pending approval)",
-    )
-    ap.add_argument(
         "--run-id",
         default=None,
         help="written into the report so the caller can tell it came from this run",
@@ -822,7 +778,7 @@ def main() -> int:  # noqa: PLR0915
             }
 
             # email: "Send email" under the report prepares a draft for that exact report;
-            # Approvals shows it as Pending approval; delivery only after Approve -> Send now.
+            # Approvals shows it as Review only; delivery only after Approve -> Send now.
             checks["email_draft"] = email_workflow(page, ui, args, tokens, sales["run_id"])
 
             # clarify: a vague request gets a short question back and starts no run.

@@ -89,7 +89,7 @@ Fixed origin per provider (Odoo's from operator configuration only), HTTPS excep
 
 ### 8. Offline fakes
 
-`integrations/fakes.py` answers at each provider's real origin and path through an injected `httpx.MockTransport`, with minimal realistic payloads from the synthetic Riyadh scenario (nested Docs tabs with a table and an excluded suggestion; Odoo confirmed and cancelled orders, posted USD invoice 1,000 + 150 with 750 open, EUR invoice, draft and refund; Jira NT issues including a restricted one, a malicious summary and blocker links; Slack messages with a bot post, a join, an edit and an injection; Brave results with unsafe, duplicate and undated links). `INTEGRATIONS_FAKE=true` uses them for every provider and is refused when `EAIOS_ENV=production`. Every fake connection is labelled `fake` in the API and "Fake" in the UI.
+`integrations/fakes.py` answers at each provider's real origin and path through an injected `httpx.MockTransport`, with minimal realistic payloads from the synthetic Riyadh scenario (nested Docs tabs with a table and an excluded suggestion; Odoo confirmed and cancelled orders, posted USD invoice 1,000 + 150 with 750 open, EUR invoice, draft and refund; Jira NT issues including a restricted one, a malicious summary and blocker links; Slack messages with a bot post, a join, an edit and an injection; Brave results with unsafe, duplicate and undated links — the provider is now Tavily, see the note below). `INTEGRATIONS_FAKE=true` uses them for every provider and is refused when `EAIOS_ENV=production`. Every fake connection is labelled `fake` in the API and "Fake" in the UI.
 
 ### 9. Closed lists found and changed
 
@@ -111,3 +111,7 @@ Fixed origin per provider (Odoo's from operator configuration only), HTTPS excep
 ## Pending (tracked in the milestone checklist)
 
 Personal Google identity binding and consent (PR 2), Odoo field verification against the sandbox `/doc` (PR 3), Jira 3LO with state binding, site selection and refresh serialization (PR 4), Slack membership and `users.info` rechecks (PR 5), full query sanitizer and confirmation binding to the UI dialog (PR 6). The Celery worker gets no integration code in PR 0; PR 1 calls the same `authorize` before and after each provider read from the run worker.
+
+## Note (17 December 2026, PR 1)
+
+Public web search will use **Tavily**, not Brave; PR 6 replaces the adapter and its fake. Until then `WEB_SEARCH_API_KEY_FILE` stays unset and the settings refuse a Tavily key file for the Brave adapter. PR 1 also fixed `integrations-status` reporting the private-network Odoo origin and the localhost Jira callback as missing HTTPS; it now applies the same HTTPS-or-local rule as the settings. See [ADR 1002](1002-consultant-internal-evidence.md).

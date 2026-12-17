@@ -4,6 +4,7 @@
  * runs under node:test.
  */
 
+import type { DecisionBrief } from "./consultant";
 import type { Citation, DonePayload, ReportEvent, ReportTable } from "./reports";
 
 export interface Step {
@@ -41,6 +42,8 @@ export interface RunView {
   handlerLabel: string | null;
   /** ADR 0604: "drive" when the answer could come only from the connected Drive folder. */
   sourceScope?: "company" | "drive";
+  /** PR 1: the validated decision brief of a consultant run. */
+  brief?: DecisionBrief | null;
 }
 
 export const EMPTY_RUN: RunView = {
@@ -94,6 +97,8 @@ export function applyEvent(view: RunView, event: ReportEvent): RunView {
         next.title = typeof d.title === "string" ? d.title : null;
         next.definition = (d.definition as Record<string, unknown>) ?? null;
         next.arabicSummary = typeof d.arabic === "string" ? d.arabic : null;
+      } else if (d.part === "brief") {
+        next.brief = d.brief as DecisionBrief;
       } else if (d.part === "text") {
         next.sentences = [
           ...view.sentences,
@@ -125,13 +130,14 @@ export function applyEvent(view: RunView, event: ReportEvent): RunView {
 }
 
 /** What kind of answer a finished run is, for rendering. */
-export type RunKind = "running" | "report" | "answer" | "clarify" | "refusal" | "error" | "empty";
+export type RunKind = "running" | "report" | "answer" | "brief" | "clarify" | "refusal" | "error" | "empty";
 
 export function runKind(view: RunView, failure: string | null): RunKind {
   if (failure || view.error) return "error";
   if (!view.done) return "running";
   if (view.done.abstention?.code === "clarification_needed") return "clarify";
   if (view.done.abstention) return "refusal";
+  if (view.done.outcome === "published" && view.brief) return "brief";
   if (view.done.outcome === "published" && view.table) return "report";
   if (view.done.outcome === "published" && view.sentences.length > 0) return "answer";
   if (view.done.outcome === "failed" || view.done.outcome === "cancelled") return "error";
@@ -187,6 +193,7 @@ export const HANDLER_LABELS: Record<string, string> = {
   report: "Sales report (SQL)",
   legal: "Contracts",
   code: "Code repositories",
+  consultant: "Business Consultant",
   clarify: "Clarifying question",
 };
 

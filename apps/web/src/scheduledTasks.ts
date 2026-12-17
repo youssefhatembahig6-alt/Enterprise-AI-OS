@@ -71,7 +71,7 @@ export function taskFields(s: Schedule): TaskFields {
     runTime: (s.run_time ?? "08:00").slice(0, 5),
     weekdays: s.weekdays ?? EVERY_DAY,
     timezone: s.timezone ?? localZone(),
-    autoSend: Boolean(s.auto_send),
+    autoSend: false,
   };
 }
 

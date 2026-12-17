@@ -1,0 +1,1506 @@
+{
+  "model": "Qwen/Qwen3-8B-AWQ via the Colab gateway, 4,096-token context",
+  "date": "2026-12-17",
+  "before_corrections": {
+    "commit": "ef808bd",
+    "runs": [
+      {
+        "case": "A Riyadh",
+        "user": "executive-reader",
+        "seconds": 52.4,
+        "outcome": "published",
+        "status": "conditional",
+        "preferred": "Phase recruitment",
+        "authored_by": "model",
+        "recommendation": "Given the budget constraints, the phased recruitment option is more feasible and aligns with the approved budget. The full expansion exceeds the budget, making it less viable.",
+        "calculations": [
+          [
+            "Full expansion exceeds the approved budget by USD 150,000",
+            "150000.00"
+          ],
+          [
+            "Phased expansion leaves USD 80,000 of the approved budget",
+            "80000.00"
+          ],
+          [
+            "Phased expansion saves USD 230,000 compared with Full expansion",
+            "230000.00"
+          ]
+        ],
+        "missing": [
+          "the cost (or saving) of “postpone the project”",
+          "the expected revenue or benefit of each option"
+        ],
+        "rejections": [
+          {
+            "stage": "consult_review",
+            "why": [
+              "evidence_ids must be ids from the data block",
+              "evidence_ids must be ids from the data block"
+            ]
+          },
+          {
+            "stage": "consult_review",
+            "why": [
+              "evidence_ids must be ids from the data block"
+            ]
+          }
+        ]
+      },
+      {
+        "case": "B Discount",
+        "user": "sales-reader",
+        "seconds": 51.7,
+        "outcome": "published",
+        "status": "conditional",
+        "preferred": null,
+        "authored_by": "model",
+        "recommendation": "Offering a discount requires approval from VP Sales and the CFO, as a 25% discount falls within the 'Above 20% up to 30% — VP Sales and the CFO' tier.",
+        "calculations": [],
+        "missing": [
+          "the deal's cost and margin, to judge whether the discount is profitable"
+        ],
+        "rejections": [
+          {
+            "stage": "frame",
+            "why": [
+              "alternative",
+              "alternative"
+            ]
+          },
+          {
+            "stage": "consult_review",
+            "why": [
+              "evidence_ids must be ids from the data block",
+              "evidence_ids must be ids from the data block",
+              "evidence_ids must be ids from the data block"
+            ]
+          },
+          {
+            "stage": "consult_review",
+            "why": [
+              "evidence_ids must be ids from the data block",
+              "evidence_ids must be ids from the data block",
+              "evidence_ids must be ids from the data block"
+            ]
+          }
+        ]
+      },
+      {
+        "case": "C Historical",
+        "user": "finance-reader",
+        "seconds": 29.9,
+        "outcome": "published",
+        "status": "conditional",
+        "preferred": null,
+        "authored_by": "model",
+        "recommendation": "The net sales increased by 11% from Q1 to Q2 2026. Consider the reasons behind the increase before deciding on the next step.",
+        "calculations": [
+          [
+            "Net sales change from Q1 2026 to Q2 2026: +11%",
+            "11.0"
+          ]
+        ],
+        "missing": [
+          "the causes of the change (the sales data records what happened, not why)"
+        ],
+        "rejections": [
+          {
+            "stage": "frame",
+            "why": [
+              "alternative"
+            ]
+          }
+        ]
+      },
+      {
+        "case": "D Insufficient",
+        "user": "executive-reader",
+        "seconds": 29.6,
+        "outcome": "published",
+        "status": "insufficient_evidence",
+        "preferred": null,
+        "authored_by": "model",
+        "recommendation": "The investment decision lacks sufficient evidence due to missing data on expected revenue, total costs, and market demand.",
+        "calculations": [],
+        "missing": [
+          "expected revenue",
+          "total costs",
+          "market demand"
+        ],
+        "rejections": []
+      },
+      {
+        "case": "E Restricted",
+        "user": "sales-reader",
+        "seconds": 53.9,
+        "outcome": "published",
+        "status": "conditional",
+        "preferred": "Phase recruitment",
+        "authored_by": "model",
+        "recommendation": "Based on available data, phased recruitment is the most cost-effective option compared to full expansion. However, the decision should consider the approved budget and expected revenue.",
+        "calculations": [
+          [
+            "Phased expansion saves USD 230,000 compared with Full expansion",
+            "230000.00"
+          ]
+        ],
+        "missing": [
+          "the approved budget or another spending limit",
+          "the cost (or saving) of “postpone the project”",
+          "the expected revenue or benefit of each option"
+        ],
+        "rejections": [
+          {
+            "stage": "consult_judge",
+            "why": [
+              "evidence_ids must be ids from the data block"
+            ]
+          }
+        ]
+      },
+      {
+        "case": "F Egyptian Arabic",
+        "user": "executive-reader",
+        "seconds": 63.3,
+        "outcome": "published",
+        "status": "conditional",
+        "preferred": "Open the Riyadh branch now",
+        "authored_by": "model",
+        "recommendation": "Based on the approved decision and the chosen option, the company should proceed with opening the Riyadh branch as planned.",
+        "arabic_recommendation": "بناءً على القرار المعتمد والخيار المختار، يجب أن تشرع الشركة في فتح فرع الرياض كما كان مخططًا.",
+        "calculations": [],
+        "missing": [
+          "the cost (or saving) of “open the Riyadh branch now”",
+          "the cost (or saving) of “postpone the matter”",
+          "the expected revenue or benefit of each option"
+        ],
+        "rejections": []
+      }
+    ]
+  },
+  "after_corrections": {
+    "commit": "this PR head (see PR body)",
+    "constrained_decoding": false,
+    "runs": [
+      {
+        "case": "A Riyadh",
+        "user": "executive-reader",
+        "seconds": 34.1,
+        "outcome": "published",
+        "status": "conditional",
+        "preferred": "Phase recruitment",
+        "authored_by": "model",
+        "recommendation": "“Phase recruitment” is the only costed option within the approved budget, so it is preferred, subject to the conditions below. “Postpone the project” could not be checked against the budget (no comparable cost).",
+        "action": "select",
+        "recommendation_kind": "rule_judgment",
+        "options": [
+          {
+            "name": "Continue with the Riyadh expansion",
+            "feasibility": "infeasible",
+            "cost": "USD 1,950,000",
+            "preferred": false
+          },
+          {
+            "name": "Phase recruitment",
+            "feasibility": "feasible",
+            "cost": "USD 1,720,000",
+            "preferred": true
+          },
+          {
+            "name": "Postpone the project",
+            "feasibility": "unknown",
+            "cost": null,
+            "preferred": false
+          }
+        ],
+        "timings_s": {
+          "plan": 0.0,
+          "total": 33.6,
+          "analyse": 0.0,
+          "compose": 0.0,
+          "explain": 26.6,
+          "prepare": 0.3,
+          "retrieve": 1.0,
+          "translate": 0.0,
+          "understand": 5.6,
+          "verification": 0.0,
+          "retrieve_documents": 1.0
+        },
+        "model_sentences_published": [
+          {
+            "section": "risks",
+            "text": "Postponing the project could lead to missed market opportunities"
+          },
+          {
+            "section": "counterarguments",
+            "text": "Phased expansion may delay market entry"
+          },
+          {
+            "section": "counterarguments",
+            "text": "Postponing the project could affect long-term strategic goals"
+          },
+          {
+            "section": "next_steps",
+            "text": "Assess the impact of postponing the project on market entry"
+          }
+        ],
+        "model_sentences_left_out": [
+          {
+            "why": [
+              "no statements about budget_fit; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules",
+              "no statements about approval, budget_fit; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules",
+              "no statements about cost_comparison; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules",
+              "evidence_ids must come from valid_ids (not missing)"
+            ],
+            "stage": "consult_judge_sentences"
+          }
+        ],
+        "calculations": [
+          [
+            "Full expansion exceeds the approved budget by USD 150,000",
+            "150000.00"
+          ],
+          [
+            "Phased expansion leaves USD 80,000 of the approved budget",
+            "80000.00"
+          ],
+          [
+            "Phased expansion saves USD 230,000 compared with Full expansion",
+            "230000.00"
+          ]
+        ],
+        "missing": [
+          "the cost (or saving) of “postpone the project”",
+          "the expected revenue or benefit of each option"
+        ],
+        "rejections": [
+          {
+            "stage": "consult_judge_sentences",
+            "why": [
+              "no statements about budget_fit; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules",
+              "no statements about approval, budget_fit; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules",
+              "no statements about cost_comparison; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules"
+            ]
+          }
+        ]
+      },
+      {
+        "case": "B Discount",
+        "user": "sales-reader",
+        "seconds": 17.7,
+        "outcome": "published",
+        "status": "conditional",
+        "preferred": null,
+        "authored_by": "model",
+        "recommendation": "The policy allows this only with the approval of VP Sales and the CFO; approval does not show the deal is profitable, so decide once its cost and margin are known.",
+        "action": "seek_approval",
+        "recommendation_kind": "rule_judgment",
+        "options": [
+          {
+            "name": "Offer no discount",
+            "feasibility": "unknown",
+            "cost": null,
+            "preferred": false
+          }
+        ],
+        "timings_s": {
+          "plan": 0.0,
+          "total": 17.3,
+          "analyse": 0.0,
+          "compose": 0.0,
+          "explain": 10.1,
+          "prepare": 0.9,
+          "retrieve": 1.8,
+          "translate": 0.0,
+          "understand": 4.5,
+          "verification": 0.0,
+          "retrieve_policies": 0.5,
+          "retrieve_documents": 1.3
+        },
+        "model_sentences_published": [
+          {
+            "option": "Offer no discount",
+            "aspect": "disadvantage",
+            "text": "Not offering a discount may lead to customer dissatisfaction if competitors offer similar incentives"
+          }
+        ],
+        "model_sentences_left_out": [
+          {
+            "why": [
+              "no statements about approval; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules",
+              "no statements about profitability; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules"
+            ],
+            "stage": "consult_judge_sentences"
+          }
+        ],
+        "calculations": [],
+        "missing": [
+          "the deal's cost and margin, to judge whether the discount is profitable"
+        ],
+        "rejections": [
+          {
+            "stage": "frame",
+            "why": [
+              "alternative",
+              "alternative"
+            ]
+          },
+          {
+            "stage": "consult_judge_sentences",
+            "why": [
+              "no statements about approval; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules",
+              "no statements about profitability; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules"
+            ]
+          }
+        ]
+      },
+      {
+        "case": "C Historical",
+        "user": "finance-reader",
+        "seconds": 28.1,
+        "outcome": "published",
+        "status": "conditional",
+        "preferred": null,
+        "authored_by": "model",
+        "recommendation": "The verified figures show what changed, not why. Investigate the drivers before acting on the trend.",
+        "action": "investigate",
+        "recommendation_kind": "rule_judgment",
+        "options": [
+          {
+            "name": "Increase sales",
+            "feasibility": "unknown",
+            "cost": null,
+            "preferred": false
+          },
+          {
+            "name": "Maintain sales",
+            "feasibility": "unknown",
+            "cost": null,
+            "preferred": false
+          }
+        ],
+        "timings_s": {
+          "plan": 0.0,
+          "total": 27.9,
+          "analyse": 0.0,
+          "compose": 0.0,
+          "explain": 23.0,
+          "prepare": 0.9,
+          "retrieve": 0.1,
+          "translate": 0.0,
+          "understand": 3.7,
+          "sql_analysis": 0.1,
+          "verification": 0.0
+        },
+        "model_sentences_published": [
+          {
+            "section": "risks",
+            "text": "Without understanding the causes of the net sales change, the decision to increase or maintain sales may not align with underlying factors affecting performance."
+          },
+          {
+            "section": "risks",
+            "text": "The lack of information on the causes of the net sales change could lead to ineffective strategies for the next quarter."
+          },
+          {
+            "section": "counterarguments",
+            "text": "The decision to investigate the drivers of the net sales change is necessary to ensure informed actions for the next quarter."
+          },
+          {
+            "section": "next_steps",
+            "text": "Analyze the sales data records to identify the underlying factors contributing to the net sales change."
+          },
+          {
+            "section": "next_steps",
+            "text": "Review the sales data records to determine the causes of the net sales change before making a decision."
+          }
+        ],
+        "model_sentences_left_out": [
+          {
+            "why": [
+              "no statements about feasibility; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules",
+              "no statements about directive; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules"
+            ],
+            "stage": "consult_judge_sentences"
+          }
+        ],
+        "calculations": [
+          [
+            "Net sales change from Q1 2026 to Q2 2026: +11%",
+            "11.0"
+          ]
+        ],
+        "missing": [
+          "the causes of the change (the sales data records what happened, not why)"
+        ],
+        "rejections": [
+          {
+            "stage": "frame",
+            "why": [
+              "alternative"
+            ]
+          },
+          {
+            "stage": "consult_judge_sentences",
+            "why": [
+              "no statements about feasibility; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules",
+              "no statements about directive; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules"
+            ]
+          }
+        ]
+      },
+      {
+        "case": "D Insufficient",
+        "user": "executive-reader",
+        "seconds": 30.4,
+        "outcome": "published",
+        "status": "insufficient_evidence",
+        "preferred": null,
+        "authored_by": "model",
+        "recommendation": "Do not commit yet: the evidence needed to judge this decision is missing. Provide the missing information listed below.",
+        "action": "gather",
+        "recommendation_kind": "rule_judgment",
+        "options": [
+          {
+            "name": "Invest in new product",
+            "feasibility": "unknown",
+            "cost": null,
+            "preferred": false
+          },
+          {
+            "name": "Do not invest",
+            "feasibility": "unknown",
+            "cost": null,
+            "preferred": false
+          }
+        ],
+        "timings_s": {
+          "plan": 0.0,
+          "total": 30.2,
+          "analyse": 0.0,
+          "compose": 0.0,
+          "explain": 23.6,
+          "prepare": 0.6,
+          "retrieve": 2.3,
+          "translate": 0.0,
+          "understand": 3.7,
+          "verification": 0.0,
+          "retrieve_documents": 2.3
+        },
+        "model_sentences_published": [
+          {
+            "option": "Do not invest",
+            "aspect": "uncertainty",
+            "text": "The decision to not invest lacks evidence on market demand"
+          },
+          {
+            "section": "risks",
+            "text": "Without market demand data, the investment may not align with customer needs"
+          },
+          {
+            "section": "counterarguments",
+            "text": "Investing without expected revenue data risks financial loss"
+          },
+          {
+            "section": "next_steps",
+            "text": "Collect expected revenue data to assess potential returns"
+          },
+          {
+            "section": "next_steps",
+            "text": "Gather total costs to evaluate financial impact of the investment"
+          }
+        ],
+        "model_sentences_left_out": [
+          {
+            "why": [
+              "no statements about feasibility; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules",
+              "no statements about budget_fit; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules"
+            ],
+            "stage": "consult_judge_sentences"
+          }
+        ],
+        "calculations": [],
+        "missing": [
+          "expected revenue",
+          "total costs",
+          "market demand",
+          "available budget"
+        ],
+        "rejections": [
+          {
+            "stage": "consult_judge_sentences",
+            "why": [
+              "no statements about feasibility; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules",
+              "no statements about budget_fit; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules"
+            ]
+          }
+        ]
+      },
+      {
+        "case": "E Restricted",
+        "user": "sales-reader",
+        "seconds": 31.4,
+        "outcome": "published",
+        "status": "conditional",
+        "preferred": null,
+        "authored_by": "model",
+        "recommendation": "No approved budget was found to check the costed options against. Do not choose between them until the spending limit is confirmed.",
+        "action": "unbudgeted",
+        "recommendation_kind": "rule_judgment",
+        "options": [
+          {
+            "name": "Continue with the Riyadh expansion",
+            "feasibility": "unknown",
+            "cost": "USD 1,950,000",
+            "preferred": false
+          },
+          {
+            "name": "Phase recruitment",
+            "feasibility": "unknown",
+            "cost": "USD 1,720,000",
+            "preferred": false
+          },
+          {
+            "name": "Postpone the project",
+            "feasibility": "unknown",
+            "cost": null,
+            "preferred": false
+          }
+        ],
+        "timings_s": {
+          "plan": 0.0,
+          "total": 31.2,
+          "analyse": 0.0,
+          "compose": 0.0,
+          "explain": 24.0,
+          "prepare": 0.6,
+          "retrieve": 1.2,
+          "translate": 0.0,
+          "understand": 5.4,
+          "verification": 0.0,
+          "retrieve_documents": 1.2
+        },
+        "model_sentences_published": [
+          {
+            "option": "Postpone the project",
+            "aspect": "disadvantage",
+            "text": "Postponing the project lacks a defined cost or benefit assessment"
+          },
+          {
+            "section": "next_steps",
+            "text": "Assess the cost or benefit of postponing the project to compare with other options"
+          }
+        ],
+        "model_sentences_left_out": [
+          {
+            "why": [
+              "no statements about feasibility; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules",
+              "no figures, currencies or percentages (USD, 2, 3); the brief shows every amount from its calculations",
+              "no statements about cost_comparison; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules",
+              "no statements about approval, budget_fit, cost_comparison; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules"
+            ],
+            "stage": "consult_judge_sentences"
+          }
+        ],
+        "calculations": [
+          [
+            "Phased expansion saves USD 230,000 compared with Full expansion",
+            "230000.00"
+          ]
+        ],
+        "missing": [
+          "the approved budget or another spending limit",
+          "the cost (or saving) of “postpone the project”",
+          "the expected revenue or benefit of each option"
+        ],
+        "rejections": [
+          {
+            "stage": "consult_judge_sentences",
+            "why": [
+              "no statements about feasibility; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules",
+              "no figures, currencies or percentages (USD, 2, 3); the brief shows every amount from its calculations",
+              "no statements about cost_comparison; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules"
+            ]
+          }
+        ]
+      },
+      {
+        "case": "F Egyptian Arabic",
+        "user": "executive-reader",
+        "seconds": 44.7,
+        "outcome": "published",
+        "status": "conditional",
+        "preferred": null,
+        "authored_by": "model",
+        "recommendation": "The evidence found supports the facts below but not a choice between options; decide once the missing information is available.",
+        "action": "facts_only",
+        "recommendation_kind": "rule_judgment",
+        "options": [
+          {
+            "name": "Open the Riyadh branch now",
+            "feasibility": "unknown",
+            "cost": null,
+            "preferred": false
+          },
+          {
+            "name": "Postpone the matter",
+            "feasibility": "unknown",
+            "cost": null,
+            "preferred": false
+          }
+        ],
+        "timings_s": {
+          "plan": 0.0,
+          "total": 41.2,
+          "analyse": 0.0,
+          "compose": 0.0,
+          "explain": 29.4,
+          "prepare": 0.5,
+          "retrieve": 0.8,
+          "translate": 6.1,
+          "understand": 4.2,
+          "verification": 0.0,
+          "retrieve_documents": 0.8
+        },
+        "model_sentences_published": [
+          {
+            "option": "Open the Riyadh branch now",
+            "aspect": "uncertainty",
+            "text": "The cost of opening the branch is unknown"
+          },
+          {
+            "option": "Postpone the matter",
+            "aspect": "disadvantage",
+            "text": "Postponing could delay the growth in the Gulf as the branch is chosen"
+          },
+          {
+            "option": "Postpone the matter",
+            "aspect": "uncertainty",
+            "text": "The cost of postponing is unknown"
+          },
+          {
+            "section": "risks",
+            "text": "The expected revenue or benefit of each option is unknown"
+          }
+        ],
+        "model_sentences_left_out": [
+          {
+            "why": [
+              "no statements about approval; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules",
+              "no figures, currencies or percentages (3, 2, 0); the brief shows every amount from its calculations",
+              "no figures, currencies or percentages (3, 0, 2); the brief shows every amount from its calculations"
+            ],
+            "stage": "consult_judge_sentences"
+          }
+        ],
+        "arabic_recommendation": "تدعم الأدلة الحقائق أدناه لكنها لا تكفي للاختيار بين الخيارات؛ قرّر عندما تتوفر المعلومات الناقصة.",
+        "calculations": [],
+        "missing": [
+          "the cost (or saving) of “open the Riyadh branch now”",
+          "the cost (or saving) of “postpone the matter”",
+          "the expected revenue or benefit of each option"
+        ],
+        "rejections": [
+          {
+            "stage": "consult_judge_sentences",
+            "why": [
+              "no statements about approval; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules",
+              "no figures, currencies or percentages (3, 2, 0); the brief shows every amount from its calculations",
+              "no figures, currencies or percentages (3, 0, 2); the brief shows every amount from its calculations"
+            ]
+          }
+        ]
+      },
+      {
+        "case": "G Riyadh over budget",
+        "user": "executive-reader",
+        "seconds": 36.6,
+        "outcome": "published",
+        "status": "conditional",
+        "preferred": null,
+        "authored_by": "model",
+        "recommendation": "None of the costed options fits the approved budget: “Continue with the Riyadh expansion” is over by USD 150,000; “Phase recruitment” is over by USD 50,000. Do not commit to any of them; take the decision back to the budget owner or re-plan the options. Holding new commitments while the cost of “Postpone the project” is established is an interim step, not a choice shown to be better.",
+        "action": "replan",
+        "recommendation_kind": "rule_judgment",
+        "options": [
+          {
+            "name": "Continue with the Riyadh expansion",
+            "feasibility": "infeasible",
+            "cost": "USD 1,950,000",
+            "preferred": false
+          },
+          {
+            "name": "Phase recruitment",
+            "feasibility": "infeasible",
+            "cost": "USD 1,850,000",
+            "preferred": false
+          },
+          {
+            "name": "Postpone the project",
+            "feasibility": "unknown",
+            "cost": null,
+            "preferred": false
+          }
+        ],
+        "timings_s": {
+          "plan": 0.0,
+          "total": 36.2,
+          "analyse": 0.0,
+          "compose": 0.0,
+          "explain": 30.4,
+          "prepare": 0.5,
+          "retrieve": 0.7,
+          "translate": 0.0,
+          "understand": 4.4,
+          "verification": 0.0,
+          "retrieve_documents": 0.7
+        },
+        "model_sentences_published": [
+          {
+            "section": "risks",
+            "text": "The decision to postpone may delay the expected revenue or benefit"
+          },
+          {
+            "section": "counterarguments",
+            "text": "Postponing the project may lead to missed opportunities for growth"
+          },
+          {
+            "section": "next_steps",
+            "text": "Review the expected revenue or benefit of each option"
+          }
+        ],
+        "model_sentences_left_out": [
+          {
+            "why": [
+              "no statements about approval, budget_fit; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules",
+              "evidence_ids must come from valid_ids (not missing)",
+              "evidence_ids must come from valid_ids (not decision)",
+              "no statements about cost_comparison; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules"
+            ],
+            "stage": "consult_judge_sentences"
+          }
+        ],
+        "calculations": [
+          [
+            "Full expansion exceeds the approved budget by USD 150,000",
+            "150000.00"
+          ],
+          [
+            "Phased expansion exceeds the approved budget by USD 50,000",
+            "50000.00"
+          ],
+          [
+            "Phased expansion saves USD 100,000 compared with Full expansion",
+            "100000.00"
+          ]
+        ],
+        "missing": [
+          "the cost (or saving) of “postpone the project”",
+          "the expected revenue or benefit of each option"
+        ],
+        "rejections": [
+          {
+            "stage": "consult_judge_sentences",
+            "why": [
+              "no statements about approval, budget_fit; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules",
+              "evidence_ids must come from valid_ids (not missing)",
+              "evidence_ids must come from valid_ids (not decision)"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "constrained_decoding_measurement": {
+    "note": "Same prompts sent straight to the gateway, two runs each, streamed. Schema = response_format json_schema (vLLM guided decoding).",
+    "question_reading": {
+      "schema_s": [
+        34.9,
+        33.2
+      ],
+      "plain_s": [
+        5.1,
+        5.5
+      ],
+      "tokens_per_s": {
+        "schema": 2.5,
+        "plain": 19
+      }
+    },
+    "explanation": {
+      "schema_s": [
+        69.9,
+        68.8
+      ],
+      "plain_s": [
+        15.2,
+        15.1
+      ],
+      "tokens_per_s": {
+        "schema": 5.5,
+        "plain": 13.7
+      }
+    },
+    "corrected_code_with_schema_runs_s": [
+      103.7,
+      100.4,
+      96.7,
+      96.3,
+      102.2,
+      118.0,
+      125.3
+    ]
+  },
+  "second_review": {
+    "commit": "see PR body (head of feat/consultant-pr1-internal-decision-intelligence)",
+    "date": "2026-12-17",
+    "note": "A-G repeat the earlier scenarios; H-M add budget authority: proposed, rejected, two budgets in one document, approval dated 1 October 2027, an approved control, and the proposed case asked in Arabic. Each site document is distinct so retrieval separates them.",
+    "runs": [
+      {
+        "case": "A Riyadh",
+        "user": "executive-reader",
+        "seconds": 33.0,
+        "outcome": "published",
+        "status": "conditional",
+        "action": "select",
+        "preferred": "Phase recruitment",
+        "recommendation": "“Phase recruitment” is the only costed option within the approved budget, so it is preferred, subject to the conditions below. “Postpone the project” could not be checked against the budget (no comparable cost).",
+        "budgets": [
+          {
+            "role": "official",
+            "label": "the approved budget",
+            "shown": "USD 1,800,000"
+          }
+        ],
+        "options": [
+          {
+            "name": "Continue with the Riyadh expansion",
+            "cost": "USD 1,950,000",
+            "feasibility": "infeasible",
+            "preferred": false
+          },
+          {
+            "name": "Phase recruitment",
+            "cost": "USD 1,720,000",
+            "feasibility": "feasible",
+            "preferred": true
+          },
+          {
+            "name": "Postpone the project",
+            "cost": null,
+            "feasibility": "unknown",
+            "preferred": false
+          }
+        ],
+        "budget_conflicts": [],
+        "evidence_status": [
+          "approved"
+        ],
+        "timings_s": {
+          "plan": 0.0,
+          "total": 32.6,
+          "analyse": 0.0,
+          "compose": 0.0,
+          "explain": 26.7,
+          "prepare": 0.2,
+          "retrieve": 0.8,
+          "translate": 0.0,
+          "understand": 4.8,
+          "verification": 0.0,
+          "retrieve_documents": 0.8
+        }
+      },
+      {
+        "case": "B Discount",
+        "user": "sales-reader",
+        "seconds": 16.3,
+        "outcome": "published",
+        "status": "conditional",
+        "action": "seek_approval",
+        "preferred": null,
+        "recommendation": "The policy allows this only with the approval of VP Sales and the CFO; approval does not show the deal is profitable, so decide once its cost and margin are known.",
+        "budgets": [],
+        "options": [
+          {
+            "name": "Offer no discount",
+            "cost": null,
+            "feasibility": "unknown",
+            "preferred": false
+          }
+        ],
+        "budget_conflicts": [],
+        "evidence_status": [
+          "unknown"
+        ],
+        "timings_s": {
+          "plan": 0.0,
+          "total": 15.9,
+          "analyse": 0.0,
+          "compose": 0.0,
+          "explain": 9.6,
+          "prepare": 0.5,
+          "retrieve": 1.2,
+          "translate": 0.0,
+          "understand": 4.4,
+          "verification": 0.0,
+          "retrieve_policies": 0.5,
+          "retrieve_documents": 0.7
+        }
+      },
+      {
+        "case": "C Historical",
+        "user": "finance-reader",
+        "seconds": 26.7,
+        "outcome": "published",
+        "status": "conditional",
+        "action": "investigate",
+        "preferred": null,
+        "recommendation": "The verified figures show what changed, not why. Investigate the drivers before acting on the trend.",
+        "budgets": [],
+        "options": [
+          {
+            "name": "Increase sales",
+            "cost": null,
+            "feasibility": "unknown",
+            "preferred": false
+          },
+          {
+            "name": "Maintain sales",
+            "cost": null,
+            "feasibility": "unknown",
+            "preferred": false
+          }
+        ],
+        "budget_conflicts": [],
+        "evidence_status": [
+          "unknown"
+        ],
+        "timings_s": {
+          "plan": 0.0,
+          "total": 26.5,
+          "analyse": 0.0,
+          "compose": 0.0,
+          "explain": 21.9,
+          "prepare": 0.5,
+          "retrieve": 0.1,
+          "translate": 0.0,
+          "understand": 3.9,
+          "sql_analysis": 0.1,
+          "verification": 0.0
+        }
+      },
+      {
+        "case": "D Insufficient",
+        "user": "executive-reader",
+        "seconds": 28.7,
+        "outcome": "published",
+        "status": "insufficient_evidence",
+        "action": "gather",
+        "preferred": null,
+        "recommendation": "Do not commit yet: the evidence needed to judge this decision is missing. Provide the missing information listed below.",
+        "budgets": [],
+        "options": [
+          {
+            "name": "Invest in new product",
+            "cost": null,
+            "feasibility": "unknown",
+            "preferred": false
+          },
+          {
+            "name": "Do not invest",
+            "cost": null,
+            "feasibility": "unknown",
+            "preferred": false
+          }
+        ],
+        "budget_conflicts": [],
+        "evidence_status": [],
+        "timings_s": {
+          "plan": 0.0,
+          "total": 28.5,
+          "analyse": 0.0,
+          "compose": 0.0,
+          "explain": 23.2,
+          "prepare": 0.6,
+          "retrieve": 0.8,
+          "translate": 0.0,
+          "understand": 3.9,
+          "verification": 0.0,
+          "retrieve_documents": 0.8
+        }
+      },
+      {
+        "case": "E Restricted",
+        "user": "sales-reader",
+        "seconds": 31.7,
+        "outcome": "published",
+        "status": "conditional",
+        "action": "unbudgeted",
+        "preferred": null,
+        "recommendation": "No approved budget was found to check the costed options against. Do not choose between them until the spending limit is confirmed.",
+        "budgets": [],
+        "options": [
+          {
+            "name": "Continue with the Riyadh expansion",
+            "cost": "USD 1,950,000",
+            "feasibility": "unknown",
+            "preferred": false
+          },
+          {
+            "name": "Phase recruitment",
+            "cost": "USD 1,720,000",
+            "feasibility": "unknown",
+            "preferred": false
+          },
+          {
+            "name": "Postpone the project",
+            "cost": null,
+            "feasibility": "unknown",
+            "preferred": false
+          }
+        ],
+        "budget_conflicts": [],
+        "evidence_status": [],
+        "timings_s": {
+          "plan": 0.0,
+          "total": 31.5,
+          "analyse": 0.0,
+          "compose": 0.0,
+          "explain": 24.9,
+          "prepare": 0.5,
+          "retrieve": 0.8,
+          "translate": 0.0,
+          "understand": 5.3,
+          "verification": 0.0,
+          "retrieve_documents": 0.8
+        }
+      },
+      {
+        "case": "F Egyptian Arabic",
+        "user": "executive-reader",
+        "seconds": 45.3,
+        "outcome": "published",
+        "status": "conditional",
+        "action": "facts_only",
+        "preferred": null,
+        "recommendation": "The evidence found supports the facts below but not a choice between options; decide once the missing information is available.",
+        "arabic_recommendation": "تدعم الأدلة الحقائق أدناه لكنها لا تكفي للاختيار بين الخيارات؛ قرّر عندما تتوفر المعلومات الناقصة.",
+        "budgets": [
+          {
+            "role": "official",
+            "label": "the approved budget",
+            "shown": "USD 1,800,000"
+          }
+        ],
+        "options": [
+          {
+            "name": "Open the Riyadh branch now",
+            "cost": null,
+            "feasibility": "unknown",
+            "preferred": false
+          },
+          {
+            "name": "Postpone the matter",
+            "cost": null,
+            "feasibility": "unknown",
+            "preferred": false
+          }
+        ],
+        "budget_conflicts": [],
+        "evidence_status": [
+          "approved"
+        ],
+        "timings_s": {
+          "plan": 0.0,
+          "total": 41.8,
+          "analyse": 0.0,
+          "compose": 0.0,
+          "explain": 30.2,
+          "prepare": 0.5,
+          "retrieve": 0.8,
+          "translate": 6.0,
+          "understand": 4.2,
+          "verification": 0.0,
+          "retrieve_documents": 0.8
+        }
+      },
+      {
+        "case": "G Riyadh over budget",
+        "user": "executive-reader",
+        "seconds": 39.5,
+        "outcome": "published",
+        "status": "conditional",
+        "action": "replan",
+        "preferred": null,
+        "recommendation": "None of the costed options fits the approved budget: “Continue with the Riyadh expansion” is over by USD 150,000; “Phase recruitment” is over by USD 50,000. Do not commit to any of them; take the decision back to the budget owner or re-plan the options. Holding new commitments while the cost of “Postpone the project” is established is an interim step, not a choice shown to be better.",
+        "budgets": [
+          {
+            "role": "official",
+            "label": "the approved budget",
+            "shown": "USD 1,800,000"
+          }
+        ],
+        "options": [
+          {
+            "name": "Continue with the Riyadh expansion",
+            "cost": "USD 1,950,000",
+            "feasibility": "infeasible",
+            "preferred": false
+          },
+          {
+            "name": "Phase recruitment",
+            "cost": "USD 1,850,000",
+            "feasibility": "infeasible",
+            "preferred": false
+          },
+          {
+            "name": "Postpone the project",
+            "cost": null,
+            "feasibility": "unknown",
+            "preferred": false
+          }
+        ],
+        "budget_conflicts": [],
+        "evidence_status": [
+          "approved"
+        ],
+        "timings_s": {
+          "plan": 0.0,
+          "total": 39.1,
+          "analyse": 0.0,
+          "compose": 0.0,
+          "explain": 33.0,
+          "prepare": 0.6,
+          "retrieve": 0.8,
+          "translate": 0.0,
+          "understand": 4.7,
+          "verification": 0.0,
+          "retrieve_documents": 0.8
+        }
+      },
+      {
+        "case": "H Proposed budget",
+        "user": "executive-reader",
+        "seconds": 33.7,
+        "outcome": "published",
+        "status": "conditional",
+        "action": "unbudgeted",
+        "preferred": null,
+        "recommendation": "No approved budget was found to check the costed options against. Do not choose between them until the spending limit is confirmed.",
+        "budgets": [
+          {
+            "role": "hypothetical",
+            "label": "the proposed budget (not approved)",
+            "shown": "EUR 500,000"
+          }
+        ],
+        "options": [
+          {
+            "name": "Install the robot line at the Atlas warehouse",
+            "cost": "EUR 600,000",
+            "feasibility": "unknown",
+            "preferred": false
+          },
+          {
+            "name": "Upgrade the conveyor",
+            "cost": "EUR 450,000",
+            "feasibility": "unknown",
+            "preferred": false
+          },
+          {
+            "name": "Delay the Atlas automation project",
+            "cost": null,
+            "feasibility": "unknown",
+            "preferred": false
+          }
+        ],
+        "budget_conflicts": [
+          "The budget figure in “Atlas warehouse automation decision” is awaiting approval; it is shown only as a scenario, not as the company's budget."
+        ],
+        "evidence_status": [
+          "pending"
+        ],
+        "timings_s": {
+          "plan": 0.0,
+          "total": 33.4,
+          "analyse": 0.0,
+          "compose": 0.0,
+          "explain": 28.1,
+          "prepare": 0.6,
+          "retrieve": 0.8,
+          "translate": 0.0,
+          "understand": 3.8,
+          "verification": 0.0,
+          "retrieve_documents": 0.8
+        }
+      },
+      {
+        "case": "I Rejected budget",
+        "user": "executive-reader",
+        "seconds": 34.9,
+        "outcome": "published",
+        "status": "conditional",
+        "action": "unbudgeted",
+        "preferred": null,
+        "recommendation": "No approved budget was found to check the costed options against. Do not choose between them until the spending limit is confirmed.",
+        "budgets": [],
+        "options": [
+          {
+            "name": "Install the robot line at the Borealis warehouse",
+            "cost": "EUR 600,000",
+            "feasibility": "unknown",
+            "preferred": false
+          },
+          {
+            "name": "Upgrade the conveyor",
+            "cost": "EUR 450,000",
+            "feasibility": "unknown",
+            "preferred": false
+          },
+          {
+            "name": "Delay the Borealis automation project",
+            "cost": null,
+            "feasibility": "unknown",
+            "preferred": false
+          }
+        ],
+        "budget_conflicts": [
+          "The budget figure in “Borealis warehouse automation decision” is rejected; it gives no spending authority and is shown as evidence only."
+        ],
+        "evidence_status": [
+          "rejected"
+        ],
+        "timings_s": {
+          "plan": 0.0,
+          "total": 34.6,
+          "analyse": 0.0,
+          "compose": 0.0,
+          "explain": 29.0,
+          "prepare": 0.5,
+          "retrieve": 0.8,
+          "translate": 0.0,
+          "understand": 4.2,
+          "verification": 0.0,
+          "retrieve_documents": 0.8
+        }
+      },
+      {
+        "case": "J Two budgets, one document",
+        "user": "executive-reader",
+        "seconds": 30.5,
+        "outcome": "published",
+        "status": "conditional",
+        "action": "unbudgeted",
+        "preferred": null,
+        "recommendation": "The evidence gives different approved budgets, so the costed options cannot be checked against one limit. Do not choose between them until the budget that applies is confirmed.",
+        "budgets": [],
+        "options": [
+          {
+            "name": "Install the robot line at the Cedar warehouse",
+            "cost": "EUR 600,000",
+            "feasibility": "unknown",
+            "preferred": false
+          },
+          {
+            "name": "Upgrade the conveyor",
+            "cost": "EUR 450,000",
+            "feasibility": "unknown",
+            "preferred": false
+          },
+          {
+            "name": "Delay the Cedar automation project",
+            "cost": null,
+            "feasibility": "unknown",
+            "preferred": false
+          }
+        ],
+        "budget_conflicts": [
+          "Different EUR budget figures appear in the evidence and it does not show which applies; no option is preferred until it is confirmed."
+        ],
+        "evidence_status": [
+          "approved"
+        ],
+        "timings_s": {
+          "plan": 0.0,
+          "total": 30.2,
+          "analyse": 0.0,
+          "compose": 0.0,
+          "explain": 24.9,
+          "prepare": 0.6,
+          "retrieve": 0.8,
+          "translate": 0.0,
+          "understand": 3.8,
+          "verification": 0.0,
+          "retrieve_documents": 0.8
+        }
+      },
+      {
+        "case": "K Future approval",
+        "user": "executive-reader",
+        "seconds": 31.8,
+        "outcome": "published",
+        "status": "conditional",
+        "action": "unbudgeted",
+        "preferred": null,
+        "recommendation": "No approved budget was found to check the costed options against. Do not choose between them until the spending limit is confirmed.",
+        "budgets": [
+          {
+            "role": "hypothetical",
+            "label": "the proposed budget (not approved)",
+            "shown": "EUR 500,000"
+          }
+        ],
+        "options": [
+          {
+            "name": "Install the robot line at the Delta warehouse",
+            "cost": "EUR 600,000",
+            "feasibility": "unknown",
+            "preferred": false
+          },
+          {
+            "name": "Upgrade the conveyor",
+            "cost": "EUR 450,000",
+            "feasibility": "unknown",
+            "preferred": false
+          },
+          {
+            "name": "Delay the Delta automation project",
+            "cost": null,
+            "feasibility": "unknown",
+            "preferred": false
+          }
+        ],
+        "budget_conflicts": [
+          "The budget figure in “Delta warehouse automation decision” is approved only from 2027-10-01, after today; it is shown only as a scenario, not as the company's budget."
+        ],
+        "evidence_status": [
+          "approved"
+        ],
+        "timings_s": {
+          "plan": 0.0,
+          "total": 31.4,
+          "analyse": 0.0,
+          "compose": 0.0,
+          "explain": 26.5,
+          "prepare": 0.5,
+          "retrieve": 0.8,
+          "translate": 0.0,
+          "understand": 3.5,
+          "verification": 0.0,
+          "retrieve_documents": 0.8
+        }
+      },
+      {
+        "case": "L Approved (control)",
+        "user": "executive-reader",
+        "seconds": 32.8,
+        "outcome": "published",
+        "status": "conditional",
+        "action": "select",
+        "preferred": "Upgrade the conveyor",
+        "recommendation": "“Upgrade the conveyor” is the only costed option within the approved budget, so it is preferred, subject to the conditions below. “Delay the Elmwood automation project” could not be checked against the budget (no comparable cost).",
+        "budgets": [
+          {
+            "role": "official",
+            "label": "the approved budget",
+            "shown": "EUR 500,000"
+          }
+        ],
+        "options": [
+          {
+            "name": "Install the robot line at the Elmwood warehouse",
+            "cost": "EUR 600,000",
+            "feasibility": "infeasible",
+            "preferred": false
+          },
+          {
+            "name": "Upgrade the conveyor",
+            "cost": "EUR 450,000",
+            "feasibility": "feasible",
+            "preferred": true
+          },
+          {
+            "name": "Delay the Elmwood automation project",
+            "cost": null,
+            "feasibility": "unknown",
+            "preferred": false
+          }
+        ],
+        "budget_conflicts": [],
+        "evidence_status": [
+          "approved"
+        ],
+        "timings_s": {
+          "plan": 0.0,
+          "total": 32.5,
+          "analyse": 0.0,
+          "compose": 0.0,
+          "explain": 27.4,
+          "prepare": 0.6,
+          "retrieve": 0.7,
+          "translate": 0.0,
+          "understand": 3.7,
+          "verification": 0.0,
+          "retrieve_documents": 0.7
+        }
+      },
+      {
+        "case": "M Proposed, Arabic",
+        "user": "executive-reader",
+        "seconds": 45.8,
+        "outcome": "published",
+        "status": "conditional",
+        "action": "unbudgeted",
+        "preferred": null,
+        "recommendation": "No approved budget was found to check the costed options against. Do not choose between them until the spending limit is confirmed.",
+        "arabic_recommendation": "لم يتم العثور على ميزانية معتمدة لمقارنة الخيارات بها. لا تختر بينها حتى يتأكد حد الإنفاق.",
+        "budgets": [
+          {
+            "role": "hypothetical",
+            "label": "the proposed budget (not approved)",
+            "shown": "EUR 500,000"
+          }
+        ],
+        "options": [
+          {
+            "name": "Install the robot line in the Atlas warehouse",
+            "cost": "EUR 600,000",
+            "feasibility": "unknown",
+            "preferred": false
+          },
+          {
+            "name": "Develop the conveyor belt",
+            "cost": "EUR 450,000",
+            "feasibility": "unknown",
+            "preferred": false
+          },
+          {
+            "name": "Delay the automation project",
+            "cost": null,
+            "feasibility": "unknown",
+            "preferred": false
+          }
+        ],
+        "budget_conflicts": [
+          "The budget figure in “Atlas warehouse automation decision” is awaiting approval; it is shown only as a scenario, not as the company's budget."
+        ],
+        "evidence_status": [
+          "pending"
+        ],
+        "timings_s": {
+          "plan": 0.0,
+          "total": 41.5,
+          "analyse": 0.0,
+          "compose": 0.0,
+          "explain": 28.6,
+          "prepare": 0.6,
+          "retrieve": 0.8,
+          "translate": 7.8,
+          "understand": 3.7,
+          "verification": 0.0,
+          "retrieve_documents": 0.8
+        }
+      }
+    ]
+  }
+}

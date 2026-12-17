@@ -36,6 +36,89 @@
         "title": "ApprovalOut",
         "type": "object"
       },
+      "AssumptionChange": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^a\\d{1,2}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "maximum": 1000000000000000.0,
+                "minimum": -1000000000000000.0,
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "required": [
+          "id",
+          "value"
+        ],
+        "title": "AssumptionChange",
+        "type": "object"
+      },
+      "AssumptionIn": {
+        "additionalProperties": false,
+        "description": "A figure the employee supplies (``Full expansion: USD 1,950,000``).",
+        "properties": {
+          "currency": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Z]{3}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currency"
+          },
+          "label": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Label",
+            "type": "string"
+          },
+          "unit": {
+            "default": "money",
+            "enum": [
+              "money",
+              "percent",
+              "months",
+              "count"
+            ],
+            "title": "Unit",
+            "type": "string"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "maximum": 1000000000000000.0,
+                "minimum": -1000000000000000.0,
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "required": [
+          "label",
+          "value"
+        ],
+        "title": "AssumptionIn",
+        "type": "object"
+      },
       "AttachmentOut": {
         "description": "The PDF bound to this draft version. Open it with\n``GET /email-drafts/{action_id}/attachment?version=N``; its SHA-256 is part of the\ndraft hash an approval names, and the email carries exactly these bytes.",
         "properties": {
@@ -171,6 +254,17 @@
             "description": "Idempotency key: retrying with the same key returns the same run and the conversation the first request was saved to, and saves no second exchange.",
             "title": "Client Request Id"
           },
+          "consultant": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ConsultantInput"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional structure for mode=consultant: alternatives, constraints, horizon, sources (narrowing only) and figures the employee supplies as assumptions. Refused with 422 for any other mode."
+          },
           "conversation_id": {
             "anyOf": [
               {
@@ -186,14 +280,15 @@
           },
           "mode": {
             "default": "auto",
-            "description": "auto (the chat, M8): the server's orchestrator picks one handler: general for greetings and ordinary questions, documents for company policies and records, report for sales figures, legal for contract clauses and expiry, code for company repositories, among the tenant's enabled packs; a question too vague to route gets one short clarifying question and no run. Each handler keeps its own permission checks, verification and citations. An explicit mode (API clients and tests) runs that handler directly.",
+            "description": "auto (the chat, M8): the server's orchestrator picks one handler: general for greetings and ordinary questions, documents for company policies and records, report for sales figures, legal for contract clauses and expiry, code for company repositories, among the tenant's enabled packs; a question too vague to route gets one short clarifying question and no run. Each handler keeps its own permission checks, verification and citations. An explicit mode (API clients and tests) runs that handler directly. consultant (PR 1): the AI Business Consultant, explicit only (auto never routes there); it publishes a structured decision brief from authorized documents, policies and verified sales reports.",
             "enum": [
               "auto",
               "report",
               "documents",
               "legal",
               "code",
-              "general"
+              "general",
+              "consultant"
             ],
             "title": "Mode",
             "type": "string"
@@ -421,6 +516,86 @@
         "title": "CitationOut",
         "type": "object"
       },
+      "ConsultantInput": {
+        "additionalProperties": false,
+        "description": "Optional structure for a consultant question. Sources can only narrow what the\nserver would use; web search is never a consultant source in PR 1.",
+        "properties": {
+          "alternatives": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 5,
+            "title": "Alternatives",
+            "type": "array"
+          },
+          "assumptions": {
+            "items": {
+              "$ref": "#/components/schemas/AssumptionIn"
+            },
+            "maxItems": 8,
+            "title": "Assumptions",
+            "type": "array"
+          },
+          "constraints": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 6,
+            "title": "Constraints",
+            "type": "array"
+          },
+          "horizon": {
+            "anyOf": [
+              {
+                "maxLength": 60,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Horizon"
+          },
+          "overrides": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "New values for the run's assumptions by id (a1, a2, ...): a recalculation. They are the employee's own figures, like any assumption.",
+            "maxProperties": 8,
+            "title": "Overrides",
+            "type": "object"
+          },
+          "sources": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "documents",
+                    "policies",
+                    "sales_reports"
+                  ],
+                  "type": "string"
+                },
+                "maxItems": 3,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sources"
+          }
+        },
+        "title": "ConsultantInput",
+        "type": "object"
+      },
       "ConversationDetail": {
         "additionalProperties": false,
         "properties": {
@@ -549,23 +724,11 @@
             "title": "Execution Key",
             "type": "string"
           },
-          "mailpit_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Mailpit Id"
-          },
           "message_id": {
             "title": "Message Id",
             "type": "string"
           },
           "provider": {
-            "default": "mailpit",
             "title": "Provider",
             "type": "string"
           },
@@ -591,18 +754,6 @@
               }
             ],
             "title": "Provider Message Id"
-          },
-          "smtp_accepted_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Smtp Accepted At"
           },
           "status": {
             "title": "Status",
@@ -636,7 +787,8 @@
           "execution_key",
           "message_id",
           "status",
-          "attempts"
+          "attempts",
+          "provider"
         ],
         "title": "DeliveryOut",
         "type": "object"
@@ -689,9 +841,9 @@
         "additionalProperties": false,
         "properties": {
           "provider": {
-            "default": "mailpit",
+            "default": "draft",
             "enum": [
-              "mailpit",
+              "draft",
               "gmail"
             ],
             "title": "Provider",
@@ -834,7 +986,7 @@
             "type": "string"
           },
           "provider": {
-            "default": "mailpit",
+            "default": "draft",
             "title": "Provider",
             "type": "string"
           },
@@ -1868,6 +2020,64 @@
         "title": "ReadinessResponse",
         "type": "object"
       },
+      "RecalculateIn": {
+        "additionalProperties": false,
+        "description": "Change one or more assumptions of a published consultant run and run it again.",
+        "properties": {
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/AssumptionChange"
+            },
+            "maxItems": 8,
+            "minItems": 1,
+            "title": "Changes",
+            "type": "array"
+          },
+          "client_request_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 8,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Request Id"
+          }
+        },
+        "required": [
+          "changes"
+        ],
+        "title": "RecalculateIn",
+        "type": "object"
+      },
+      "RecalculateOut": {
+        "properties": {
+          "conversation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conversation Id"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "conversation_id"
+        ],
+        "title": "RecalculateOut",
+        "type": "object"
+      },
       "RecipientOut": {
         "properties": {
           "can_receive": {
@@ -2148,9 +2358,10 @@
       },
       "ScheduleCreate": {
         "additionalProperties": false,
-        "description": "A scheduled task. The rule is either a clock time (``run_time`` in ``timezone`` on\nthe ``weekdays`` bitmask, Monday = 1 ... Sunday = 64) or, as for the first scheduled\nbriefings, an interval from ``first_run_at``.\n\nThe recipient is a user id, or ``to_manager``: the owner's manager as recorded at\neach run. ``auto_send`` is the owner's standing approval, given in this signed-in\nsession, to send each run's verified report without reviewing it (ADR 0603).",
+        "description": "A scheduled task. The rule is either a clock time (``run_time`` in ``timezone`` on\nthe ``weekdays`` bitmask, Monday = 1 ... Sunday = 64) or, as for the first scheduled\nbriefings, an interval from ``first_run_at``.\n\nThe recipient is a user id, or ``to_manager``: the owner's manager as recorded at\neach run. Scheduled tasks create review-only drafts.",
         "properties": {
           "auto_send": {
+            "const": false,
             "default": false,
             "title": "Auto Send",
             "type": "boolean"
@@ -2268,6 +2479,7 @@
             "type": "boolean"
           },
           "auto_send": {
+            "const": false,
             "default": false,
             "title": "Auto Send",
             "type": "boolean"
@@ -2381,6 +2593,7 @@
           "auto_send": {
             "anyOf": [
               {
+                "const": false,
                 "type": "boolean"
               },
               {
@@ -3001,6 +3214,7 @@
               "report",
               "legal",
               "code",
+              "consultant",
               "clarify"
             ],
             "title": "Handler",
@@ -3377,7 +3591,7 @@
     }
   },
   "info": {
-    "description": "Identity, tenant isolation and health (M0); verified SQL reports (M2) and authorized document answers with exact citations (M3), streamed over Server-Sent Events; Google Drive sync, scoped administration and tenant configuration (M4); legal clause/expiry answers, GitHub repositories with code citations and desktop local folders (M5); human-approved email drafts from verified reports delivered through a durable outbox to Mailpit, and review-only scheduled briefings (M6); a General chat mode answered by the model alone and a model status check (M8).",
+    "description": "Identity, tenant isolation and health (M0); verified SQL reports (M2) and authorized document answers with exact citations (M3), streamed over Server-Sent Events; Google Drive sync, scoped administration and tenant configuration (M4); legal clause/expiry answers, GitHub repositories with code citations and desktop local folders (M5); human-approved email drafts from verified reports delivered through a durable outbox via Gmail, and review-only scheduled briefings (M6); a General chat mode answered by the model alone and a model status check (M8).",
     "title": "Enterprise AI OS API",
     "version": "0.6.0-m6"
   },
@@ -7583,6 +7797,75 @@
         "summary": "Test",
         "tags": [
           "integrations"
+        ]
+      }
+    },
+    "/api/v1/consultant/runs/{run_id}/recalculate": {
+      "post": {
+        "description": "Run a published consultant brief again with some of its assumptions changed.\n\nThe new run is a consultant run of its own: the same question, the parent's structured\ninput with the new values, evidence retrieved and authorized again, and fixed-rule\ncalculations redone. It is saved after the parent in the same conversation. The parent\nmust be the caller's own published brief and readable now (otherwise 404, the same\nanswer as for a run that does not exist). Stream it with GET /runs/{id}/events.",
+        "operationId": "recalculate_api_v1_consultant_runs__run_id__recalculate_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecalculateIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecalculateOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Recalculate",
+        "tags": [
+          "reports"
         ]
       }
     },

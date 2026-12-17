@@ -556,3 +556,30 @@ def test_readiness_report_never_prints_secret_values(
     (tmp_path / "odoo").chmod(0o644)
     print_report(settings(ODOO_API_KEY_FILE=files["odoo"]))
     assert "readable by every user" in capsys.readouterr().out
+
+
+def test_readiness_accepts_https_or_local_origins() -> None:
+    from app.integrations.readiness import _secure_origin
+
+    assert _secure_origin("https://odoo.example.com")[0]
+    assert _secure_origin("http://172.30.84.10:8069")[0]
+    assert _secure_origin("http://localhost:8000/connectors/jira/callback")[0]
+    assert not _secure_origin("http://odoo.example.com")[0]
+    assert not _secure_origin(None)[0]
+
+
+def test_tavily_key_is_never_configured_for_the_brave_adapter() -> None:
+    from pydantic import ValidationError
+
+    from app.config import Settings
+
+    base: dict[str, Any] = {
+        "DATABASE_URL": "postgresql+psycopg://x@localhost/none",
+        "REDIS_URL": "redis://localhost:6379/0",
+        "QDRANT_URL": "http://localhost:6333",
+        "S3_ENDPOINT_URL": "http://localhost:8333",
+        "JWT_SECRET": "unit-test-only-not-a-real-secret-0000000",
+    }
+    with pytest.raises(ValidationError):
+        Settings(**base, WEB_SEARCH_API_KEY_FILE="/run/secrets/eaios-integrations/tavily.key")
+    assert Settings(**base).web_search_api_key_file is None

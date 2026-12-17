@@ -129,7 +129,7 @@ def exercises(root: Path) -> None:
     fixtures: dict[str, Any] = {
         "synthetic": True,
         "editions": [{**d.metadata(), "body": d.body} for d in revisions],
-        "mailpit": {
+        "email_draft": {
             "to": "pilot@example.test",
             "subject": "SUP-617 follow-up",
             "messages": ["Can we retry B17?", "Wait for the duty lead to close observation."],

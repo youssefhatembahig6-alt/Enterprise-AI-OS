@@ -1,27 +1,10 @@
 #!/usr/bin/env python3
-"""M6 demonstration against the running stack: verified report -> email draft ->
-human approval -> durable outbox -> Mailpit. Standard library only.
-
-    python3 scripts/m6_demo.py [--api http://localhost:8000] [--mailpit http://localhost:8025]
-
-Steps (all through the public API, as the fixture users in var/dev-credentials.json):
-
-1. niletech/access-admin enables the ``actions`` pack and ``mailpit`` connector (FR-12).
-2. niletech/finance-reader asks the frozen Q1 2026 sales question and waits for the
-   verified report (real or fake inference is read from the server's labels).
-3. A draft to an unauthorized recipient (board member) is refused.
-4. A draft to the finance reader's own address is created, edited (version 2), and the
-   stale version-1 approval is shown to be rejected.
-5. Version 2 is approved and sent; a forged token and a reused token are rejected.
-6. The script waits for ``delivered`` and fetches the message from Mailpit's API by its
-   Message-ID, then writes var/m6-demo-<UTC timestamp>.json with every response.
-"""
+"""Prepare and edit an offline review draft from a verified report. No email is sent."""
 
 from __future__ import annotations
 
 import argparse
 import json
-import secrets
 import sys
 import time
 import urllib.error
@@ -91,7 +74,6 @@ def expect_error(log: dict[str, Any], key: str, fn: Any, status: int) -> None:
 def main() -> None:  # noqa: PLR0915 - a linear script
     parser = argparse.ArgumentParser()
     parser.add_argument("--api", default="http://localhost:8000")
-    parser.add_argument("--mailpit", default="http://localhost:8025")
     parser.add_argument("--credentials", default=str(ROOT / "var/dev-credentials.json"))
     args = parser.parse_args()
     api, actions = args.api.rstrip("/"), args.api.rstrip("/") + "/api/v1/actions"
@@ -101,14 +83,13 @@ def main() -> None:  # noqa: PLR0915 - a linear script
     admin = login(api, creds, ADMIN)
     settings = call("GET", f"{api}/api/v1/tenant/settings", admin)
     packs = sorted({*settings["enabled_packs"], "actions"})
-    connectors = sorted({*settings["enabled_connectors"], "mailpit"})
     log["tenant_settings"] = call(
         "PUT",
         f"{api}/api/v1/admin/tenant/settings",
         admin,
-        {"enabled_packs": packs, "enabled_connectors": connectors},
+        {"enabled_packs": packs},
     )
-    print("1. actions pack and mailpit connector enabled by the access admin")
+    print("1. actions pack enabled")
 
     token = login(api, creds, SENDER)
     started = time.monotonic()
@@ -138,74 +119,16 @@ def main() -> None:  # noqa: PLR0915 - a linear script
     v1 = call("POST", f"{actions}/email-drafts", token,
               {"source_run_id": run_id, "recipient_user_id": me})
     log["draft_v1"] = v1
-    approval_v1 = call("POST", f"{actions}/email-drafts/{v1['action_id']}/approve", token,
-                       {"version": 1, "draft_sha256": v1["draft_sha256"]})
     v2 = call("PUT", f"{actions}/email-drafts/{v1['action_id']}", token, {
         "version": 1, "draft_sha256": v1["draft_sha256"], "recipient_user_id": me,
         "subject": v1["subject"] + " (reviewed)",
         "body": v1["body"] + "\n\nReviewed before sending.",
     })
     log["draft_v2"] = v2
-    print(f"4. draft {v1['action_id']} v1 approved, then edited to v2")
-    expect_error(
-        log,
-        "send_with_pre_edit_approval",
-        lambda: call("POST", f"{actions}/email-drafts/{v1['action_id']}/send", token, {
-            "version": 2, "draft_sha256": v2["draft_sha256"],
-            "approval_token": approval_v1["approval_token"]}),
-        409,
-    )
-    expect_error(
-        log,
-        "send_with_forged_approval",
-        lambda: call("POST", f"{actions}/email-drafts/{v1['action_id']}/send", token, {
-            "version": 2, "draft_sha256": v2["draft_sha256"],
-            "approval_token": secrets.token_urlsafe(32)}),
-        409,
-    )
-    approval = call("POST", f"{actions}/email-drafts/{v1['action_id']}/approve", token,
-                    {"version": 2, "draft_sha256": v2["draft_sha256"]})
-    log["approval_v2"] = {k: v for k, v in approval.items() if k != "approval_token"}
-    sent = call("POST", f"{actions}/email-drafts/{v1['action_id']}/send", token, {
-        "version": 2, "draft_sha256": v2["draft_sha256"],
-        "approval_token": approval["approval_token"]})
-    log["send"] = sent
-    print(f"5. v2 approved (expires {approval['expires_at']}) and queued: {sent['status']}")
-    expect_error(
-        log,
-        "send_reusing_approval",
-        lambda: call("POST", f"{actions}/email-drafts/{v1['action_id']}/send", token, {
-            "version": 2, "draft_sha256": v2["draft_sha256"],
-            "approval_token": approval["approval_token"]}),
-        409,
-    )
-
-    deadline = time.monotonic() + 120
-    final = sent
-    while final["status"] not in ("delivered", "blocked", "failed", "cancelled"):
-        if time.monotonic() > deadline:
-            raise SystemExit(f"not delivered in time: {final['status']}")
-        time.sleep(1)
-        final = call("GET", f"{actions}/email-drafts/{v1['action_id']}", token)
-    log["final"] = final
-    if final["status"] != "delivered":
-        raise SystemExit(f"delivery ended as {final['status']}: {final['status_reason']}")
-    message_id = final["delivery"]["message_id"].strip("<>")
-    query = urllib.parse.urlencode({"query": f"message-id:{message_id}"})
-    found = call("GET", f"{args.mailpit}/api/v1/search?{query}")
-    matches = [m for m in found["messages"] if m["MessageID"] == message_id]
-    if len(matches) != 1:
-        raise SystemExit(f"expected exactly one Mailpit message, found {len(matches)}")
-    message = call("GET", f"{args.mailpit}/api/v1/message/{matches[0]['ID']}")
-    log["mailpit"] = {
-        "id": message["ID"],
-        "message_id": message["MessageID"],
-        "to": [a["Address"] for a in message["To"]],
-        "subject": message["Subject"],
-        "text": message["Text"],
-    }
-    print(f"6. delivered: exactly one Mailpit message {message['ID']} with Message-ID"
-          f" <{message_id}> to {log['mailpit']['to']}")
+    if v2["provider"] != "draft" or v2["status"] != "draft" or v2["delivery"] is not None:
+        raise SystemExit("Expected a review-only draft")
+    log["final"] = v2
+    print("4. Saved the revised draft for review")
     log["finished_at"] = datetime.now(UTC).isoformat()
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     out = ROOT / "var" / f"m6-demo-{stamp}.json"

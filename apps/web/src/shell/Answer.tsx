@@ -25,6 +25,8 @@ import { answerChecks, isChecked, verificationText } from "../verification";
 import { citationMeta, citationName } from "./citations";
 import { isArabic } from "./text";
 import { Icon, Modal } from "./ui";
+import { PROGRESS_AR } from "../consultant";
+import { DecisionBrief } from "./DecisionBrief";
 
 /** The answer as plain text (Copy): the sentences, or the report title and its table. */
 function answerText(view: RunView): string {
@@ -181,7 +183,7 @@ function EmailModal({
 }) {
   const [recipients, setRecipients] = useState<Recipient[] | null>(null);
   const gmailUsable = Boolean(gmail?.can_send);
-  const [provider, setProvider] = useState<Provider>(gmailUsable ? "gmail" : "mailpit");
+  const provider: Provider = gmailUsable ? "gmail" : "draft";
   const [to, setTo] = useState("");
   const [subject, setSubject] = useState(title);
   const [note, setNote] = useState("");
@@ -201,7 +203,7 @@ function EmailModal({
     setBusy(true);
     setError(null);
     try {
-      let draft = await prepareEmailDraft(token, runId, to, gmail?.personal ? "gmail" : provider);
+      let draft = await prepareEmailDraft(token, runId, to, provider);
       const wantSubject = subject.trim() && subject.trim() !== draft.subject ? subject.trim() : null;
       if ((wantSubject || note.trim()) && !draft.content_withheld && draft.body !== null) {
         try {
@@ -241,32 +243,9 @@ function EmailModal({
     <Modal label={`Email ${title}`} onClose={onClose}>
       <h2>{driveAnswer ? "Prepare email" : "Send email"}</h2>
       <p className="muted">
-        This only makes a draft. It waits in <b>Approvals</b> and nothing is sent until you approve this exact version.
+        This saves a draft in <b>Approvals</b>. Nothing is sent here.
       </p>
-      {gmail?.personal ? <p>From {gmail.sender} via Gmail</p> : gmail && (gmailUsable || gmail.state === "connected") ? (
-        <fieldset className="send-with">
-          <legend className="l">Send with</legend>
-          <label>
-            <input
-              type="radio"
-              name="mail-provider"
-              checked={provider === "gmail"}
-              disabled={!gmailUsable}
-              onChange={() => {
-                setProvider("gmail");
-                const chosen = (recipients ?? []).find((r) => r.user_id === to);
-                if (chosen && gmailRecipientBlocked(chosen.email, gmail?.allowed_recipients ?? [])) setTo("");
-              }}
-            />{" "}
-            Gmail{gmail.sender ? ` · from ${gmail.sender}` : ""}
-            {!gmail.live_send_enabled ? " (live sending is off)" : ""}
-          </label>
-          <label>
-            <input type="radio" name="mail-provider" checked={provider === "mailpit"} onChange={() => setProvider("mailpit")} /> Local
-            test inbox (Mailpit)
-          </label>
-        </fieldset>
-      ) : null}
+      <p>{gmailUsable ? `From ${gmail?.sender} via Gmail` : "Review only. Connect Gmail to send a new draft."}</p>
       <label className="l" htmlFor="mail-to">
         To
       </label>
@@ -336,6 +315,7 @@ export function Answer({
   onCopied,
   onSchedule,
   gmail = null,
+  onRecalculate,
 }: {
   turn: Turn;
   focused: string | null;
@@ -349,6 +329,8 @@ export function Answer({
   onCopied: (ok: boolean) => void;
   onSchedule: (fields: TaskFields) => void;
   gmail?: GmailStatus | null;
+  /** PR 1: re-run this decision brief with changed assumptions (a new turn). */
+  onRecalculate?: (changes: { id: string; value: string }[]) => Promise<string | null>;
 }) {
   const [modal, setModal] = useState<"pdf" | "mail" | null>(null);
   const { view, failure } = turn;
@@ -409,7 +391,7 @@ export function Answer({
         <div key={s.step} className={s.state === "retrying" ? "w" : "d"}>
           {s.state === "retrying" ? "↻" : "✓"}{" "}
           <span>
-            {s.label}
+            {ar && PROGRESS_AR[s.label] ? PROGRESS_AR[s.label] : s.label}
             {s.state === "retrying" && s.attempt ? ` (repair ${s.attempt - 1} of ${(s.maxAttempts ?? 3) - 1})` : ""}
           </span>
         </div>
@@ -584,6 +566,16 @@ export function Answer({
           ) : null}
         </div>
 
+        {kind === "brief" && view.brief ? (
+          <div className="block">
+            <DecisionBrief
+              brief={view.brief}
+              cite={cite}
+              ar={ar || Boolean(view.brief.arabic)}
+              onRecalculate={published && view.brief.assumptions.length ? onRecalculate : undefined}
+            />
+          </div>
+        ) : null}
         {view.table ? (
           <div className="block tw" dir="ltr">
             <table>

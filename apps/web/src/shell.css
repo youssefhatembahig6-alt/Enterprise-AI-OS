@@ -560,3 +560,36 @@ dialog.mbox .workspace-tools { margin-block: 16px; overflow-wrap: anywhere; font
 .eaios-shell .integration-preview { margin-top: 8px; font-size: 12.5px; }
 .eaios-shell .integration-preview ul { margin: 4px 0 0; padding-inline-start: 18px; }
 .eaios-shell .integration-preview q { display: block; color: var(--muted); }
+
+/* PR 1: decision brief of the Business Consultant */
+.eaios-shell .decision-brief { display: flex; flex-direction: column; gap: 10px; }
+.eaios-shell .decision-brief .db-head { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.eaios-shell .decision-brief .db-rec { font-size: 15px; font-weight: 500; border-inline-start: 3px solid var(--acc, var(--ok)); padding-inline-start: 10px; }
+.eaios-shell .decision-brief h4 { margin: 4px 0 6px; font-size: 13px; text-transform: none; color: var(--muted); }
+.eaios-shell .decision-brief .db-list { margin: 0; padding-inline-start: 18px; display: flex; flex-direction: column; gap: 6px; }
+.eaios-shell .decision-brief .kind { display: inline-block; font-size: 10.5px; padding: 1px 6px; border-radius: 999px; background: var(--surface2); color: var(--muted); vertical-align: 1px; white-space: nowrap; }
+.eaios-shell .decision-brief .k-verified_fact { color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent); }
+.eaios-shell .decision-brief .k-calculated { color: var(--fg); background: color-mix(in srgb, var(--fg) 8%, transparent); }
+.eaios-shell .decision-brief .k-user_assumption { color: var(--warn); background: color-mix(in srgb, var(--warn) 12%, transparent); }
+.eaios-shell .decision-brief .k-missing { color: var(--crit); background: color-mix(in srgb, var(--crit) 10%, transparent); }
+.eaios-shell .decision-brief .db-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.eaios-shell .decision-brief .db-table th, .eaios-shell .decision-brief .db-table td { text-align: start; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.eaios-shell .decision-brief .db-table td.n { text-align: end; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.eaios-shell .decision-brief .db-table tr.pref td { background: color-mix(in srgb, var(--ok) 7%, transparent); }
+.eaios-shell .decision-brief .db-table .chip.small { margin-inline-start: 6px; font-size: 10.5px; }
+.eaios-shell .decision-brief .db-calc { margin: 6px 0 2px; padding: 8px 10px; background: var(--surface2); border-radius: var(--r); font-size: 12.5px; }
+.eaios-shell .decision-brief .db-calc code { font-size: 12px; }
+.eaios-shell .decision-brief .db-assume input { width: 11ch; margin-inline-start: 6px; padding: 2px 6px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--fg); font-variant-numeric: tabular-nums; }
+.eaios-shell .decision-brief .db-assume input[aria-invalid=true] { border-color: var(--crit); }
+.eaios-shell .decision-brief .db-assume button { margin-top: 8px; }
+.eaios-shell .decision-brief .db-evidence blockquote { margin: 4px 0 0; padding: 4px 8px; border-inline-start: 3px solid var(--line); font-size: 12.5px; white-space: pre-line; max-height: 20vh; overflow: auto; }
+.eaios-shell .decision-brief .db-tradeoffs { display: flex; flex-direction: column; gap: 8px; }
+.eaios-shell .decision-brief .db-tradeoffs h5 { margin: 0 0 4px; font-size: 13px; font-weight: 600; }
+.eaios-shell .decision-brief .db-table .chip.small:first-child { margin-inline-start: 0; }
+.eaios-shell .decision-brief summary { cursor: pointer; }
+@media (max-width: 640px) {
+  .eaios-shell .decision-brief .db-table th:nth-child(4), .eaios-shell .decision-brief .db-table td:nth-child(4) { display: none; }
+}
+.eaios-shell .decision-brief .db-recalc { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface2); color: var(--fg); font: inherit; font-size: 12.5px; cursor: pointer; }
+.eaios-shell .decision-brief .db-recalc:disabled { opacity: .55; cursor: default; }
+.eaios-shell .decision-brief .db-recalc:not(:disabled):hover { background: var(--line); }

@@ -4,7 +4,7 @@ The [CI workflow](../../.github/workflows/ci.yml) runs on pull requests and push
 
 ## Reproduce locally
 
-Use Node 22.12 or later in the 22.x series and Python 3.13 with the locked backend requirements. Use a disposable integration environment with the test database, Redis, Qdrant and Mailpit variables described in the workflow. Keep the live database and installed desktop profile separate.
+Use Node 22.12 or later in the 22.x series and Python 3.13 with the locked backend requirements. Use a disposable integration environment with the test database, Redis and Qdrant variables described in the workflow. Keep the live database and installed desktop profile separate.
 
 - In the repository root run `npm run check`, `npm run test:web`, and `npm run test:desktop`.
 - Run `python scripts/dev.py desktop-build` to build a folder without installing it. The desktop manifest and lock must agree. The package records the checked-out Git revision. Press F1 or right-click empty space in the app to check the version, revision and API origin. For the packaged smoke command set `EAIOS_DESKTOP_APP` as in CI.

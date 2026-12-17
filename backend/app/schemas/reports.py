@@ -6,8 +6,9 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
+from app.consultant.schemas import ConsultantInput
 from app.schemas.auth import StrictModel
 
 
@@ -18,7 +19,7 @@ class ChatRequest(StrictModel):
         description="Must contain more than whitespace; a blank question is refused with 422 "
         "and creates nothing.",
     )
-    mode: Literal["auto", "report", "documents", "legal", "code", "general"] = Field(
+    mode: Literal["auto", "report", "documents", "legal", "code", "general", "consultant"] = Field(
         default="auto",
         description="auto (the chat, M8): the server's orchestrator picks one handler: "
         "general for greetings and ordinary questions, documents for company policies and "
@@ -26,7 +27,15 @@ class ChatRequest(StrictModel):
         "company repositories, among the tenant's enabled packs; a question too vague to "
         "route gets one short clarifying question and no run. Each handler keeps its own "
         "permission checks, verification and citations. An explicit mode (API clients and "
-        "tests) runs that handler directly.",
+        "tests) runs that handler directly. consultant (PR 1): the AI Business Consultant, "
+        "explicit only (auto never routes there); it publishes a structured decision brief "
+        "from authorized documents, policies and verified sales reports.",
+    )
+    consultant: ConsultantInput | None = Field(
+        default=None,
+        description="Optional structure for mode=consultant: alternatives, constraints, "
+        "horizon, sources (narrowing only) and figures the employee supplies as assumptions. "
+        "Refused with 422 for any other mode.",
     )
     sources: Literal["company", "drive"] = Field(
         default="company",
@@ -63,6 +72,14 @@ class ChatRequest(StrictModel):
             raise ValueError("question must not be blank")
         return value
 
+    @model_validator(mode="after")
+    def _consultant_only(self) -> ChatRequest:
+        if self.consultant is not None and self.mode != "consultant":
+            raise ValueError("consultant input applies to mode=consultant only")
+        if self.mode == "consultant" and self.sources != "company":
+            raise ValueError("the consultant uses company sources only")
+        return self
+
 
 class ConversationOut(StrictModel):
     conversation_id: UUID
@@ -90,7 +107,7 @@ class FoundConversations(StrictModel):
 class TurnOut(StrictModel):
     turn_id: UUID
     question: str
-    handler: Literal["general", "documents", "report", "legal", "code", "clarify"]
+    handler: Literal["general", "documents", "report", "legal", "code", "consultant", "clarify"]
     handler_label: str
     run_id: UUID | None = Field(
         description="Replay the answer with GET /api/v1/runs/{run_id}/events: its content "

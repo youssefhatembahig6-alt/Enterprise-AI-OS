@@ -290,7 +290,7 @@ function DraftEditor({
             Save as new version
           </Button>
         ) : null}
-        {editable && !dirty && !approval ? (
+        {draft.provider === "gmail" && editable && !dirty && !approval ? (
           <Button
             disabled={busy}
             onClick={() =>
@@ -305,7 +305,7 @@ function DraftEditor({
             Approve this version
           </Button>
         ) : null}
-        {editable && !dirty && approval ? (
+        {draft.provider === "gmail" && editable && !dirty && approval ? (
           <Button
             disabled={busy}
             onClick={() =>
@@ -437,8 +437,7 @@ export function ActionsPanel({ token, focusDraftId }: { token: string; focusDraf
       </ul>
 
       <p className="muted note">
-        Emails from your scheduled tasks that wait for your review appear in this list too. Approved drafts are sent
-        only through your connected Gmail account.
+        Scheduled drafts are for review only. To send a report, prepare a new draft with Gmail connected, review it, approve that version and choose Send now.
       </p>
     </Card>
   );

@@ -24,7 +24,6 @@ from app.security.google_accounts import load_google_emails_by_local
 from app.tenancy.config import load_settings
 
 ACTIONS_PACK = "actions"
-MAIL_CONNECTOR = "mailpit"
 GMAIL_CONNECTOR = "gmail"
 SUPPORTED_SOURCE_KINDS = frozenset({"report"})
 # ADR 0604 item 5: a separately gated source, a published Drive-only document answer.
@@ -183,11 +182,11 @@ class GateResult:
         return self.reason is None
 
 
-def capability(conn: Connection, *, delivery: bool, provider: str = "mailpit") -> str | None:
+def capability(conn: Connection, *, delivery: bool, provider: str = "draft") -> str | None:
     settings = load_settings(conn)
     if ACTIONS_PACK not in settings.enabled_packs:
         return "pack_disabled"
-    if delivery and provider == "mailpit" and MAIL_CONNECTOR not in settings.enabled_connectors:
+    if delivery and provider != "gmail":
         return "connector_disabled"
     return None
 
@@ -226,7 +225,7 @@ def check(
     sender = load_subject(conn, owner_user_id)
     if sender is None or not sender.active:
         return GateResult("sender_inactive")
-    provider = binding.provider if binding is not None else "mailpit"
+    provider = binding.provider if binding is not None else "draft"
     if reason := capability(conn, delivery=delivery, provider=provider):
         return GateResult(reason)
     run = report_store.load_run(conn, source_run_id, owner_user_id)

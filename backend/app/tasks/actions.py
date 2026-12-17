@@ -3,7 +3,7 @@
 ``deliver_email`` may run more than once for one outbox row (acks_late, beat
 re-dispatch); the ``pending -> dispatching`` claim under a row lock makes duplicates
 no-ops. ``process_due_actions`` (beat, every 30 s) re-dispatches pending sends, turns
-expired claims into ``uncertain``, reconciles uncertain sends against Mailpit, starts
+expired claims into ``uncertain``, checks uncertain sends, starts
 due briefing occurrences and turns finished briefing runs into drafts for review.
 """
 
@@ -17,7 +17,6 @@ from uuid import UUID
 
 from app.actions.briefings import ActionWorker, BriefingRunner
 from app.actions.delivery import EmailDelivery
-from app.actions.mail import MailpitLookup, SmtpMailer
 from app.actions.store import mark_outbox_dispatched
 from app.config import get_settings
 from app.db.engine import GoogleScope, create_app_engine
@@ -54,8 +53,6 @@ def _get() -> _Components:
             delivery = EmailDelivery(
                 engine,
                 settings,
-                SmtpMailer(settings.smtp_host, settings.smtp_port, settings.smtp_timeout_seconds),
-                MailpitLookup(settings.mailpit_api_url),
                 **gmail_delivery(build_google(engine, settings), settings),
             )
 

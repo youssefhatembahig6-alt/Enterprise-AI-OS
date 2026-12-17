@@ -15,23 +15,23 @@ flowchart LR
     Redis[("Redis<br/>queue")]
     Qdrant[("Qdrant<br/>vectors + eligible ids")]
     S3[("SeaweedFS<br/>S3 document versions")]
-    Mail["Mailpit<br/>(local SMTP sink)"]
   end
   subgraph Colab["Recorded real-model runs — one Colab T4 runtime, everything on loopback, no tunnel"]
-    CAPI["Same application code<br/>(API, inline dispatch; PostgreSQL, Qdrant, Mailpit)"]
+    CAPI["Same application code<br/>(API, inline dispatch; PostgreSQL, Qdrant)"]
     GW["Model gateway 127.0.0.1<br/>Qwen3-8B-AWQ (vLLM), BGE-M3,<br/>DeBERTa checker, Docling"]
     CAPI -- "MODEL_MODE=gateway, loopback" --> GW
-  end
+  Mail["Gmail (optional, approved sends only)"]
   Drive["Google Drive (optional)"]
+  Mail["Gmail (optional, approved sends only)"]
   GH["GitHub (optional)"]
   Web --> API
   Desk --> API
   API --> PG & Redis & Qdrant & S3
   API --> Fake
   Worker --> Fake
-  Worker --> PG & Qdrant & S3 & Mail
+  Worker --> PG & Qdrant & S3
   Beat --> Redis
-  Worker -.-> Drive & GH
+  Worker -.-> Drive & GH & Mail
 ```
 
 The two boxes are not connected. The live demo never calls a remote gateway: the laptop stack runs with `MODEL_MODE=fake`. Every recorded real-model run ([M2](../evidence/m2/README.md), [M3](../evidence/m3/README.md), [M5 code](../evidence/m5/README.md), [M7 smoke](../evidence/m7-functional/README.md#colab-real-model-smoke-test)) ran the application, its data services, Mailpit and the gateway together inside one Colab runtime, talking over 127.0.0.1. The backend *can* point `LLM_BASE_URL` at a tunnelled gateway (runbook M2 section), but no recorded evidence or demo step uses that.
@@ -45,7 +45,7 @@ The two boxes are not connected. The live demo never calls a remote gateway: the
 | Contracts | Facts re-derived from cited passages by fixed rules; no model | [0501](../adr/0501-legal-pack.md) |
 | Connectors | Drive and GitHub sync with permission freshness; local folders through the desktop app | [0401](../adr/0401-drive-sync-and-freshness.md), [0502](../adr/0502-github-repositories-and-code.md), [0503](../adr/0503-desktop-local-folder.md) |
 | Administration | Scoped admin console; per-tenant packs and connectors enforced in the backend | [0402](../adr/0402-scoped-administration.md), [0403](../adr/0403-tenant-configuration.md) |
-| Actions | Versioned email draft → human approval of that exact version → durable outbox → Mailpit, with an explicit `uncertain` state and reconciliation by Message-ID; briefings only ever create drafts | [0601](../adr/0601-email-approval-and-outbox.md), [0602](../adr/0602-scheduled-briefings.md) |
+| Actions | Review-only drafts by default. Explicitly approved Gmail sends use a durable outbox. Ambiguous outcomes require manual review. |
 | Models | All real models run on a Colab GPU behind the gateway, with pinned revisions the backend checks; the recorded runs reached it over loopback inside the same Colab runtime. `MODEL_MODE=fake` is a deterministic double labelled FAKE in the UI, on every event, and in email bodies; production refuses it | [0105](../adr/0105-runtime-and-compose.md), [model gateway contract](../contracts/model-gateway.md) |
 
 All decisions: [docs/adr/README.md](../adr/README.md). API: [openapi.json](../openapi.json). Traceability: [requirements-traceability.md](../requirements-traceability.md).

@@ -38,7 +38,7 @@ from app.security.context import AccessContext
 from app.security.policy import Decision, Reason
 from app.services.identity import AuthenticationFailed
 from app.tasks.queues import queue_for
-from app.tenancy.config import DOCUMENT_RUN_KINDS, RUN_KIND_PACK, require_pack
+from app.tenancy.config import DOCUMENT_RUN_KINDS, RUN_KIND_PACK, pack_enabled, require_pack
 
 if TYPE_CHECKING:
     from app.documents.store import DocumentRow, SourceRow, VersionRow
@@ -229,7 +229,27 @@ def content_decision(conn: Any, user_id: UUID, run: store.RunRow) -> Decision:
     from app.documents import access as doc_access  # noqa: PLC0415 - avoid cycle
     from app.documents import store as doc_store  # noqa: PLC0415
 
-    if run.kind not in DOCUMENT_RUN_KINDS:
+    if run.kind == "consultant":
+        # PR 1: a decision brief is derived from every source it cites, so it is shown only
+        # to its owner, while the pack is on, every cited document is readable and, when
+        # it used verified sales figures, the dataset is too. One lost source hides it all.
+        if user_id != run.owner_user_id:
+            return Decision.deny(Reason.NO_GRANT)
+        if not pack_enabled(conn, "consultant"):
+            return Decision.deny(Reason.NO_GRANT)
+        if run.resource_id is not None:
+            decision = authorize_dataset(conn, user_id, run.resource_id)
+            if not decision.allowed:
+                return decision
+            for document_id in store.run_sources(conn, run.id):
+                doc = doc_store.load_document(conn, document_id)
+                if doc is None or doc.deleted_at is not None:
+                    return Decision.deny(Reason.RESOURCE_INACTIVE)
+                source = doc_access.can_read(conn, user_id, document_id)
+                if not source.allowed:
+                    return source
+
+    if run.kind not in DOCUMENT_RUN_KINDS and run.kind != "consultant":
         decision = authorize_dataset(conn, user_id, run.resource_id)
         if not decision.allowed:
             return decision

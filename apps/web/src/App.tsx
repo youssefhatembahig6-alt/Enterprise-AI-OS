@@ -242,6 +242,7 @@ export function App() {
         canEmail={actionsOn}
         showActivity={showActivity}
         enabledConnectors={settings?.enabled_connectors}
+        consultantOn={Boolean(settings?.enabled_packs.includes("consultant"))}
         view={view}
         onNavigate={setView}
         onDraftPrepared={(draftId) => {
@@ -303,7 +304,7 @@ export function App() {
           tasks: (
             <Page
               title="Scheduled tasks"
-              lead="The assistant answers a sales question on a schedule, with your access at that moment, and emails the checked report as a PDF. You choose whether each email waits for your review in Approvals or is sent automatically."
+              lead="The assistant runs a sales question on a schedule using your current access and saves the verified report as a PDF draft in Approvals."
             >
               {actionsOn ? (
                 <div id="scheduled-tasks">

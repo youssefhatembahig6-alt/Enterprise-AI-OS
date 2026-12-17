@@ -8,4 +8,4 @@
 | [rehearsal.md](rehearsal.md) | Prepare with the checklist and the defense order (live vs. recorded real-model parts), read the 27 Nov rehearsal results and the risks that could interrupt the presentation, and follow the recording outline |
 | [teammate-reproduction.md](teammate-reproduction.md) | Hand a teammate the exact commit, commands and record to return. **Open** until a teammate reproduces setup on their own machine (M8 exit criterion) |
 
-Scope: documentation only. No product code, model-quality work or new GPU runs. Every demo uses disposable fixtures, the labelled fake model, and Mailpit.
+Scope: documentation only. No product code, model-quality work or new GPU runs. Every demo uses disposable fixtures, the labelled fake model and review-only drafts.

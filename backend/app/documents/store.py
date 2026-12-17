@@ -800,6 +800,29 @@ def table_neighbours(conn: Connection, tables: list[ChunkRow]) -> list[ChunkRow]
     return out
 
 
+def document_heads(
+    conn: Connection, generations: list[tuple[UUID, int]], chunks: int = 2
+) -> dict[UUID, str]:
+    """The opening text (first ``chunks`` chunks) of each (document, generation), where a
+    document states its title, status and dates. Only for documents whose passages the
+    caller has already been authorized to read: the same document and generation."""
+
+    out: dict[UUID, str] = {}
+    for document_id, generation in dict.fromkeys(generations):
+        rows = conn.execute(
+            text(
+                """
+                SELECT text FROM document_chunks
+                 WHERE document_id = :doc AND generation = :gen AND ordinal < :n
+                 ORDER BY ordinal
+                """
+            ),
+            {"doc": document_id, "gen": generation, "n": chunks},
+        ).all()
+        out[document_id] = "\n".join(r.text for r in rows)
+    return out
+
+
 def load_chunks(conn: Connection, point_ids: list[UUID]) -> dict[UUID, ChunkRow]:
     if not point_ids:
         return {}

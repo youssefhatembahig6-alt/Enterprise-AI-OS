@@ -182,28 +182,7 @@ function TaskForm({
           </div>
         ) : null}
       </fieldset>
-      <div className="flex flex-col gap-1.5 rounded-md border border-border p-3">
-        <label className="flex items-start gap-2 text-sm font-medium">
-          <input
-            type="checkbox"
-            className="mt-1"
-            checked={t.autoSend}
-            onChange={(e) => set({ autoSend: e.target.checked })}
-          />
-          Send automatically, without asking me each time
-        </label>
-        <p className="text-xs text-muted-fg">
-          {t.autoSend ? (
-            <>
-              By saving, you approve sending each run's verified report to <b>{toName}</b> without a review. Before
-              every send the app checks again that you and the recipient may see the report. If a check fails, or the
-              report cannot be verified, nothing is sent and this page says why.
-            </>
-          ) : (
-            <>Each run prepares the email and waits in Approvals until you approve it and press Send now.</>
-          )}
-        </p>
-      </div>
+      <p className="text-xs text-muted-fg">Each run saves a draft for {toName} in Approvals for review. Scheduled tasks never send email.</p>
       <div className="flex gap-2">
         <Button type="submit" disabled={busy || !ready}>
           {editing ? "Save changes" : "Save task"}
@@ -238,9 +217,7 @@ function TaskRow({
     <li className="task-row" data-task={task.schedule_id}>
       <div className="flex flex-wrap items-center gap-2">
         <StatusPill tone={task.active ? "ok" : "unknown"}>{task.active ? "Active" : "Paused"}</StatusPill>
-        <StatusPill tone={task.auto_send ? "warn" : "unknown"}>
-          {task.auto_send ? "Sends automatically" : "Review each time"}
-        </StatusPill>
+        <StatusPill tone="unknown">Review only</StatusPill>
         <span className="font-medium">{task.title || task.question}</span>
       </div>
       {task.title ? <p className="text-muted-fg">“{task.question}”</p> : null}

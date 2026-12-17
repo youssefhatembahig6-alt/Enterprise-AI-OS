@@ -8,6 +8,7 @@ from __future__ import annotations
 from enum import StrEnum
 from functools import lru_cache
 from ipaddress import ip_address
+from pathlib import Path
 from typing import Annotated
 from urllib.parse import urlsplit
 
@@ -156,6 +157,12 @@ class Settings(BaseSettings):
     # Sales questions are planned by the model from building blocks (app.reporting.analysis);
     # off: only the fixed questions of app.reporting.asked are answered.
     report_planner: bool = Field(default=False, alias="REPORT_PLANNER")
+    # PR 1 consultant: send the reply's JSON schema as the request's response_format
+    # (constrained decoding). Off by default: on the served vLLM it made generation 4-7x
+    # slower (measured 17 Dec 2026); every reply is validated strictly either way.
+    consultant_constrained_decoding: bool = Field(
+        default=False, alias="CONSULTANT_CONSTRAINED_DECODING"
+    )
     report_dispatch: ReportDispatch = Field(default=ReportDispatch.CELERY, alias="REPORT_DISPATCH")
     report_job_lease_seconds: int = Field(
         default=900, alias="REPORT_JOB_LEASE_SECONDS", ge=30, le=3600
@@ -196,13 +203,6 @@ class Settings(BaseSettings):
     # read-only token and the repositories it may sync (app/connectors/github.py).
     github_connector_config: str | None = Field(default=None, alias="GITHUB_CONNECTOR_CONFIG")
 
-    # M6 email actions: development delivery through Mailpit (SMTP) and reconciliation
-    # through Mailpit's HTTP API. No other mail server is supported in version 1.
-    smtp_host: str = Field(default="mailpit", alias="SMTP_HOST")
-    smtp_port: int = Field(default=1025, alias="SMTP_PORT", ge=1, le=65535)
-    smtp_timeout_seconds: float = Field(default=10.0, alias="SMTP_TIMEOUT_SECONDS", gt=0, le=60)
-    mailpit_api_url: str = Field(default="http://mailpit:8025", alias="MAILPIT_API_URL")
-    mail_from: str = Field(default="Enterprise AI OS <no-reply@eaios.local>", alias="MAIL_FROM")
     mail_message_id_domain: str = Field(
         default="eaios.local", alias="MAIL_MESSAGE_ID_DOMAIN", pattern=r"^[a-z0-9.-]{1,100}$"
     )
@@ -210,7 +210,7 @@ class Settings(BaseSettings):
         default=900, alias="ACTION_APPROVAL_TTL_SECONDS", ge=30, le=86400
     )
     # A claimed send older than this is treated as a possible crash: it becomes
-    # ``uncertain`` and is reconciled against Mailpit, never blindly retried.
+    # ``uncertain`` and requires review.
     email_dispatch_lease_seconds: int = Field(
         default=120, alias="EMAIL_DISPATCH_LEASE_SECONDS", ge=1, le=3600
     )
@@ -218,7 +218,7 @@ class Settings(BaseSettings):
 
     # ADR 0604: one Google account per demo tenant (OAuth in the system browser). Every
     # value is optional: without the client file and key, Google stays unavailable and
-    # the app (Mailpit, uploads, legacy Drive) works as before.
+    # the app (uploads, legacy Drive) works as before.
     google_signin_client_file: str | None = Field(default=None, alias="GOOGLE_SIGNIN_CLIENT_FILE")
     google_oauth_client_file: str | None = Field(default=None, alias="GOOGLE_OAUTH_CLIENT_FILE")
     google_token_key_file: str | None = Field(default=None, alias="GOOGLE_TOKEN_KEY_FILE")
@@ -280,7 +280,8 @@ class Settings(BaseSettings):
     # Slack: one internal workspace per deployment, a bot token in a mounted file.
     slack_bot_token_file: str | None = Field(default=None, alias="SLACK_BOT_TOKEN_FILE")
     slack_workspace_id: str | None = Field(default=None, alias="SLACK_WORKSPACE_ID")
-    # Public web search (Brave Search API): key file, tenant budget, per-user limit.
+    # Public web search: key file, tenant budget, per-user limit. The PR 0 adapter calls
+    # the Brave Search API; PR 6 replaces it with Tavily (decision recorded in PR 1).
     web_search_api_key_file: str | None = Field(default=None, alias="WEB_SEARCH_API_KEY_FILE")
     web_search_daily_tenant_budget: int = Field(
         default=10, alias="WEB_SEARCH_DAILY_TENANT_BUDGET", ge=0, le=1000
@@ -305,6 +306,18 @@ class Settings(BaseSettings):
     def _optional_integration_value(cls, value: object) -> object:
         # Compose passes unset optional values as empty strings.
         return None if value == "" else value
+
+    @field_validator("web_search_api_key_file")
+    @classmethod
+    def _no_tavily_key_for_brave(cls, value: str | None) -> str | None:
+        # Until PR 6 ships the Tavily adapter, the only web search adapter sends its key to
+        # Brave. A Tavily key file must never be configured for it.
+        if value and "tavily" in Path(value).name.lower():
+            raise ValueError(
+                "WEB_SEARCH_API_KEY_FILE names a Tavily key, but the current web search "
+                "adapter is Brave; leave it unset until the Tavily adapter (PR 6) is installed"
+            )
+        return value
 
     @field_validator("odoo_base_url")
     @classmethod

@@ -13,7 +13,6 @@ from redis import Redis
 
 from app.actions.briefings import ActionWorker, BriefingRunner
 from app.actions.delivery import EmailDelivery
-from app.actions.mail import Mailer, MailLookup, MailpitLookup, SmtpMailer
 from app.actions.service import ActionService
 from app.actions.store import mark_outbox_dispatched
 from app.admin.service import AdminService
@@ -66,14 +65,11 @@ def create_app(  # noqa: PLR0915
     model: ModelClient | None = None,
     drive_clients: DriveClientFactory | None = None,
     github_clients: GitHubClientFactory | None = None,
-    mailer: Mailer | None = None,
-    mail_lookup: MailLookup | None = None,
     google_transport: httpx.BaseTransport | None = None,
     integrations_transport: httpx.BaseTransport | None = None,
 ) -> FastAPI:
     """Build the API. ``model``, ``drive_clients`` and ``github_clients`` override the
     model client and the Google Drive / GitHub client factories (tests inject doubles).
-    ``mailer`` / ``mail_lookup`` override SMTP delivery and the Mailpit lookup (M6).
     ``google_transport`` sends every Google call (OAuth, Drive, Gmail) to a test double
     (ADR 0604). ``integrations_transport`` does the same for the consultant integrations
     (ADR 1001); with ``INTEGRATIONS_FAKE`` and no transport the offline fakes answer."""
@@ -143,7 +139,7 @@ def create_app(  # noqa: PLR0915
             "Server-Sent Events; Google Drive sync, scoped administration and tenant "
             "configuration (M4); legal clause/expiry answers, GitHub repositories with "
             "code citations and desktop local folders (M5); human-approved email drafts from "
-            "verified reports delivered through a durable outbox to Mailpit, and "
+            "verified reports delivered through a durable outbox via Gmail, and "
             "review-only scheduled briefings (M6); a General chat mode answered by the model "
             "alone and a model status check (M8)."
         ),
@@ -183,8 +179,6 @@ def create_app(  # noqa: PLR0915
     delivery = EmailDelivery(
         engine,
         settings,
-        mailer or SmtpMailer(settings.smtp_host, settings.smtp_port, settings.smtp_timeout_seconds),
-        mail_lookup or MailpitLookup(settings.mailpit_api_url),
         **gmail_delivery(google, settings, google_transport),
     )
     email_dispatcher = build_dispatcher(

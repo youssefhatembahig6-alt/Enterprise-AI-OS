@@ -37,6 +37,8 @@ from app.chat.translation import (
     to_english,
 )
 from app.chat.understanding import Reading, read_question
+from app.consultant import store as consultant_store
+from app.consultant.schemas import ConsultantInput, RecalculateIn, RecalculateOut
 from app.reporting import store
 from app.reporting.access import authorize_dataset
 from app.reporting.asked import read_fixed
@@ -50,7 +52,13 @@ from app.reporting.contracts import (
 from app.reporting.model_client import ModelClient
 from app.reporting.requirements import classify_order, is_order_identity_question
 from app.reporting.router import _TOPIC, _YEAR_ONLY, extract_periods, unsupported_reason
-from app.reporting.service import AccessLost, ReportService, RunNotFound, sse_frame
+from app.reporting.service import (
+    AccessLost,
+    ReportService,
+    RunNotFound,
+    content_decision,
+    sse_frame,
+)
 from app.reporting.workflow import SUPPORTED_REPORT
 from app.schemas.auth import ErrorResponse
 from app.schemas.reports import ChatRequest, EvidenceOut, RunFigureOut, RunOut
@@ -380,7 +388,7 @@ def _clarify_response(
 
 
 @router.post("/chat", response_class=StreamingResponse, responses=_SSE_DOC)
-def chat(
+def chat(  # noqa: PLR0915 - one request: route, consultant or document scope
     body: ChatRequest,
     ctx: CurrentContext,
     service: Service,
@@ -425,7 +433,7 @@ def chat(
     if body.mode == "auto" and body.sources == "company" and not service.has_run(ctx, key):
         read = _read(model, question, arabic, earlier, quote)
     elif (
-        (body.sources == "drive" or body.mode == "documents")
+        (body.sources == "drive" or body.mode in ("documents", "consultant"))
         and arabic
         and not service.has_run(ctx, key)
     ):
@@ -439,7 +447,20 @@ def chat(
                 route_reason: str | None = None
                 kind: str
                 asked = question
-                if body.sources == "drive" or body.mode == "documents":
+                if body.mode == "consultant":
+                    # PR 1: explicit only. The structured input is saved with the run.
+                    if read.english is None:
+                        conversation = history.record_clarification(
+                            conn, ctx, body.conversation_id, question, UNREADABLE_MESSAGE, quote
+                        )
+                        return _clarify_response(
+                            ChatRoute("clarify", "translation_failed"),
+                            UNREADABLE_MESSAGE,
+                            conversation,
+                            (),
+                        )
+                    kind, asked = "consultant", read.english
+                elif body.sources == "drive" or body.mode == "documents":
                     # Explicit document requests can only search the chosen scope.
                     if read.english is None:
                         conversation = history.record_clarification(
@@ -478,6 +499,14 @@ def chat(
                     shown if asked != question else None,
                     "drive" if body.sources == "drive" else "company",
                 )
+                if created and kind == "consultant":
+                    consultant_store.save(
+                        conn,
+                        tenant_id=ctx.tenant_id,
+                        run_id=run.id,
+                        owner_user_id=ctx.user_id,
+                        request=(body.consultant or ConsultantInput()).model_dump(mode="json"),
+                    )
             conversation = history.record_run(
                 conn, ctx, body.conversation_id, run, question, created=created, quote=quote
             )
@@ -496,6 +525,93 @@ def chat(
             **({"X-Conversation-ID": str(conversation)} if conversation else {}),
         },
     )
+
+
+@router.post(
+    "/consultant/runs/{run_id}/recalculate",
+    response_model=RecalculateOut,
+    status_code=status.HTTP_202_ACCEPTED,
+    responses={404: {"model": ErrorResponse}, 422: {"model": ErrorResponse}},
+)
+def recalculate(
+    run_id: UUID,
+    body: RecalculateIn,
+    ctx: CurrentContext,
+    service: Service,
+    history: History,
+) -> RecalculateOut:
+    """Run a published consultant brief again with some of its assumptions changed.
+
+    The new run is a consultant run of its own: the same question, the parent's structured
+    input with the new values, evidence retrieved and authorized again, and fixed-rule
+    calculations redone. It is saved after the parent in the same conversation. The parent
+    must be the caller's own published brief and readable now (otherwise 404, the same
+    answer as for a run that does not exist). Stream it with GET /runs/{id}/events."""
+
+    _require_available(service)
+    key = body.client_request_id or secrets.token_urlsafe(16)
+    try:
+        with service.submission(ctx, key) as submission:
+            conn = submission.conn
+            if submission.existing is not None:
+                run = submission.existing
+                conversation = history.record_run(conn, ctx, None, run, run.question, created=False)
+                return RecalculateOut(run_id=str(run.id), conversation_id=_text(conversation))
+            parent = store.load_run(conn, run_id, ctx.user_id)
+            if (
+                parent is None
+                or parent.kind != "consultant"
+                or parent.status.value != "published"
+                or not content_decision(conn, ctx.user_id, parent).allowed
+            ):
+                raise _not_found()
+            brief = (parent.result or {}).get("brief") or {}
+            known = {str(a.get("id")): a for a in brief.get("assumptions") or []}
+            unknown = [c.id for c in body.changes if c.id not in known]
+            if unknown:
+                raise ApiError(
+                    422, "invalid_request", "Unknown assumption ids: " + ", ".join(unknown)
+                )
+            saved = consultant_store.load(conn, run_id) or {}
+            overrides = {**(saved.get("overrides") or {})}
+            overrides.update({c.id: str(c.value) for c in body.changes})
+            request = ConsultantInput.model_validate({**saved, "overrides": overrides})
+            arabic = store.asked_in_arabic(conn, parent.id)
+            run, created = submission.create(
+                parent.question,
+                "consultant",
+                "recalculate",
+                Step.TRANSLATION if arabic else None,
+            )
+            consultant_store.save(
+                conn,
+                tenant_id=ctx.tenant_id,
+                run_id=run.id,
+                owner_user_id=ctx.user_id,
+                request=request.model_dump(mode="json"),
+                parent_run_id=parent.id,
+            )
+            parent_conversation = history.record_run(
+                conn, ctx, None, parent, parent.question, created=False
+            )
+            shown = "; ".join(f"{known[c.id].get('label')} = {c.value}" for c in body.changes)
+            conversation = history.record_run(
+                conn,
+                ctx,
+                parent_conversation,
+                run,
+                f"Recalculate with {shown}"[:1000],
+                created=created,
+            )
+    except CapabilityDisabled as exc:
+        raise capability_disabled(exc) from exc
+    except ConversationNotFound as exc:
+        raise _not_found() from exc
+    return RecalculateOut(run_id=str(run.id), conversation_id=_text(conversation))
+
+
+def _text(value: UUID | None) -> str | None:
+    return str(value) if value is not None else None
 
 
 @router.get("/runs/{run_id}/events", response_class=StreamingResponse, responses=_SSE_DOC)

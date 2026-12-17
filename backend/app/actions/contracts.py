@@ -21,10 +21,9 @@ class StrictRequest(BaseModel):
 class DraftCreate(StrictRequest):
     source_run_id: UUID
     recipient_user_id: UUID
-    # ADR 0604: mailpit (default, development) or gmail (the tenant's connected account;
-    # manual approval only, allowlisted recipients, behind GMAIL_LIVE_SEND_ENABLED). The
-    # provider is bound into the draft hash; changing it means a new draft.
-    provider: Literal["mailpit", "gmail"] = "mailpit"
+    # Only explicitly selected Gmail drafts are eligible for delivery.
+    # The provider is bound into the draft hash; changing it means a new draft.
+    provider: Literal["draft", "gmail"] = "draft"
 
 
 class VersionRef(StrictRequest):
@@ -66,8 +65,7 @@ class ScheduleCreate(StrictRequest):
     briefings, an interval from ``first_run_at``.
 
     The recipient is a user id, or ``to_manager``: the owner's manager as recorded at
-    each run. ``auto_send`` is the owner's standing approval, given in this signed-in
-    session, to send each run's verified report without reviewing it (ADR 0603)."""
+    each run. Scheduled tasks create review-only drafts."""
 
     title: str | None = Field(default=None, min_length=1, max_length=120)
     question: str = Field(min_length=1, max_length=2000)
@@ -78,7 +76,7 @@ class ScheduleCreate(StrictRequest):
     timezone: str | None = Field(default=None, max_length=64, pattern=_TIMEZONE)
     interval_seconds: int | None = Field(default=None, ge=3600, le=2678400)
     first_run_at: datetime | None = None
-    auto_send: bool = False
+    auto_send: Literal[False] = False
 
     @field_validator("first_run_at")
     @classmethod
@@ -125,7 +123,7 @@ class ScheduleUpdate(StrictRequest):
     run_time: time | None = None
     weekdays: int | None = Field(default=None, ge=1, le=127)
     timezone: str | None = Field(default=None, max_length=64, pattern=_TIMEZONE)
-    auto_send: bool | None = None
+    auto_send: Literal[False] | None = None
 
     @field_validator("run_time")
     @classmethod
@@ -175,11 +173,9 @@ class DeliveryOut(BaseModel):
     status: str
     status_reason: str | None = None
     attempts: int
-    smtp_accepted_at: datetime | None = None
     confirmed_at: datetime | None = None
     uncertain_since: datetime | None = None
-    mailpit_id: str | None = None
-    provider: str = "mailpit"
+    provider: str
     # Gmail: "Accepted by Gmail" (inbox receipt is verified separately).
     provider_message_id: str | None = None
     provider_accepted_at: datetime | None = None
@@ -205,7 +201,7 @@ class DraftOut(BaseModel):
     # report (verified sales report with its PDF) or drive_answer (cited Drive PDFs).
     source_kind: str = "report"
     # Shown before approval: the delivery provider and the From address it will use.
-    provider: str = "mailpit"
+    provider: str = "draft"
     sender: str | None = None
     version: int
     draft_sha256: str
@@ -249,7 +245,7 @@ class ScheduleOut(BaseModel):
     timezone: str | None = None
     # "Every day at 08:00", "Sun-Thu at 09:30", or "Every 7 days" for interval rules.
     rule: str = ""
-    auto_send: bool = False
+    auto_send: Literal[False] = False
     next_run_at: datetime
     active: bool
     created_at: datetime

@@ -48,7 +48,7 @@ class VersionRow:
     attachment_sha256: str | None = None
     attachment_filename: str | None = None
     # ADR 0604: a Gmail draft binds the provider, the connected sender and the connection
-    # generation (all None for Mailpit, whose hash is unchanged).
+    # generation (all None for an unbound draft, whose hash is unchanged).
     provider: str | None = None
     sender_email: str | None = None
     connection_generation: int | None = None
@@ -92,11 +92,9 @@ class OutboxRow:
     attempts: int
     reconcile_checks: int
     claimed_at: datetime | None
-    smtp_accepted_at: datetime | None
     uncertain_since: datetime | None
     confirmed_at: datetime | None
-    mailpit_id: str | None
-    provider: str = "mailpit"
+    provider: str
     provider_message_id: str | None = None
     provider_accepted_at: datetime | None = None
 
@@ -451,8 +449,9 @@ def consume_approval(conn: Connection, approval_id: UUID) -> bool:
 
 
 _OUTBOX = """execution_key, tenant_id, action_id, version, approval_id, message_id, status,
-    status_reason, attempts, reconcile_checks, claimed_at, smtp_accepted_at,
-    uncertain_since, confirmed_at, mailpit_id, provider, provider_message_id,
+    status_reason, attempts, reconcile_checks, claimed_at,
+    uncertain_since, confirmed_at,
+    CASE WHEN provider='gmail' THEN 'gmail' ELSE 'retired' END AS provider, provider_message_id,
     provider_accepted_at"""
 
 
@@ -469,10 +468,8 @@ def _outbox(row: Any) -> OutboxRow:
         row.attempts,
         row.reconcile_checks,
         row.claimed_at,
-        row.smtp_accepted_at,
         row.uncertain_since,
         row.confirmed_at,
-        row.mailpit_id,
         row.provider,
         row.provider_message_id,
         row.provider_accepted_at,
@@ -488,17 +485,17 @@ def insert_outbox(
     version: int,
     approval_id: UUID,
     message_id: str,
-    provider: str = "mailpit",
+    provider: str,
 ) -> None:
-    # The column default is "mailpit"; Gmail rows name their provider (ADR 0604).
-    col, val = (", provider", ", :p") if provider != "mailpit" else ("", "")
+    if provider != "gmail":
+        raise ValueError("Only Gmail drafts can be queued")
     conn.execute(
         text(
-            f"""
+            """
             INSERT INTO email_outbox (execution_key, tenant_id, action_id, version, approval_id,
-                                      message_id{col})
-            VALUES (:k, :t, :a, :v, :ap, :m{val})
-            """  # noqa: S608 - fixed fragments
+                                      message_id, provider)
+            VALUES (:k, :t, :a, :v, :ap, :m, :p)
+            """
         ),
         {
             "k": execution_key,
@@ -538,10 +535,8 @@ def update_outbox(conn: Connection, execution_key: UUID, **values: Any) -> None:
         "reconcile_checks",
         "dispatched_at",
         "claimed_at",
-        "smtp_accepted_at",
         "uncertain_since",
         "confirmed_at",
-        "mailpit_id",
         "provider_message_id",
         "provider_accepted_at",
     }

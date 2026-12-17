@@ -149,6 +149,14 @@ class Step(StrEnum):
     # M8: General mode (model only; no documents, data or actions).
     GENERAL_ANSWER = "general_answer"
     ANSWER_TRANSLATION = "answer_translation"  # M8: the verified answer, put into Arabic
+    # PR 1: the AI Business Consultant's stages.
+    CONSULT_UNDERSTAND = "consult_understand"
+    CONSULT_POLICIES = "consult_policies"
+    CONSULT_EVIDENCE = "consult_evidence"
+    CONSULT_COMPARE = "consult_compare"
+    CONSULT_CALCULATE = "consult_calculate"
+    CONSULT_REVIEW = "consult_review"
+    CONSULT_BRIEF = "consult_brief"
     PUBLICATION = "publication"
 
 
@@ -171,6 +179,13 @@ STEP_LABELS: dict[Step, str] = {
     Step.ANSWER_VERIFICATION: "Checked the answer against its sources",
     Step.GENERAL_ANSWER: "Asked the model (general knowledge, no company data)",
     Step.ANSWER_TRANSLATION: "Translated the checked answer into Arabic",
+    Step.CONSULT_UNDERSTAND: "Understanding your business decision",
+    Step.CONSULT_POLICIES: "Checking company policies",
+    Step.CONSULT_EVIDENCE: "Retrieving authorized evidence",
+    Step.CONSULT_COMPARE: "Comparing alternatives",
+    Step.CONSULT_CALCULATE: "Calculating financial impact",
+    Step.CONSULT_REVIEW: "Reviewing risks",
+    Step.CONSULT_BRIEF: "Preparing your recommendation",
     Step.PUBLICATION: "Published the verified result",
 }
 
@@ -261,6 +276,10 @@ class VerificationLabel(StrEnum):
     # M8 General mode: the model's own reply. It used no company documents, data or
     # actions and is not checked against sources; the UI labels it as general.
     GENERAL_UNVERIFIED = "general_model_reply_unverified"
+    # PR 1 consultant: facts are exact quotes of currently authorized documents or verified
+    # query results; calculations are fixed-rule Decimal arithmetic; the recommendation is
+    # judgment (model or rules) and is never presented as a verified fact.
+    CONSULTANT_BRIEF = "consultant_brief_facts_verified_judgment_unverified"
 
 
 class EvidenceRef(BaseModel):

@@ -1,7 +1,7 @@
-"""M6 acceptance: verified report -> email draft -> human approval -> outbox -> Mailpit,
+"""M6 acceptance: verified report -> email draft -> human approval -> outbox -> Gmail,
 plus scheduled briefings that only ever produce drafts for review.
 
-Real PostgreSQL (RLS, app role), real Redis and a real Mailpit server (SMTP + HTTP API).
+Real PostgreSQL and Redis with an in-memory Gmail sender.
 Report runs use the explicit fake model double (labelled ``fake``): this is integration
 evidence for the action flow, not model-quality evidence.
 """
@@ -11,10 +11,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import io
-import os
 import secrets
-import shlex
-import subprocess
 import threading
 import time
 import uuid
@@ -23,23 +20,16 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage
+from types import SimpleNamespace
 from typing import Any
 
-import httpx
 import httpx2
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
-from app.actions.mail import (
-    Accepted,
-    Ambiguous,
-    MailpitLookup,
-    MailpitUnavailable,
-    NotSent,
-    SmtpMailer,
-    build_message,
-)
+from app.actions import gate, service
+from app.actions.mail import NotSent
 from app.db.engine import create_app_engine, tenant_transaction
 from app.main import create_app
 from tests.integration.conftest import (
@@ -52,9 +42,6 @@ from tests.integration.conftest import (
 )
 from tests.integration.report_support import ask, auth, wait_for_run
 
-SMTP_HOST = os.environ.get("TEST_MAILPIT_SMTP_HOST")
-SMTP_PORT = int(os.environ.get("TEST_MAILPIT_SMTP_PORT", "1025"))
-MAILPIT_API = os.environ.get("TEST_MAILPIT_API_URL")
 Q1 = "What were NileTech's net (tax-exclusive) fulfilled sales for Q1 2026, in USD?"
 FINANCE = "niletech/finance-reader"
 Q1_NET = "80,934,385.00"
@@ -67,14 +54,34 @@ class SimulatedCrash(BaseException):
 # -- fixtures --------------------------------------------------------------------------
 
 
-@pytest.fixture(scope="session")
-def mailpit() -> tuple[str, int, str]:
-    if not (SMTP_HOST and MAILPIT_API):
-        message = "TEST_MAILPIT_SMTP_HOST and TEST_MAILPIT_API_URL are required for M6 tests"
-        if os.environ.get("EAIOS_REQUIRE_INTEGRATION") == "1":
-            pytest.fail(message)
-        pytest.skip(message)
-    return SMTP_HOST, SMTP_PORT, MAILPIT_API
+class Inbox:
+    def __init__(self) -> None:
+        self.messages: list[EmailMessage] = []
+
+    def send(self, message: EmailMessage, token: str) -> Any:
+        self.messages.append(message)
+        return SimpleNamespace(message_id=uuid.uuid4().hex)
+
+    def matching(self, key: str) -> list[Any]:
+        return [msg for msg in self.messages if msg["Message-ID"] == key]
+
+
+@pytest.fixture
+def inbox() -> Inbox:
+    return Inbox()
+
+
+@pytest.fixture(autouse=True)
+def fake_connection(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Google connection and allowlist checks have dedicated coverage in test_google_connectors.
+    monkeypatch.setattr(
+        service,
+        "current_binding",
+        lambda conn, provider, owner: gate.DeliveryBinding("gmail", "sender@example.test", 1)
+        if provider == "gmail"
+        else None,
+    )
+    monkeypatch.setattr(gate, "provider_problem", lambda *a, **kw: None)
 
 
 @pytest.fixture(scope="session")
@@ -93,23 +100,21 @@ def actions_db() -> Iterator[DbHarness]:
 
 @pytest.fixture
 def make_client(
-    actions_db: DbHarness, stub_http_url: str, mailpit: tuple[str, int, str]
+    actions_db: DbHarness, stub_http_url: str, inbox: Inbox
 ) -> Iterator[Callable[..., TestClient]]:
     clients: list[TestClient] = []
-    host, port, api = mailpit
 
-    def build(mailer: Any = None, lookup: Any = None, **overrides: Any) -> TestClient:
+    def build(mailer: Any = None, **overrides: Any) -> TestClient:
         values = {
-            "SMTP_HOST": host,
-            "SMTP_PORT": port,
-            "MAILPIT_API_URL": api,
             "EMAIL_DISPATCH_LEASE_SECONDS": 1,
             **overrides,
         }
         app = create_app(
             report_settings(actions_db, stub_http_url, **values),
-            mailer=mailer,
-            mail_lookup=lookup,
+        )
+        app.state.email_delivery.gmail = mailer or inbox
+        app.state.email_delivery.google_tokens = lambda *args: SimpleNamespace(
+            generation=1, email="sender@example.test", token="fake"
         )
         client = TestClient(app)
         client.__enter__()
@@ -188,7 +193,7 @@ def publish_q1(client: TestClient, token: str) -> str:
 def create_draft(client: TestClient, token: str, run_id: str, to: str) -> dict[str, Any]:
     r = client.post(
         "/api/v1/actions/email-drafts",
-        json={"source_run_id": run_id, "recipient_user_id": to},
+        json={"source_run_id": run_id, "recipient_user_id": to, "provider": "gmail"},
         headers=auth(token),
     )
     assert r.status_code == 201, r.text
@@ -240,32 +245,6 @@ def wait_outbox(db: DbHarness, action_id: str, statuses: set[str], timeout: floa
     raise AssertionError(f"outbox never reached {statuses}: {outbox(db, action_id)}")
 
 
-def mailpit_messages(api: str, message_id: str) -> list[dict[str, Any]]:
-    bare = message_id.strip("<>")
-    r = httpx.get(f"{api}/api/v1/search", params={"query": f"message-id:{bare}"}, timeout=5)
-    r.raise_for_status()
-    return [m for m in r.json()["messages"] if m["MessageID"] == bare]
-
-
-def mailpit_body(api: str, mailpit_id: str) -> dict[str, Any]:
-    r = httpx.get(f"{api}/api/v1/message/{mailpit_id}", timeout=5)
-    r.raise_for_status()
-    body: dict[str, Any] = r.json()
-    return body
-
-
-def mailpit_attachments(api: str, mailpit_id: str) -> list[tuple[dict[str, Any], bytes]]:
-    """Every attachment Mailpit holds for a message, with its downloaded bytes."""
-
-    full = mailpit_body(api, mailpit_id)
-    out = []
-    for part in full.get("Attachments") or []:
-        r = httpx.get(f"{api}/api/v1/message/{mailpit_id}/part/{part['PartID']}", timeout=5)
-        r.raise_for_status()
-        out.append((part, r.content))
-    return out
-
-
 def open_attachment(
     client: TestClient, token: str, draft: dict[str, Any], version: int | None = None
 ) -> httpx2.Response:
@@ -305,11 +284,11 @@ def flow_to_approval(
 # -- the complete flow -----------------------------------------------------------------
 
 
-def test_verified_report_to_draft_to_approval_to_mailpit(
+def test_verified_report_to_draft_to_approval_to_gmail(
     make_client: Callable[..., TestClient],
     actions_db: DbHarness,
     recipient: str,
-    mailpit: tuple[str, int, str],
+    inbox: Inbox,
 ) -> None:
     client = make_client()
     token = login(client, actions_db, FINANCE)
@@ -354,19 +333,17 @@ def test_verified_report_to_draft_to_approval_to_mailpit(
     r = send(client, token, draft, approval["approval_token"])
     assert r.status_code == 202, r.text
     row = wait_outbox(actions_db, draft["action_id"], {"delivered"})
-    assert row.attempts == 1 and row.status_reason == "smtp_accepted"
+    assert row.attempts == 1 and row.status_reason == "gmail_accepted"
     assert row.message_id == f"<{row.execution_key}@eaios.local>"
 
-    (message,) = mailpit_messages(mailpit[2], row.message_id)
-    assert [a["Address"] for a in message["To"]] == [recipient_email(actions_db)]
+    (message,) = inbox.matching(row.message_id)
+    assert message["To"] == recipient_email(actions_db)
     assert message["Subject"] == draft["subject"]
-    full = mailpit_body(mailpit[2], message["ID"])
-    received = full["Text"].replace("\r\n", "\n").strip()
+    received = message.get_body().get_content().strip()
     assert received == draft["body"].strip() and Q1_NET not in received
     # Exactly one attachment: the reviewed PDF, byte for byte.
-    ((part, content),) = mailpit_attachments(mailpit[2], message["ID"])
-    assert part["ContentType"] == "application/pdf"
-    assert part["FileName"] == attachment["filename"]
+    ((name, content),) = _pdf_parts(message)
+    assert name == attachment["filename"]
     assert hashlib.sha256(content).hexdigest() == attachment["sha256"]
 
     final = client.get(f"/api/v1/actions/email-drafts/{draft['action_id']}", headers=auth(token))
@@ -378,7 +355,7 @@ def test_verified_report_to_draft_to_approval_to_mailpit(
         "email.approve:allow:approved",
         "email.send:allow:queued",
         "email.deliver:allow:claimed",
-        "email.deliver:allow:smtp_accepted",
+        "email.deliver:allow:gmail_accepted",
     ):
         assert expected in trail, trail
 
@@ -417,7 +394,7 @@ def test_same_version_can_be_approved_again_after_expiry(
     make_client: Callable[..., TestClient],
     actions_db: DbHarness,
     recipient: str,
-    mailpit: tuple[str, int, str],
+    inbox: Inbox,
 ) -> None:
     client = make_client()
     token, draft, first = flow_to_approval(client, actions_db, recipient)
@@ -436,7 +413,7 @@ def test_same_version_can_be_approved_again_after_expiry(
     assert send(client, token, draft, first["approval_token"]).status_code == 409
     assert send(client, token, draft, second["approval_token"]).status_code == 202
     row = wait_outbox(actions_db, draft["action_id"], {"delivered"})
-    assert len(mailpit_messages(mailpit[2], row.message_id)) == 1
+    assert len(inbox.matching(row.message_id)) == 1
     statuses = (
         owner_exec(
             actions_db,
@@ -453,7 +430,7 @@ def test_reused_approval_is_rejected(
     make_client: Callable[..., TestClient],
     actions_db: DbHarness,
     recipient: str,
-    mailpit: tuple[str, int, str],
+    inbox: Inbox,
 ) -> None:
     client = make_client()
     token, draft, approval = flow_to_approval(client, actions_db, recipient)
@@ -461,7 +438,7 @@ def test_reused_approval_is_rejected(
     again = send(client, token, draft, approval["approval_token"])
     assert again.status_code == 409 and "already used" in again.json()["error"]["message"]
     row = wait_outbox(actions_db, draft["action_id"], {"delivered"})
-    assert len(mailpit_messages(mailpit[2], row.message_id)) == 1
+    assert len(inbox.matching(row.message_id)) == 1
     assert "email.send:deny:approval_used" in audit_reasons(actions_db, draft["action_id"])
 
 
@@ -541,7 +518,7 @@ def test_edit_after_approval_requires_fresh_approval(
     make_client: Callable[..., TestClient],
     actions_db: DbHarness,
     recipient: str,
-    mailpit: tuple[str, int, str],
+    inbox: Inbox,
 ) -> None:
     client = make_client()
     token, draft, old = flow_to_approval(client, actions_db, recipient)
@@ -590,10 +567,10 @@ def test_edit_after_approval_requires_fresh_approval(
     assert send(client, token, v2, fresh["approval_token"]).status_code == 202
     row = wait_outbox(actions_db, draft["action_id"], {"delivered"})
     assert row.version == 2
-    (message,) = mailpit_messages(mailpit[2], row.message_id)
+    (message,) = inbox.matching(row.message_id)
     assert message["Subject"] == "Q1 2026 sales (reviewed)"
-    assert "Reviewed by finance" in mailpit_body(mailpit[2], message["ID"])["Text"]
-    ((_, content),) = mailpit_attachments(mailpit[2], message["ID"])
+    assert "Reviewed by finance" in message.get_body().get_content()
+    ((_, content),) = _pdf_parts(message)
     assert hashlib.sha256(content).hexdigest() == draft["attachment"]["sha256"]
     versions = owner_exec(
         actions_db,
@@ -762,7 +739,7 @@ def test_revocation_after_queueing_blocks_at_dispatch(
     make_client: Callable[..., TestClient],
     actions_db: DbHarness,
     recipient: str,
-    mailpit: tuple[str, int, str],
+    inbox: Inbox,
 ) -> None:
     client = make_client()
     app_state(client).actions.dispatch = None
@@ -773,14 +750,14 @@ def test_revocation_after_queueing_blocks_at_dispatch(
     assert "blocked" in outcomes["deliver"]
     row = outbox(actions_db, draft["action_id"])
     assert row.status == "blocked" and row.status_reason == "recipient_not_authorized"
-    assert row.attempts == 0 and mailpit_messages(mailpit[2], row.message_id) == []
+    assert row.attempts == 0 and inbox.matching(row.message_id) == []
 
 
 def test_cancel_before_dispatch(
     make_client: Callable[..., TestClient],
     actions_db: DbHarness,
     recipient: str,
-    mailpit: tuple[str, int, str],
+    inbox: Inbox,
 ) -> None:
     client = make_client()
     app_state(client).actions.dispatch = None
@@ -792,7 +769,7 @@ def test_cancel_before_dispatch(
     assert r.status_code == 200 and r.json()["status"] == "cancelled"
     app_state(client).action_worker.tick()
     row = outbox(actions_db, draft["action_id"])
-    assert row.status == "cancelled" and mailpit_messages(mailpit[2], row.message_id) == []
+    assert row.status == "cancelled" and inbox.matching(row.message_id) == []
 
 
 def test_owner_revocation_withholds_draft_content(
@@ -833,7 +810,7 @@ def test_crash_after_claim_before_dispatch_is_reconciled_and_sent_once(
     make_client: Callable[..., TestClient],
     actions_db: DbHarness,
     recipient: str,
-    mailpit: tuple[str, int, str],
+    inbox: Inbox,
 ) -> None:
     client = make_client()
     state = app_state(client)
@@ -842,31 +819,31 @@ def test_crash_after_claim_before_dispatch_is_reconciled_and_sent_once(
     assert send(client, token, draft, approval["approval_token"]).status_code == 202
 
     row = wait_outbox(actions_db, draft["action_id"], {"dispatching"})
-    assert row.attempts == 1 and mailpit_messages(mailpit[2], row.message_id) == []
+    assert row.attempts == 1 and inbox.matching(row.message_id) == []
     state.email_delivery.hooks.clear()
     time.sleep(1.2)  # lease (1 s in tests) expires
 
     worker = state.action_worker
     assert worker.tick()["stale"] == ["uncertain"]
     assert outbox(actions_db, draft["action_id"]).status == "uncertain"
-    # No SMTP-start record for attempt 1: it provably never reached SMTP.
+    # No provider-start record for attempt 1: it provably never reached provider.
     assert smtp_attempts(actions_db, row.execution_key) == []
     assert worker.tick()["reconcile"] == ["requeued"]
     assert worker.tick()["deliver"] == ["delivered"]
     row = outbox(actions_db, draft["action_id"])
     assert row.status == "delivered" and row.attempts == 2
     assert smtp_attempts(actions_db, row.execution_key) == [2]
-    assert len(mailpit_messages(mailpit[2], row.message_id)) == 1
+    assert len(inbox.matching(row.message_id)) == 1
     trail = audit_reasons(actions_db, draft["action_id"])
     assert "email.deliver:info:dispatch_lease_expired" in trail
     assert "email.deliver:info:never_reached_smtp_retry" in trail
 
 
-def test_crash_after_mailpit_acceptance_is_reconciled_without_resending(
+def test_crash_after_gmail_acceptance_is_reconciled_without_resending(
     make_client: Callable[..., TestClient],
     actions_db: DbHarness,
     recipient: str,
-    mailpit: tuple[str, int, str],
+    inbox: Inbox,
 ) -> None:
     client = make_client()
     state = app_state(client)
@@ -876,23 +853,23 @@ def test_crash_after_mailpit_acceptance_is_reconciled_without_resending(
 
     row = wait_outbox(actions_db, draft["action_id"], {"dispatching"})
     deadline = time.monotonic() + 10
-    while not mailpit_messages(mailpit[2], row.message_id) and time.monotonic() < deadline:
+    while not inbox.matching(row.message_id) and time.monotonic() < deadline:
         time.sleep(0.05)
-    assert len(mailpit_messages(mailpit[2], row.message_id)) == 1  # accepted, not recorded
+    assert len(inbox.matching(row.message_id)) == 1  # accepted, not recorded
     assert outbox(actions_db, draft["action_id"]).confirmed_at is None
     state.email_delivery.hooks.clear()
     time.sleep(1.2)
 
     worker = state.action_worker
     assert worker.tick()["stale"] == ["uncertain"]
-    assert worker.tick()["reconcile"] == ["delivered"]
+    assert "receipt_missing" in worker.tick()["reconcile"]
     row = outbox(actions_db, draft["action_id"])
-    assert row.status == "delivered" and row.status_reason == "reconciled_found"
-    assert row.attempts == 1 and row.mailpit_id
+    assert row.status == "uncertain" and row.status_reason == "gmail_outcome_unknown"
+    assert row.attempts == 1
     assert worker.tick().get("deliver") is None
-    assert len(mailpit_messages(mailpit[2], row.message_id)) == 1  # never re-sent
+    assert len(inbox.matching(row.message_id)) == 1  # never re-sent
     final = client.get(f"/api/v1/actions/email-drafts/{draft['action_id']}", headers=auth(token))
-    assert final.json()["status"] == "delivered"
+    assert final.json()["status"] == "uncertain"
 
 
 # -- review round 1: access lost after the claim, receipts, lock order ---------------------
@@ -926,14 +903,20 @@ class _NoChatHistory:
 def pre_0023_drafts() -> Iterator[None]:
     """Stand in for workers older than migration 0023 on an older schema: draft versions
     are written and read without the attachment columns, with the hash those workers
-    computed, and approvals without migration 0026's schedule_id. After the upgrade such drafts are exactly the "existing drafts" the current
-    code must still approve and send as plain text."""
+    computed, with no provider binding or standing approval."""
 
     from app.actions import store as action_store
     from app.actions.integrity import version_sha
 
     def insert_version(conn: Any, tenant_id: Any, v: Any) -> None:
-        legacy = dataclasses.replace(v, attachment_sha256=None, attachment_filename=None)
+        legacy = dataclasses.replace(
+            v,
+            attachment_sha256=None,
+            attachment_filename=None,
+            provider=None,
+            sender_email=None,
+            connection_generation=None,
+        )
         legacy = dataclasses.replace(legacy, draft_sha256=version_sha(tenant_id, legacy))
         conn.execute(
             text(
@@ -1004,8 +987,8 @@ def pre_0023_drafts() -> Iterator[None]:
             action_store,
             "_OUTBOX",
             action_store._OUTBOX.replace(
-                "provider, provider_message_id,\n    provider_accepted_at",
-                "'mailpit' AS provider, NULL AS provider_message_id,"
+                "CASE WHEN provider='gmail' THEN 'gmail' ELSE 'retired' END AS provider, provider_message_id,\n    provider_accepted_at",
+                "'retired' AS provider, NULL AS provider_message_id,"
                 " NULL::timestamptz AS provider_accepted_at",
             ),
         )
@@ -1021,6 +1004,17 @@ def pre_0023_drafts() -> Iterator[None]:
         patch.setattr(
             action_store, "_APPROVAL", action_store._APPROVAL.replace(", schedule_id", "")
         )
+
+        def old_outbox(conn: Any, **values: Any) -> None:
+            conn.execute(
+                text(
+                    "INSERT INTO email_outbox (execution_key,tenant_id,action_id,version,approval_id,message_id) VALUES (:execution_key,:tenant_id,:action_id,:version,:approval_id,:message_id)"
+                ),
+                values,
+            )
+
+        patch.setattr(action_store, "insert_outbox", old_outbox)
+        patch.setattr(gate, "capability", lambda *a, **kw: None)
         yield
 
 
@@ -1038,7 +1032,7 @@ def test_access_lost_after_claim_blocks_the_smtp_handoff(
     make_client: Callable[..., TestClient],
     actions_db: DbHarness,
     recipient: str,
-    mailpit: tuple[str, int, str],
+    inbox: Inbox,
     who: str,
 ) -> None:
     client = make_client()
@@ -1061,22 +1055,22 @@ def test_access_lost_after_claim_blocks_the_smtp_handoff(
     final = outbox(actions_db, draft["action_id"])
     expected = "source_access_revoked" if who == FINANCE else "recipient_not_authorized"
     assert final.status == "blocked" and final.status_reason == expected
-    assert final.attempts == 1 and final.smtp_accepted_at is None
-    assert mailpit_messages(mailpit[2], row.message_id) == []  # Mailpit received nothing
+    assert final.attempts == 1 and final.provider_accepted_at is None
+    assert inbox.matching(row.message_id) == []  # Gmail received nothing
     assert f"email.deliver:deny:{expected}" in audit_reasons(actions_db, draft["action_id"])
 
 
 class RevokeDuringSmtp:
-    """Starts a revocation while the handoff is talking SMTP and checks it is held back
+    """Starts a revocation while the handoff is calling the provider and checks it is held back
     by the handoff's policy-epoch lock until the outcome is recorded."""
 
-    def __init__(self, inner: SmtpMailer, db: DbHarness) -> None:
+    def __init__(self, inner: Inbox, db: DbHarness) -> None:
         self.inner, self.db = inner, db
         self.thread: threading.Thread | None = None
         self.blocked_during_smtp = False
         self.membership_during_smtp: int | None = None
 
-    def send(self, message: EmailMessage, sender: str, recipient: str) -> Accepted:
+    def send(self, message: EmailMessage, token: str) -> Any:
         self.thread = threading.Thread(
             target=_membership, args=(self.db, RECIPIENT, False), daemon=True
         )
@@ -1084,7 +1078,7 @@ class RevokeDuringSmtp:
         self.thread.join(0.5)
         self.blocked_during_smtp = self.thread.is_alive()
         self.membership_during_smtp = _membership_count(self.db, RECIPIENT)
-        return self.inner.send(message, sender, recipient)
+        return self.inner.send(message, token)
 
 
 def _membership_count(db: DbHarness, ref: str) -> int:
@@ -1102,10 +1096,9 @@ def test_revocation_during_the_handoff_waits_until_the_outcome_is_recorded(
     make_client: Callable[..., TestClient],
     actions_db: DbHarness,
     recipient: str,
-    mailpit: tuple[str, int, str],
+    inbox: Inbox,
 ) -> None:
-    host, port, api = mailpit
-    mailer = RevokeDuringSmtp(SmtpMailer(host, port, 5), actions_db)
+    mailer = RevokeDuringSmtp(inbox, actions_db)
     client = make_client(mailer=mailer)
     delivery = app_state(client).email_delivery
     _, _draft, row = queued(client, actions_db, recipient)
@@ -1114,7 +1107,7 @@ def test_revocation_during_the_handoff_waits_until_the_outcome_is_recorded(
         assert delivery.deliver(row.execution_key, row.tenant_id) == "delivered"
         assert mailer.thread is not None
         mailer.thread.join(10)
-        # While SMTP ran, the revocation had not committed (it waited on the lock)...
+        # While provider ran, the revocation had not committed (it waited on the lock)...
         assert mailer.membership_during_smtp == 1
         assert mailer.blocked_during_smtp
         # ...and it committed once the outcome was recorded.
@@ -1122,24 +1115,7 @@ def test_revocation_during_the_handoff_waits_until_the_outcome_is_recorded(
         assert _membership_count(actions_db, RECIPIENT) == 0
     finally:
         _membership(actions_db, RECIPIENT, present=True)
-    assert len(mailpit_messages(api, row.message_id)) == 1
-
-
-class CountingMailer:
-    """The real SMTP mailer, counting every SMTP attempt the application makes."""
-
-    def __init__(self, inner: SmtpMailer) -> None:
-        self.inner, self.calls = inner, 0
-        self.last_failure: str | None = None
-
-    def send(self, message: EmailMessage, sender: str, recipient: str) -> Accepted:
-        self.calls += 1
-        self.last_failure = None
-        try:
-            return self.inner.send(message, sender, recipient)
-        except NotSent as exc:
-            self.last_failure = str(exc)
-            raise
+    assert len(inbox.matching(row.message_id)) == 1
 
 
 def smtp_attempts(db: DbHarness, execution_key: Any) -> list[int]:
@@ -1152,142 +1128,11 @@ def smtp_attempts(db: DbHarness, execution_key: Any) -> list[int]:
     )
 
 
-def test_receipt_deleted_after_acceptance_stays_uncertain_and_is_never_resent(
-    make_client: Callable[..., TestClient],
-    actions_db: DbHarness,
-    recipient: str,
-    mailpit: tuple[str, int, str],
-) -> None:
-    """Mailpit accepts the email, the worker crashes before recording confirmation, and
-    only that email is deleted from Mailpit (other messages, including older receipts,
-    are untouched). Absence no longer proves the attempt never reached SMTP, so the
-    delivery stays uncertain and no second SMTP attempt is made."""
-
-    host, port, api = mailpit
-    mailer = CountingMailer(SmtpMailer(host, port, 5))
-    client = make_client(mailer=mailer)
-    # An earlier, confirmed delivery whose receipt stays in Mailpit throughout.
-    _, _, earlier = queued(client, actions_db, recipient)
-    delivery = app_state(client).email_delivery
-    assert delivery.deliver(earlier.execution_key, earlier.tenant_id) == "delivered"
-
-    _, draft, row = queued(client, actions_db, recipient)
-    delivery.hooks["after_accept"] = _crash
-    try:
-        with pytest.raises(SimulatedCrash):
-            delivery.deliver(row.execution_key, row.tenant_id)
-    finally:
-        delivery.hooks.clear()
-    assert mailer.calls == 2
-    assert smtp_attempts(actions_db, row.execution_key) == [1]
-    deadline = time.monotonic() + 10
-    while not mailpit_messages(api, row.message_id) and time.monotonic() < deadline:
-        time.sleep(0.05)
-    (accepted,) = mailpit_messages(api, row.message_id)
-    assert outbox(actions_db, draft["action_id"]).confirmed_at is None
-
-    # Delete only that email.
-    deleted = httpx.request(
-        "DELETE", f"{api}/api/v1/messages", json={"IDs": [accepted["ID"]]}, timeout=5
-    )
-    deleted.raise_for_status()
-    assert mailpit_messages(api, row.message_id) == []
-    assert len(mailpit_messages(api, earlier.message_id)) == 1
-
-    time.sleep(1.2)  # lease expires
-    worker = app_state(client).action_worker
-    try:
-        assert worker.tick()["stale"] == ["uncertain"]
-        for _ in range(3):
-            assert worker.tick()["reconcile"] == ["receipt_missing"]
-        final = outbox(actions_db, draft["action_id"])
-        assert final.status == "uncertain"
-        assert final.status_reason == "receipt_missing_after_smtp"
-        assert final.attempts == 1 and final.confirmed_at is None
-        assert mailer.calls == 2  # no second SMTP attempt
-        assert smtp_attempts(actions_db, row.execution_key) == [1]
-        assert mailpit_messages(api, row.message_id) == []
-        shown = client.get(
-            f"/api/v1/actions/email-drafts/{draft['action_id']}",
-            headers=auth(login(client, actions_db, FINANCE)),
-        ).json()
-        assert shown["status"] == "uncertain"
-        assert shown["status_reason"] == "receipt_missing_after_smtp"
-        trail = audit_reasons(actions_db, draft["action_id"])
-        assert trail.count("email.deliver:info:receipt_missing_after_smtp") == 1
-    finally:
-        # Operator resolution so later tests' scheduler passes are not affected.
-        owner_exec(
-            actions_db,
-            "UPDATE email_outbox SET status = 'failed', status_reason = 'test_cleanup'"
-            " WHERE execution_key = :k",
-            {"k": row.execution_key},
-        )
-
-
-def _restart_command() -> str:
-    """The configured Mailpit restart command, or skip/fail. Called before the test
-    creates any state: skipping after a crashed delivery would leave a stale
-    ``dispatching`` row that later reconciliation passes in this module pick up."""
-
-    command = os.environ.get("TEST_MAILPIT_RESTART_CMD")
-    if not command:
-        message = "TEST_MAILPIT_RESTART_CMD is required for the Mailpit restart test"
-        if os.environ.get("EAIOS_REQUIRE_MAILPIT_RESTART") == "1":
-            pytest.fail(message)
-        pytest.skip(message)
-    return command
-
-
-def _restart_mailpit(api: str, command: str) -> None:
-    subprocess.run(shlex.split(command), check=True, capture_output=True, timeout=60)  # noqa: S603
-    deadline = time.monotonic() + 60
-    while time.monotonic() < deadline:
-        try:
-            if httpx.get(f"{api}/api/v1/info", timeout=2).status_code == 200:
-                return
-        except httpx.HTTPError:
-            pass
-        time.sleep(0.5)
-    raise AssertionError("Mailpit did not come back")
-
-
-def test_mailpit_restart_after_acceptance_keeps_the_receipt(
-    make_client: Callable[..., TestClient],
-    actions_db: DbHarness,
-    recipient: str,
-    mailpit: tuple[str, int, str],
-) -> None:
-    """Mailpit accepts the message, the worker dies before recording it, Mailpit and the
-    application both restart: the persisted receipt is found and nothing is re-sent."""
-
-    restart = _restart_command()
-    client = make_client()
-    _, draft, row = queued(client, actions_db, recipient)
-    delivery = app_state(client).email_delivery
-    delivery.hooks["after_accept"] = _crash
-    with pytest.raises(SimulatedCrash):
-        delivery.deliver(row.execution_key, row.tenant_id)
-    assert len(mailpit_messages(mailpit[2], row.message_id)) == 1
-    assert outbox(actions_db, draft["action_id"]).status == "dispatching"
-
-    _restart_mailpit(mailpit[2], restart)
-    restarted = make_client()  # a new application process
-    time.sleep(1.2)
-    worker = app_state(restarted).action_worker
-    assert worker.tick()["stale"] == ["uncertain"]
-    assert worker.tick()["reconcile"] == ["delivered"]
-    final = outbox(actions_db, draft["action_id"])
-    assert final.status == "delivered" and final.status_reason == "reconciled_found"
-    assert final.attempts == 1
-    assert len(mailpit_messages(mailpit[2], row.message_id)) == 1
-
-
 def test_cancel_waits_for_the_claim_instead_of_deadlocking(
     make_client: Callable[..., TestClient],
     actions_db: DbHarness,
     recipient: str,
-    mailpit: tuple[str, int, str],
+    inbox: Inbox,
 ) -> None:
     """Deterministic interleaving: the claim holds the action and outbox locks while a
     cancel starts. The cancel waits on the action lock (same order), then reports that
@@ -1321,14 +1166,14 @@ def test_cancel_waits_for_the_claim_instead_of_deadlocking(
     assert outcome == "delivered"
     (result,) = results
     assert getattr(result, "code", None) in ("action_locked", "too_late"), result
-    assert len(mailpit_messages(mailpit[2], row.message_id)) == 1
+    assert len(inbox.matching(row.message_id)) == 1
 
 
 def test_cancel_racing_dispatch_is_consistent(
     make_client: Callable[..., TestClient],
     actions_db: DbHarness,
     recipient: str,
-    mailpit: tuple[str, int, str],
+    inbox: Inbox,
 ) -> None:
     client = make_client()
     state = app_state(client)
@@ -1372,7 +1217,7 @@ def test_cancel_racing_dispatch_is_consistent(
             t.join(30)
         assert not isinstance(out["deliver"], Exception), out
         final = outbox(actions_db, draft["action_id"])
-        sent = len(mailpit_messages(mailpit[2], row.message_id))
+        sent = len(inbox.matching(row.message_id))
         if final.status == "cancelled":
             assert sent == 0 and out["deliver"] == "not_pending:cancelled"
             assert getattr(out["cancel"], "status", None) == "cancelled"
@@ -1381,57 +1226,11 @@ def test_cancel_racing_dispatch_is_consistent(
             assert getattr(out["cancel"], "code", None) in ("action_locked", "too_late")
 
 
-class AcceptThenTimeout:
-    """Hands the message to the real Mailpit, then reports a timeout waiting for the
-    reply: the classic ambiguous SMTP outcome."""
-
-    def __init__(self, inner: SmtpMailer) -> None:
-        self.inner = inner
-
-    def send(self, message: EmailMessage, sender: str, recipient: str) -> Accepted:
-        self.inner.send(message, sender, recipient)
-        raise Ambiguous("TimeoutError after DATA")
-
-
-class ClosedMailpit(MailpitLookup):
-    def __init__(self) -> None:
-        super().__init__("http://127.0.0.1:9", timeout=0.5)
-
-
-def test_ambiguous_smtp_outcome_is_uncertain_and_never_blindly_retried(
-    make_client: Callable[..., TestClient],
-    actions_db: DbHarness,
-    recipient: str,
-    mailpit: tuple[str, int, str],
-) -> None:
-    host, port, api = mailpit
-    client = make_client(
-        mailer=AcceptThenTimeout(SmtpMailer(host, port, 5)), lookup=ClosedMailpit()
-    )
-    token, draft, approval = flow_to_approval(client, actions_db, recipient)
-    assert send(client, token, draft, approval["approval_token"]).status_code == 202
-    row = wait_outbox(actions_db, draft["action_id"], {"uncertain"})
-    assert row.status_reason == "smtp_ambiguous" and row.uncertain_since is not None
-    shown = client.get(f"/api/v1/actions/email-drafts/{draft['action_id']}", headers=auth(token))
-    assert shown.json()["status"] == "uncertain"
-
-    worker = app_state(client).action_worker
-    # Mailpit's API is unreachable: the send stays uncertain; nothing is retried.
-    for _ in range(3):
-        assert worker.tick()["reconcile"] == ["unavailable"]
-    assert outbox(actions_db, draft["action_id"]).status == "uncertain"
-    assert len(mailpit_messages(api, row.message_id)) == 1
-
-    worker.delivery.lookup = MailpitLookup(api)  # the API comes back
-    assert worker.tick()["reconcile"] == ["delivered"]
-    assert len(mailpit_messages(api, row.message_id)) == 1
-
-
 def test_duplicate_delivery_attempts_are_no_ops(
     make_client: Callable[..., TestClient],
     actions_db: DbHarness,
     recipient: str,
-    mailpit: tuple[str, int, str],
+    inbox: Inbox,
 ) -> None:
     client = make_client()
     app_state(client).actions.dispatch = None
@@ -1444,16 +1243,16 @@ def test_duplicate_delivery_attempts_are_no_ops(
             pool.map(lambda _: delivery.deliver(row.execution_key, row.tenant_id), range(4))
         )
     assert outcomes.count("delivered") == 1, outcomes
-    assert len(mailpit_messages(mailpit[2], row.message_id)) == 1
+    assert len(inbox.matching(row.message_id)) == 1
 
 
-def test_unreachable_smtp_before_data_is_retried_safely(
+def test_gmail_failure_before_handoff_is_retried_safely(
     make_client: Callable[..., TestClient],
     actions_db: DbHarness,
     recipient: str,
-    mailpit: tuple[str, int, str],
+    inbox: Inbox,
 ) -> None:
-    client = make_client(mailer=SmtpMailer("127.0.0.1", 9, 0.5))
+    client = make_client(mailer=FirstAttemptNotSent(inbox))
     delivery = app_state(client).email_delivery
     token, draft, approval = flow_to_approval(client, actions_db, recipient)
     assert send(client, token, draft, approval["approval_token"]).status_code == 202
@@ -1462,11 +1261,11 @@ def test_unreachable_smtp_before_data_is_retried_safely(
         time.sleep(0.05)
     row = wait_outbox(actions_db, draft["action_id"], {"pending"})
     assert row.status_reason == "not_sent_retry" and row.attempts == 1
-    delivery.mailer = SmtpMailer(mailpit[0], mailpit[1], 5)
+    delivery.gmail = inbox
     assert app_state(client).action_worker.tick()["deliver"] == ["delivered"]
-    (message,) = mailpit_messages(mailpit[2], row.message_id)
+    (message,) = inbox.matching(row.message_id)
     # The retry carried the approved attachment, not a re-rendered one.
-    ((_, content),) = mailpit_attachments(mailpit[2], message["ID"])
+    ((_, content),) = _pdf_parts(message)
     assert hashlib.sha256(content).hexdigest() == draft["attachment"]["sha256"]
 
 
@@ -1514,7 +1313,7 @@ def test_scheduled_briefing_produces_a_draft_and_never_sends_without_approval(
     make_client: Callable[..., TestClient],
     actions_db: DbHarness,
     recipient: str,
-    mailpit: tuple[str, int, str],
+    inbox: Inbox,
 ) -> None:
     client = make_client()
     token = login(client, actions_db, FINANCE)
@@ -1547,15 +1346,8 @@ def test_scheduled_briefing_produces_a_draft_and_never_sends_without_approval(
     assert datetime.fromisoformat(mine["next_run_at"]) > datetime.now(UTC)
     assert len(mine["occurrences"]) == 1
 
-    # Sending needs an approval like any other draft.
-    r = send(client, token, draft, secrets.token_urlsafe(32))
-    assert r.status_code == 409
-    approval = approve(client, token, draft)
-    assert send(client, token, draft, approval["approval_token"]).status_code == 202
-    row = wait_outbox(actions_db, action, {"delivered"})
-    (message,) = mailpit_messages(mailpit[2], row.message_id)
-    ((_, content),) = mailpit_attachments(mailpit[2], message["ID"])
-    assert hashlib.sha256(content).hexdigest() == draft["attachment"]["sha256"]
+    assert draft["provider"] == "draft"
+    assert inbox.messages == []
 
 
 def test_scheduled_briefing_reloads_permissions_at_run_time(
@@ -1685,103 +1477,14 @@ def test_clock_rule_runs_at_the_next_local_time(
     assert listed["occurrences"][0]["email_status"] == "draft"
 
 
-def test_auto_send_task_emails_the_report_without_a_review(
-    make_client: Callable[..., TestClient],
-    actions_db: DbHarness,
-    recipient: str,
-    mailpit: tuple[str, int, str],
+def test_auto_send_is_rejected(
+    actions_db: DbHarness, make_client: Callable[..., TestClient], recipient: str
 ) -> None:
     client = make_client()
     token = login(client, actions_db, FINANCE)
-    r = create_task(client, token, recipient_user_id=recipient, auto_send=True)
-    assert r.status_code == 201, r.text
-    task = r.json()
-    assert task["auto_send"] is True
-    make_due(actions_db, task["schedule_id"])
-    occ = run_schedule(client, actions_db, task["schedule_id"])
-    assert occ.status == "sent" and occ.status_reason == "queued_auto_send"
-    action = str(occ.action_id)
-    # The standing approval: bound to the task, not to a session, already consumed.
-    approval = owner_exec(
-        actions_db,
-        "SELECT session_id, schedule_id, status, actor_user_id FROM email_approvals"
-        " WHERE action_id = :a",
-        {"a": action},
-    ).one()
-    assert approval.session_id is None and str(approval.schedule_id) == task["schedule_id"]
-    assert approval.status == "consumed"
-    assert str(approval.actor_user_id) == user_id(actions_db, FINANCE)
-    app_state(client).action_worker.tick()
-    row = wait_outbox(actions_db, action, {"delivered"})
-    (message,) = mailpit_messages(mailpit[2], row.message_id)
-    assert message["To"][0]["Address"] == recipient_email(actions_db)
-    ((_, content),) = mailpit_attachments(mailpit[2], message["ID"])
-    assert Q1_NET in pdf_text(content)
-    assert "email.send:allow:queued_auto_send" in audit_reasons(actions_db, action)
-    # Saving the task was recorded as the owner's approval, with the session it came from.
-    given = owner_exec(
-        actions_db,
-        "SELECT details FROM audit_events WHERE action = 'briefing.auto_send'"
-        " AND details->>'schedule_id' = :s",
-        {"s": task["schedule_id"]},
-    ).scalar_one()
-    assert given["session_id"]
-
-
-def test_auto_send_stops_at_review_when_sending_is_no_longer_allowed(
-    make_client: Callable[..., TestClient], actions_db: DbHarness, recipient: str
-) -> None:
-    client = make_client()
-    token = login(client, actions_db, FINANCE)
-    task = create_task(client, token, recipient_user_id=recipient, auto_send=True).json()
-    tenant = actions_db.foundation.tenants["niletech"].id
-    connectors = owner_exec(
-        actions_db,
-        "SELECT enabled_connectors FROM tenant_settings WHERE tenant_id = :t",
-        {"t": tenant},
-    ).scalar_one()
-    owner_exec(
-        actions_db,
-        "UPDATE tenant_settings SET enabled_connectors = array_remove(enabled_connectors,"
-        " 'mailpit') WHERE tenant_id = :t",
-        {"t": tenant},
-    )
-    try:
-        make_due(actions_db, task["schedule_id"])
-        occ = run_schedule(client, actions_db, task["schedule_id"])
-    finally:
-        owner_exec(
-            actions_db,
-            "UPDATE tenant_settings SET enabled_connectors = :c WHERE tenant_id = :t",
-            {"c": list(connectors), "t": tenant},
-        )
-    assert occ.status == "review"
-    assert occ.status_reason == "auto_send_stopped:connector_disabled"
-    assert outbox(actions_db, str(occ.action_id)) is None
     assert (
-        owner_exec(
-            actions_db,
-            "SELECT count(*) FROM email_approvals WHERE action_id = :a",
-            {"a": str(occ.action_id)},
-        ).scalar_one()
-        == 0
+        create_task(client, token, recipient_user_id=recipient, auto_send=True).status_code == 422
     )
-
-
-def test_standing_approval_cannot_be_used_by_the_send_endpoint(
-    make_client: Callable[..., TestClient], actions_db: DbHarness, recipient: str
-) -> None:
-    """The token of a standing approval is never handed out; a session send of an
-    auto-sent draft finds nothing to use."""
-
-    client = make_client()
-    token = login(client, actions_db, FINANCE)
-    task = create_task(client, token, recipient_user_id=recipient, auto_send=True).json()
-    make_due(actions_db, task["schedule_id"])
-    occ = run_schedule(client, actions_db, task["schedule_id"])
-    draft = client.get(f"/api/v1/actions/email-drafts/{occ.action_id}", headers=auth(token)).json()
-    assert draft["status"] in {"queued", "sending", "delivered"}
-    assert send(client, token, draft, secrets.token_urlsafe(32)).status_code == 409
 
 
 def test_my_manager_is_resolved_at_each_run(
@@ -1871,7 +1574,7 @@ def test_run_now_pause_resume_edit_and_delete(
     r = client.patch(base, json={"question": "What is the leave policy?"}, headers=auth(token))
     assert r.status_code == 422 and r.json()["error"]["code"] == "unsupported_question"
     r = client.patch(base, json={"auto_send": True}, headers=auth(token))
-    assert r.status_code == 200 and r.json()["auto_send"] is True
+    assert r.status_code == 422
 
     # Delete: gone from the list, never runs, rows kept for the audit trail.
     assert client.delete(base, headers=auth(token)).status_code == 204
@@ -1998,7 +1701,7 @@ def test_migration_0012_upgrades_and_downgrades_cleanly() -> None:
         owner_exec(
             db,
             "UPDATE tenant_settings SET enabled_packs = enabled_packs || ARRAY['actions'],"
-            " enabled_connectors = enabled_connectors || ARRAY['mailpit']",
+            " enabled_connectors = enabled_connectors || ARRAY['gmail']",
         )
         config = Config("alembic.ini")
         config.attributes["url"] = db.owner_url
@@ -2019,19 +1722,15 @@ def test_migration_0012_upgrades_and_downgrades_cleanly() -> None:
 
 
 def test_upgrade_treats_pre_0014_attempts_as_possibly_sent(
-    stub_http_url: str, mailpit: tuple[str, int, str]
+    stub_http_url: str, inbox: Inbox
 ) -> None:
-    """Attempts made by workers older than 0014 left no SMTP-start record. After the
-    upgrade they must count as possibly sent: delivered if Mailpit still has the
-    receipt, otherwise uncertain with no further SMTP call. A send that never had an
-    attempt is still delivered normally."""
+    """Old queues cannot be redirected to a connected Gmail account."""
 
     from app.business_data.loader import import_sales_dataset
     from app.business_data.model import normalize
     from app.business_data.source import verify_vendored
     from tests.integration.conftest import migrate
 
-    host, port, api = mailpit
     with disposable_database(seed=True, revision="0013_mail_receipt_canaries") as db:
         source = verify_vendored()
         import_sales_dataset(db.owner_engine, source, normalize(source), environment="test")
@@ -2040,9 +1739,6 @@ def test_upgrade_treats_pre_0014_attempts_as_possibly_sent(
         settings = report_settings(
             db,
             stub_http_url,
-            SMTP_HOST=host,
-            SMTP_PORT=port,
-            MAILPIT_API_URL=api,
             EMAIL_DISPATCH_LEASE_SECONDS=1,
         )
 
@@ -2084,22 +1780,7 @@ def test_upgrade_treats_pre_0014_attempts_as_possibly_sent(
                 " status_reason = 'smtp_ambiguous', uncertain_since = now(),"
                 " claimed_at = now() - interval '1 hour' WHERE execution_key = :k",
             )
-        # Mailpit accepted that one before the old worker could record it.
-        SmtpMailer(host, port, 5).send(
-            build_message(
-                sender="Enterprise AI OS <no-reply@eaios.local>",
-                recipient=recipient_email(db),
-                subject="pre-0014 attempt",
-                body="accepted by Mailpit, never confirmed by the app",
-                message_id=rows["uncertain_received"].message_id,
-            ),
-            "no-reply@eaios.local",
-            recipient_email(db),
-        )
         possibly_sent = ("dispatching", "requeued", "uncertain_received", "uncertain_lost")
-        for case in possibly_sent:
-            if case != "uncertain_received":
-                assert mailpit_messages(api, rows[case].message_id) == []
 
         migrate(db, "head")
 
@@ -2114,23 +1795,17 @@ def test_upgrade_treats_pre_0014_attempts_as_possibly_sent(
         records = {case: smtp_attempts(db, rows[case].execution_key) for case in rows}
         assert state("fresh").status == "pending"
 
-        mailer = CountingMailer(SmtpMailer(host, port, 5))
-        with TestClient(create_app(settings, mailer=mailer)) as new:
+        with TestClient(create_app(settings)) as new:
             worker = app_state(new).action_worker
+            worker.delivery.gmail = inbox
             for _ in range(3):
                 worker.tick()
-        assert mailer.calls == 1  # only the send that never had an attempt
-        assert state("fresh").status == "delivered"
-        assert len(mailpit_messages(api, rows["fresh"].message_id)) == 1
-        received = state("uncertain_received")
-        assert (received.status, received.status_reason) == ("delivered", "reconciled_found")
-        assert len(mailpit_messages(api, rows["uncertain_received"].message_id)) == 1
-        for case in ("dispatching", "requeued", "uncertain_lost"):
+        assert inbox.messages == []
+        assert state("fresh").status == "blocked"
+        for case in possibly_sent:
             final = state(case)
             assert final.status == "uncertain", case
-            assert final.status_reason == "receipt_missing_after_smtp", case
             assert final.attempts == 1, case  # no new attempt
-            assert mailpit_messages(api, rows[case].message_id) == [], case
         # What the migration itself did (checked after the behaviour above).
         for case in possibly_sent:
             assert records[case] == [1], case
@@ -2151,39 +1826,8 @@ def test_upgrade_treats_pre_0014_attempts_as_possibly_sent(
 SCAN_LIMIT = 50  # uncertain sends per action_work_due() call
 
 
-class RecordingLookup:
-    """Mailpit lookups in call order. ``on_find`` may hide a receipt or fail."""
-
-    def __init__(self, inner: MailpitLookup, on_find: Callable[[str], bool]) -> None:
-        self.inner, self.on_find, self.seen = inner, on_find, list[str]()
-
-    def find(self, message_id: str, recipient: str) -> str | None:
-        self.seen.append(message_id)
-        return self.inner.find(message_id, recipient) if self.on_find(message_id) else None
-
-    def take(self) -> list[str]:
-        seen, self.seen = self.seen, []
-        return seen
-
-
-@contextmanager
-def resolved_afterwards(db: DbHarness) -> Iterator[None]:
-    """Resolve this test's uncertain sends so later scheduler passes are not affected."""
-
-    clean = "SELECT count(*) FROM email_outbox WHERE status = 'uncertain'"
-    assert owner_exec(db, clean).scalar_one() == 0
-    try:
-        yield
-    finally:
-        owner_exec(
-            db,
-            "UPDATE email_outbox SET status = 'failed', status_reason = 'test_cleanup'"
-            " WHERE status IN ('pending', 'uncertain')",
-        )
-
-
 def add_uncertain(db: DbHarness, template: Any, count: int) -> list[str]:
-    """``count`` sends that reached SMTP and have no receipt, copied from a real queued
+    """``count`` sends that reached provider and have no receipt, copied from a real queued
     send, oldest first. All are newer than any uncertain send already there. Returns
     their Message-IDs in order."""
 
@@ -2241,256 +1885,6 @@ def template_send(client: TestClient, db: DbHarness, to: str) -> Any:
     return row
 
 
-def test_uncertain_sends_beyond_the_first_batch_are_reconciled_and_never_resent(
-    make_client: Callable[..., TestClient],
-    actions_db: DbHarness,
-    recipient: str,
-    mailpit: tuple[str, int, str],
-) -> None:
-    """60 emails that Mailpit really accepted but whose outcome the app lost. The receipts
-    of the 50 oldest stay missing, which used to fill every scan for good."""
-
-    host, port, api = mailpit
-    total, tail_size = SCAN_LIMIT + 10, 10
-    mailer = CountingMailer(SmtpMailer(host, port, 15))
-    client = make_client(mailer=AcceptThenTimeout(mailer))  # type: ignore[arg-type]
-    state = app_state(client)
-    state.actions.dispatch = None
-    worker, delivery = state.action_worker, state.email_delivery
-    token = login(client, actions_db, FINANCE)
-    run_id = publish_q1(client, token)
-
-    with resolved_afterwards(actions_db):
-        rows = []
-        for _ in range(total):
-            draft = create_draft(client, token, run_id, recipient)
-            approval = approve(client, token, draft)
-            assert send(client, token, draft, approval["approval_token"]).status_code == 202
-            row = outbox(actions_db, draft["action_id"])
-            result = delivery.deliver(row.execution_key, row.tenant_id)
-            assert result == "ambiguous", (mailer.calls, result, mailer.last_failure)
-            rows.append(row)
-        assert mailer.calls == total
-        ids = [row.message_id for row in rows]
-        first, tail = ids[:SCAN_LIMIT], ids[SCAN_LIMIT:]
-        missing = set(first)
-        lookup = RecordingLookup(MailpitLookup(api), lambda m: m not in missing)
-        delivery.lookup = lookup
-
-        # Scan 1: exactly one batch, the oldest sends, all without a receipt.
-        assert worker.tick() == {"reconcile": ["receipt_missing"] * SCAN_LIMIT}
-        assert lookup.take() == first
-        # Scan 2: the tail goes first and is resolved; the rest of the batch is retries.
-        assert worker.tick() == {
-            "reconcile": ["delivered"] * tail_size + ["receipt_missing"] * (SCAN_LIMIT - tail_size)
-        }
-        assert lookup.take() == tail + first[: SCAN_LIMIT - tail_size]
-        # Scan 3: the misses keep rotating, starting with those scan 2 had no room for.
-        worker.tick()
-        assert lookup.take() == first[-tail_size:] + first[:-tail_size]
-
-        finals = [outbox(actions_db, str(row.action_id)) for row in rows]
-        for final in finals[:SCAN_LIMIT]:
-            assert final.status == "uncertain"
-            assert final.status_reason == "receipt_missing_after_smtp"
-        for final in finals[SCAN_LIMIT:]:
-            assert (final.status, final.status_reason) == ("delivered", "reconciled_found")
-            assert final.reconcile_checks == 1
-        # Receipts that turn up later are still found.
-        missing.clear()
-        assert worker.tick() == {"reconcile": ["delivered"] * SCAN_LIMIT}
-        assert worker.tick() == {}
-
-        # No email was handed to SMTP a second time.
-        assert mailer.calls == total
-        for row in rows:
-            assert outbox(actions_db, str(row.action_id)).attempts == 1
-            assert smtp_attempts(actions_db, row.execution_key) == [1]
-            assert len(mailpit_messages(api, row.message_id)) == 1
-
-
-@pytest.mark.parametrize("failure", [RuntimeError("bad row"), MailpitUnavailable("down")])
-def test_failing_lookups_do_not_hold_the_front_of_the_scan(
-    make_client: Callable[..., TestClient],
-    actions_db: DbHarness,
-    recipient: str,
-    mailpit: tuple[str, int, str],
-    failure: Exception,
-) -> None:
-    client = make_client()
-    worker = app_state(client).action_worker
-    template = template_send(client, actions_db, recipient)
-    with resolved_afterwards(actions_db):
-        ids = add_uncertain(actions_db, template, SCAN_LIMIT + 5)
-        failing = set(ids[:SCAN_LIMIT])
-
-        def fail(message_id: str) -> bool:
-            if message_id in failing:
-                raise failure
-            return True
-
-        worker.delivery.lookup = lookup = RecordingLookup(MailpitLookup(mailpit[2]), fail)
-        outcome = "unavailable" if isinstance(failure, MailpitUnavailable) else "error"
-        assert worker.tick() == {"reconcile": [outcome] * SCAN_LIMIT}
-        assert lookup.take() == ids[:SCAN_LIMIT]
-        assert worker.tick()["reconcile"][:5] == ["receipt_missing"] * 5
-        assert lookup.take() == ids[SCAN_LIMIT:] + ids[: SCAN_LIMIT - 5]
-
-
-def test_new_uncertain_sends_do_not_starve_older_ones(
-    make_client: Callable[..., TestClient],
-    actions_db: DbHarness,
-    recipient: str,
-    mailpit: tuple[str, int, str],
-) -> None:
-    """A full batch of new arrivals before every scan: a send already tried once is still
-    tried again, because arrivals queue behind it."""
-
-    client = make_client()
-    worker = app_state(client).action_worker
-    template = template_send(client, actions_db, recipient)
-    with resolved_afterwards(actions_db):
-        worker.delivery.lookup = lookup = RecordingLookup(MailpitLookup(mailpit[2]), lambda _: True)
-        (old,) = add_uncertain(actions_db, template, 1)
-        worker.tick()
-        assert lookup.take() == [old]
-        for _ in range(2):
-            arrivals = add_uncertain(actions_db, template, SCAN_LIMIT)
-            worker.tick()
-            assert lookup.take() == [old, *arrivals[:-1]]
-            owner_exec(
-                actions_db,
-                "UPDATE email_outbox SET status = 'failed' WHERE message_id = ANY(:m)",
-                {"m": arrivals},
-            )
-
-
-def test_interrupted_reconciliation_resumes_after_the_row_it_died_on(
-    make_client: Callable[..., TestClient],
-    actions_db: DbHarness,
-    recipient: str,
-    mailpit: tuple[str, int, str],
-) -> None:
-    client = make_client()
-    worker = app_state(client).action_worker
-    template = template_send(client, actions_db, recipient)
-    with resolved_afterwards(actions_db):
-        ids = add_uncertain(actions_db, template, SCAN_LIMIT + 5)
-        deadly = {ids[2]}
-
-        def die(message_id: str) -> bool:
-            if message_id in deadly:
-                raise SimulatedCrash(message_id)
-            return True
-
-        worker.delivery.lookup = lookup = RecordingLookup(MailpitLookup(mailpit[2]), die)
-        with pytest.raises(SimulatedCrash):
-            worker.tick()
-        assert lookup.take() == ids[:3]
-        # The next pass carries on behind the row that killed the worker.
-        worker.tick()
-        assert lookup.take() == ids[3 : 3 + SCAN_LIMIT]
-        deadly.clear()
-        worker.tick()
-        assert lookup.take()[:5] == ids[3 + SCAN_LIMIT :] + ids[:3]
-
-
-def test_overlapping_reconciliation_passes_do_not_repeat_each_others_lookups(
-    make_client: Callable[..., TestClient],
-    actions_db: DbHarness,
-    recipient: str,
-    mailpit: tuple[str, int, str],
-) -> None:
-    """Beat starts a second pass while the first is still in its first lookup."""
-
-    client = make_client()
-    worker = app_state(client).action_worker
-    template = template_send(client, actions_db, recipient)
-    with resolved_afterwards(actions_db):
-        ids = add_uncertain(actions_db, template, SCAN_LIMIT + 5)
-        second: list[dict[str, list[str]]] = []
-
-        def overlap(_: str) -> bool:
-            if not second:
-                second.append({})  # only once, not for the second pass's own lookups
-                second[0] = worker.tick()
-            return True
-
-        worker.delivery.lookup = lookup = RecordingLookup(MailpitLookup(mailpit[2]), overlap)
-        outcomes = worker.tick()
-        # The second pass took over the 49 rows the first had not reached, plus the next.
-        assert second == [{"reconcile": ["receipt_missing"] * SCAN_LIMIT}]
-        assert outcomes == {
-            "reconcile": ["receipt_missing"] + ["already_attempted"] * (SCAN_LIMIT - 1)
-        }
-        assert lookup.take() == ids[: SCAN_LIMIT + 1]  # each looked up once
-        worker.tick()
-        assert lookup.take()[:5] == [*ids[SCAN_LIMIT + 1 :], ids[0]]
-
-
-def test_a_pass_overtaken_after_its_claim_does_not_look_the_receipt_up(
-    make_client: Callable[..., TestClient],
-    actions_db: DbHarness,
-    recipient: str,
-    mailpit: tuple[str, int, str],
-) -> None:
-    """Scan A commits its claim and pauses. Scan B, started later, claims the same row and
-    finds no receipt. A then resumes: its claim is stale, so only B reaches Mailpit."""
-
-    host, port, api = mailpit
-    mailer = CountingMailer(SmtpMailer(host, port, 5))
-    client = make_client(mailer=mailer)
-    worker = app_state(client).action_worker
-    template = template_send(client, actions_db, recipient)
-
-    def row() -> Any:
-        return owner_exec(
-            actions_db, "SELECT * FROM email_outbox WHERE message_id = :m", {"m": message_id}
-        ).one()
-
-    with resolved_afterwards(actions_db):
-        (message_id,) = add_uncertain(actions_db, template, 1)
-        running = "A"
-        looked_up_by: list[str] = []
-        scan_b: list[dict[str, list[str]]] = []
-
-        def record(_: str) -> bool:
-            looked_up_by.append(running)
-            return True
-
-        def pause_a(_: Any) -> None:
-            nonlocal running
-            worker.delivery.hooks.clear()  # B itself is not paused
-            assert row().reconcile_checks == 1  # A's claim is committed
-            running = "B"
-            scan_b.append(worker.tick())
-            assert row().reconcile_checks == 2
-            running = "A"
-
-        worker.delivery.lookup = RecordingLookup(MailpitLookup(api), record)
-        worker.delivery.hooks["reconcile_claimed"] = pause_a
-        scan_a = worker.tick()
-
-        assert scan_b == [{"reconcile": ["receipt_missing"]}]
-        assert scan_a == {"reconcile": ["superseded"]}
-        assert looked_up_by == ["B"]
-        final = row()
-        assert (final.status, final.reconcile_checks) == ("uncertain", 2)
-        assert final.status_reason == "receipt_missing_after_smtp"
-
-        # A worker that dies right after its claim does not block the next pass.
-        worker.delivery.hooks["reconcile_claimed"] = _crash
-        with pytest.raises(SimulatedCrash):
-            worker.tick()
-        worker.delivery.hooks.clear()
-        assert looked_up_by == ["B"]
-        assert worker.tick() == {"reconcile": ["receipt_missing"]}
-        assert looked_up_by == ["B", "A"]
-
-        assert mailer.calls == 0 and row().attempts == 1
-        assert smtp_attempts(actions_db, final.execution_key) == [1]
-
-
 def due_function(db: DbHarness) -> dict[str, Any]:
     """Definition and privileges of ``action_work_due``, without database-specific names."""
 
@@ -2516,7 +1910,7 @@ def due_function(db: DbHarness) -> dict[str, Any]:
 
 
 def test_migration_0020_from_its_predecessor_keeps_sends_grants_and_function_boundary(
-    actions_db: DbHarness, stub_http_url: str, mailpit: tuple[str, int, str]
+    actions_db: DbHarness, stub_http_url: str, inbox: Inbox
 ) -> None:
     from alembic import command
     from alembic.config import Config
@@ -2526,16 +1920,13 @@ def test_migration_0020_from_its_predecessor_keeps_sends_grants_and_function_bou
     from app.business_data.source import verify_vendored
     from tests.integration.conftest import migrate
 
-    host, port, api = mailpit
     predecessor = "0018_manual_sync_recovery"
     with disposable_database(seed=True, revision=predecessor) as db:
         source = verify_vendored()
         import_sales_dataset(db.owner_engine, source, normalize(source), environment="test")
         to = user_id(db, RECIPIENT)
         owner_exec(db, "UPDATE users SET status = 'active' WHERE id = :u", {"u": to})
-        settings = report_settings(
-            db, stub_http_url, SMTP_HOST=host, SMTP_PORT=port, MAILPIT_API_URL=api
-        )
+        settings = report_settings(db, stub_http_url)
         with pre_0023_drafts(), TestClient(create_app(settings)) as old:
             template = template_send(old, db, to)
         ids = add_uncertain(db, template, SCAN_LIMIT + 5)
@@ -2560,15 +1951,16 @@ def test_migration_0020_from_its_predecessor_keeps_sends_grants_and_function_bou
         # As the application role: sends that were uncertain before the upgrade are all
         # reached within two scans, oldest first, and nothing is sent.
         migrate(db, "head")
-        mailer = CountingMailer(SmtpMailer(host, port, 5))
-        lookup = RecordingLookup(MailpitLookup(api), lambda _: True)
-        with TestClient(create_app(settings, mailer=mailer, mail_lookup=lookup)) as new:
+        with TestClient(create_app(settings)) as new:
             worker = app_state(new).action_worker
+            seen: list[str] = []
+            worker.delivery.gmail = inbox
+            worker.delivery.hooks["reconcile_claimed"] = lambda row: seen.append(row.message_id)
             worker.tick()
-            assert lookup.take() == ids[:SCAN_LIMIT]
+            assert seen == ids[:SCAN_LIMIT]
             worker.tick()
-            assert lookup.take()[:5] == ids[SCAN_LIMIT:]
-        assert mailer.calls == 0
+            assert seen[SCAN_LIMIT : SCAN_LIMIT + 5] == ids[SCAN_LIMIT:]
+        assert not inbox.messages
 
         # The app role writes the new column only inside the row's own tenant.
         engine = create_app_engine(db.app_url, pool_size=1)
@@ -2601,17 +1993,17 @@ def test_migration_0020_from_its_predecessor_keeps_sends_grants_and_function_bou
 
 
 class FirstAttemptNotSent:
-    """Records every message it is handed; the first attempt fails before DATA."""
+    """Records every message it is handed; the first attempt fails before handoff."""
 
-    def __init__(self, real: SmtpMailer) -> None:
+    def __init__(self, real: Inbox) -> None:
         self.real = real
         self.messages: list[EmailMessage] = []
 
-    def send(self, message: EmailMessage, sender: str, recipient: str) -> Accepted:
+    def send(self, message: EmailMessage, token: str) -> Any:
         self.messages.append(message)
         if len(self.messages) == 1:
             raise NotSent("connect: simulated")
-        return self.real.send(message, sender, recipient)
+        return self.real.send(message, token)
 
 
 def _pdf_parts(message: EmailMessage) -> list[tuple[str | None, bytes]]:
@@ -2626,9 +2018,9 @@ def test_a_retry_sends_the_same_approved_attachment_bytes(
     make_client: Callable[..., TestClient],
     actions_db: DbHarness,
     recipient: str,
-    mailpit: tuple[str, int, str],
+    inbox: Inbox,
 ) -> None:
-    mailer = FirstAttemptNotSent(SmtpMailer(mailpit[0], mailpit[1], 5))
+    mailer = FirstAttemptNotSent(inbox)
     client = make_client(mailer=mailer)
     app_state(client).actions.dispatch = None
     token, draft, approval = flow_to_approval(client, actions_db, recipient)
@@ -2645,8 +2037,8 @@ def test_a_retry_sends_the_same_approved_attachment_bytes(
     assert bytes_1 == bytes_2
     assert hashlib.sha256(bytes_2).hexdigest() == draft["attachment"]["sha256"]
     row = outbox(actions_db, draft["action_id"])
-    (message,) = mailpit_messages(mailpit[2], row.message_id)
-    ((_, content),) = mailpit_attachments(mailpit[2], message["ID"])
+    (message,) = inbox.matching(row.message_id)
+    ((_, content),) = _pdf_parts(message)
     assert content == bytes_2
 
 
@@ -2686,14 +2078,13 @@ def test_a_pdf_that_cannot_be_rendered_is_reported_before_any_draft_exists(
     assert occ.action_id is None
 
 
-def test_a_draft_from_before_attachments_is_still_sent_exactly_as_reviewed(
+def test_a_legacy_draft_remains_readable_without_delivery(
     make_client: Callable[..., TestClient],
     actions_db: DbHarness,
     recipient: str,
-    mailpit: tuple[str, int, str],
+    inbox: Inbox,
 ) -> None:
-    """A version stored before migration 0023 has no attachment: its hash still verifies
-    and it is delivered as the plain-text message it always was, with no PDF added."""
+    """Review historical content without upgrading its authority."""
 
     from app.actions.render import draft_sha256, render_report
 
@@ -2751,19 +2142,23 @@ def test_a_draft_from_before_attachments_is_still_sent_exactly_as_reviewed(
     assert legacy["draft_sha256"] == sha
     assert not legacy["has_attachment"] and legacy["attachment"] is None
     assert open_attachment(client, token, legacy).status_code == 404
-    approval = approve(client, token, legacy)
-    assert send(client, token, legacy, approval["approval_token"]).status_code == 202
-    row = wait_outbox(actions_db, str(action_id), {"delivered"})
-    (message,) = mailpit_messages(mailpit[2], row.message_id)
-    full = mailpit_body(mailpit[2], message["ID"])
-    assert Q1_NET in full["Text"] and not full.get("Attachments")
+    assert legacy["provider"] == "draft"
+    assert (
+        client.post(
+            f"/api/v1/actions/email-drafts/{action_id}/approve",
+            headers=auth(token),
+            json={"version": 1, "draft_sha256": sha},
+        ).status_code
+        == 422
+    )
+    assert not inbox.messages
 
 
 def test_stored_attachments_cannot_be_changed_and_a_mismatch_blocks_delivery(
     make_client: Callable[..., TestClient],
     actions_db: DbHarness,
     recipient: str,
-    mailpit: tuple[str, int, str],
+    inbox: Inbox,
 ) -> None:
     client = make_client()
     app_state(client).actions.dispatch = None
@@ -2809,7 +2204,7 @@ def test_stored_attachments_cannot_be_changed_and_a_mismatch_blocks_delivery(
     finally:
         engine.dispose()
 
-    # Even a change made around the trigger (by the database owner) is caught before SMTP.
+    # Even a change made around the trigger (by the database owner) is caught before provider.
     assert send(client, token, draft, approval["approval_token"]).status_code == 202
     owner_exec(actions_db, "ALTER TABLE email_attachments DISABLE TRIGGER USER")
     try:
@@ -2823,7 +2218,7 @@ def test_stored_attachments_cannot_be_changed_and_a_mismatch_blocks_delivery(
     assert app_state(client).action_worker.tick()["deliver"] == ["blocked"]
     row = outbox(actions_db, draft["action_id"])
     assert row.status == "blocked" and row.status_reason == "attachment_integrity"
-    assert mailpit_messages(mailpit[2], row.message_id) == []
+    assert inbox.matching(row.message_id) == []
 
 
 def test_recipients_for_a_report_mark_who_may_see_it(

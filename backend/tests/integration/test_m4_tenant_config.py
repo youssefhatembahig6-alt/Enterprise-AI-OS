@@ -31,7 +31,7 @@ def settings_of(m4: M4, ref: str) -> dict[str, Any]:
 # M5: the NileTech fixture enables the legal and code packs and two more connectors;
 # M8 adds the General chat pack (NileTech only; the isolation tenant keeps documents).
 NILE_PACKS = ["documents", "sales_reports", "legal", "code", "actions", "general"]
-NILE_CONNECTORS = ["upload", "google_drive", "github", "local_folder", "mailpit"]
+NILE_CONNECTORS = ["upload", "google_drive", "github", "local_folder"]
 
 
 def put_settings(m4: M4, body: dict[str, Any], ref: str = ADMIN) -> Any:

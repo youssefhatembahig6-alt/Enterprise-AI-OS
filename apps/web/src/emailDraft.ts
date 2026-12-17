@@ -12,7 +12,7 @@ export function prepareEmailDraft(
   token: string,
   reportRunId: string,
   recipientUserId: string,
-  provider: Provider = "mailpit",
+  provider: Provider = "draft",
 ): Promise<Draft> {
   return actions.create(token, reportRunId, recipientUserId, provider);
 }
