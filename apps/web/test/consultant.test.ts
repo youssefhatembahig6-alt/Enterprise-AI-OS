@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import {
   citationFor,
+  inputSourceText,
   LIVE_SOURCES,
   sourceLabel,
   verificationLabel,
@@ -181,4 +182,14 @@ test("live evidence says where it came from and that chats and search results ar
   assert.match(verificationLabel("public_lead", false), /not verified/);
   assert.equal(verificationLabel("provider_record", false), "live record, read with your access");
   assert.deepEqual(LIVE_SOURCES.map((s) => s.key), ["google_docs", "odoo", "jira", "slack", "web_search"]);
+});
+
+test("a calculation input without a reference (a fixed as-of date) is shown, never a crash", () => {
+  // Found in the browser pass: the Jira days-past-due calculation's as-of date has no
+  // evidence id, and the brief view called .startsWith on null and blanked the page.
+  assert.equal(inputSourceText(null), "fixed value");
+  assert.equal(inputSourceText(null, true), "قيمة ثابتة");
+  assert.equal(inputSourceText("a1"), "your assumption a1");
+  assert.equal(inputSourceText("e3"), "evidence e3");
+  assert.equal(citationFor(brief(), null), null);
 });

@@ -15,6 +15,7 @@ import {
   aspectLabel,
   authorityNote,
   citationFor,
+  inputSourceText,
   constraintRole,
   feasibilityLabel,
   feasibilityOf,
@@ -188,11 +189,9 @@ export function DecisionBrief({
                     {c.inputs.map((input) => {
                       const cid = citationFor(brief, input.ref);
                       return (
-                        <li key={input.label + input.ref}>
+                        <li key={input.label + (input.ref ?? "")}>
                           {input.label}: {input.shown}{" "}
-                          <span className="muted small">
-                            ({input.ref.startsWith("a") ? "your assumption" : "evidence"} {input.ref})
-                          </span>{" "}
+                          <span className="muted small">({inputSourceText(input.ref)})</span>{" "}
                           {cid ? cite(cid) : null}
                         </li>
                       );
