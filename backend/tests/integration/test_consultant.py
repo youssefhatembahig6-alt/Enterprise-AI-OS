@@ -1002,12 +1002,16 @@ def test_migration_0035_evidence_verification_round_trip() -> None:
         assert owner_exec(db, grant, {"r": db.app_role}).scalar_one() == 1
         config = Config("alembic.ini")
         config.attributes["url"] = db.owner_url
+        # The downgrade needs no role name: older downgrade tests run it without
+        # EAIOS_APP_DB_ROLE, and the disposable app role is not "eaios_app".
+        with pytest.MonkeyPatch.context() as env:
+            env.delenv("EAIOS_APP_DB_ROLE", raising=False)
+            command.downgrade(config, "0034_personal_docs")
+        assert owner_exec(db, column).scalar_one() == 0
+        assert owner_exec(db, grant, {"r": db.app_role}).scalar_one() == 0
         with pytest.MonkeyPatch.context() as env:
             env.setenv("EAIOS_APP_DB_ROLE", db.app_role)
             env.setenv("EAIOS_REPORT_DB_ROLE", db.report_role)
-            command.downgrade(config, "0034_personal_docs")
-            assert owner_exec(db, column).scalar_one() == 0
-            assert owner_exec(db, grant, {"r": db.app_role}).scalar_one() == 0
             command.upgrade(config, "0035_evidence_verification")
         assert owner_exec(db, column).scalar_one() == 1
 
