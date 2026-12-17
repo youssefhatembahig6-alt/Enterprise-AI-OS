@@ -42,8 +42,13 @@ class Input:
     unit: Unit
     currency: str | None = None
     ref: str | None = None  # an evidence id ("e3") or an assumption id ("a1")
+    # How the value reads to a person when the number itself is not meaningful (a date
+    # held as its day number, for the subtraction).
+    display: str | None = None
 
     def money(self) -> str:
+        if self.display is not None:
+            return self.display
         return show(self.value, self.unit, self.currency)
 
 
@@ -317,8 +322,8 @@ def days_past(cid: str, due: date, as_of: date, what: str, what_ar: str, ref: st
         f"{what} is {days} calendar days past its due date ({due.isoformat()})",
         "as-of date - due date (calendar days)",
         (
-            Input(f"due date {due.isoformat()}", Decimal(due.toordinal()), "count", None, ref),
-            Input(f"as-of date {as_of.isoformat()}", Decimal(as_of.toordinal()), "count"),
+            Input("due date", Decimal(due.toordinal()), "count", None, ref, due.isoformat()),
+            Input("as-of date", Decimal(as_of.toordinal()), "count", None, None, as_of.isoformat()),
         ),
         days,
         "count",
