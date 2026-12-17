@@ -60,12 +60,28 @@ test("every state has a card and a missing status breaks only its own card", () 
   assert.equal(cardView(status({ state: "error" })).tone, "crit");
 });
 
-test("personal Docs supports live consent, while Jira is still offline", () => {
+test("personal Docs and Jira both connect through the provider's own consent", () => {
   const docs = { provider: "google_docs" as const, scope: "user" as const, operations: { "docs.read_document": true }, connection: null };
   assert.deepEqual(cardView(status({ ...docs, state: "setup_needed" })).actions, ["connect"]);
-  assert.deepEqual(cardView(status({ ...docs, provider:"jira", state:"setup_needed" })).actions, []);
+  assert.deepEqual(cardView(status({ ...docs, provider:"jira", state:"setup_needed" })).actions, ["connect"]);
   assert.deepEqual(cardView(status({ ...docs, state: "setup_needed", fake: true })).actions, ["connect"]);
   assert.match(cardView(status({ ...docs, state: "connected", fake: true, can_disconnect: true })).label, /Fake/);
+});
+
+test("Jira reads wait for an approved account and a chosen site", () => {
+  const jira = { provider: "jira" as const, scope: "user" as const, operations: { "jira.search_issues": true }, can_disconnect: true };
+  const site = { cloud_id: "11111111-2222-4333-8444-555555555555", site_url: "https://nt-demo.atlassian.net", name: "nt-demo" };
+  const waiting = cardView(status({ ...jira, state: "connected", identity_mapped: false }));
+  assert.equal(waiting.label, "Waiting for approval");
+  assert.deepEqual(waiting.actions, ["disconnect"]);
+  const choose = cardView(status({ ...jira, state: "connected", identity_mapped: true, sites: { available: [site], selected: null, site_url: null } }));
+  assert.equal(choose.label, "Choose a site");
+  assert.ok(!choose.actions.includes("preview"));
+  const ready = cardView(status({ ...jira, state: "connected", identity_mapped: true, sites: { available: [site], selected: site.cloud_id, site_url: site.site_url } }));
+  assert.ok(ready.actions.includes("preview"));
+  assert.match(ready.detail, /nt-demo\.atlassian\.net/);
+  const expired = cardView(status({ ...jira, state: "expired" }));
+  assert.ok(expired.actions.includes("connect"));
 });
 
 test("disconnect distinguishes local unlink from remote revocation", () => {

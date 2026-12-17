@@ -184,7 +184,45 @@ Select **Odoo** under *Live business sources* in the Consultant menu. The brief 
 
 Switch Odoo off on its card (or remove `odoo` from the connectors). No migration is added by PR 3; reverting the code leaves stored evidence references that expire after 12 hours.
 
-## 9. Live sources in the Consultant (PRs 3–6)
+## 9. Jira Cloud (PR 4)
+
+### How an employee connects
+
+1. Connectors → Business sources → Jira Cloud → **Connect**. The app opens Atlassian's consent page (`https://auth.atlassian.com/authorize`, scopes `read:jira-work read:me offline_access`) in a pop-up, or the system browser in the desktop app.
+2. Atlassian redirects to `/connectors/jira/callback`. The request is one-use, expires after 10 minutes and is bound to the tenant, the employee, their sign-in session and the connection generation at the start. A newer **Connect**, a disconnect, an ended session, the switch turned off or the permission removed in between stops it (the code is never exchanged).
+3. The callback refuses scopes beyond the three above, verifies the account with `/me`, lists the sites the grant reaches (`accessible-resources`), and stores the access and rotating refresh tokens sealed under `INTEGRATION_TOKEN_KEY_FILE` (associated data: provider, tenant, connection, generation, purpose). One Atlassian account binds to one employee per tenant.
+4. The card shows **Waiting for approval** until an operator approves the account (the operator sees it on the same card: email, account name, Atlassian account ID → **Approve**). Then **Choose a site**: nothing is read until the employee picks one. Changing the site is a new generation: earlier Jira citations stop opening.
+
+   **Issue visibility after a read.** Before a Jira citation opens, and before a stored brief with Jira evidence is replayed, the server runs a fixed `project in (...) AND key in (...)` search with the reader's own grant.
+   - An issue the reader can no longer see is `revoked` and no link is returned. A brief that used it is hidden whole, so no key, title, count or fact leaks.
+   - If the check cannot run (outage, expired grant), the result is also hidden.
+   - A "blocked by" link to an issue the reader did not get back is never shown.
+
+### Token lifecycle
+
+- The access token is refreshed under the connection's row lock (one refresh for concurrent reads); Atlassian's new refresh token replaces the old one in the same transaction.
+- Refused refresh (`invalid_grant`, revoked at Atlassian, 90 days unused) or a different `/me` account → the connection is `expired`, tokens are erased, the card says **Reconnect**. A transient failure (timeout, 5xx) keeps the connection.
+- **Disconnect** erases the tokens here; Atlassian has no revocation call for these apps, so the card reports *revocation pending*: the employee removes the app at `id.atlassian.com` → Profile → Connected apps.
+
+### What is read
+
+`/rest/api/3/search/jql` with `nextPageToken`, JQL built only from validated values (allowlisted project keys, issue keys, open/done, a due-before date): never user-written JQL. Fields: summary, status, due date, updated, issue links. A blocker is an explicit *is blocked by* link to an issue visible in the same read; restricted or inaccessible linked issues are omitted without key, title or count.
+
+### In the Consultant
+
+Overdue = open issue whose due date is before the run's as-of date (whole calendar days, cited calculation). A Done issue is never overdue. Completion comes only from the Jira status, never from a summary or a mention in Slack or a document. Issue text that reads like an instruction is flagged as a risk and ignored.
+
+### Configure (operator)
+
+- `.env`: `JIRA_CLIENT_FILE=/run/secrets/eaios-integrations/jira-client.json` (`client_id`, `client_secret`), `INTEGRATION_TOKEN_KEY_FILE=/run/secrets/eaios-integrations/token.key`, `JIRA_REDIRECT_URI=http://localhost:8000/connectors/jira/callback` (must equal the Atlassian app's callback URL).
+- Migration `0036_jira_oauth` (requests table, lookup function, `jira` identity mappings), on top of `0035_evidence_verification`. Roll back: `alembic downgrade 0035_evidence_verification` removes Jira approvals and pending requests. Connections and evidence stay but stop reading, because there is no approval. Disconnect first and revoke the app at Atlassian by hand.
+- Allowlist the project: `POST /api/v1/admin/integrations/sources` `{"provider":"jira","external_ref":"NT","label":"Riyadh expansion","allowed_groups":["all-staff"]}`.
+
+### Live check
+
+Pending: it needs a person to approve the consent page in a browser with the test Atlassian account. Offline, the live code path is tested against Atlassian doubles (`tests/integration/test_jira_oauth.py`).
+
+## 10. Live sources in the Consultant (PRs 3–6)
 
 - Off unless the employee ticks a live source in the Consultant menu; only connected sources with an allowed operation can be ticked.
 - Each read is `IntegrationService.read` with the run owner's identity (all six policy layers, rechecks between pages and after).

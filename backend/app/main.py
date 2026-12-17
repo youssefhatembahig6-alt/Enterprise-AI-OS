@@ -356,6 +356,7 @@ def create_app(  # noqa: PLR0915
     app.include_router(actions.router)
     app.include_router(google_api.router)
     app.include_router(google_api.callback_router)
+    app.include_router(integrations_api.callback_router)
     # After the Google routes: /connectors/google/* is matched there first.
     app.include_router(integrations_api.router)
     return app

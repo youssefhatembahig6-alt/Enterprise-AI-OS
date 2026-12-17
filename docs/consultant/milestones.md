@@ -57,7 +57,9 @@ Assignment: `../planning/claude-consultant.md`. Owner tasks: `../planning/owner-
 
 ## PR 4 — Jira Cloud (depends on 0, 1)
 
-- ☐ 3LO with bound state, `/connectors/jira/callback`, accessible-resources site selection, `/me` identity, serialized refresh
+- ☑ 3LO with bound state, `/connectors/jira/callback`, accessible-resources site selection, `/me` identity, serialized refresh (offline doubles; migration 0035)
+- ☑ Admin-approved account mapping; consultant overdue/blocker rules from Jira status and links only
+- ⧗ Live consent check with the test Atlassian account (needs a person in a browser)
 - ☑ Owner: test site, project NT, resource-level 3LO app with `read:jira-work` and `read:me` (add `offline_access` for refresh in PR 4), callback `http://localhost:8000/connectors/jira/callback`
 
 ## PR 5 — Slack (depends on 0, 1)

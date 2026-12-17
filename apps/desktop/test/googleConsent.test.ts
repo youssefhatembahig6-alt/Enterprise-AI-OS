@@ -30,3 +30,16 @@ test("the local fake Google only when the API is local", () => {
   assert.equal(consentUrlAllowed("http://10.0.0.5:8090/o/oauth2/v2/auth", true), null);
   assert.equal(consentUrlAllowed("http://localhost:8090/other", true), null);
 });
+
+test("Atlassian's own consent page for Jira, nothing like it", () => {
+  const jira = "https://auth.atlassian.com/authorize?audience=api.atlassian.com&client_id=x&state=s";
+  assert.equal(consentUrlAllowed(jira, false), jira);
+  for (const bad of [
+    "http://auth.atlassian.com/authorize?x=1",
+    "https://auth.atlassian.com.evil.test/authorize",
+    "https://auth.atlassian.com/oauth/token",
+    "https://evil.atlassian.net/authorize",
+  ]) {
+    assert.equal(consentUrlAllowed(bad, true), null, bad);
+  }
+});

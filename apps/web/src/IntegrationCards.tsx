@@ -1,7 +1,8 @@
 /**
  * Consultant integration cards on the Connectors page (ADR 1001): one row per provider,
- * each loaded and failing on its own. Test, connect (personal, fake mode until the live
- * consent PRs), preview one bounded read and disconnect. Retrieved text is shown as
+ * each loaded and failing on its own. Test, connect (personal Google Docs and Jira open
+ * the provider's own consent page), choose a Jira site, approve Jira accounts (operators),
+ * preview one bounded read and disconnect. Retrieved text is shown as
  * untrusted evidence, never as instructions; web search sends only an approved query.
  */
 import { useCallback, useEffect, useId, useState } from "react";
@@ -12,6 +13,7 @@ import {
   approvedQueryDigest,
   cardView,
   integrations,
+  type AdminOverview,
   type IntegrationsStatus,
   NAMES,
   odooTotalText,
@@ -71,7 +73,9 @@ export function IntegrationCards({ token }: { token: string }) {
   const [errors, setErrors] = useState<Partial<Record<Provider, string>>>({});
   const [results, setResults] = useState<Partial<Record<Provider, ReadResult>>>({});
   const [docs, setDocs] = useState<Awaited<ReturnType<typeof integrations.documents>>>([]);
-  const [waiting,setWaiting]=useState(false);
+  const [waiting,setWaiting]=useState<Provider|null>(null);
+  const [site,setSite]=useState("");
+  const [overview,setOverview]=useState<AdminOverview|null>(null);
   const [docLabel, setDocLabel] = useState("");
   const [docInput, setDocInput] = useState("");
   const [query, setQuery] = useState("");
@@ -83,8 +87,11 @@ export function IntegrationCards({ token }: { token: string }) {
       const current=await integrations.status(token);
       setStatus(current);
       const connected=current.providers.google_docs?.state==="connected";
-      if(connected) setWaiting(false);
+      setWaiting(w=>w && current.providers[w]?.state==="connected" ? null : w);
       setDocs(connected ? await integrations.documents(token) : []);
+      // Operators see Jira accounts waiting for approval (never anyone's token).
+      setOverview(current.providers.jira?.can_manage && current.providers.jira.tenant_enabled
+        ? await integrations.adminOverview(token).catch(()=>null) : null);
       setLoadFailed(false);
     } catch {
       setLoadFailed(true);
@@ -99,7 +106,7 @@ export function IntegrationCards({ token }: { token: string }) {
   useEffect(()=>{
     if(!waiting)return;
     const timer=setInterval(()=>void refresh(),3000);
-    const stop=setTimeout(()=>setWaiting(false),600000);
+    const stop=setTimeout(()=>setWaiting(null),600000);
     return ()=>{clearInterval(timer);clearTimeout(stop)};
   },[waiting,refresh]);
   const run = async (provider: Provider, what: () => Promise<unknown>) => {
@@ -154,7 +161,7 @@ export function IntegrationCards({ token }: { token: string }) {
           <small className={view.tone}>{view.label}{view.detail ? ` · ${view.detail}` : ""}</small>
           {provider==="google_docs" && view.actions.includes("connect") && !s?.fake && <p className="muted">
             Google grants read-only access to all Docs you can open. This app reads only the files you select. Use the same Google account you signed in with.
-            {waiting && " Waiting for Google consent…"}
+            {waiting==="google_docs" && " Waiting for Google consent…"}
           </p>}
           {provider==="google_docs" && docs.map(doc=><div key={doc.source_id}>
             <button type="button" className="btn sm" onClick={()=>{setDocInput(doc.document); setDocLabel(doc.label);}}>{doc.label} · …{doc.document.slice(-8)}</button>
@@ -171,6 +178,38 @@ export function IntegrationCards({ token }: { token: string }) {
             <span>Label (optional)</span>
             <input value={docLabel} maxLength={80} onChange={e => setDocLabel(e.target.value)} placeholder="Riyadh Expansion Forecast" />
           </label>}
+          {provider==="jira" && view.actions.includes("connect") && !s?.fake && <p className="muted">
+            Connect your own Atlassian account. Read-only access: issues, due dates, statuses and blocker links. An administrator approves the account before it is read.
+            {waiting==="jira" && " Waiting for Atlassian consent…"}
+          </p>}
+          {provider==="jira" && s?.sites && s.sites.available.length>0 && s.state==="connected" ? <div className="integration-input">
+            <label><span>Jira site</span>
+              <select value={site || s.sites.selected || ""} onChange={e=>setSite(e.target.value)}>
+                {!s.sites.selected && <option value="">Choose a site…</option>}
+                {s.sites.available.map(o=><option key={o.cloud_id} value={o.cloud_id}>{o.name ?? o.site_url} · {o.site_url.replace("https://","")}</option>)}
+              </select>
+            </label>
+            {site && site!==s.sites.selected ? <button type="button" className="btn sm" disabled={!!busy} onClick={()=>void run(provider,async()=>{
+              await integrations.selectJiraSite(token,site);
+              setSite("");setResults(r=>({...r,jira:undefined}));
+            })}>Use this site</button> : null}
+            {s.sites.selected && site && site!==s.sites.selected ? <p className="muted">Changing the site ends earlier Jira citations.</p> : null}
+          </div> : null}
+          {provider==="jira" && overview && (overview.jira_pending.length>0 || overview.jira_mappings.length>0) ? <div className="integration-input" role="group" aria-label="Jira account approvals">
+            <span>Jira account approvals</span>
+            <ul>
+              {overview.jira_pending.map(p=><li key={"p"+p.user_id}>
+                <span dir="auto">{p.email} · {p.account ?? "Atlassian account"} · <code>{p.external_user_id}</code></span>
+                {" "}<button type="button" className="btn sm" disabled={!!busy} onClick={()=>void run(provider,()=>integrations.approveJira(token,p.user_id,p.external_user_id))}>Approve</button>
+              </li>)}
+              {overview.jira_mappings.map(m=><li key={"m"+m.user_id}>
+                <span dir="auto">{m.email} · approved <code>{m.external_user_id}</code></span>
+                {" "}<button type="button" className="btn sm" disabled={!!busy} onClick={()=>{
+                  if(window.confirm(`Remove the Jira approval for ${m.email}? Their Jira reads stop at once.`)) void run(provider,()=>integrations.removeJiraApproval(token,m.user_id));
+                }}>Remove</button>
+              </li>)}
+            </ul>
+          </div> : null}
           {provider === "odoo" && view.actions.includes("preview") ? <label className="integration-input">
             <span>Preview</span>
             <select value={odooOp} onChange={e => setOdooOp(e.target.value as typeof odooOp)}>
@@ -197,12 +236,14 @@ export function IntegrationCards({ token }: { token: string }) {
           onClick={() => {
             if (action === "test") void run(provider, () => integrations.test(token, provider));
             if (action === "connect" && (provider === "google_docs" || provider === "jira")) void run(provider,async()=>{
-              const win = provider==="google_docs" && !s?.fake ? preopen():null;
+              const win = !s?.fake ? preopen():null;
               try {
                 const response=await integrations.start(token,provider);
                 if(response.authorization_url){
-                  if(await openConsent(response.authorization_url,false,win)!=="opened")throw new Error("Cannot open Google consent.");
-                  setWaiting(true);
+                  if(await openConsent(response.authorization_url,false,win)!=="opened")throw new Error("Cannot open the consent page. Allow pop-ups and try again.");
+                  setWaiting(provider);
+                }else{
+                  win?.close();
                 }
               }catch(error){win?.close();throw error;}
             });
@@ -212,7 +253,7 @@ export function IntegrationCards({ token }: { token: string }) {
               void run(provider, () => integrations.disconnect(token, provider));
             }
           }}>
-          {action === "test" ? "Test" : action === "connect" ? "Connect" : action === "preview" ? "Preview" : "Disconnect"}
+          {action === "test" ? "Test" : action === "connect" ? (s?.state === "expired" ? "Reconnect" : "Connect") : action === "preview" ? "Preview" : "Disconnect"}
         </button>)}
       </div>;
     })}
