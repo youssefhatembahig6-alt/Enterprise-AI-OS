@@ -1,10 +1,9 @@
 // ADR 1001 PR 0: consultant integration cards, outcomes, request bodies and the web search
 // approval digest, against mocked fetch.
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { afterEach, test } from "node:test";
 import {
-  approvedQueryDigest,
+  approvalText,
   cardView,
   integrations,
   liveAvailability,
@@ -109,12 +108,38 @@ test("request bodies carry no identity, origin or passthrough fields", () => {
   }
 });
 
-test("the approval digest is the SHA-256 of the exact trimmed query", async () => {
-  const query = "  Saudi Arabia business registration official guidance ";
-  const expected = createHash("sha256").update(query.trim()).digest("hex");
-  const digest = await approvedQueryDigest(query);
-  assert.equal(digest, expected);
-  assert.deepEqual(webSearchBody(query, digest), { query: query.trim(), approved_query_sha256: expected, count: 5 });
+test("a web preview sends the server's approval ID with the exact approved text", () => {
+  const query = "  Saudi Arabia   business registration official guidance ";
+  assert.equal(approvalText(query), "Saudi Arabia business registration official guidance");
+  const body = webSearchBody({ query: approvalText(query), approval_id: "11111111-1111-4111-8111-111111111111" });
+  assert.deepEqual(body, {
+    query: "Saudi Arabia business registration official guidance",
+    approval_id: "11111111-1111-4111-8111-111111111111",
+    count: 5,
+  });
+  assert.equal("approved_query_sha256" in body, false); // a client hash is no approval
+});
+
+test("approving asks the server, which screens the text first", async () => {
+  const calls: { url: string; init: RequestInit }[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    calls.push({ url, init });
+    return new Response(JSON.stringify({ error: { code: "query_unsafe", message: "x", request_id: null } }), {
+      status: 403,
+      headers: { "Content-Type": "application/json" },
+    });
+  }) as typeof fetch;
+  try {
+    await assert.rejects(integrations.approveWeb("tok", " NileTech  Riyadh ", "preview"), (e: unknown) => (e as { code?: string }).code === "query_unsafe");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  assert.equal(calls.length, 1);
+  const [call] = calls;
+  assert.ok(call);
+  assert.match(call.url, /\/api\/v1\/connectors\/web_search\/approvals$/);
+  assert.deepEqual(JSON.parse(String(call.init.body)), { query: "NileTech Riyadh", purpose: "preview" });
 });
 
 test("preview posts to the provider route with the bearer token only", async () => {
@@ -158,4 +183,27 @@ test("live availability needs a connected provider with an allowed operation", (
   assert.equal(avail.jira, false);
   assert.equal(avail.slack, false);
   assert.equal(avail.web_search, false);
+});
+
+test("web search approval names Tavily, the exact text and the cost, and any edit voids it", async () => {
+  const { approvalCovers, webApprovalText } = await import("../src/consultant.js");
+  const text = webApprovalText("  Saudi commercial registration steps ");
+  assert.match(text, /“Saudi commercial registration steps”/);
+  assert.match(text, /Tavily \(api\.tavily\.com\)/);
+  assert.match(text, /1 search credit/);
+  assert.doesNotMatch(text, /Brave/);
+  const { webRefusal } = await import("../src/consultant.js");
+  assert.match(webRefusal("query_unsafe"), /Not sent/);
+  assert.match(webRefusal("approval_used"), /already used/);
+  const now = Date.parse("2027-03-15T12:00:00Z");
+  const approval = {
+    query: "Saudi commercial registration steps",
+    approval_id: "11111111-1111-4111-8111-111111111111",
+    expires_at: "2027-03-15T12:10:00Z",
+  };
+  assert.equal(approvalCovers(approval, " Saudi commercial registration steps ", now), true);
+  assert.equal(approvalCovers(approval, "Saudi commercial registration steps 2027", now), false);
+  assert.equal(approvalCovers(null, "anything here", now), false);
+  // An expired approval covers nothing: the employee approves again.
+  assert.equal(approvalCovers(approval, "Saudi commercial registration steps", now + 11 * 60000), false);
 });

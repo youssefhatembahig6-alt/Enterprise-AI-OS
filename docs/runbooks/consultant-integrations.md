@@ -118,7 +118,7 @@ Values are never written here. Check presence with `python3 scripts/dev.py integ
 | Odoo 19 | sandbox database `niletech_demo`, company 1, its own compose project `../niletech-odoo`, reachable from the app network through `COMPOSE_FILE=compose.yaml:../niletech-odoo/link.yaml` (keep this); read-only reporting user and API key file (expires 7 March 2027). Do not reinstall Odoo, merge its database with the app's or count the same financial record from both systems | PR 3 |
 | Jira Cloud | test site and project NT; resource-level 3LO app with `read:jira-work`, `read:me` (`offline_access` to be added for refresh); callback `/connectors/jira/callback` on localhost | PR 4 |
 | Slack | internal app (`channels:read`, `channels:history`, `users:read`), bot token file present; do not request another token | PR 5 |
-| Web search | **Tavily** (replaces Brave). Key file prepared; `WEB_SEARCH_API_KEY_FILE` stays unset until PR 6, and the settings refuse a Tavily key file for the current Brave adapter | PR 6 |
+| Web search | **Tavily** (the Brave adapter was removed in PR 6). `WEB_SEARCH_API_KEY_FILE` must name the Tavily key; a key file named for another provider is refused | PR 6 |
 
 ### Roll back PR 1
 
@@ -224,6 +224,16 @@ Pending: it needs a person to approve the consent page in a browser with the tes
 
 ## 10. Slack (PR 5)
 
+### Upgrade check
+
+Before upgrading past 0036, run this check with the migration role on the approved database copy, then again during the maintenance window. It must return no rows. If it returns a tenant, have its operator choose the one channel to keep and remove the extra source through the admin API before retrying. Migration 0037 refuses duplicates.
+
+```sql
+SELECT tenant_id, count(*) FROM integration_sources
+WHERE provider = 'slack' AND active AND owner_user_id IS NULL
+GROUP BY tenant_id HAVING count(*) > 1;
+```
+
 ### What is read
 
 One workspace (`SLACK_WORKSPACE_ID`), one allowlisted public channel, for one employee whose Slack member ID an operator has linked (Connectors → Business sources → Slack → *Slack account links*). The existing bot token (`SLACK_BOT_TOKEN_FILE`) is used. No posting, no search, no DMs, no files.
@@ -253,7 +263,38 @@ Slack messages are conversation: they never approve anything or change a Jira st
 
 `auth.test` with the configured bot token: ok, workspace matches `SLACK_WORKSPACE_ID` (1 call, read-only). Channel and member checks and history are offline-tested only: the demo channel ID and member IDs are still pending.
 
-## 11. Live sources in the Consultant (PRs 3–6)
+## 11. Public web search with Tavily (PR 6)
+
+### What is sent
+
+Only the exact query the employee approved, to `https://api.tavily.com/search` (POST, `Authorization: Bearer` with the Tavily key, no redirects), with fixed options: `max_results ≤ 5`, `search_depth: basic` (1 API credit), `topic: general`, no generated answer, no raw page content, no images. Nothing from the conversation, documents, Slack, Jira, Odoo or financial results is ever added. The key must look like a Tavily key (`tvly-…`) or it is not sent.
+
+### Consent
+
+- The employee ticks *Web search* in the Consultant menu (or uses the card preview), types a public query and presses **Approve this query**. The dialog states the exact text, the provider (Tavily, api.tavily.com) and the cost (1 search credit of today's budget).
+- **The approval is issued and kept by the server** (`POST /api/v1/connectors/web_search/approvals`, migration `0038_web_approvals`). Pressing the button asks the server; it checks the employee may search, screens the text and checks the budget, and only then records an approval bound to the tenant, the employee, the SHA-256 of the exact text (inner spaces collapsed), the provider and destination (`web_search`, `api.tavily.com`), the purpose (`preview` for the connector card, `consultant` for one Consultant question) and an expiry 10 minutes later. The approval row stores no query text. The Consultant request can still contain it. Submit the exact query returned by the approval endpoint, including its inner spacing. Rows are tenant-isolated and personal under row-level security; the app role can only set `consumed_at`.
+- **Single use, atomically.** Before the one outbound call the server takes a per-tenant transaction advisory lock, screens again, checks both limits, marks the approval consumed (`UPDATE … WHERE consumed_at IS NULL AND expires_at > now … RETURNING`) and reserves the quota slot, all in one transaction that commits before Tavily is called. A reused, concurrent, edited, expired, other-purpose or another employee's approval is refused (`approval_used` or `query_not_approved`) and nothing is sent: one approval allows at most one outbound query, across every API and worker process. A client-made SHA-256 is no longer accepted.
+- **Screen** (`app/integrations/web_screen.py`), applied when approving and again at use, whatever the approval. Text is normalized first (Unicode NFKC, case folding, zero-width and bidi controls removed, Cyrillic and Greek look-alikes mapped to Latin, Arabic diacritics and tatweel removed, alef/yaa/taa marbuta unified, Arabic-Indic and Persian digits mapped). Refused: emails, links, internal host names, IPv4/IPv6 addresses, UUIDs, long numbers, money and amounts with scale words (English and Arabic), secrets and key prefixes, Jira keys, Slack and Atlassian account IDs, invoice and order numbers, confidential wording (English and Arabic), and private names matched as whole words or phrases at any length: the tenant's name and slug, every user's full name, email and mailbox name, every customer name (`sales_customers`), and every linked Slack or Atlassian account. A name of six or more letters also matches with the spaces removed. There is no 2,000-user or 5,000-customer cut-off: every row is read under the tenant's row-level security, and if any list cannot be read whole (an error, or more than 200,000 names) nothing is sent (`query_check_unavailable`). A first name alone is not a private term; the full name is.
+- Limits: `WEB_SEARCH_DAILY_TENANT_BUDGET` per tenant per day, `WEB_SEARCH_HOURLY_USER_LIMIT` per employee per hour, checked when approving and again, under the lock, at use. A 429 from Tavily returns Retry-After and is never retried.
+
+### Retention and processing (owner to confirm)
+
+- **On our side:** the approval row keeps only the SHA-256 of the query, never its text; the audit log records the decision without the text; results are stored as integration evidence (title, domain, URL, snippet, dates) under the same personal, tenant-isolated retention as other connector evidence, and are deleted with it.
+- **At Tavily:** the query text and our API key reach Tavily. How long Tavily keeps queries, whether it uses them for training or analytics, and where it processes them were **not verified** in this work: no Tavily terms or data processing agreement were reviewed and no live call was made. Before switching web search on for real staff, the owner should confirm Tavily's retention, processing location and sub-processors against the company's policy and record the decision here.
+
+### Results
+
+At most five HTTPS links to public hosts (no IP literals, `localhost`, `.local`, `.internal`, `.corp`, `.lan`, `.intranet`, private or link-local addresses), de-duplicated by host and path. Each shows title, domain, URL, retrieval time and publication date or "date not stated". Snippets are **public leads, not verified evidence**: pages are never fetched, and leads never enter a figure, a status or the recommendation. Instruction-like snippets are flagged and ignored.
+
+### Configure
+
+`.env`: `WEB_SEARCH_API_KEY_FILE=/run/secrets/eaios-integrations/tavily.key`; recreate the API and workers; switch *Web search* on and **Test** (checks the key's presence and shape only: a test query would spend credit). Roll back: switch it off or unset the key file.
+
+### Live check
+
+Not run by default, because one minimal live query spends a credit. To run it, use the card preview with a public query such as "Saudi Arabia foreign company commercial registration steps".
+
+## 12. Live sources in the Consultant (PRs 3–6)
 
 - Off unless the employee ticks a live source in the Consultant menu; only connected sources with an allowed operation can be ticked.
 - Each read is `IntegrationService.read` with the run owner's identity (all six policy layers, rechecks between pages and after).

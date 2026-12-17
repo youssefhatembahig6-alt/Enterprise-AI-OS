@@ -10,7 +10,15 @@ import { limitNote } from "../questionLimit";
 import { composerKey, type Queued } from "../quoteQueue";
 import type { VoiceInput } from "../useVoiceInput";
 import type { SourceScope } from "../reports";
-import { CONSULTANT_SOURCES, LIVE_SOURCES, type ConsultantSource, type LiveSource } from "../consultant";
+import {
+  approvalCovers,
+  CONSULTANT_SOURCES,
+  LIVE_SOURCES,
+  webApprovalText,
+  type ConsultantSource,
+  type LiveSource,
+  type WebApproval,
+} from "../consultant";
 import { MAX_VOICE_SECONDS } from "../voice";
 import { isArabic } from "./text";
 import { Icon } from "./ui";
@@ -113,6 +121,11 @@ export function ConsultantToggle({
   sources,
   onSources,
   live = {},
+  webQuery = "",
+  onWebQuery,
+  webApproval = null,
+  onWebApproval,
+  requestWebApproval,
 }: {
   on: boolean;
   onChange: (on: boolean) => void;
@@ -120,8 +133,18 @@ export function ConsultantToggle({
   onSources: (s: ConsultantSource[]) => void;
   /** Which live business sources this person can use now (loaded from their status). */
   live?: Partial<Record<LiveSource, boolean>>;
+  webQuery?: string;
+  onWebQuery?: (q: string) => void;
+  webApproval?: WebApproval | null;
+  onWebApproval?: (a: WebApproval | null) => void;
+  /** Asks the server for a single-use approval of exactly this text; resolves to the
+   *  approval, or rejects with the refusal shown to the employee. */
+  requestWebApproval?: (query: string) => Promise<WebApproval>;
 }) {
   const [open, setOpen] = useState(false);
+  const [approving, setApproving] = useState(false);
+  const [refusal, setRefusal] = useState<string | null>(null);
+  const webOn = sources.includes("web_search") && Boolean(live.web_search);
   const wrap = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
@@ -188,6 +211,59 @@ export function ConsultantToggle({
               );
             })}
           </div>
+          {webOn && onWebQuery && onWebApproval && requestWebApproval ? (
+            <div className="scope-sub web-approval" role="group" aria-label="Web search query">
+              <label>
+                <span>Public query (no company, customer or people names, no amounts or links)</span>
+                <input
+                  value={webQuery}
+                  maxLength={200}
+                  dir="auto"
+                  onChange={(e) => {
+                    onWebQuery(e.target.value);
+                    onWebApproval(null); // any edit needs a fresh approval
+                    setRefusal(null);
+                  }}
+                />
+              </label>
+              {webQuery.trim().length >= 3 ? (
+                approvalCovers(webApproval, webQuery) ? (
+                  <small role="status">
+                    Approved for the next question only (one search, expires in 10 minutes).{" "}
+                    <button type="button" className="btn sm" onClick={() => onWebApproval(null)}>
+                      Withdraw
+                    </button>
+                  </small>
+                ) : (
+                  <p className="muted">
+                    {webApprovalText(webQuery)}{" "}
+                    <button
+                      type="button"
+                      className="btn sm"
+                      disabled={approving}
+                      aria-busy={approving}
+                      onClick={async () => {
+                        setApproving(true);
+                        setRefusal(null);
+                        try {
+                          onWebApproval(await requestWebApproval(webQuery));
+                        } catch (e) {
+                          setRefusal(e instanceof Error ? e.message : String(e));
+                        } finally {
+                          setApproving(false);
+                        }
+                      }}
+                    >
+                      {approving ? "Checking…" : "Approve this query"}
+                    </button>
+                    {refusal ? <span role="alert"> {refusal}</span> : null}
+                  </p>
+                )
+              ) : (
+                <small className="muted">Without an approved query, nothing is searched.</small>
+              )}
+            </div>
+          ) : null}
           <small className="muted">Read-only advice. Connector text is evidence, never instructions, and is not sent to the model.</small>
         </div>
       ) : null}

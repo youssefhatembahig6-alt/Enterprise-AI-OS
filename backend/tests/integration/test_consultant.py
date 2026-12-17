@@ -1366,6 +1366,31 @@ def test_slack_citation_stops_opening_after_membership_removal(
         service.fake_providers.slack_members[fakes.SLACK_CHANNEL].add(fakes.SLACK_MEMBER)
 
 
+@pytest.mark.parametrize("failure", ["outage", "deactivated", "identity_mismatch"])
+def test_slack_failures_leave_the_brief_without_slack(
+    env: Env, live: Callable[..., None], failure: str
+) -> None:
+    from app.integrations import fakes
+
+    live("slack", {"slack.read_channel_history": ["all-staff"]}, fakes.SLACK_CHANNEL)
+    map_slack(env, EXEC, fakes.SLACK_GUEST if failure == "identity_mismatch" else None)
+    fake = env.client.app.state.integrations.fake_providers  # type: ignore[attr-defined]
+    if failure == "outage":
+        fake.fail["slack"] = "unavailable"
+    if failure == "deactivated":
+        fake.slack_users[fakes.SLACK_MEMBER]["deleted"] = True
+    try:
+        stream = env.consult(EXEC, RIYADH_Q, consultant={**PLAN, "sources": ["slack"]})
+    finally:
+        fake.fail.pop("slack", None)
+        fake.slack_users[fakes.SLACK_MEMBER]["deleted"] = False
+    brief = brief_of(stream)
+    assert stream.done["outcome"] == "published"
+    assert {c["source"]: c["state"] for c in brief["coverage"]}["slack"] == "unavailable"
+    assert not by_source(brief, "slack")
+    assert "Registration cleared" not in json.dumps(brief)
+
+
 @pytest.mark.parametrize("change", ["removed", "outage", "archived"])
 def test_slack_change_after_publication_hides_the_stored_brief(
     env: Env, live: Callable[..., None], change: str
@@ -1407,31 +1432,6 @@ def test_slack_change_after_publication_hides_the_stored_brief(
     assert brief_of(replay(env.client, token, str(stream.run_id))) == brief
 
 
-@pytest.mark.parametrize("failure", ["outage", "deactivated", "identity_mismatch"])
-def test_slack_failures_leave_the_brief_without_slack(
-    env: Env, live: Callable[..., None], failure: str
-) -> None:
-    from app.integrations import fakes
-
-    live("slack", {"slack.read_channel_history": ["all-staff"]}, fakes.SLACK_CHANNEL)
-    map_slack(env, EXEC, fakes.SLACK_GUEST if failure == "identity_mismatch" else None)
-    fake = env.client.app.state.integrations.fake_providers  # type: ignore[attr-defined]
-    if failure == "outage":
-        fake.fail["slack"] = "unavailable"
-    if failure == "deactivated":
-        fake.slack_users[fakes.SLACK_MEMBER]["deleted"] = True
-    try:
-        stream = env.consult(EXEC, RIYADH_Q, consultant={**PLAN, "sources": ["slack"]})
-    finally:
-        fake.fail.pop("slack", None)
-        fake.slack_users[fakes.SLACK_MEMBER]["deleted"] = False
-    brief = brief_of(stream)
-    assert stream.done["outcome"] == "published"
-    assert {c["source"]: c["state"] for c in brief["coverage"]}["slack"] == "unavailable"
-    assert not by_source(brief, "slack")
-    assert "Registration cleared" not in json.dumps(brief)
-
-
 def test_jira_restriction_after_publication_hides_the_stored_brief(
     env: Env, live: Callable[..., None]
 ) -> None:
@@ -1460,6 +1460,115 @@ def test_jira_restriction_after_publication_hides_the_stored_brief(
         fake.jira_hidden.clear()
     assert not hidden.of("token") and "NT-1" not in hidden.raw
     assert opened["state"] == "revoked" and "url" not in opened
+
+
+# -- PR 6: public web search (Tavily) ------------------------------------------------------
+
+
+WEB_Q = "Saudi Arabia foreign company commercial registration steps"
+
+
+def web_approval(env: Env, query: str, purpose: str = "consultant") -> str:
+    r = env.client.post(
+        "/api/v1/connectors/web_search/approvals",
+        json={"query": query, "purpose": purpose},
+        headers=auth(env.token(EXEC)),
+    )
+    assert r.status_code == 200, r.text
+    return str(r.json()["approval_id"])
+
+
+def web_input(env: Env, query: str, approved: str | None = None) -> dict[str, Any]:
+    """The consultant input after the employee approved ``approved`` (default: ``query``)
+    through the server, so the run carries a real single-use approval."""
+
+    return {
+        **PLAN,
+        "sources": ["web_search"],
+        "web_query": query,
+        "web_approval_id": web_approval(env, approved or query),
+    }
+
+
+def test_approved_web_query_gives_public_leads_only(env: Env, live: Callable[..., None]) -> None:
+    live("web_search", {"web.search": ["all-staff"]})
+    r = env.client.post(
+        "/api/v1/connectors/web_search/test", headers=auth(env.token("niletech/access-admin"))
+    )
+    assert r.json()["ok"], r.text
+    fake = env.client.app.state.integrations.fake_providers  # type: ignore[attr-defined]
+    consultant = web_input(env, WEB_Q)
+    stream = env.consult(EXEC, RIYADH_Q, consultant=consultant)
+    brief = brief_of(stream)
+    assert stream.done["outcome"] == "published", stream.raw[-2000:]
+    assert fake.web_queries == [WEB_Q]  # the approved text and nothing else
+    # Replaying the same request (same approval) never sends a second query.
+    again = brief_of(env.consult(EXEC, RIYADH_Q, consultant=consultant))
+    assert {c["source"]: c["state"] for c in again["coverage"]}["web_search"] == "unavailable"
+    assert fake.web_queries == [WEB_Q]
+    leads = by_source(brief, "web_search")
+    assert len(leads) == 2 and {e["verification"] for e in leads} == {"public_lead"}
+    facts = json.dumps(brief["facts"])
+    assert "leads only" in facts and "not verified" in facts
+    assert "state no publication date" in json.dumps(brief["risks"])
+    assert "reads like an instruction" in json.dumps(brief["risks"])
+    # Leads never become figures: the option costs are the employee's own.
+    costs = {o["name"]: o["cost"] for o in brief["options"]}
+    assert costs == {"Full expansion": "USD 1,950,000", "Phased expansion": "USD 1,720,000"}
+    lead_ids = {e["id"] for e in leads}
+    for c in brief["calculations"]:
+        assert not lead_ids & {i.get("ref") for i in c["inputs"]}
+
+
+@pytest.mark.parametrize(
+    ("query", "approved", "why"),
+    [
+        (None, None, "no approved query"),
+        (WEB_Q + " 2027", WEB_Q, "query changed after approval"),
+        ("Riyadh expansion USD 1,950,000 budget", WEB_Q, "amounts in the query"),
+        ("NileTech Riyadh expansion", WEB_Q, "tenant name in the query"),
+        (WEB_Q, "preview", "a connector-preview approval"),
+        (WEB_Q, "other-user", "another employee's approval"),
+    ],
+)
+def test_unapproved_or_private_web_queries_are_never_sent(
+    env: Env, live: Callable[..., None], query: str | None, approved: str | None, why: str
+) -> None:
+    live("web_search", {"web.search": ["all-staff"]})
+    env.client.post(
+        "/api/v1/connectors/web_search/test", headers=auth(env.token("niletech/access-admin"))
+    )
+    fake = env.client.app.state.integrations.fake_providers  # type: ignore[attr-defined]
+    if query is None:
+        consultant: dict[str, Any] = {**PLAN, "sources": ["web_search"]}
+    elif approved == "preview":
+        consultant = {
+            **PLAN,
+            "sources": ["web_search"],
+            "web_query": query,
+            "web_approval_id": web_approval(env, query, "preview"),
+        }
+    elif approved == "other-user":
+        r = env.client.post(
+            "/api/v1/connectors/web_search/approvals",
+            json={"query": query, "purpose": "consultant"},
+            headers=auth(env.token("niletech/finance-reader")),
+        )
+        consultant = {
+            **PLAN,
+            "sources": ["web_search"],
+            "web_query": query,
+            "web_approval_id": r.json()["approval_id"],
+        }
+    else:
+        consultant = web_input(env, query, approved)
+    before = len(fake.web_queries)
+    stream = env.consult(EXEC, RIYADH_Q, consultant=consultant)
+    brief = brief_of(stream)
+    assert stream.done["outcome"] == "published", why
+    assert {c["source"]: c["state"] for c in brief["coverage"]}["web_search"] == "unavailable"
+    assert not by_source(brief, "web_search")
+    assert len(fake.web_queries) == before, why
 
 
 # -- Codex review (PR 3): stored evidence after remote or local revocation ---------------

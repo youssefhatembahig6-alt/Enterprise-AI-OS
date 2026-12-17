@@ -6,6 +6,7 @@ parsing and bounds; live provider behaviour is checked separately (docs/consulta
 
 from __future__ import annotations
 
+import json
 import re
 import time
 import uuid
@@ -48,11 +49,10 @@ from app.integrations.contracts import (
     ReadResult,
     SlackHistoryRequest,
     WebSearchRequest,
-    query_digest,
 )
 from app.integrations.http import Deadline, ProviderError, ProviderHttp, check_origin
 from app.integrations.secrets import TokenSealer, aad, read_secret_file
-from app.integrations.service import unsafe_query
+from app.integrations.web_screen import normalize, screen
 from app.tenancy.config import CONNECTORS, PACKS
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -151,7 +151,7 @@ def test_requests_refuse_identity_and_passthrough_fields() -> None:
     with pytest.raises(ValidationError):
         SlackHistoryRequest(days=30)
     with pytest.raises(ValidationError):
-        WebSearchRequest(query="x" * 201, approved_query_sha256="0" * 64)
+        WebSearchRequest(query="x" * 201, approval_id=uuid.uuid4())
 
 
 def test_jql_is_built_from_validated_values_and_allowed_projects() -> None:
@@ -587,10 +587,10 @@ def test_checkpoint_cancels_before_the_next_page() -> None:
 
 def test_web_results_are_safe_deduplicated_public_leads() -> None:
     fake = fakes.FakeProviders()
-    adapter = WebSearchAdapter(http(fake, fakes.BRAVE_ORIGIN))
+    adapter = WebSearchAdapter(http(fake, fakes.TAVILY_ORIGIN))
     query = "business registration official guidance"
-    request = WebSearchRequest(query=query, approved_query_sha256=query_digest(query))
-    result = adapter.read(ctx(Provider.WEB_SEARCH, set(), "fake-brave-key"), request, BUDGET)
+    request = WebSearchRequest(query=query, approval_id=uuid.uuid4())
+    result = adapter.read(ctx(Provider.WEB_SEARCH, set(), "fake-tavily-key"), request, BUDGET)
     urls = [e.locator.object_ref for e in result.evidence]
     assert urls == [
         "https://registration.example.gov/guide",
@@ -600,10 +600,77 @@ def test_web_results_are_safe_deduplicated_public_leads() -> None:
         e.kind is EvidenceKind.PUBLIC_LEAD and e.facts["page_read"] is False
         for e in result.evidence
     )
+    assert result.evidence[0].facts["published"] == "2026-10-01"
     assert result.evidence[1].facts["published"] is None  # undated stays undated
-    sent = fake.requests[-1]
-    assert sent.query["q"] == [query] and sent.headers["x-subscription-token"] == "fake-brave-key"
-    assert len(fake.requests) == 1
+    assert result.evidence[1].facts["published_known"] is False
+    assert {e.facts["provider"] for e in result.evidence} == {"Tavily"}
+    (sent,) = fake.requests
+    assert (sent.host, sent.method, sent.path) == ("api.tavily.com", "POST", "/search")
+    assert sent.headers["authorization"] == "Bearer fake-tavily-key"
+    assert not sent.query  # nothing in the URL
+    assert json.loads(sent.body) == {
+        "query": query,
+        "max_results": 5,
+        "search_depth": "basic",
+        "topic": "general",
+        "include_answer": False,
+        "include_raw_content": False,
+        "include_images": False,
+    }
+
+
+def test_web_search_sends_only_a_tavily_shaped_key_and_handles_429() -> None:
+    query = "business registration official guidance"
+    request = WebSearchRequest(query=query, approval_id=uuid.uuid4())
+    fake = fakes.FakeProviders()
+    adapter = WebSearchAdapter(http(fake, fakes.TAVILY_ORIGIN))
+    live = ctx(Provider.WEB_SEARCH, set(), "xoxb-not-a-tavily-key", fake=False)
+    assert adapter.read(live, request, BUDGET).detail_code == "invalid_key_format"
+    assert adapter.test(live, BUDGET).code == "invalid_key_format"
+    assert not fake.requests  # a wrong key never leaves the server
+    limited = fakes.FakeProviders(fail={"web_search": "rate_limited"})
+    result = WebSearchAdapter(http(limited, fakes.TAVILY_ORIGIN)).read(
+        ctx(Provider.WEB_SEARCH, set(), "fake-tavily-key"), request, BUDGET
+    )
+    assert result.outcome is Outcome.RATE_LIMITED and result.retry_after_seconds == 17
+    assert len(limited.requests) == 1  # never retried: every call spends quota
+    redirected = fakes.FakeProviders(fail={"web_search": "redirect"})
+    result = WebSearchAdapter(http(redirected, fakes.TAVILY_ORIGIN)).read(
+        ctx(Provider.WEB_SEARCH, set(), "fake-tavily-key"), request, BUDGET
+    )
+    assert result.outcome is Outcome.UNAVAILABLE
+    assert {r.host for r in redirected.requests} == {"api.tavily.com"}
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Riyadh 1.8M budget",
+        "phased hiring $150,000",
+        "office cost \u0661\u0665\u0660\u0660\u0660\u0660\u0660 ريال",
+        "NT-1 registration status",
+        "contact ops@example.com",
+        "tvly-abcdefgh1234 usage",
+        "intranet 10.0.0.5 portal",
+        "wiki.corp riyadh plan",
+        "channel C0RIYADH001 notes",
+        "invoice INV/2027/00001",
+        "confidential expansion memo",
+        "https://example.com/report",
+    ],
+)
+def test_web_query_screen_blocks_private_content(query: str) -> None:
+    assert unsafe_query(query, [])
+
+
+def test_web_query_screen_allows_plain_public_questions() -> None:
+    for query in (
+        "Saudi Arabia foreign company commercial registration steps",
+        "Riyadh office lease market trends",
+        "تسجيل شركة أجنبية في السعودية",
+    ):
+        assert not unsafe_query(query, ["Acme Holdings Ltd"])
+    assert unsafe_query("acme holdings ltd riyadh", ["Acme Holdings Ltd"])
 
 
 @pytest.mark.parametrize(
@@ -615,6 +682,17 @@ def test_web_results_are_safe_deduplicated_public_leads() -> None:
         "https://10.0.0.5/x",
         "https://localhost/",
         "https://printer.local/",
+        "https://printer.local./",
+        "https://127.1/",
+        "https://8.8.8.8/",
+        "https://[2001:4860:4860::8888]/",
+        "https://company.example:invalid/",
+        "https://example.org%2elocal/",
+        "https://example.org\\@public.example/",
+        "https://wiki.corp/",
+        "https://intranet.internal/x",
+        "https://[::1]/",
+        "https://169.254.169.254/latest",
         "https://user:pw@example.com/",
         "https://[::1]/",
         "file:///etc/passwd",
@@ -622,6 +700,10 @@ def test_web_results_are_safe_deduplicated_public_leads() -> None:
 )
 def test_unsafe_result_links_are_dropped(url: str) -> None:
     assert safe_result_url(url) is None
+
+
+def unsafe_query(query: str, names: list[str] | tuple[str, ...]) -> bool:
+    return screen(query, list(names)).reason is not None
 
 
 def test_local_query_screen_keeps_private_values_local() -> None:
@@ -635,6 +717,88 @@ def test_local_query_screen_keeps_private_values_local() -> None:
         "xoxb-123 token",
     ):
         assert unsafe_query(bad, private), bad
+
+
+# The names below stand for a tenant's private lists; all synthetic.
+SCREEN_NAMES = [
+    "niletech",
+    "NileTech Solutions",
+    "finance.reader@niletech.test",
+    "Finance Reader",
+    "Canary Trading Company",
+    "ACM",
+    "\u0634\u0631\u0643\u0629 \u0627\u0644\u0646\u062e\u0628\u0629",  # Arabic customer
+    "U0FAKEMEM1",
+]
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        # English and Arabic amounts, Arabic-Indic and Persian digits
+        "Riyadh 1.8M budget",
+        "phased hiring $150,000",
+        "budget 2 million",
+        "\u0645\u064a\u0632\u0627\u0646\u064a\u0629 \u0661\u066b\u0668 \u0645\u0644\u064a\u0648\u0646",
+        "\u0662 \u0645\u0644\u064a\u0648\u0646 \u062f\u0648\u0644\u0627\u0631",
+        "cost \u06f1\u06f5\u06f0\u06f0\u06f0\u06f0 total",
+        # identifiers
+        "NT-12 status",
+        "order S00011",
+        "employee U0FAKEMEM1",
+        "atlassian 5b10ac8d82e05b22cc7d4ef5",
+        "fe80::1 admin",
+        # confidential phrases, English and Arabic (with and without diacritics)
+        "internal use only plan",
+        "under NDA terms",
+        "\u0645\u0630\u0643\u0631\u0629 \u0633\u0631\u064a\u0629",
+        "\u0633\u0650\u0631\u0651\u064a\u0651\u0629 \u0627\u0644\u062e\u0637\u0629",
+        "\u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631 \u0644\u0644\u0646\u0638\u0627\u0645",
+        # private names: spacing, case, full-width, zero-width and look-alike letters
+        "nile tech riyadh",
+        "NILETECH riyadh",
+        "\uff2e\uff49\uff4c\uff45\uff34\uff45\uff43\uff48",
+        "Nile\u200bTech riyadh",
+        "N\u0456leTech riyadh",  # Cyrillic i
+        "acm riyadh",  # a short customer name, as a whole word
+        "finance reader role",
+        "finance.reader profile",
+        "\u0634\u0631\u0643\u0647 \u0627\u0644\u0646\u062e\u0628\u0647 \u0627\u0644\u0631\u064a\u0627\u0636",
+        "\u0634\u0631\u0643\u0629 \u0627\u0644\u0646\u0640\u0640\u062e\u0628\u0629",  # tatweel
+    ],
+)
+def test_screen_blocks_private_content_in_any_script(query: str) -> None:
+    assert unsafe_query(query, SCREEN_NAMES), query
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Saudi Arabia foreign company commercial registration steps",
+        "Riyadh office lease market trends 2027",
+        "\u062a\u0633\u062c\u064a\u0644 \u0634\u0631\u0643\u0629 \u0623\u062c\u0646\u0628\u064a\u0629 \u0641\u064a \u0627\u0644\u0633\u0639\u0648\u062f\u064a\u0629",
+        "academy riyadh office",  # contains "acm" letters but not the word
+        "community hiring guidance Riyadh",
+        "\u0637\u0631\u064a\u0642 \u0633\u0631\u064a\u0639",  # "fast road": not "secret"
+        "Vision 2030 business licensing",
+    ],
+)
+def test_screen_allows_plain_public_questions_in_any_script(query: str) -> None:
+    assert not unsafe_query(query, SCREEN_NAMES), query
+
+
+def test_private_names_include_single_letters_and_underscore_delimited_words() -> None:
+    assert unsafe_query("X office", ["X"])
+    assert unsafe_query("ACM_riyadh office", ["ACM"])
+    assert not unsafe_query("expansion", ["X"])
+
+
+def test_normalize_folds_scripts_and_controls() -> None:
+    assert normalize("\uff2e\uff49\uff4c\uff45 \u200b Tech") == "nile tech"
+    assert normalize("\u0661\u0662\u06f3") == "123"
+    assert normalize("\u0625\u0633\u0644\u0627\u0645\u064f") == normalize(
+        "\u0627\u0633\u0644\u0627\u0645"
+    )
 
 
 # -- secrets and configuration -------------------------------------------------------------
@@ -696,7 +860,7 @@ def test_readiness_report_never_prints_secret_values(
 
     canary = "CANARY-SECRET-7f3a"
     files = {}
-    for name in ("odoo", "slack", "brave"):
+    for name in ("odoo", "slack", "tavily.key"):
         path = tmp_path / name
         path.write_text(canary)
         path.chmod(0o600)
@@ -712,7 +876,7 @@ def test_readiness_report_never_prints_secret_values(
             ODOO_API_KEY_FILE=files["odoo"],
             SLACK_BOT_TOKEN_FILE=files["slack"],
             SLACK_WORKSPACE_ID=canary,
-            WEB_SEARCH_API_KEY_FILE=files["brave"],
+            WEB_SEARCH_API_KEY_FILE=files["tavily.key"],
             JIRA_CLIENT_FILE=str(jira),
         )
     )
@@ -736,7 +900,7 @@ def test_readiness_accepts_https_or_local_origins() -> None:
     assert not _secure_origin(None)[0]
 
 
-def test_tavily_key_is_never_configured_for_the_brave_adapter() -> None:
+def test_web_search_key_file_must_be_the_tavily_key() -> None:
     from pydantic import ValidationError
 
     from app.config import Settings
@@ -748,8 +912,11 @@ def test_tavily_key_is_never_configured_for_the_brave_adapter() -> None:
         "S3_ENDPOINT_URL": "http://localhost:8333",
         "JWT_SECRET": "unit-test-only-not-a-real-secret-0000000",
     }
-    with pytest.raises(ValidationError):
-        Settings(**base, WEB_SEARCH_API_KEY_FILE="/run/secrets/eaios-integrations/tavily.key")
+    tavily = "/run/secrets/eaios-integrations/tavily.key"
+    assert Settings(**base, WEB_SEARCH_API_KEY_FILE=tavily).web_search_api_key_file == tavily
+    for other in ("brave.key", "slack-bot.token", "odoo.key", "jira-client.json"):
+        with pytest.raises(ValidationError):
+            Settings(**base, WEB_SEARCH_API_KEY_FILE=f"/run/secrets/eaios-integrations/{other}")
     assert Settings(**base).web_search_api_key_file is None
 
 

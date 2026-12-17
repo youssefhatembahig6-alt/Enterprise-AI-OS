@@ -35,7 +35,7 @@ import {
 import { actions, type Schedule } from "./actions";
 import { history } from "./history";
 import { cancelReport, recalculateBrief, type ChatStart, type SourceScope } from "./reports";
-import type { ConsultantInput, ConsultantSource, LiveSource } from "./consultant";
+import { approvalCovers, webRefusal, type ConsultantInput, type ConsultantSource, type LiveSource, type WebApproval } from "./consultant";
 import { integrations, liveAvailability, LIVE_KEYS } from "./integrations";
 import { ConnectorMenu, ConnectorPage } from "./Connectors";
 import { GoogleCards } from "./GoogleCards";
@@ -183,6 +183,20 @@ export function ChatPage({
   const [consult, setConsult] = useState(false);
   const [consultSources, setConsultSources] = useState<ConsultantSource[]>(["documents", "policies", "sales_reports"]);
   const [liveSources, setLiveSources] = useState<Partial<Record<LiveSource, boolean>>>({});
+  const [webQuery, setWebQuery] = useState("");
+  const [webApproval, setWebApproval] = useState<WebApproval | null>(null);
+  // The server screens the query and issues a single-use approval (purpose "consultant").
+  const requestWebApproval = useCallback(
+    async (query: string): Promise<WebApproval> => {
+      try {
+        const a = await integrations.approveWeb(token, query, "consultant");
+        return { query: a.query, approval_id: a.approval_id, expires_at: a.expires_at };
+      } catch (err) {
+        throw new Error(webRefusal(err instanceof ApiError ? err.code : undefined));
+      }
+    },
+    [token],
+  );
   useEffect(() => {
     if (!consult || !consultantOn) return;
     let stale = false;
@@ -406,8 +420,13 @@ export function ChatPage({
         consult && consultantOn
           ? { sources: consultSources.filter((k) => !(k in LIVE_KEYS) || liveSources[k as LiveSource]).length
               ? consultSources.filter((k) => !(k in LIVE_KEYS) || liveSources[k as LiveSource])
-              : ["documents"] }
+              : ["documents"],
+              // One approved query per approval: sent with this question, then voided.
+              ...(consultSources.includes("web_search") && approvalCovers(webApproval, webQuery)
+                ? { web_query: webApproval.query, web_approval_id: webApproval.approval_id }
+                : {}) }
           : null;
+      if (consultInput?.web_query) setWebApproval(null);
       // One message may hold several questions: the server answers the first and names the
       // others, which are asked here one after another in the same chat.
       const turn = async (asked: string, quiet: boolean, cited: string | null = null): Promise<string[]> => {
@@ -474,7 +493,7 @@ export function ChatPage({
         }
       })();
     },
-    [state, token, sendable, sources, driveReady, consult, consultantOn, consultSources, liveSources],
+    [state, token, sendable, sources, driveReady, consult, consultantOn, consultSources, liveSources, webQuery, webApproval],
   );
 
   // Reopen a chat (every time, not only the first): hide its saved answers at once, fetch
@@ -1199,6 +1218,11 @@ export function ChatPage({
                   sources={consultSources}
                   onSources={setConsultSources}
                   live={liveSources}
+                  webQuery={webQuery}
+                  onWebQuery={setWebQuery}
+                  webApproval={webApproval}
+                  onWebApproval={setWebApproval}
+                  requestWebApproval={requestWebApproval}
                 />
               ) : null}
               {googleStatus?.available ? (

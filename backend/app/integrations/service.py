@@ -69,6 +69,7 @@ from app.integrations.secrets import (
     aad,
     static_credential,
 )
+from app.integrations.web_screen import ScreenIncomplete, private_names, screen
 from app.repositories.audit import record_audit_event
 from app.security.context import AccessContext
 
@@ -105,6 +106,8 @@ _DENIAL_MESSAGES = {
     "query_not_approved": "Approve the exact query before it is sent.",
     "query_unsafe": "This query may contain private information and was kept local.",
     "quota_exhausted": "The search budget for today is used up.",
+    "query_check_unavailable": "The query could not be checked, so it was not sent.",
+    "approval_used": "This approval was already used. Approve the query again.",
     "user_rate_limited": "You have reached the hourly search limit.",
     "busy": "Other connector reads are running. Try again in a moment.",
     "changed_during_read": "Access changed while reading. Nothing from this read is shown.",
@@ -116,21 +119,8 @@ def denied(code: str) -> IntegrationError:
     return IntegrationError(403, code, _DENIAL_MESSAGES.get(code, "Access denied."))
 
 
-# Basic local screen for PR 0. PR 6 adds the full sanitizer and confirmation binding.
-_UNSAFE_QUERY = [
-    re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+"),  # email
-    re.compile(r"(?i)\b(?:https?://|www\.)"),  # URLs
-    re.compile(r"\d[\d,.\s]{5,}\d"),  # long numbers (amounts, IDs, phones)
-    re.compile(r"(?i)\b(?:usd|eur|sar|egp|\$|€)\s?\d"),  # money
-    re.compile(r"(?i)\b(?:password|secret|token|api[_ -]?key|xox[abp]-)"),
-]
-
-
-def unsafe_query(query: str, private_terms: tuple[str, ...]) -> bool:
-    lowered = query.lower()
-    if any(p.search(query) for p in _UNSAFE_QUERY):
-        return True
-    return any(term and term.lower() in lowered for term in private_terms)
+WEB_APPROVAL_TTL = timedelta(minutes=10)
+WEB_DESTINATION = "api.tavily.com"
 
 
 class Caller(Protocol):
@@ -739,6 +729,9 @@ class IntegrationService:
     ) -> dict[str, Any]:
         model = REQUEST_MODELS[provider]
         request = model.model_validate(body)
+        if isinstance(request, WebSearchRequest):
+            # A preview spends only a preview approval, whatever the body says.
+            request = request.model_copy(update={"purpose": "preview"})
         operation = Operation(request.operation)  # type: ignore[attr-defined]
         return self.read(ctx, operation, request)
 
@@ -892,19 +885,79 @@ class IntegrationService:
                 {"provider": OPERATION_PROVIDER_LOOKUP[operation].value},
             )
 
-    def _check_web(self, conn: Connection, ctx: Caller, request: WebSearchRequest) -> None:
-        if request.approved_query_sha256 != query_digest(request.query):
-            raise Denied("query_not_approved")
-        private = (ctx.tenant_slug, ctx.tenant_name, ctx.email, ctx.display_name)
-        if unsafe_query(request.query, private):
+    # -- web search approvals (Codex review) ---------------------------------------------
+
+    def _screen_web(self, conn: Connection, ctx: Caller, query: str) -> None:
+        try:
+            names = private_names(conn, ctx.tenant_slug, ctx.tenant_name)
+        except ScreenIncomplete as exc:
+            raise Denied("query_check_unavailable") from exc
+        names += [ctx.email, ctx.display_name]
+        if screen(query, names).reason is not None:
             raise Denied("query_unsafe")
-        day = conn.execute(
-            text(
-                "SELECT count(*) FROM integration_usage WHERE provider = 'web_search'"
-                " AND used_at > now() - interval '1 day'"
-            ),
-        ).scalar_one()
-        if day >= self.settings.web_search_daily_tenant_budget:
+
+    def approve_web(self, ctx: AccessContext, query: str, purpose: str) -> dict[str, Any]:
+        """Record the employee's consent to send exactly ``query`` to Tavily once.
+
+        Refused before anything is stored when the employee may not search, the query is
+        not safe to send, or today's budget is used up. The text itself is not stored."""
+
+        text_ = " ".join(query.split())
+        now = self.clock()
+        try:
+            with self._tx(ctx) as conn:
+                authorize(conn, ctx.user_id, Operation.WEB_SEARCH)
+                if len(text_) < 3:
+                    raise Denied("query_unsafe")
+                self._screen_web(conn, ctx, text_)
+                used, budget = self._web_quota(conn, ctx)
+                approval = uuid.uuid4()
+                conn.execute(
+                    text(
+                        "INSERT INTO integration_web_approvals (id, tenant_id, user_id,"
+                        " query_sha256, provider, destination, purpose, created_at, expires_at)"
+                        " VALUES (:id, :t, :u, :h, 'web_search', :d, :p, :now, :exp)"
+                    ),
+                    {
+                        "id": approval,
+                        "t": ctx.tenant_id,
+                        "u": ctx.user_id,
+                        "h": query_digest(text_),
+                        "d": WEB_DESTINATION,
+                        "p": purpose,
+                        "now": now,
+                        "exp": now + WEB_APPROVAL_TTL,
+                    },
+                )
+                self._audit(conn, ctx, "web.search", "allow", "approved", {"purpose": purpose})
+        except Denied as exc:
+            self._deny_audit(ctx, Operation.WEB_SEARCH, exc.code)
+            raise denied(exc.code) from exc
+        return {
+            "approval_id": str(approval),
+            "query": text_,
+            "provider": "Tavily",
+            "destination": WEB_DESTINATION,
+            "credits": 1,
+            "purpose": purpose,
+            "expires_at": (now + WEB_APPROVAL_TTL).isoformat(),
+            "used_today": used,
+            "daily_budget": budget,
+        }
+
+    def _web_quota(self, conn: Connection, ctx: Caller) -> tuple[int, int]:
+        """Tenant day and user hour counts, refused when either limit is reached."""
+
+        budget = self.settings.web_search_daily_tenant_budget
+        day = int(
+            conn.execute(
+                text(
+                    "SELECT count(*) FROM integration_usage WHERE provider = 'web_search'"
+                    " AND used_at > now() - interval '1 day'"
+                ),
+            ).scalar_one()
+        )
+        if day >= budget:
             raise Denied("quota_exhausted")
         hour = conn.execute(
             text(
@@ -915,6 +968,46 @@ class IntegrationService:
         ).scalar_one()
         if hour >= self.settings.web_search_hourly_user_limit:
             raise Denied("user_rate_limited")
+        return day, budget
+
+    def _check_web(self, conn: Connection, ctx: Caller, request: WebSearchRequest) -> None:
+        """Before the one outbound call: screen again, then, serialized per tenant across
+        every worker (transaction advisory lock), check quota, consume the approval and
+        reserve the quota slot in the same transaction. A failure rolls all of it back; a
+        success commits both before Tavily is called, so a reused, concurrent, edited,
+        expired or another user's approval never reaches the network."""
+
+        conn.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+            {"k": f"web_search:{ctx.tenant_id}"},
+        )
+        self._screen_web(conn, ctx, request.query)
+        self._web_quota(conn, ctx)
+        consumed = conn.execute(
+            text(
+                "UPDATE integration_web_approvals SET consumed_at = clock_timestamp()"
+                " WHERE id = :id AND user_id = :u AND provider = 'web_search'"
+                " AND destination = :d AND purpose = :p AND query_sha256 = :h"
+                " AND consumed_at IS NULL AND expires_at > :now RETURNING id"
+            ),
+            {
+                "id": request.approval_id,
+                "u": ctx.user_id,
+                "d": WEB_DESTINATION,
+                "p": request.purpose,
+                "h": query_digest(request.query),
+                "now": self.clock(),
+            },
+        ).first()
+        if consumed is None:
+            used = conn.execute(
+                text(
+                    "SELECT 1 FROM integration_web_approvals WHERE id = :id AND user_id = :u"
+                    " AND consumed_at IS NOT NULL"
+                ),
+                {"id": request.approval_id, "u": ctx.user_id},
+            ).first()
+            raise Denied("approval_used" if used else "query_not_approved")
         conn.execute(
             text(
                 "INSERT INTO integration_usage (tenant_id, user_id, provider)"

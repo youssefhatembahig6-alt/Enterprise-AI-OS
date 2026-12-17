@@ -1,6 +1,6 @@
 """Provider credentials (ADR 1001). Nothing here is ever logged or returned to a client.
 
-* Static keys (Odoo API key, Slack bot token, web search key) are mounted files read on
+* Static keys (Odoo API key, Slack bot token, Tavily web search key) are mounted files read on
   use. They are never stored in the database.
 * OAuth tokens (Jira, PR 4) are sealed with the existing AES-256-GCM helpers from
   ``app.google.crypto`` under a *separate* key file (``INTEGRATION_TOKEN_KEY_FILE``) and a
@@ -48,7 +48,7 @@ STATIC_KEY_FILE = {
 FAKE_CREDENTIAL = {
     Provider.ODOO: "fake-odoo-key",
     Provider.SLACK: "xoxb-fake-bot",
-    Provider.WEB_SEARCH: "fake-brave-key",
+    Provider.WEB_SEARCH: "fake-tavily-key",
 }
 
 
