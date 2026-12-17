@@ -1,9 +1,18 @@
-"""Stage 8: assemble and validate the decision brief.
+"""Stage 8: assemble the decision brief and verify it against the typed decision.
 
-``compose`` builds the ``Brief`` from the rules' draft and, when it passed its checks, the
-model's judgment. Pydantic validates the whole brief; if that fails, ``fallback`` publishes
-only the verified facts, the calculations and what is missing (status
-``insufficient_evidence`` or ``conditional``), never a model conclusion.
+``compose`` writes the brief from the rules' ``Draft``: the recommendation headline, the
+option preferred, feasibility, amounts, policy outcome, missing information, conflicts and
+scenarios all come from typed values (``render``), in English and, for an Arabic question,
+in Arabic. The model's validated explanation is added only as labelled judgment (option
+points, risks, counterarguments, next steps).
+
+``check_brief`` then re-derives every decision-critical part from the decision and refuses
+the brief if anything disagrees: the status and action, the headline (English and Arabic),
+the option preferred and its evidence basis, each option's feasibility against its own
+budget calculation, the amounts in the headline, and every model-written sentence (and its
+translation). It runs after composing, after translating and again before publishing. A
+brief that fails is recomposed without model text; if that fails too the run fails rather
+than publish a contradiction.
 """
 
 from __future__ import annotations
@@ -13,11 +22,20 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from app.consultant import guard, render
 from app.consultant.decide import Draft, SalesFact, Stmt
 from app.consultant.evidence import Conflict, Item
 from app.consultant.judge import Judgment
 from app.consultant.schemas import Brief
-from app.consultant.understand import Frame
+from app.consultant.understand import MONEY, Frame
+
+
+class BriefInconsistent(ValueError):
+    """The composed brief disagrees with the typed decision."""
+
+    def __init__(self, problems: list[str]) -> None:
+        super().__init__("; ".join(problems[:4]))
+        self.problems = problems
 
 
 @dataclass
@@ -29,8 +47,20 @@ class SqlEvidence:
     authorization: str
 
 
-def _cap(text: str) -> str:
+@dataclass
+class Composed:
+    brief: dict[str, Any]
+    cited: dict[str, dict[str, Any]]
+    templates: dict[str, str]  # path -> the rules' own Arabic (with «names»)
+    model_paths: dict[str, str]  # path -> English model text (translatable)
+
+
+def cap(text: str) -> str:
     return text[:1].upper() + text[1:] if text else text
+
+
+def path(*parts: object) -> str:
+    return "/".join(str(p) for p in parts)
 
 
 def citations(items: list[Item]) -> dict[str, dict[str, Any]]:
@@ -57,10 +87,6 @@ def citations(items: list[Item]) -> dict[str, dict[str, Any]]:
             "quote": item.quote,
         }
     return out
-
-
-def _stmts(items: list[Stmt]) -> list[dict[str, object]]:
-    return [s.as_dict() for s in items]
 
 
 def _evidence(
@@ -91,6 +117,7 @@ def _evidence(
                 "freshness": "current",
                 "verification": "exact_quote",
                 "status": i.status if i.status in ("approved", "proposed", "draft") else "unknown",
+                "nature": i.nature if i.nature in ("target", "actual") else "unknown",
             }
         )
     for s in sql:
@@ -106,6 +133,7 @@ def _evidence(
                 "verification": "verified_query",
                 "completeness": "complete",
                 "freshness": "current",
+                "nature": "actual",
             }
         )
     for a in frame.assumptions:
@@ -128,6 +156,24 @@ def _evidence(
     return out
 
 
+class _Lists:
+    """Statement lists with their paths, so each sentence's Arabic is keyed exactly."""
+
+    def __init__(self) -> None:
+        self.templates: dict[str, str] = {}
+        self.model: dict[str, str] = {}
+
+    def put(self, key: tuple[object, ...], stmts: list[Stmt]) -> list[dict[str, object]]:
+        out = []
+        for n, s in enumerate(stmts):
+            if s.kind == "model_judgment":
+                self.model[path(*key, n, "text")] = s.text
+            elif s.ar is not None:
+                self.templates[path(*key, n, "text")] = s.ar
+            out.append(s.as_dict())
+        return out
+
+
 def compose(
     *,
     frame: Frame,
@@ -136,77 +182,119 @@ def compose(
     sql: list[SqlEvidence],
     draft: Draft,
     judgment: Judgment | None,
-    review: Judgment | None,
     conflicts: list[Conflict],
     coverage: dict[str, str],
     as_of: str,
     now: str,
     language: str,
-) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+) -> Composed:
+    del sales  # the sales facts are already the draft's verified facts
     cited = citations(items)
-    preferred = draft.preferred
-    recommendation_text = draft.recommendation
-    kind = "rule_judgment"
-    if judgment is not None and judgment.recommendation:
-        recommendation_text = judgment.recommendation
-        kind = "model_judgment"
-        preferred = judgment.preferred if draft.preferred is None else draft.preferred
+    d = draft.decision
+    lists = _Lists()
+    lists.templates[path("recommendation", "text")] = render.headline(d, "ar")
     options = []
-    for o in draft.options:
-        trade = list(o.tradeoffs)
-        if judgment is not None:
-            trade += judgment.tradeoffs.get(o.name, [])
+    for n, o in enumerate(draft.options):
+        trade = list(o.tradeoffs) + (judgment.points.get(o.name, []) if judgment else [])
+        if o.reason_calc is not None:
+            c = next(c for c in draft.calculations if c.id == o.reason_calc)
+            lists.templates[path("options", n, "reason")] = render.calc_ar(c)
         options.append(
             {
-                "name": _cap(o.name),
+                "name": cap(o.name),
                 "feasible": o.feasible,
+                "feasibility": o.feasibility,
                 "reason": o.reason,
+                "reason_calc": o.reason_calc,
                 "cost": o.cost.money() if o.cost else None,
                 "cost_ref": o.cost.ref if o.cost else None,
-                "tradeoffs": _stmts(trade),
-                "preferred": preferred is not None and o.name == preferred,
+                "tradeoffs": lists.put(("options", n, "tradeoffs"), trade),
+                "preferred": o.name == d.preferred,
             }
         )
-    facts = list(draft.facts)
-    if draft.policy is not None:
-        facts.insert(0, draft.policy)
-    risks = list(draft.risks) + (review.risks if review else [])
-    counter = list(draft.counterarguments) + (review.counterarguments if review else [])
-    reconsider = list(draft.reconsider_if) + (review.reconsider_if if review else [])
-    steps = list(draft.next_steps) + (judgment.next_steps if judgment else [])
-    status = draft.status
-    brief = {
-        "status": status,
+    for n, c in enumerate(draft.calculations):
+        lists.templates[path("calculations", n, "label")] = render.calc_ar(c)
+    for n, text in enumerate(draft.missing_ar):
+        lists.templates[path("missing", n)] = text
+    every_conflict = list(dict.fromkeys([*conflicts, *draft.conflicts]))
+    for n, conflict in enumerate(every_conflict):
+        if conflict.ar:
+            lists.templates[path("conflicts", n, "text")] = conflict.ar
+    facts = ([draft.policy] if draft.policy else []) + list(draft.facts)
+    extra = judgment or Judgment()
+    constraints = []
+    if draft.budget is not None:
+        constraints.append(
+            {
+                "role": d.budget_kind,
+                "label": draft.budget.label,
+                "shown": draft.budget.money(),
+                "ref": draft.budget.ref,
+            }
+        )
+    if draft.hypothetical is not None:
+        constraints.append(
+            {
+                "role": "hypothetical",
+                "label": draft.hypothetical.label,
+                "shown": draft.hypothetical.money(),
+                "ref": draft.hypothetical.ref,
+            }
+        )
+    brief: dict[str, Any] = {
+        "status": d.status,
         "objective": frame.objective,
         "decision_type": frame.decision_type,
         "as_of": as_of,
         "language": language,
         "recommendation": {
-            "text": _cap(recommendation_text),
-            "kind": kind,
-            "basis": draft.basis,
-            "preferred_option": _cap(preferred) if preferred else None,
+            "text": cap(draft.recommendation),
+            "kind": "rule_judgment",
+            "action": d.action,
+            "basis": list(d.basis),
+            "preferred_option": cap(d.preferred) if d.preferred else None,
         },
         "clarification": None,
-        "facts": _stmts(facts),
+        "facts": lists.put(("facts",), facts),
         "options": options,
         "calculations": [c.as_dict() for c in draft.calculations],
-        "financial_impact": [c.id for c in draft.calculations if c.unit == "money"],
-        "risks": _stmts(risks[:8]),
-        "counterarguments": _stmts(counter[:6]),
+        "financial_impact": [
+            c.id for c in draft.calculations if c.unit == "money" and "scenario" not in c.notes
+        ],
+        "constraints": constraints,
+        "scenarios": lists.put(("scenarios",), draft.scenarios),
+        "risks": lists.put(("risks",), (list(draft.risks) + extra.risks)[:8]),
+        "counterarguments": lists.put(
+            ("counterarguments",), (list(draft.counterarguments) + extra.counterarguments)[:6]
+        ),
         "assumptions": [a.as_dict() for a in frame.assumptions],
         "missing": draft.missing,
-        "next_steps": _stmts(steps[:6]),
-        "reconsider_if": _stmts(reconsider[:6]),
+        "next_steps": lists.put(("next_steps",), (list(draft.next_steps) + extra.next_steps)[:6]),
+        "reconsider_if": lists.put(("reconsider_if",), list(draft.reconsider_if)[:6]),
         "conflicts": [
             {"kind": c.kind, "text": c.text, "evidence_ids": list(c.evidence_ids)}
-            for c in conflicts
+            for c in every_conflict
         ],
         "coverage": [{"source": k, "state": v} for k, v in coverage.items()],
         "evidence": _evidence(items, cited, sql, frame, now),
-        "authored_by": "model" if kind == "model_judgment" else "rules",
+        "authored_by": "model" if lists.model else "rules",
     }
-    return validate(brief), cited
+    if language == "ar":
+        brief["arabic"] = arabic_table(lists.templates, {}, {})
+    brief = validate(brief)
+    check_brief(brief, draft, lists.templates)
+    return Composed(brief, cited, lists.templates, lists.model)
+
+
+def arabic_table(
+    templates: dict[str, str], names: dict[str, str], model_ar: dict[str, str]
+) -> dict[str, str]:
+    """The Arabic of the brief by path: the rules' own sentences with the checked names
+    swapped in, plus the checked translations of model sentences and of names."""
+
+    table = {p: render.with_names(t, names) for p, t in templates.items()}
+    table.update(model_ar)
+    return table
 
 
 def validate(brief: dict[str, Any]) -> dict[str, Any]:
@@ -215,28 +303,161 @@ def validate(brief: dict[str, Any]) -> dict[str, Any]:
     return Brief.model_validate(brief).model_dump(mode="json")
 
 
-def fallback(brief: dict[str, Any]) -> dict[str, Any]:
-    """Only the supported facts, calculations and missing items: no judgment beyond the
-    fixed statement that the brief could not be completed."""
+def _money_in(text: str) -> list[str]:
+    return [" ".join(m.group(0).split()) for m in MONEY.finditer(text)]
 
-    keep = {
-        **brief,
-        "status": "insufficient_evidence"
-        if brief.get("status") != "conditional"
-        else "conditional",
-        "recommendation": {
-            "text": "A full recommendation could not be prepared. The verified facts, "
-            "calculations and missing information are shown below.",
-            "kind": "rule_judgment",
-            "basis": [],
-            "preferred_option": None,
-        },
-        "options": [{**o, "preferred": False, "tradeoffs": []} for o in brief.get("options", [])],
-        "counterarguments": [],
-        "reconsider_if": [],
-        "authored_by": "rules",
+
+def check_brief(  # noqa: PLR0915 - one pass over every decision-critical part
+    brief: dict[str, Any],
+    draft: Draft,
+    templates: dict[str, str] | None = None,
+    names: dict[str, str] | None = None,
+) -> None:
+    """Raise ``BriefInconsistent`` unless the brief says exactly what the decision says."""
+
+    d = draft.decision
+    problems: list[str] = []
+    rec = brief.get("recommendation") or {}
+    if brief.get("status") != d.status:
+        problems.append("status differs from the decision")
+    if rec.get("action") != d.action:
+        problems.append("action differs from the decision")
+    if rec.get("text") != cap(render.headline(d, "en")):
+        problems.append("recommendation text is not the decision's")
+    if rec.get("kind") != "rule_judgment":
+        problems.append("the recommendation must be the rules' statement")
+    if rec.get("basis") != list(d.basis):
+        problems.append("recommendation basis differs from the decision")
+    want = cap(d.preferred) if d.preferred else None
+    if rec.get("preferred_option") != want:
+        problems.append("preferred option differs from the decision")
+    if d.status in ("insufficient_evidence", "clarify") and (want or d.action != "gather"):
+        problems.append("insufficient evidence cannot prefer an option")
+    calcs = {c.id: c for c in draft.calculations}
+    known = {e["id"] for e in brief.get("evidence", [])} | set(calcs)
+    flagged = [o for o in brief.get("options", []) if o.get("preferred")]
+    if [o["name"] for o in flagged] != ([want] if want else []):
+        problems.append("the options flagged as preferred differ from the decision")
+    by_name = {o.name: o for o in draft.options}
+    for o in brief.get("options", []):
+        src = by_name.get(o["name"]) or next(
+            (x for x in draft.options if cap(x.name) == o["name"]), None
+        )
+        if src is None:
+            problems.append(f"unknown option {o['name']}")
+            continue
+        if o.get("feasibility") != src.feasibility or o.get("feasible") != src.feasible:
+            problems.append(f"feasibility of {o['name']} differs from its calculation")
+        c = calcs.get(src.reason_calc or "")
+        if o.get("cost") != (src.cost.money() if src.cost else None):
+            problems.append(f"the cost shown for {o['name']} is not its own")
+        if o.get("reason") != src.reason or (c is not None and o.get("reason") != c.label):
+            problems.append(f"the budget result shown for {o['name']} is not its own")
+        if src.feasibility == "unknown" and c is not None:
+            problems.append(f"{o['name']} has a budget result but unknown feasibility")
+        if src.feasibility != "unknown":
+            if c is None or "scenario" in c.notes:
+                problems.append(f"{o['name']} has no budget calculation")
+            elif src.feasibility == "feasible" and not (
+                c.kind == "remaining_budget" and c.result >= 0
+            ):
+                problems.append(f"{o['name']} is marked feasible against its calculation")
+            elif src.feasibility == "infeasible" and not (
+                c.kind == "budget_variance" and c.result > 0
+            ):
+                problems.append(f"{o['name']} is marked infeasible against its calculation")
+            elif (
+                src.cost is None
+                or draft.budget is None
+                or (c.refs != tuple(r for r in (src.cost.ref, draft.budget.ref) if r))
+            ):
+                problems.append(f"{o['name']}'s budget calculation uses other inputs")
+        if o.get("preferred") and src.feasibility != "feasible":
+            problems.append(f"{o['name']} is preferred but not feasible")
+    if want:
+        if len(d.basis) != 3 or any(b not in known for b in d.basis):
+            problems.append("the preference has no complete evidence basis")
+        else:
+            cost_ref, budget_ref, calc_id = d.basis
+            c = calcs[calc_id]
+            pref = by_name.get(d.preferred or "")
+            if (
+                pref is None
+                or pref.cost is None
+                or pref.cost.ref != cost_ref
+                or draft.budget is None
+                or draft.budget.ref != budget_ref
+                or c.kind != "remaining_budget"
+                or "scenario" in c.notes
+            ):
+                problems.append("the preference's basis does not show it fits the budget")
+    allowed_money = {c.shown() for c in draft.calculations} | {
+        i.money() for c in draft.calculations for i in c.inputs if i.unit == "money"
     }
-    return validate(keep)
+    for shown in _money_in(rec.get("text", "")):
+        if shown not in allowed_money:
+            problems.append(f"amount {shown} in the recommendation is not a calculation's")
+    names_en = [o.name for o in draft.options]
+    for key in ("risks", "counterarguments", "next_steps", "reconsider_if", "facts", "scenarios"):
+        for s in brief.get(key, []):
+            if s["kind"] == "model_judgment":
+                problems += guard.model_text_problems(s["text"], option=None, options=names_en)
+    for o in brief.get("options", []):
+        for s in o.get("tradeoffs", []):
+            if s["kind"] == "model_judgment":
+                problems += guard.model_text_problems(s["text"], option=o["name"], options=names_en)
+    arabic = brief.get("arabic")
+    if arabic is not None:
+        names = names or {}
+        expected = render.with_names(render.headline(d, "ar"), names)
+        if arabic.get(path("recommendation", "text")) != expected:
+            problems.append("the Arabic recommendation is not the decision's")
+        for p, t in (templates or {}).items():
+            if arabic.get(p) != render.with_names(t, names):
+                problems.append(f"Arabic {p} differs from the rules' sentence")
+        for english, ar in names.items():
+            if guard.figures(ar) or guard.concepts(ar) - guard.concepts(english):
+                problems.append("a translated name adds a figure or a conclusion")
+        for p, ar in arabic.items():
+            if (templates and p in templates) or p == path("recommendation", "text"):
+                continue
+            source = _at(brief, p)
+            if source is None:
+                problems.append(f"Arabic {p} has no English sentence")
+                continue
+            problems += guard.translation_problems(source, str(ar))
+            if p.endswith("/text") and _kind_at(brief, p) == "model_judgment":
+                problems += [
+                    x
+                    for x in guard.model_text_problems(str(ar), option=None, options=[])
+                    if not x.startswith("a point about")
+                ]
+    if problems:
+        raise BriefInconsistent(list(dict.fromkeys(problems)))
+
+
+def _walk(brief: dict[str, Any], p: str) -> Any:
+    node: Any = brief
+    for part in p.split("/"):
+        if isinstance(node, list):
+            if not part.isdigit() or int(part) >= len(node):
+                return None
+            node = node[int(part)]
+        elif isinstance(node, dict):
+            node = node.get(part)
+        else:
+            return None
+    return node
+
+
+def _at(brief: dict[str, Any], p: str) -> str | None:
+    value = _walk(brief, p)
+    return value if isinstance(value, str) else None
+
+
+def _kind_at(brief: dict[str, Any], p: str) -> str | None:
+    parent = _walk(brief, p.rsplit("/", 1)[0])
+    return parent.get("kind") if isinstance(parent, dict) else None
 
 
 def clarify_brief(frame: Frame, question: str, as_of: str, language: str) -> dict[str, Any]:
@@ -253,6 +474,8 @@ def clarify_brief(frame: Frame, question: str, as_of: str, language: str) -> dic
             "options": [],
             "calculations": [],
             "financial_impact": [],
+            "constraints": [],
+            "scenarios": [],
             "risks": [],
             "counterarguments": [],
             "assumptions": [a.as_dict() for a in frame.assumptions],
@@ -267,48 +490,33 @@ def clarify_brief(frame: Frame, question: str, as_of: str, language: str) -> dic
     )
 
 
-def translatable(brief: dict[str, Any]) -> list[tuple[tuple[Any, ...], str]]:
-    """(path, English text) of every sentence the brief writes itself. Quotes of documents
-    stay as written (they are the evidence), so verified facts are not translated."""
+def translatable_names(draft: Draft, frame: Frame, templates: dict[str, str]) -> list[str]:
+    """The employee's names that appear in the Arabic sentences, to translate (only)."""
 
-    out: list[tuple[tuple[Any, ...], str]] = []
-    if brief.get("recommendation"):
-        out.append((("recommendation", "text"), brief["recommendation"]["text"]))
-    if brief.get("clarification"):
-        out.append((("clarification",), brief["clarification"]))
-    for key in ("risks", "counterarguments", "next_steps", "reconsider_if", "facts"):
-        for n, s in enumerate(brief.get(key, [])):
-            if s["kind"] != "verified_fact":
-                out.append(((key, n, "text"), s["text"]))
-    for n, text in enumerate(brief.get("missing", [])):
-        out.append((("missing", n), text))
-    for n, c in enumerate(brief.get("calculations", [])):
-        out.append((("calculations", n, "label"), str(c["label"])))
-    for n, o in enumerate(brief.get("options", [])):
-        if o.get("reason"):
-            out.append((("options", n, "reason"), o["reason"]))
-    for n, c in enumerate(brief.get("conflicts", [])):
-        out.append((("conflicts", n, "text"), c["text"]))
-    return out
-
-
-def with_arabic(
-    brief: dict[str, Any], paths: list[tuple[Any, ...]], arabic: list[str]
-) -> dict[str, Any]:
-    """The Arabic sentences, keyed by their path, beside the English brief."""
-
-    table = {"/".join(str(p) for p in path): text for path, text in zip(paths, arabic, strict=True)}
-    return validate({**brief, "language": "ar", "arabic": table})
+    seen: dict[str, None] = {}
+    for o in draft.options:
+        seen.setdefault(o.name, None)
+    for a in frame.assumptions:
+        seen.setdefault(a.label, None)
+    for t in templates.values():
+        for n in render.names_in(t):
+            seen.setdefault(n, None)
+    fixed = {en for en, _ in render.BUDGET_LABELS.values()}
+    return [n for n in seen if n not in fixed]
 
 
 __all__ = [
+    "BriefInconsistent",
+    "Composed",
     "SqlEvidence",
     "ValidationError",
+    "arabic_table",
+    "cap",
+    "check_brief",
     "citations",
     "clarify_brief",
     "compose",
-    "fallback",
-    "translatable",
+    "path",
+    "translatable_names",
     "validate",
-    "with_arabic",
 ]

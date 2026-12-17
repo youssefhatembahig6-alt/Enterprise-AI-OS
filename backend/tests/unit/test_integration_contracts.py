@@ -573,7 +573,7 @@ def test_tavily_key_is_never_configured_for_the_brave_adapter() -> None:
 
     from app.config import Settings
 
-    base = {
+    base: dict[str, Any] = {
         "DATABASE_URL": "postgresql+psycopg://x@localhost/none",
         "REDIS_URL": "redis://localhost:6379/0",
         "QDRANT_URL": "http://localhost:6333",

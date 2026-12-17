@@ -191,6 +191,7 @@ class ModelClient(Protocol):
         purpose: Purpose,
         max_tokens: int,
         cancel: CancelToken | None = None,
+        json_schema: dict[str, Any] | None = None,
     ) -> ChatResult: ...
 
     def embed(
@@ -442,6 +443,7 @@ class GatewayModelClient:
         purpose: Purpose,
         max_tokens: int,
         cancel: CancelToken | None = None,
+        json_schema: dict[str, Any] | None = None,
     ) -> ChatResult:
         """One chat completion, tried once more after a brief tunnel failure (a dropped
         connection, a 502/503/504/429 from the tunnel, an engine error event). The reply is
@@ -452,7 +454,11 @@ class GatewayModelClient:
         for last in (False, True):
             try:
                 return self._chat_once(
-                    messages, purpose=purpose, max_tokens=max_tokens, cancel=cancel
+                    messages,
+                    purpose=purpose,
+                    max_tokens=max_tokens,
+                    cancel=cancel,
+                    json_schema=json_schema,
                 )
             except GatewayUnavailable:
                 if last or time.monotonic() - started > self._deadline / 2:
@@ -467,6 +473,7 @@ class GatewayModelClient:
         purpose: Purpose,
         max_tokens: int,
         cancel: CancelToken | None = None,
+        json_schema: dict[str, Any] | None = None,
     ) -> ChatResult:
         body = {
             "model": self._s.model_chat_name,
@@ -478,6 +485,13 @@ class GatewayModelClient:
             # Qwen3: thinking off for agents (specification section 6).
             "chat_template_kwargs": {"enable_thinking": False},
         }
+        if json_schema is not None:
+            # Constrained decoding by the served engine (the gateway forwards the body);
+            # the caller still validates every reply.
+            body["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {"name": purpose, "schema": json_schema, "strict": True},
+            }
         started = time.monotonic()
         ttft: float | None = None
         parts: list[str] = []
@@ -733,6 +747,7 @@ class FakeModelClient:
         purpose: Purpose,
         max_tokens: int,
         cancel: CancelToken | None = None,
+        json_schema: dict[str, Any] | None = None,
     ) -> ChatResult:
         if cancel:
             cancel.raise_if_cancelled()
@@ -916,6 +931,7 @@ class UnconfiguredModelClient:
         purpose: Purpose,
         max_tokens: int,
         cancel: CancelToken | None = None,
+        json_schema: dict[str, Any] | None = None,
     ) -> ChatResult:
         raise GatewayNotConfigured(self._reason)
 

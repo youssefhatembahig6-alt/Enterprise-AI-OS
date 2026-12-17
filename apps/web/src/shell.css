@@ -583,6 +583,9 @@ dialog.mbox .workspace-tools { margin-block: 16px; overflow-wrap: anywhere; font
 .eaios-shell .decision-brief .db-assume input[aria-invalid=true] { border-color: var(--crit); }
 .eaios-shell .decision-brief .db-assume button { margin-top: 8px; }
 .eaios-shell .decision-brief .db-evidence blockquote { margin: 4px 0 0; padding: 4px 8px; border-inline-start: 3px solid var(--line); font-size: 12.5px; white-space: pre-line; max-height: 20vh; overflow: auto; }
+.eaios-shell .decision-brief .db-tradeoffs { display: flex; flex-direction: column; gap: 8px; }
+.eaios-shell .decision-brief .db-tradeoffs h5 { margin: 0 0 4px; font-size: 13px; font-weight: 600; }
+.eaios-shell .decision-brief .db-table .chip.small:first-child { margin-inline-start: 0; }
 .eaios-shell .decision-brief summary { cursor: pointer; }
 @media (max-width: 640px) {
   .eaios-shell .decision-brief .db-table th:nth-child(4), .eaios-shell .decision-brief .db-table td:nth-child(4) { display: none; }

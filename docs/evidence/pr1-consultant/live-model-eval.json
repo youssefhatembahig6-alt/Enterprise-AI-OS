@@ -1,469 +1,854 @@
 {
- "model": "Qwen/Qwen3-8B-AWQ via the Colab gateway, 4,096-token context",
- "date": "2026-12-17",
- "before_review_fix": [
-  {
-   "case": "A Riyadh",
-   "user": "executive-reader",
-   "seconds": 156.5,
-   "outcome": "published",
-   "status": "conditional",
-   "preferred": "Phase recruitment",
-   "authored_by": "model",
-   "recommendation": "Given the budget constraints, the phased recruitment option is more feasible and aligns with the approved budget. The full expansion exceeds the budget, making it less viable.",
-   "calculations": [
-    [
-     "Full expansion exceeds the approved budget by USD 150,000",
-     "150000.00"
-    ],
-    [
-     "Phased expansion leaves USD 80,000 of the approved budget",
-     "80000.00"
-    ],
-    [
-     "Phased expansion saves USD 230,000 compared with Full expansion",
-     "230000.00"
+  "model": "Qwen/Qwen3-8B-AWQ via the Colab gateway, 4,096-token context",
+  "date": "2026-12-17",
+  "before_corrections": {
+    "commit": "ef808bd",
+    "runs": [
+      {
+        "case": "A Riyadh",
+        "user": "executive-reader",
+        "seconds": 52.4,
+        "outcome": "published",
+        "status": "conditional",
+        "preferred": "Phase recruitment",
+        "authored_by": "model",
+        "recommendation": "Given the budget constraints, the phased recruitment option is more feasible and aligns with the approved budget. The full expansion exceeds the budget, making it less viable.",
+        "calculations": [
+          [
+            "Full expansion exceeds the approved budget by USD 150,000",
+            "150000.00"
+          ],
+          [
+            "Phased expansion leaves USD 80,000 of the approved budget",
+            "80000.00"
+          ],
+          [
+            "Phased expansion saves USD 230,000 compared with Full expansion",
+            "230000.00"
+          ]
+        ],
+        "missing": [
+          "the cost (or saving) of “postpone the project”",
+          "the expected revenue or benefit of each option"
+        ],
+        "rejections": [
+          {
+            "stage": "consult_review",
+            "why": [
+              "evidence_ids must be ids from the data block",
+              "evidence_ids must be ids from the data block"
+            ]
+          },
+          {
+            "stage": "consult_review",
+            "why": [
+              "evidence_ids must be ids from the data block"
+            ]
+          }
+        ]
+      },
+      {
+        "case": "B Discount",
+        "user": "sales-reader",
+        "seconds": 51.7,
+        "outcome": "published",
+        "status": "conditional",
+        "preferred": null,
+        "authored_by": "model",
+        "recommendation": "Offering a discount requires approval from VP Sales and the CFO, as a 25% discount falls within the 'Above 20% up to 30% — VP Sales and the CFO' tier.",
+        "calculations": [],
+        "missing": [
+          "the deal's cost and margin, to judge whether the discount is profitable"
+        ],
+        "rejections": [
+          {
+            "stage": "frame",
+            "why": [
+              "alternative",
+              "alternative"
+            ]
+          },
+          {
+            "stage": "consult_review",
+            "why": [
+              "evidence_ids must be ids from the data block",
+              "evidence_ids must be ids from the data block",
+              "evidence_ids must be ids from the data block"
+            ]
+          },
+          {
+            "stage": "consult_review",
+            "why": [
+              "evidence_ids must be ids from the data block",
+              "evidence_ids must be ids from the data block",
+              "evidence_ids must be ids from the data block"
+            ]
+          }
+        ]
+      },
+      {
+        "case": "C Historical",
+        "user": "finance-reader",
+        "seconds": 29.9,
+        "outcome": "published",
+        "status": "conditional",
+        "preferred": null,
+        "authored_by": "model",
+        "recommendation": "The net sales increased by 11% from Q1 to Q2 2026. Consider the reasons behind the increase before deciding on the next step.",
+        "calculations": [
+          [
+            "Net sales change from Q1 2026 to Q2 2026: +11%",
+            "11.0"
+          ]
+        ],
+        "missing": [
+          "the causes of the change (the sales data records what happened, not why)"
+        ],
+        "rejections": [
+          {
+            "stage": "frame",
+            "why": [
+              "alternative"
+            ]
+          }
+        ]
+      },
+      {
+        "case": "D Insufficient",
+        "user": "executive-reader",
+        "seconds": 29.6,
+        "outcome": "published",
+        "status": "insufficient_evidence",
+        "preferred": null,
+        "authored_by": "model",
+        "recommendation": "The investment decision lacks sufficient evidence due to missing data on expected revenue, total costs, and market demand.",
+        "calculations": [],
+        "missing": [
+          "expected revenue",
+          "total costs",
+          "market demand"
+        ],
+        "rejections": []
+      },
+      {
+        "case": "E Restricted",
+        "user": "sales-reader",
+        "seconds": 53.9,
+        "outcome": "published",
+        "status": "conditional",
+        "preferred": "Phase recruitment",
+        "authored_by": "model",
+        "recommendation": "Based on available data, phased recruitment is the most cost-effective option compared to full expansion. However, the decision should consider the approved budget and expected revenue.",
+        "calculations": [
+          [
+            "Phased expansion saves USD 230,000 compared with Full expansion",
+            "230000.00"
+          ]
+        ],
+        "missing": [
+          "the approved budget or another spending limit",
+          "the cost (or saving) of “postpone the project”",
+          "the expected revenue or benefit of each option"
+        ],
+        "rejections": [
+          {
+            "stage": "consult_judge",
+            "why": [
+              "evidence_ids must be ids from the data block"
+            ]
+          }
+        ]
+      },
+      {
+        "case": "F Egyptian Arabic",
+        "user": "executive-reader",
+        "seconds": 63.3,
+        "outcome": "published",
+        "status": "conditional",
+        "preferred": "Open the Riyadh branch now",
+        "authored_by": "model",
+        "recommendation": "Based on the approved decision and the chosen option, the company should proceed with opening the Riyadh branch as planned.",
+        "arabic_recommendation": "بناءً على القرار المعتمد والخيار المختار، يجب أن تشرع الشركة في فتح فرع الرياض كما كان مخططًا.",
+        "calculations": [],
+        "missing": [
+          "the cost (or saving) of “open the Riyadh branch now”",
+          "the cost (or saving) of “postpone the matter”",
+          "the expected revenue or benefit of each option"
+        ],
+        "rejections": []
+      }
     ]
-   ],
-   "missing": [
-    "the cost (or saving) of “postpone the project”",
-    "the expected revenue or benefit of each option"
-   ],
-   "counterarguments": [
-    "continue with the Riyadh expansion becomes affordable only if the budget rises by USD 150,000."
-   ],
-   "arabic": false,
-   "arabic_recommendation": null,
-   "citations": 6,
-   "rejections": [
-    {
-     "why": [
-      "reply with one JSON object only"
-     ],
-     "stage": "consult_review",
-     "attempt": 0
-    },
-    {
-     "why": [
-      "reply with one JSON object only"
-     ],
-     "stage": "consult_review",
-     "attempt": 1
-    }
-   ]
   },
-  {
-   "case": "B Discount",
-   "user": "sales-reader",
-   "seconds": 62.6,
-   "outcome": "published",
-   "status": "conditional",
-   "preferred": null,
-   "authored_by": "model",
-   "recommendation": "Offering a discount requires approval from VP Sales and the CFO, as a 25% discount falls within the 'Above 20% up to 30% — VP Sales and the CFO' tier.",
-   "calculations": [],
-   "missing": [
-    "the deal's cost and margin, to judge whether the discount is profitable"
-   ],
-   "counterarguments": [],
-   "arabic": false,
-   "arabic_recommendation": null,
-   "citations": 7,
-   "rejections": [
-    {
-     "stage": "frame",
-     "dropped": [
-      "alternative",
-      "alternative"
-     ]
-    },
-    {
-     "why": [
-      "reply with one JSON object only"
-     ],
-     "stage": "consult_review",
-     "attempt": 0
-    },
-    {
-     "why": [
-      "reply with one JSON object only"
-     ],
-     "stage": "consult_review",
-     "attempt": 1
-    }
-   ]
-  },
-  {
-   "case": "C Historical",
-   "user": "finance-reader",
-   "seconds": 58.4,
-   "outcome": "published",
-   "status": "conditional",
-   "preferred": null,
-   "authored_by": "model",
-   "recommendation": "The net sales increased by 11% from Q1 to Q2 2026. Consider the reasons behind the increase before deciding on the next step.",
-   "calculations": [
-    [
-     "Net sales change from Q1 2026 to Q2 2026: +11%",
-     "11.0"
+  "after_corrections": {
+    "commit": "this PR head (see PR body)",
+    "constrained_decoding": false,
+    "runs": [
+      {
+        "case": "A Riyadh",
+        "user": "executive-reader",
+        "seconds": 34.1,
+        "outcome": "published",
+        "status": "conditional",
+        "preferred": "Phase recruitment",
+        "authored_by": "model",
+        "recommendation": "“Phase recruitment” is the only costed option within the approved budget, so it is preferred, subject to the conditions below. “Postpone the project” could not be checked against the budget (no comparable cost).",
+        "action": "select",
+        "recommendation_kind": "rule_judgment",
+        "options": [
+          {
+            "name": "Continue with the Riyadh expansion",
+            "feasibility": "infeasible",
+            "cost": "USD 1,950,000",
+            "preferred": false
+          },
+          {
+            "name": "Phase recruitment",
+            "feasibility": "feasible",
+            "cost": "USD 1,720,000",
+            "preferred": true
+          },
+          {
+            "name": "Postpone the project",
+            "feasibility": "unknown",
+            "cost": null,
+            "preferred": false
+          }
+        ],
+        "timings_s": {
+          "plan": 0.0,
+          "total": 33.6,
+          "analyse": 0.0,
+          "compose": 0.0,
+          "explain": 26.6,
+          "prepare": 0.3,
+          "retrieve": 1.0,
+          "translate": 0.0,
+          "understand": 5.6,
+          "verification": 0.0,
+          "retrieve_documents": 1.0
+        },
+        "model_sentences_published": [
+          {
+            "section": "risks",
+            "text": "Postponing the project could lead to missed market opportunities"
+          },
+          {
+            "section": "counterarguments",
+            "text": "Phased expansion may delay market entry"
+          },
+          {
+            "section": "counterarguments",
+            "text": "Postponing the project could affect long-term strategic goals"
+          },
+          {
+            "section": "next_steps",
+            "text": "Assess the impact of postponing the project on market entry"
+          }
+        ],
+        "model_sentences_left_out": [
+          {
+            "why": [
+              "no statements about budget_fit; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules",
+              "no statements about approval, budget_fit; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules",
+              "no statements about cost_comparison; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules",
+              "evidence_ids must come from valid_ids (not missing)"
+            ],
+            "stage": "consult_judge_sentences"
+          }
+        ],
+        "calculations": [
+          [
+            "Full expansion exceeds the approved budget by USD 150,000",
+            "150000.00"
+          ],
+          [
+            "Phased expansion leaves USD 80,000 of the approved budget",
+            "80000.00"
+          ],
+          [
+            "Phased expansion saves USD 230,000 compared with Full expansion",
+            "230000.00"
+          ]
+        ],
+        "missing": [
+          "the cost (or saving) of “postpone the project”",
+          "the expected revenue or benefit of each option"
+        ],
+        "rejections": [
+          {
+            "stage": "consult_judge_sentences",
+            "why": [
+              "no statements about budget_fit; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules",
+              "no statements about approval, budget_fit; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules",
+              "no statements about cost_comparison; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules"
+            ]
+          }
+        ]
+      },
+      {
+        "case": "B Discount",
+        "user": "sales-reader",
+        "seconds": 17.7,
+        "outcome": "published",
+        "status": "conditional",
+        "preferred": null,
+        "authored_by": "model",
+        "recommendation": "The policy allows this only with the approval of VP Sales and the CFO; approval does not show the deal is profitable, so decide once its cost and margin are known.",
+        "action": "seek_approval",
+        "recommendation_kind": "rule_judgment",
+        "options": [
+          {
+            "name": "Offer no discount",
+            "feasibility": "unknown",
+            "cost": null,
+            "preferred": false
+          }
+        ],
+        "timings_s": {
+          "plan": 0.0,
+          "total": 17.3,
+          "analyse": 0.0,
+          "compose": 0.0,
+          "explain": 10.1,
+          "prepare": 0.9,
+          "retrieve": 1.8,
+          "translate": 0.0,
+          "understand": 4.5,
+          "verification": 0.0,
+          "retrieve_policies": 0.5,
+          "retrieve_documents": 1.3
+        },
+        "model_sentences_published": [
+          {
+            "option": "Offer no discount",
+            "aspect": "disadvantage",
+            "text": "Not offering a discount may lead to customer dissatisfaction if competitors offer similar incentives"
+          }
+        ],
+        "model_sentences_left_out": [
+          {
+            "why": [
+              "no statements about approval; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules",
+              "no statements about profitability; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules"
+            ],
+            "stage": "consult_judge_sentences"
+          }
+        ],
+        "calculations": [],
+        "missing": [
+          "the deal's cost and margin, to judge whether the discount is profitable"
+        ],
+        "rejections": [
+          {
+            "stage": "frame",
+            "why": [
+              "alternative",
+              "alternative"
+            ]
+          },
+          {
+            "stage": "consult_judge_sentences",
+            "why": [
+              "no statements about approval; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules",
+              "no statements about profitability; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules"
+            ]
+          }
+        ]
+      },
+      {
+        "case": "C Historical",
+        "user": "finance-reader",
+        "seconds": 28.1,
+        "outcome": "published",
+        "status": "conditional",
+        "preferred": null,
+        "authored_by": "model",
+        "recommendation": "The verified figures show what changed, not why. Investigate the drivers before acting on the trend.",
+        "action": "investigate",
+        "recommendation_kind": "rule_judgment",
+        "options": [
+          {
+            "name": "Increase sales",
+            "feasibility": "unknown",
+            "cost": null,
+            "preferred": false
+          },
+          {
+            "name": "Maintain sales",
+            "feasibility": "unknown",
+            "cost": null,
+            "preferred": false
+          }
+        ],
+        "timings_s": {
+          "plan": 0.0,
+          "total": 27.9,
+          "analyse": 0.0,
+          "compose": 0.0,
+          "explain": 23.0,
+          "prepare": 0.9,
+          "retrieve": 0.1,
+          "translate": 0.0,
+          "understand": 3.7,
+          "sql_analysis": 0.1,
+          "verification": 0.0
+        },
+        "model_sentences_published": [
+          {
+            "section": "risks",
+            "text": "Without understanding the causes of the net sales change, the decision to increase or maintain sales may not align with underlying factors affecting performance."
+          },
+          {
+            "section": "risks",
+            "text": "The lack of information on the causes of the net sales change could lead to ineffective strategies for the next quarter."
+          },
+          {
+            "section": "counterarguments",
+            "text": "The decision to investigate the drivers of the net sales change is necessary to ensure informed actions for the next quarter."
+          },
+          {
+            "section": "next_steps",
+            "text": "Analyze the sales data records to identify the underlying factors contributing to the net sales change."
+          },
+          {
+            "section": "next_steps",
+            "text": "Review the sales data records to determine the causes of the net sales change before making a decision."
+          }
+        ],
+        "model_sentences_left_out": [
+          {
+            "why": [
+              "no statements about feasibility; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules",
+              "no statements about directive; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules"
+            ],
+            "stage": "consult_judge_sentences"
+          }
+        ],
+        "calculations": [
+          [
+            "Net sales change from Q1 2026 to Q2 2026: +11%",
+            "11.0"
+          ]
+        ],
+        "missing": [
+          "the causes of the change (the sales data records what happened, not why)"
+        ],
+        "rejections": [
+          {
+            "stage": "frame",
+            "why": [
+              "alternative"
+            ]
+          },
+          {
+            "stage": "consult_judge_sentences",
+            "why": [
+              "no statements about feasibility; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules",
+              "no statements about directive; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules"
+            ]
+          }
+        ]
+      },
+      {
+        "case": "D Insufficient",
+        "user": "executive-reader",
+        "seconds": 30.4,
+        "outcome": "published",
+        "status": "insufficient_evidence",
+        "preferred": null,
+        "authored_by": "model",
+        "recommendation": "Do not commit yet: the evidence needed to judge this decision is missing. Provide the missing information listed below.",
+        "action": "gather",
+        "recommendation_kind": "rule_judgment",
+        "options": [
+          {
+            "name": "Invest in new product",
+            "feasibility": "unknown",
+            "cost": null,
+            "preferred": false
+          },
+          {
+            "name": "Do not invest",
+            "feasibility": "unknown",
+            "cost": null,
+            "preferred": false
+          }
+        ],
+        "timings_s": {
+          "plan": 0.0,
+          "total": 30.2,
+          "analyse": 0.0,
+          "compose": 0.0,
+          "explain": 23.6,
+          "prepare": 0.6,
+          "retrieve": 2.3,
+          "translate": 0.0,
+          "understand": 3.7,
+          "verification": 0.0,
+          "retrieve_documents": 2.3
+        },
+        "model_sentences_published": [
+          {
+            "option": "Do not invest",
+            "aspect": "uncertainty",
+            "text": "The decision to not invest lacks evidence on market demand"
+          },
+          {
+            "section": "risks",
+            "text": "Without market demand data, the investment may not align with customer needs"
+          },
+          {
+            "section": "counterarguments",
+            "text": "Investing without expected revenue data risks financial loss"
+          },
+          {
+            "section": "next_steps",
+            "text": "Collect expected revenue data to assess potential returns"
+          },
+          {
+            "section": "next_steps",
+            "text": "Gather total costs to evaluate financial impact of the investment"
+          }
+        ],
+        "model_sentences_left_out": [
+          {
+            "why": [
+              "no statements about feasibility; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules",
+              "no statements about budget_fit; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules"
+            ],
+            "stage": "consult_judge_sentences"
+          }
+        ],
+        "calculations": [],
+        "missing": [
+          "expected revenue",
+          "total costs",
+          "market demand",
+          "available budget"
+        ],
+        "rejections": [
+          {
+            "stage": "consult_judge_sentences",
+            "why": [
+              "no statements about feasibility; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules",
+              "no statements about budget_fit; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules"
+            ]
+          }
+        ]
+      },
+      {
+        "case": "E Restricted",
+        "user": "sales-reader",
+        "seconds": 31.4,
+        "outcome": "published",
+        "status": "conditional",
+        "preferred": null,
+        "authored_by": "model",
+        "recommendation": "No approved budget was found to check the costed options against. Do not choose between them until the spending limit is confirmed.",
+        "action": "unbudgeted",
+        "recommendation_kind": "rule_judgment",
+        "options": [
+          {
+            "name": "Continue with the Riyadh expansion",
+            "feasibility": "unknown",
+            "cost": "USD 1,950,000",
+            "preferred": false
+          },
+          {
+            "name": "Phase recruitment",
+            "feasibility": "unknown",
+            "cost": "USD 1,720,000",
+            "preferred": false
+          },
+          {
+            "name": "Postpone the project",
+            "feasibility": "unknown",
+            "cost": null,
+            "preferred": false
+          }
+        ],
+        "timings_s": {
+          "plan": 0.0,
+          "total": 31.2,
+          "analyse": 0.0,
+          "compose": 0.0,
+          "explain": 24.0,
+          "prepare": 0.6,
+          "retrieve": 1.2,
+          "translate": 0.0,
+          "understand": 5.4,
+          "verification": 0.0,
+          "retrieve_documents": 1.2
+        },
+        "model_sentences_published": [
+          {
+            "option": "Postpone the project",
+            "aspect": "disadvantage",
+            "text": "Postponing the project lacks a defined cost or benefit assessment"
+          },
+          {
+            "section": "next_steps",
+            "text": "Assess the cost or benefit of postponing the project to compare with other options"
+          }
+        ],
+        "model_sentences_left_out": [
+          {
+            "why": [
+              "no statements about feasibility; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules",
+              "no figures, currencies or percentages (USD, 2, 3); the brief shows every amount from its calculations",
+              "no statements about cost_comparison; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules",
+              "no statements about approval, budget_fit, cost_comparison; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules"
+            ],
+            "stage": "consult_judge_sentences"
+          }
+        ],
+        "calculations": [
+          [
+            "Phased expansion saves USD 230,000 compared with Full expansion",
+            "230000.00"
+          ]
+        ],
+        "missing": [
+          "the approved budget or another spending limit",
+          "the cost (or saving) of “postpone the project”",
+          "the expected revenue or benefit of each option"
+        ],
+        "rejections": [
+          {
+            "stage": "consult_judge_sentences",
+            "why": [
+              "no statements about feasibility; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules",
+              "no figures, currencies or percentages (USD, 2, 3); the brief shows every amount from its calculations",
+              "no statements about cost_comparison; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules"
+            ]
+          }
+        ]
+      },
+      {
+        "case": "F Egyptian Arabic",
+        "user": "executive-reader",
+        "seconds": 44.7,
+        "outcome": "published",
+        "status": "conditional",
+        "preferred": null,
+        "authored_by": "model",
+        "recommendation": "The evidence found supports the facts below but not a choice between options; decide once the missing information is available.",
+        "action": "facts_only",
+        "recommendation_kind": "rule_judgment",
+        "options": [
+          {
+            "name": "Open the Riyadh branch now",
+            "feasibility": "unknown",
+            "cost": null,
+            "preferred": false
+          },
+          {
+            "name": "Postpone the matter",
+            "feasibility": "unknown",
+            "cost": null,
+            "preferred": false
+          }
+        ],
+        "timings_s": {
+          "plan": 0.0,
+          "total": 41.2,
+          "analyse": 0.0,
+          "compose": 0.0,
+          "explain": 29.4,
+          "prepare": 0.5,
+          "retrieve": 0.8,
+          "translate": 6.1,
+          "understand": 4.2,
+          "verification": 0.0,
+          "retrieve_documents": 0.8
+        },
+        "model_sentences_published": [
+          {
+            "option": "Open the Riyadh branch now",
+            "aspect": "uncertainty",
+            "text": "The cost of opening the branch is unknown"
+          },
+          {
+            "option": "Postpone the matter",
+            "aspect": "disadvantage",
+            "text": "Postponing could delay the growth in the Gulf as the branch is chosen"
+          },
+          {
+            "option": "Postpone the matter",
+            "aspect": "uncertainty",
+            "text": "The cost of postponing is unknown"
+          },
+          {
+            "section": "risks",
+            "text": "The expected revenue or benefit of each option is unknown"
+          }
+        ],
+        "model_sentences_left_out": [
+          {
+            "why": [
+              "no statements about approval; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules",
+              "no figures, currencies or percentages (3, 2, 0); the brief shows every amount from its calculations",
+              "no figures, currencies or percentages (3, 0, 2); the brief shows every amount from its calculations"
+            ],
+            "stage": "consult_judge_sentences"
+          }
+        ],
+        "arabic_recommendation": "تدعم الأدلة الحقائق أدناه لكنها لا تكفي للاختيار بين الخيارات؛ قرّر عندما تتوفر المعلومات الناقصة.",
+        "calculations": [],
+        "missing": [
+          "the cost (or saving) of “open the Riyadh branch now”",
+          "the cost (or saving) of “postpone the matter”",
+          "the expected revenue or benefit of each option"
+        ],
+        "rejections": [
+          {
+            "stage": "consult_judge_sentences",
+            "why": [
+              "no statements about approval; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules",
+              "no figures, currencies or percentages (3, 2, 0); the brief shows every amount from its calculations",
+              "no figures, currencies or percentages (3, 0, 2); the brief shows every amount from its calculations"
+            ]
+          }
+        ]
+      },
+      {
+        "case": "G Riyadh over budget",
+        "user": "executive-reader",
+        "seconds": 36.6,
+        "outcome": "published",
+        "status": "conditional",
+        "preferred": null,
+        "authored_by": "model",
+        "recommendation": "None of the costed options fits the approved budget: “Continue with the Riyadh expansion” is over by USD 150,000; “Phase recruitment” is over by USD 50,000. Do not commit to any of them; take the decision back to the budget owner or re-plan the options. Holding new commitments while the cost of “Postpone the project” is established is an interim step, not a choice shown to be better.",
+        "action": "replan",
+        "recommendation_kind": "rule_judgment",
+        "options": [
+          {
+            "name": "Continue with the Riyadh expansion",
+            "feasibility": "infeasible",
+            "cost": "USD 1,950,000",
+            "preferred": false
+          },
+          {
+            "name": "Phase recruitment",
+            "feasibility": "infeasible",
+            "cost": "USD 1,850,000",
+            "preferred": false
+          },
+          {
+            "name": "Postpone the project",
+            "feasibility": "unknown",
+            "cost": null,
+            "preferred": false
+          }
+        ],
+        "timings_s": {
+          "plan": 0.0,
+          "total": 36.2,
+          "analyse": 0.0,
+          "compose": 0.0,
+          "explain": 30.4,
+          "prepare": 0.5,
+          "retrieve": 0.7,
+          "translate": 0.0,
+          "understand": 4.4,
+          "verification": 0.0,
+          "retrieve_documents": 0.7
+        },
+        "model_sentences_published": [
+          {
+            "section": "risks",
+            "text": "The decision to postpone may delay the expected revenue or benefit"
+          },
+          {
+            "section": "counterarguments",
+            "text": "Postponing the project may lead to missed opportunities for growth"
+          },
+          {
+            "section": "next_steps",
+            "text": "Review the expected revenue or benefit of each option"
+          }
+        ],
+        "model_sentences_left_out": [
+          {
+            "why": [
+              "no statements about approval, budget_fit; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules",
+              "evidence_ids must come from valid_ids (not missing)",
+              "evidence_ids must come from valid_ids (not decision)",
+              "no statements about cost_comparison; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules"
+            ],
+            "stage": "consult_judge_sentences"
+          }
+        ],
+        "calculations": [
+          [
+            "Full expansion exceeds the approved budget by USD 150,000",
+            "150000.00"
+          ],
+          [
+            "Phased expansion exceeds the approved budget by USD 50,000",
+            "50000.00"
+          ],
+          [
+            "Phased expansion saves USD 100,000 compared with Full expansion",
+            "100000.00"
+          ]
+        ],
+        "missing": [
+          "the cost (or saving) of “postpone the project”",
+          "the expected revenue or benefit of each option"
+        ],
+        "rejections": [
+          {
+            "stage": "consult_judge_sentences",
+            "why": [
+              "no statements about approval, budget_fit; budget fit, costs, approvals, profitability, compliance and the choice itself are stated by the rules",
+              "evidence_ids must come from valid_ids (not missing)",
+              "evidence_ids must come from valid_ids (not decision)"
+            ]
+          }
+        ]
+      }
     ]
-   ],
-   "missing": [
-    "the causes of the change (the sales data records what happened, not why)"
-   ],
-   "counterarguments": [],
-   "arabic": false,
-   "arabic_recommendation": null,
-   "citations": 0,
-   "rejections": [
-    {
-     "stage": "frame",
-     "dropped": [
-      "alternative"
-     ]
-    },
-    {
-     "why": [
-      "reply with one JSON object only"
-     ],
-     "stage": "consult_review",
-     "attempt": 0
-    },
-    {
-     "why": [
-      "reply with one JSON object only"
-     ],
-     "stage": "consult_review",
-     "attempt": 1
-    }
-   ]
   },
-  {
-   "case": "D Insufficient",
-   "user": "executive-reader",
-   "seconds": 61.3,
-   "outcome": "published",
-   "status": "insufficient_evidence",
-   "preferred": null,
-   "authored_by": "model",
-   "recommendation": "The investment decision lacks sufficient evidence due to missing data on expected revenue, total costs, and market demand.",
-   "calculations": [],
-   "missing": [
-    "expected revenue",
-    "total costs",
-    "market demand"
-   ],
-   "counterarguments": [],
-   "arabic": false,
-   "arabic_recommendation": null,
-   "citations": 6,
-   "rejections": [
-    {
-     "why": [
-      "reply with one JSON object only"
-     ],
-     "stage": "consult_review",
-     "attempt": 0
+  "constrained_decoding_measurement": {
+    "note": "Same prompts sent straight to the gateway, two runs each, streamed. Schema = response_format json_schema (vLLM guided decoding).",
+    "question_reading": {
+      "schema_s": [
+        34.9,
+        33.2
+      ],
+      "plain_s": [
+        5.1,
+        5.5
+      ],
+      "tokens_per_s": {
+        "schema": 2.5,
+        "plain": 19
+      }
     },
-    {
-     "why": [
-      "reply with one JSON object only"
-     ],
-     "stage": "consult_review",
-     "attempt": 1
-    }
-   ]
-  },
-  {
-   "case": "E Restricted",
-   "user": "sales-reader",
-   "seconds": 59.4,
-   "outcome": "published",
-   "status": "conditional",
-   "preferred": "Phase recruitment",
-   "authored_by": "model",
-   "recommendation": "Based on available data, phased recruitment is the most cost-effective option compared to full expansion. However, the decision should consider the approved budget and expected revenue.",
-   "calculations": [
-    [
-     "Phased expansion saves USD 230,000 compared with Full expansion",
-     "230000.00"
+    "explanation": {
+      "schema_s": [
+        69.9,
+        68.8
+      ],
+      "plain_s": [
+        15.2,
+        15.1
+      ],
+      "tokens_per_s": {
+        "schema": 5.5,
+        "plain": 13.7
+      }
+    },
+    "corrected_code_with_schema_runs_s": [
+      103.7,
+      100.4,
+      96.7,
+      96.3,
+      102.2,
+      118.0,
+      125.3
     ]
-   ],
-   "missing": [
-    "the approved budget or another spending limit",
-    "the cost (or saving) of “postpone the project”",
-    "the expected revenue or benefit of each option"
-   ],
-   "counterarguments": [
-    "Phased expansion may not provide the same long-term benefits as full expansion.",
-    "Postponing the project could lead to missed market opportunities and reduced competitive advantage.",
-    "The cost of postponing the project is unknown, which makes it difficult to evaluate as a viable option."
-   ],
-   "arabic": false,
-   "arabic_recommendation": null,
-   "citations": 1,
-   "rejections": [
-    {
-     "why": [
-      "evidence_ids must be ids from the data block"
-     ],
-     "stage": "consult_judge",
-     "attempt": 0
-    }
-   ]
-  },
-  {
-   "case": "F Egyptian Arabic",
-   "user": "executive-reader",
-   "seconds": 83.7,
-   "outcome": "published",
-   "status": "conditional",
-   "preferred": "Open the Riyadh branch now",
-   "authored_by": "model",
-   "recommendation": "Based on the approved decision and the chosen option, the company should proceed with opening the Riyadh branch as planned.",
-   "calculations": [],
-   "missing": [
-    "the cost (or saving) of “open the Riyadh branch now”",
-    "the cost (or saving) of “postpone the matter”",
-    "the expected revenue or benefit of each option"
-   ],
-   "counterarguments": [],
-   "arabic": true,
-   "arabic_recommendation": "بناءً على القرار المعتمد والخيار المختار، يجب أن تقوم الشركة بفتح فرع الرياض كما كان مخططًا.",
-   "citations": 9,
-   "rejections": [
-    {
-     "why": [
-      "reply with one JSON object only"
-     ],
-     "stage": "consult_review",
-     "attempt": 0
-    },
-    {
-     "why": [
-      "reply with one JSON object only"
-     ],
-     "stage": "consult_review",
-     "attempt": 1
-    }
-   ]
   }
- ],
- "after_review_fix": [
-  {
-   "case": "A Riyadh",
-   "user": "executive-reader",
-   "seconds": 52.4,
-   "outcome": "published",
-   "status": "conditional",
-   "preferred": "Phase recruitment",
-   "authored_by": "model",
-   "recommendation": "Given the budget constraints, the phased recruitment option is more feasible and aligns with the approved budget. The full expansion exceeds the budget, making it less viable.",
-   "calculations": [
-    [
-     "Full expansion exceeds the approved budget by USD 150,000",
-     "150000.00"
-    ],
-    [
-     "Phased expansion leaves USD 80,000 of the approved budget",
-     "80000.00"
-    ],
-    [
-     "Phased expansion saves USD 230,000 compared with Full expansion",
-     "230000.00"
-    ]
-   ],
-   "missing": [
-    "the cost (or saving) of “postpone the project”",
-    "the expected revenue or benefit of each option"
-   ],
-   "counterarguments": [
-    "continue with the Riyadh expansion becomes affordable only if the budget rises by USD 150,000."
-   ],
-   "arabic": false,
-   "arabic_recommendation": null,
-   "citations": 6,
-   "rejections": [
-    {
-     "why": [
-      "evidence_ids must be ids from the data block",
-      "evidence_ids must be ids from the data block"
-     ],
-     "stage": "consult_review",
-     "attempt": 0
-    },
-    {
-     "why": [
-      "evidence_ids must be ids from the data block"
-     ],
-     "stage": "consult_review",
-     "attempt": 1
-    }
-   ]
-  },
-  {
-   "case": "B Discount",
-   "user": "sales-reader",
-   "seconds": 51.7,
-   "outcome": "published",
-   "status": "conditional",
-   "preferred": null,
-   "authored_by": "model",
-   "recommendation": "Offering a discount requires approval from VP Sales and the CFO, as a 25% discount falls within the 'Above 20% up to 30% — VP Sales and the CFO' tier.",
-   "calculations": [],
-   "missing": [
-    "the deal's cost and margin, to judge whether the discount is profitable"
-   ],
-   "counterarguments": [],
-   "arabic": false,
-   "arabic_recommendation": null,
-   "citations": 7,
-   "rejections": [
-    {
-     "stage": "frame",
-     "dropped": [
-      "alternative",
-      "alternative"
-     ]
-    },
-    {
-     "why": [
-      "evidence_ids must be ids from the data block",
-      "evidence_ids must be ids from the data block",
-      "evidence_ids must be ids from the data block"
-     ],
-     "stage": "consult_review",
-     "attempt": 0
-    },
-    {
-     "why": [
-      "evidence_ids must be ids from the data block",
-      "evidence_ids must be ids from the data block",
-      "evidence_ids must be ids from the data block"
-     ],
-     "stage": "consult_review",
-     "attempt": 1
-    }
-   ]
-  },
-  {
-   "case": "C Historical",
-   "user": "finance-reader",
-   "seconds": 29.9,
-   "outcome": "published",
-   "status": "conditional",
-   "preferred": null,
-   "authored_by": "model",
-   "recommendation": "The net sales increased by 11% from Q1 to Q2 2026. Consider the reasons behind the increase before deciding on the next step.",
-   "calculations": [
-    [
-     "Net sales change from Q1 2026 to Q2 2026: +11%",
-     "11.0"
-    ]
-   ],
-   "missing": [
-    "the causes of the change (the sales data records what happened, not why)"
-   ],
-   "counterarguments": [
-    "The decision to increase sales lacks evidence on the causes of the 11% net sales increase.",
-    "Maintaining sales may be more feasible without clear evidence on why sales increased."
-   ],
-   "arabic": false,
-   "arabic_recommendation": null,
-   "citations": 0,
-   "rejections": [
-    {
-     "stage": "frame",
-     "dropped": [
-      "alternative"
-     ]
-    }
-   ]
-  },
-  {
-   "case": "D Insufficient",
-   "user": "executive-reader",
-   "seconds": 29.6,
-   "outcome": "published",
-   "status": "insufficient_evidence",
-   "preferred": null,
-   "authored_by": "model",
-   "recommendation": "The investment decision lacks sufficient evidence due to missing data on expected revenue, total costs, and market demand.",
-   "calculations": [],
-   "missing": [
-    "expected revenue",
-    "total costs",
-    "market demand"
-   ],
-   "counterarguments": [
-    "The decision lacks expected revenue data to assess the return on investment.",
-    "The proposed investment amount is not supported by detailed cost analysis."
-   ],
-   "arabic": false,
-   "arabic_recommendation": null,
-   "citations": 6,
-   "rejections": []
-  },
-  {
-   "case": "E Restricted",
-   "user": "sales-reader",
-   "seconds": 53.9,
-   "outcome": "published",
-   "status": "conditional",
-   "preferred": "Phase recruitment",
-   "authored_by": "model",
-   "recommendation": "Based on available data, phased recruitment is the most cost-effective option compared to full expansion. However, the decision should consider the approved budget and expected revenue.",
-   "calculations": [
-    [
-     "Phased expansion saves USD 230,000 compared with Full expansion",
-     "230000.00"
-    ]
-   ],
-   "missing": [
-    "the approved budget or another spending limit",
-    "the cost (or saving) of “postpone the project”",
-    "the expected revenue or benefit of each option"
-   ],
-   "counterarguments": [
-    "Phased expansion may lead to slower market penetration and reduced long-term revenue potential.",
-    "Postponing the project could result in missed market opportunities and competitive disadvantage."
-   ],
-   "arabic": false,
-   "arabic_recommendation": null,
-   "citations": 1,
-   "rejections": [
-    {
-     "why": [
-      "evidence_ids must be ids from the data block"
-     ],
-     "stage": "consult_judge",
-     "attempt": 0
-    }
-   ]
-  },
-  {
-   "case": "F Egyptian Arabic",
-   "user": "executive-reader",
-   "seconds": 63.3,
-   "outcome": "published",
-   "status": "conditional",
-   "preferred": "Open the Riyadh branch now",
-   "authored_by": "model",
-   "recommendation": "Based on the approved decision and the chosen option, the company should proceed with opening the Riyadh branch as planned.",
-   "calculations": [],
-   "missing": [
-    "the cost (or saving) of “open the Riyadh branch now”",
-    "the cost (or saving) of “postpone the matter”",
-    "the expected revenue or benefit of each option"
-   ],
-   "counterarguments": [
-    "The decision to open the Riyadh branch now may not align with the company's current financial priorities.",
-    "There is no evidence that the expected revenue or benefit of opening the branch outweighs the costs."
-   ],
-   "arabic": true,
-   "arabic_recommendation": "بناءً على القرار المعتمد والخيار المختار، يجب أن تشرع الشركة في فتح فرع الرياض كما كان مخططًا.",
-   "citations": 9,
-   "rejections": []
-  }
- ]
 }

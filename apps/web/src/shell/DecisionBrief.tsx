@@ -12,7 +12,11 @@
 import { useState, type ReactNode } from "react";
 
 import {
+  aspectLabel,
   citationFor,
+  constraintRole,
+  feasibilityLabel,
+  feasibilityOf,
   kindLabel,
   localized,
   parseAmount,
@@ -42,11 +46,12 @@ export function DecisionBrief({
       const c = citationFor(brief, id);
       return c ? <span key={id}>{cite(c)}</span> : null;
     });
-  const line = (key: string, s: Statement, i: number) => (
-    <li key={`${key}-${i}`}>
+  const line = (key: string | (string | number)[], s: Statement, i: number) => (
+    <li key={`${String(key)}-${i}`}>
       <span className={`kind k-${s.kind}`}>{kindLabel(s.kind, ar)}</span>{" "}
+      {s.aspect ? <span className="chip small">{aspectLabel(s.aspect, ar)}</span> : null}{" "}
       <span dir={s.kind === "verified_fact" ? "auto" : undefined}>
-        {s.kind === "verified_fact" ? s.text : t([key, i, "text"], s.text)}
+        {s.kind === "verified_fact" ? s.text : t([...(Array.isArray(key) ? key : [key]), i, "text"], s.text)}
       </span>{" "}
       {refs(s)}
     </li>
@@ -103,26 +108,61 @@ export function DecisionBrief({
               <tr>
                 <th>{ar ? "البديل" : "Option"}</th>
                 <th>{ar ? "التكلفة" : "Cost"}</th>
-                <th>{ar ? "ضمن القيود؟" : "Within constraints?"}</th>
+                <th>{ar ? "الميزانية" : "Budget"}</th>
                 <th>{ar ? "السبب" : "Why"}</th>
               </tr>
             </thead>
             <tbody>
-              {brief.options.map((o, i) => (
-                <tr key={o.name} className={o.preferred ? "pref" : undefined} aria-current={o.preferred || undefined}>
-                  <td>
-                    {o.name}
-                    {o.preferred ? <span className="chip ok small">{ar ? "المفضل" : "Preferred"}</span> : null}
-                  </td>
-                  <td className="n" dir="ltr">{o.cost ?? "—"}</td>
-                  <td>{o.feasible === null ? (ar ? "غير معروف" : "Unknown") : o.feasible ? (ar ? "نعم" : "Yes") : (ar ? "لا" : "No")}</td>
-                  <td dir="auto">{o.reason ? t(["options", i, "reason"], o.reason) : "—"}</td>
-                </tr>
-              ))}
+              {brief.options.map((o, i) => {
+                const f = feasibilityLabel(feasibilityOf(o), ar);
+                return (
+                  <tr key={o.name} className={o.preferred ? "pref" : undefined} aria-current={o.preferred || undefined}>
+                    <td dir="auto">
+                      {t(["options", i, "name"], o.name)}
+                      {o.preferred ? <span className="chip ok small">{ar ? "المفضل" : "Preferred"}</span> : null}
+                    </td>
+                    <td className="n" dir="ltr">{o.cost ?? "—"}</td>
+                    <td><span className={`chip small ${f.tone}`}>{f.text}</span></td>
+                    <td dir="auto">{o.reason ? t(["options", i, "reason"], o.reason) : "—"}</td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>,
         brief.options.length > 0)}
+
+      {brief.options.some((o) => o.tradeoffs.length > 0)
+        ? section("Trade-offs by option", "المزايا والعيوب لكل بديل",
+            <div className="db-tradeoffs">
+              {brief.options.map((o, i) =>
+                o.tradeoffs.length ? (
+                  <div key={o.name}>
+                    <h5 dir="auto">{t(["options", i, "name"], o.name)}</h5>
+                    <ul className="db-list">{o.tradeoffs.map((s, j) => line(["options", i, "tradeoffs"], s, j))}</ul>
+                  </div>
+                ) : null,
+              )}
+            </div>)
+        : null}
+
+      {section("Budgets", "الميزانيات",
+        <ul className="db-list">
+          {(brief.constraints ?? []).map((c) => {
+            const cid = c.ref ? citationFor(brief, c.ref) : null;
+            return (
+              <li key={c.role}>
+                <span className={`chip small ${c.role === "hypothetical" ? "warn" : "ok"}`}>{constraintRole(c.role, ar)}</span>{" "}
+                <span dir="ltr">{c.shown}</span> {cid ? cite(cid) : null}
+              </li>
+            );
+          })}
+        </ul>,
+        (brief.constraints ?? []).length > 0)}
+
+      {section("Scenarios with your figures", "سيناريوهات بأرقامك",
+        <ul className="db-list">{(brief.scenarios ?? []).map((s, i) => line("scenarios", s, i))}</ul>,
+        (brief.scenarios ?? []).length > 0)}
 
       {section("Financial impact", "الأثر المالي",
         <ul className="db-list">
@@ -215,6 +255,8 @@ export function DecisionBrief({
                   · {e.verification === "exact_quote" ? "exact quote" : e.verification === "verified_query" ? "verified query" : "your figure"}
                   {e.effective_date ? ` · effective ${e.effective_date}` : ""}
                   {e.freshness === "stale" ? " · stale" : ""}
+                  {e.nature === "target" ? " · target, not an achieved result" : ""}
+                  {e.status === "proposed" || e.status === "draft" ? ` · ${e.status}` : ""}
                 </span>
                 {e.quote ? <blockquote dir="auto">{e.quote}</blockquote> : null}
               </li>
@@ -270,10 +312,10 @@ function Assumptions({
       }}
     >
       <ul className="db-list">
-        {brief.assumptions.map((a) => (
+        {brief.assumptions.map((a, i) => (
           <li key={a.id}>
             <span className="kind k-user_assumption">{kindLabel("user_assumption", ar)}</span>{" "}
-            <label htmlFor={`as-${a.id}`}>{a.label}</label>
+            <label htmlFor={`as-${a.id}`} dir="auto">{localized(brief, ["assumptions", i, "label"], a.label)}</label>
             {onRecalculate ? (
               <input
                 id={`as-${a.id}`}

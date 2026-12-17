@@ -133,6 +133,7 @@ class Evidence(BaseModel):
     freshness: Literal["current", "stale", "unknown"] = "unknown"
     verification: Literal["exact_quote", "verified_query", "user_supplied"]
     status: Literal["approved", "proposed", "draft", "unknown"] = "unknown"
+    nature: Literal["target", "actual", "unknown"] = "unknown"
 
 
 class Statement(BaseModel):
@@ -142,6 +143,7 @@ class Statement(BaseModel):
     kind: StatementKind
     evidence_ids: list[str] = Field(default_factory=list)
     calculation_ids: list[str] = Field(default_factory=list)
+    aspect: Literal["advantage", "disadvantage", "uncertainty"] | None = None
 
 
 class Option(BaseModel):
@@ -149,7 +151,9 @@ class Option(BaseModel):
 
     name: str
     feasible: bool | None  # None: not known from the evidence
+    feasibility: Literal["feasible", "infeasible", "unknown"] = "unknown"
     reason: str | None = None
+    reason_calc: str | None = None
     cost: str | None = None
     cost_ref: str | None = None
     tradeoffs: list[Statement] = Field(default_factory=list)
@@ -159,7 +163,7 @@ class Option(BaseModel):
 class Conflict(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    kind: Literal["currency", "period", "value", "status", "duplicate", "tax", "stale"]
+    kind: Literal["currency", "period", "value", "status", "duplicate", "tax", "stale", "target"]
     text: str
     evidence_ids: list[str]
 
@@ -171,13 +175,41 @@ class Coverage(BaseModel):
     state: Literal["complete", "partial", "none", "not_requested", "unavailable"]
 
 
+Action = Literal[
+    "select",
+    "compare",
+    "replan",
+    "unbudgeted",
+    "seek_approval",
+    "not_permitted",
+    "investigate",
+    "gather",
+    "facts_only",
+]
+
+
 class Recommendation(BaseModel):
+    """Written by the rules from the typed decision; never by the model (PR 1 review)."""
+
     model_config = ConfigDict(extra="forbid")
 
     text: str
     kind: Literal["model_judgment", "rule_judgment"]
+    action: Action | None = None
     basis: list[str] = Field(default_factory=list)
     preferred_option: str | None = None
+
+
+class Constraint(BaseModel):
+    """A budget the brief used: the official one (or your figure when no official budget
+    was found), and a hypothetical one you supplied, shown as a scenario only."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    role: Literal["official", "assumption", "hypothetical"]
+    label: str
+    shown: str
+    ref: str | None = None
 
 
 class Brief(BaseModel):
@@ -194,6 +226,8 @@ class Brief(BaseModel):
     options: list[Option]
     calculations: list[dict[str, object]]
     financial_impact: list[str]
+    constraints: list[Constraint] = Field(default_factory=list)
+    scenarios: list[Statement] = Field(default_factory=list)
     risks: list[Statement]
     counterarguments: list[Statement]
     assumptions: list[dict[str, object]]
@@ -210,10 +244,12 @@ class Brief(BaseModel):
 __all__ = [
     "MAX_TEXT",
     "SOURCE_KEYS",
+    "Action",
     "AssumptionChange",
     "AssumptionIn",
     "Brief",
     "Conflict",
+    "Constraint",
     "ConsultantInput",
     "Coverage",
     "Evidence",

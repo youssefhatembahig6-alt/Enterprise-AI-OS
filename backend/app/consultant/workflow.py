@@ -1,7 +1,13 @@
 """The AI Business Consultant run (PR 1): one bounded graph, no second agent.
 
-prepare -> understand -> plan -> retrieve -> analyse -> judge -> review -> compose
--> translate -> publish -> finish
+prepare -> understand -> plan -> retrieve -> analyse -> explain -> compose -> translate
+-> publish -> finish
+
+The rules decide (``decide``); one validated model call explains the decision and reviews
+it critically (``judge``); the brief is written from the typed decision and checked against
+it after composing, after translating and before publishing (``brief.check_brief``).
+Stage timings (understanding, retrieval of documents and of sales figures, analysis,
+explanation, translation, verification and the total) are kept in the run's stats.
 
 It is a normal run (``report_runs.kind = 'consultant'``): tenant pack switch checked at
 start and at publication, owner-only replay re-authorized per content event, cancellation,
@@ -21,7 +27,9 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import time
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from itertools import pairwise
@@ -35,6 +43,7 @@ from sqlalchemy import text
 from app.chat.arabic import to_arabic
 from app.config import ModelMode
 from app.consultant import brief as briefs
+from app.consultant import guard
 from app.consultant import judge as jd
 from app.consultant import store as requests_store
 from app.consultant.calc import Input, percent_change
@@ -42,6 +51,7 @@ from app.consultant.decide import Draft, SalesFact, decide
 from app.consultant.evidence import Conflict, Item, from_passages, reconcile
 from app.consultant.schemas import ConsultantInput
 from app.consultant.understand import (
+    FRAME_SCHEMA,
     Frame,
     clarification,
     frame_messages,
@@ -60,7 +70,12 @@ from app.reporting.contracts import (
     Step,
     VerificationLabel,
 )
-from app.reporting.model_client import FAKE_LABEL, ModelError
+from app.reporting.model_client import (
+    FAKE_LABEL,
+    GatewayProtocolError,
+    GatewayUnavailable,
+    ModelError,
+)
 from app.reporting.router import extract_periods
 from app.reporting.workflow import SUPPORTED_REPORT, ReportWorkflow, WorkflowDeps
 from app.tenancy.config import load_settings, pack_enabled
@@ -89,9 +104,11 @@ class ConsultState(TypedDict, total=False):
     conflicts: list[Conflict]
     draft: Draft
     judgment: jd.Judgment | None
-    review: jd.Judgment | None
     brief: dict[str, Any]
     cited: dict[str, dict[str, Any]]
+    templates: dict[str, str]
+    model_paths: dict[str, str]
+    names: dict[str, str]
     arabic: bool
     model_ok: bool
     # The sales analysis reuses the report workflow's helpers, which read these.
@@ -117,8 +134,7 @@ class ConsultantWorkflow(ReportWorkflow):
             "plan": self.c_plan,
             "retrieve": self.c_retrieve,
             "analyse": self.c_analyse,
-            "judge": self.judge,
-            "review": self.c_review,
+            "explain": self.explain,
             "compose": self.compose,
             "translate": self.translate,
             "publish": self.c_publish,
@@ -135,7 +151,14 @@ class ConsultantWorkflow(ReportWorkflow):
         return graph.compile()
 
     def _final_stats(self, state: Any) -> dict[str, Any]:
-        return dict(self._stats_for(state))
+        stats = dict(self._stats_for(state))
+        started = stats.pop("_started", None)
+        if started is not None:
+            stats["timings"] = {
+                **stats.get("timings", {}),
+                "total": round(time.monotonic() - started, 3),
+            }
+        return stats
 
     def _now(self) -> datetime:
         return datetime.now(UTC)
@@ -153,6 +176,7 @@ class ConsultantWorkflow(ReportWorkflow):
             arabic = runs.asked_in_arabic(conn, run.id)
         self._status(state, Step.AUTHORIZATION, "completed")
         stats = self._stats_for(state)
+        stats.setdefault("_started", time.monotonic())
         stats["model"] = self.deps.model.describe()
         model_ok = True
         if self.deps.model.mode is ModelMode.GATEWAY:
@@ -170,21 +194,30 @@ class ConsultantWorkflow(ReportWorkflow):
             raw = requests_store.load(conn, state["run_id"])
         extra = ConsultantInput.model_validate(raw) if raw else None
         frame = read_frame(state["question"], extra)
-        if state.get("model_ok"):
+        constrained = self.deps.settings.consultant_constrained_decoding
+        schema: dict[str, Any] | None = FRAME_SCHEMA if constrained else None
+        while state.get("model_ok"):
             try:
                 result = self.deps.model.chat(
                     frame_messages(frame),
                     purpose="consult_frame",
                     max_tokens=FRAME_MAX_TOKENS,
                     cancel=self._token(state),
+                    json_schema=schema,
                 )
                 self._model_call(state, "consult_frame", result)  # type: ignore[arg-type]
-                frame, dropped = merge_model_frame(frame, jd._object(result.text))
+                frame, dropped = merge_model_frame(frame, jd.parse_object(result.text))
                 if dropped and dropped != ["empty"]:
                     self._stat(state, "rejections", {"stage": "frame", "dropped": dropped[:5]})
+            except (GatewayUnavailable, GatewayProtocolError) as exc:
+                self._stat(state, "model_errors", f"consult_frame:{exc.code}")
+                if schema is not None and isinstance(exc, GatewayProtocolError):
+                    schema = None  # an engine without constrained decoding: once without it
+                    continue
             except ModelError as exc:
                 # The rules' reading stands; the model is optional at this stage.
                 self._stat(state, "model_errors", f"consult_frame:{exc.code}")
+            break
         self._status(state, Step.CONSULT_UNDERSTAND, "completed")
         stats = self._stats_for(state)
         stats["frame"] = {
@@ -263,13 +296,17 @@ class ConsultantWorkflow(ReportWorkflow):
         sales: list[SalesFact] = []
         sql: list[briefs.SqlEvidence] = []
         with self._tx(state) as conn:
-            epoch = int(conn.execute(text("SELECT policy_epoch FROM tenants")).scalar_one())
+            epoch, company = conn.execute(text("SELECT policy_epoch, name FROM tenants")).one()
+        epoch = int(epoch)
+        # The company's own name names every document; it never tells them apart.
+        ignore = {w for w in str(company).split() if len(w) >= 4}
         now = self._now()
         seen: set[tuple[str, int]] = set()
         for kind, query in state.get("steps") or []:
             self._check_cancel(state)
             if kind in ("documents", "policies"):
                 step = Step.CONSULT_POLICIES if kind == "policies" else Step.CONSULT_EVIDENCE
+                started = time.monotonic()
                 passages = self._documents(state, query)
                 found = from_passages(
                     passages,
@@ -278,7 +315,9 @@ class ConsultantWorkflow(ReportWorkflow):
                     now=now,
                     policy_epoch=epoch,
                     policy=kind == "policies",
+                    ignore=ignore,
                 )
+                self._timing(state, f"retrieve_{kind}", time.monotonic() - started)
                 for item in found:
                     key = (str(item.document_id), int(item.char_start or 0))
                     if key in seen:
@@ -289,7 +328,9 @@ class ConsultantWorkflow(ReportWorkflow):
                     coverage[kind] = "complete"
                 self._status(state, step, "completed")
             elif kind == "sales":
+                started = time.monotonic()
                 got = self._sales(state, frame, now, epoch, start=len(items) + 1)
+                self._timing(state, "sql_analysis", time.monotonic() - started)
                 if "terminal" in got:
                     return got
                 sales, sql = got["sales"], got["sql"]
@@ -391,8 +432,9 @@ class ConsultantWorkflow(ReportWorkflow):
             return {}
         frame, items, sales = state["frame"], state["items"], state.get("sales") or []
         asked = {a.currency for a in frame.money_assumptions() if a.currency}
-        conflicts = reconcile(items, self._now().date(), asked)
-        draft = decide(frame, items, conflicts, sales)
+        today = self._now().date()
+        conflicts = reconcile(items, today, asked)
+        draft = decide(frame, items, conflicts, sales, today)
         values = sales[0].values if sales else {}
         if len(values) == 2:
             (first, (a, cur)), (second, (b, _)) = list(values.items())
@@ -402,7 +444,13 @@ class ConsultantWorkflow(ReportWorkflow):
                 Input(f"net sales {second}", b, "money", cur, sales[0].evidence_id),
                 f"Net sales change from {first} to {second}",
             )
-            draft.calculations.append(change)
+            sign = "+" if change.result > 0 else ""
+            draft.calculations.append(
+                replace(
+                    change,
+                    label_ar=f"تغيّر صافي المبيعات من {first} إلى {second}: {sign}{change.shown()}",
+                )
+            )
         self._status(state, Step.CONSULT_COMPARE, "completed")
         self._status(state, Step.CONSULT_CALCULATE, "completed")
         self._stats_for(state)["rules"] = {
@@ -410,61 +458,78 @@ class ConsultantWorkflow(ReportWorkflow):
             "options": len(draft.options),
             "calculations": len(draft.calculations),
             "missing": len(draft.missing),
-            "conflicts": [c.kind for c in conflicts],
+            "action": draft.decision.action,
+            "conflicts": [c.kind for c in [*conflicts, *draft.conflicts]],
         }
         return {"draft": draft, "conflicts": conflicts}
 
-    def _ask(
-        self, state: ConsultState, purpose: str, prompt: str, max_tokens: int, check: Any
-    ) -> Any:
-        """One validated model reply with one repair, or None (the rules' text stands)."""
+    def explain(self, state: ConsultState) -> dict[str, Any]:
+        """One model call that explains and critically reviews the rules' decision, validated
+        against the strict schema and the text guard, with one repair; else no model text.
+        A malformed reply is a counted rejection, never an exception."""
 
-        if not state.get("model_ok"):
-            return None
+        if state.get("clarify") or not state.get("model_ok"):
+            self._status(state, Step.CONSULT_REVIEW, "completed")
+            return {"judgment": None}
         frame, items, draft = state["frame"], state["items"], state["draft"]
         block = jd.data_block(frame, items, draft)
+        schema: dict[str, Any] | None = (
+            jd.response_schema(frame, items, draft)
+            if self.deps.settings.consultant_constrained_decoding
+            else None
+        )
         feedback: list[str] | None = None
+        found: jd.Judgment | None = None
         for attempt in range(2):
             try:
                 result = self.deps.model.chat(
-                    jd.messages(prompt, block, feedback),
-                    purpose=purpose,  # type: ignore[arg-type]
-                    max_tokens=max_tokens,
+                    jd.messages(jd.EXPLAIN_PROMPT, block, feedback),
+                    purpose="consult_judge",
+                    max_tokens=jd.EXPLAIN_MAX_TOKENS,
                     cancel=self._token(state),
+                    json_schema=schema,
                 )
+            except (GatewayUnavailable, GatewayProtocolError) as exc:
+                if schema is None:
+                    self._stat(state, "model_errors", f"consult_judge:{exc.code}")
+                    break
+                # A dropped connection, or an engine that refuses constrained decoding:
+                # ask once more without it.
+                self._stat(state, "model_errors", f"consult_judge_schema:{exc.code}")
+                schema = None
+                continue
             except ModelError as exc:
-                self._stat(state, "model_errors", f"{purpose}:{exc.code}")
-                return None
-            self._model_call(state, purpose, result)  # type: ignore[arg-type]
-            found, problems = check(result.text, frame, items, draft)
+                self._stat(state, "model_errors", f"consult_judge:{exc.code}")
+                break
+            self._model_call(state, "consult_judge", result)  # type: ignore[arg-type]
+            found, problems = jd.check_explanation(result.text, frame, items, draft)
             if found is not None:
-                return found
+                if problems:  # sentences left out; the rest passed every check
+                    self._stat(
+                        state,
+                        "rejections",
+                        {"stage": "consult_judge_sentences", "why": problems[:4]},
+                    )
+                break
             self._stat(
-                state, "rejections", {"stage": purpose, "attempt": attempt, "why": problems[:4]}
+                state,
+                "rejections",
+                {"stage": "consult_judge", "attempt": attempt, "why": problems[:4]},
             )
             if problems == ["empty"]:
-                return None
+                break
             feedback = problems
-        return None
-
-    def judge(self, state: ConsultState) -> dict[str, Any]:
-        if state.get("clarify"):
-            return {"judgment": None}
-        found = self._ask(
-            state, "consult_judge", jd.JUDGE_PROMPT, jd.JUDGE_MAX_TOKENS, jd.check_judgment
-        )
+        self._status(state, Step.CONSULT_REVIEW, "completed")
         return {"judgment": found}
 
-    def c_review(self, state: ConsultState) -> dict[str, Any]:
-        if state.get("clarify"):
-            return {"review": None}
-        found = self._ask(
-            state, "consult_review", jd.REVIEW_PROMPT, jd.REVIEW_MAX_TOKENS, jd.check_review
-        )
-        self._status(state, Step.CONSULT_REVIEW, "completed")
-        return {"review": found}
-
     # -- compose, translate, publish --------------------------------------------------------
+
+    def _verify(self, state: ConsultState, brief: dict[str, Any], names: dict[str, str]) -> None:
+        started = time.monotonic()
+        try:
+            briefs.check_brief(brief, state["draft"], state.get("templates") or {}, names)
+        finally:
+            self._timing(state, "verification", time.monotonic() - started)
 
     def compose(self, state: ConsultState) -> dict[str, Any]:
         frame = state["frame"]
@@ -474,7 +539,7 @@ class ConsultantWorkflow(ReportWorkflow):
         if state.get("clarify"):
             brief = briefs.clarify_brief(frame, str(state["clarify"]), as_of, language)
             self._status(state, Step.CONSULT_BRIEF, "completed")
-            return {"brief": brief, "cited": {}}
+            return {"brief": brief, "cited": {}, "templates": {}, "model_paths": {}}
         args: dict[str, Any] = {
             "frame": frame,
             "items": state["items"],
@@ -487,42 +552,90 @@ class ConsultantWorkflow(ReportWorkflow):
             "now": now.isoformat(timespec="seconds"),
             "language": language,
         }
+        started = time.monotonic()
         try:
-            brief, cited = briefs.compose(
-                **args, judgment=state.get("judgment"), review=state.get("review")
-            )
-        except ValidationError as exc:
-            self._stat(state, "rejections", {"stage": "brief", "errors": exc.error_count()})
+            made = briefs.compose(**args, judgment=state.get("judgment"))
+        except (ValidationError, briefs.BriefInconsistent) as exc:
+            why = exc.problems[:4] if isinstance(exc, briefs.BriefInconsistent) else ["schema"]
+            self._stat(state, "rejections", {"stage": "brief", "why": why})
             try:
-                brief, cited = briefs.compose(**args, judgment=None, review=None)
-            except ValidationError:
+                made = briefs.compose(**args, judgment=None)
+            except (ValidationError, briefs.BriefInconsistent) as again:
+                detail = again.problems[:4] if isinstance(again, briefs.BriefInconsistent) else []
+                self._stat(state, "rejections", {"stage": "brief_rules", "why": detail})
                 return {
                     "terminal": {"kind": "fail", "code": ErrorCode.INTERNAL, "private": "brief"}
                 }
-            brief = briefs.fallback(brief)
+        finally:
+            self._timing(state, "verification", time.monotonic() - started)
         self._status(state, Step.CONSULT_BRIEF, "completed")
-        return {"brief": brief, "cited": cited}
+        return {
+            "brief": made.brief,
+            "cited": made.cited,
+            "templates": made.templates,
+            "model_paths": made.model_paths,
+            "names": {},
+        }
 
     def translate(self, state: ConsultState) -> dict[str, Any]:
-        if not state.get("arabic") or not state.get("model_ok"):
-            return {}
+        """The decision-critical Arabic is already in the brief (written by the rules).
+        The model translates only the employee's names and the model's own sentences;
+        each translation must keep the concepts and direction of its English and add no
+        figure, or it is left out (that sentence stays in English)."""
+
         brief = state["brief"]
-        pairs = briefs.translatable(brief)
-        if not pairs:
+        if not state.get("arabic") or not state.get("model_ok") or brief.get("status") == "clarify":
             return {}
-        paths = [p for p, _ in pairs]
-        texts = [t[:1500] for _, t in pairs]
+        templates = state.get("templates") or {}
+        names_en = briefs.translatable_names(state["draft"], state["frame"], templates)
+        model_paths = state.get("model_paths") or {}
+        texts = [*names_en, *model_paths.values()]
+        if not texts:
+            return {}
         arabic = to_arabic(
             self.deps.model,
-            texts,
+            [t[:1500] for t in texts],
             self._token(state),
             lambda code: self._stat(state, "rejections", {"stage": "translate", "why": code}),
         )
         if arabic is None:
-            self._stats_for(state)["arabic"] = "unavailable"
+            self._stats_for(state)["arabic"] = "rules_only"
+            return {}
+        names: dict[str, str] = {}
+        for english, ar in zip(names_en, arabic[: len(names_en)], strict=True):
+            if guard.translation_problems(english, ar) or guard.figures(ar) or "«" in ar:
+                self._stat(state, "rejections", {"stage": "translate_name"})
+                continue
+            names[english] = ar
+        model_ar: dict[str, str] = {}
+        for (p, english), ar in zip(model_paths.items(), arabic[len(names_en) :], strict=True):
+            bad = guard.translation_problems(english, ar) + [
+                x
+                for x in guard.model_text_problems(ar, option=None, options=[])
+                if not x.startswith("a point about")
+            ]
+            if bad:
+                self._stat(state, "rejections", {"stage": "translate_text", "why": bad[:2]})
+                continue
+            model_ar[p] = ar
+        for n, o in enumerate(brief.get("options", [])):
+            source = next(
+                (x.name for x in state["draft"].options if briefs.cap(x.name) == o["name"]), None
+            )
+            if source in names:
+                model_ar[briefs.path("options", n, "name")] = names[source]
+        for n, a in enumerate(brief.get("assumptions", [])):
+            if a.get("label") in names:
+                model_ar[briefs.path("assumptions", n, "label")] = names[a["label"]]
+        table = briefs.arabic_table(templates, names, model_ar)
+        candidate = briefs.validate({**brief, "language": "ar", "arabic": table})
+        try:
+            self._verify(state, candidate, names)
+        except briefs.BriefInconsistent as exc:
+            self._stat(state, "rejections", {"stage": "translate_check", "why": exc.problems[:3]})
             return {}
         self._status(state, Step.ANSWER_TRANSLATION, "completed")
-        return {"brief": briefs.with_arabic(brief, paths, arabic)}
+        return {"brief": candidate, "names": names}
 
     def _content_still_allowed(self, conn: Any, state: ConsultState) -> str | None:
         """None when every source of the brief is readable now; else the private reason."""
@@ -553,6 +666,16 @@ class ConsultantWorkflow(ReportWorkflow):
         mode = state["inference_mode"]
         brief = state["brief"]
         cited = state.get("cited") or {}
+        if brief.get("status") != "clarify":
+            try:
+                # Last check before anything is published: the brief still says exactly
+                # what the typed decision says.
+                self._verify(state, brief, state.get("names") or {})
+            except briefs.BriefInconsistent as exc:
+                self._stat(state, "rejections", {"stage": "publish_check", "why": exc.problems[:3]})
+                return {
+                    "terminal": {"kind": "fail", "code": ErrorCode.INTERNAL, "private": "brief"}
+                }
         verification: dict[str, Any] = {
             "label": VerificationLabel.CONSULTANT_BRIEF.value,
             "narrative": "Facts are exact quotes of documents you can open or verified query "

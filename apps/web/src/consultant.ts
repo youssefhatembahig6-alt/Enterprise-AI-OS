@@ -28,11 +28,16 @@ export type StatementKind =
   | "rule_judgment"
   | "missing";
 
+export type Aspect = "advantage" | "disadvantage" | "uncertainty";
+export type Feasibility = "feasible" | "infeasible" | "unknown";
+
 export interface Statement {
   text: string;
   kind: StatementKind;
   evidence_ids: string[];
   calculation_ids: string[];
+  /** Model points about one option: which side of the trade-off it is on. */
+  aspect?: Aspect | null;
 }
 
 export interface CalcInput {
@@ -73,7 +78,10 @@ export interface Assumption {
 export interface BriefOption {
   name: string;
   feasible: boolean | null;
+  /** Three states: unknown is never shown, or treated, as within the budget. */
+  feasibility: Feasibility;
   reason: string | null;
+  reason_calc: string | null;
   cost: string | null;
   cost_ref: string | null;
   tradeoffs: Statement[];
@@ -94,7 +102,28 @@ export interface Evidence {
   freshness: "current" | "stale" | "unknown";
   verification: "exact_quote" | "verified_query" | "user_supplied";
   status: string;
+  nature?: "target" | "actual" | "unknown";
 }
+
+/** A budget the brief used. Only the official one (or your figure when no official
+ * budget was found) decides; a hypothetical one is a scenario. */
+export interface Constraint {
+  role: "official" | "assumption" | "hypothetical";
+  label: string;
+  shown: string;
+  ref: string | null;
+}
+
+export type DecisionAction =
+  | "select"
+  | "compare"
+  | "replan"
+  | "unbudgeted"
+  | "seek_approval"
+  | "not_permitted"
+  | "investigate"
+  | "gather"
+  | "facts_only";
 
 export interface DecisionBrief {
   status: BriefStatus;
@@ -105,6 +134,7 @@ export interface DecisionBrief {
   recommendation: {
     text: string;
     kind: "model_judgment" | "rule_judgment";
+    action?: DecisionAction | null;
     basis: string[];
     preferred_option: string | null;
   } | null;
@@ -113,6 +143,8 @@ export interface DecisionBrief {
   options: BriefOption[];
   calculations: Calculation[];
   financial_impact: string[];
+  constraints?: Constraint[];
+  scenarios?: Statement[];
   risks: Statement[];
   counterarguments: Statement[];
   assumptions: Assumption[];
@@ -158,6 +190,43 @@ export function kindLabel(kind: StatementKind, ar = false): string {
 export function localized(brief: DecisionBrief, path: (string | number)[], english: string): string {
   if (!brief.arabic) return english;
   return brief.arabic[path.join("/")] ?? english;
+}
+
+const FEASIBILITY: Record<Feasibility, { en: string; ar: string; tone: string }> = {
+  feasible: { en: "Within budget", ar: "ضمن الميزانية", tone: "ok" },
+  infeasible: { en: "Over budget", ar: "يتجاوز الميزانية", tone: "crit" },
+  unknown: { en: "Not known", ar: "غير معروف", tone: "warn" },
+};
+
+/** An option's budget state. Older briefs carry only ``feasible``. */
+export function feasibilityOf(o: Pick<BriefOption, "feasible"> & { feasibility?: Feasibility }): Feasibility {
+  if (o.feasibility) return o.feasibility;
+  return o.feasible === null ? "unknown" : o.feasible ? "feasible" : "infeasible";
+}
+
+export function feasibilityLabel(f: Feasibility, ar = false): { text: string; tone: string } {
+  const v = FEASIBILITY[f];
+  return { text: ar ? v.ar : v.en, tone: v.tone };
+}
+
+const ASPECTS: Record<Aspect, { en: string; ar: string }> = {
+  advantage: { en: "Advantage", ar: "ميزة" },
+  disadvantage: { en: "Disadvantage", ar: "عيب" },
+  uncertainty: { en: "Uncertain", ar: "غير مؤكد" },
+};
+
+export function aspectLabel(a: Aspect, ar = false): string {
+  return ar ? ASPECTS[a].ar : ASPECTS[a].en;
+}
+
+const ROLES: Record<Constraint["role"], { en: string; ar: string }> = {
+  official: { en: "Used for the decision", ar: "مستخدمة في القرار" },
+  assumption: { en: "Your figure, used for the decision", ar: "رقمك، مستخدم في القرار" },
+  hypothetical: { en: "Your scenario only", ar: "سيناريو افتراضي فقط" },
+};
+
+export function constraintRole(role: Constraint["role"], ar = false): string {
+  return ar ? ROLES[role].ar : ROLES[role].en;
 }
 
 export function citationFor(brief: DecisionBrief, evidenceId: string): string | null {

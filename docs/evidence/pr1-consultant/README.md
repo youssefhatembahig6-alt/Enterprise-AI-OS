@@ -10,6 +10,8 @@ browser. That was test harness only; no product code was changed for it.
 
 ## Screenshots
 
+The screenshots were taken at ef808bd, before the review corrections. The layout is the same; the corrected brief adds a budget-state chip on each option, a "Trade-offs by option" section and "Budgets"/"Scenarios" sections, which the web tests cover.
+
 | File | What it shows | Model |
 |---|---|---|
 | 01-riyadh-brief-en.jpg | Riyadh brief (scenario A): conditional, Phase recruitment preferred, alternatives table, calculations | fake (rules author the brief) |
@@ -24,40 +26,65 @@ browser. That was test harness only; no product code was changed for it.
 | 10-mobile-dark.jpg | 375 px phone width, no sideways overflow | live gateway |
 
 After recalculating Riyadh with phased = 1,850,000, both costed options are over the
-USD 1,800,000 budget (by 150,000 and 50,000). No option is preferred, and the brief says not
-to commit until the budget, the costs or the deferral option change.
+USD 1,800,000 budget (by 150,000 and 50,000). The corrected brief prefers nothing, says to
+take the decision back to the budget owner or re-plan, and says that holding commitments
+while the cost of postponing is established is an interim step, not a choice shown to be
+better (scenario G below).
 
-## Live model
+## Live model, before and after the review corrections
 
-`live-model-eval.json` holds the six scenarios run against the Colab gateway
-(Qwen/Qwen3-8B-AWQ, 4,096-token context) on a disposable server that read the gateway
-settings from `.env` without printing them. These results are reported separately from CI,
-which uses deterministic model doubles.
+`live-model-eval.json` holds every run. They used the Colab gateway (Qwen/Qwen3-8B-AWQ,
+4,096-token context) and a disposable server that read the gateway settings from `.env`
+without printing them. CI uses deterministic model doubles; these runs are separate from it.
 
-| Scenario | Status | Preferred | Review accepted (before → after fix) | Time after fix |
+| Scenario | ef808bd (before) | Corrected: action and preference | Model text published | Time before → after |
 |---|---|---|---|---|
-| A Riyadh | conditional | Phase recruitment | no → no (cited ids not in the data block; rules' text kept) | 52 s |
-| B Discount (sales user) | conditional | none | no → no (same) | 52 s |
-| C Historical (finance user) | conditional | none | no → yes | 30 s |
-| D USD 500k product | insufficient_evidence | none | no → yes | 30 s |
-| E Riyadh as sales user | conditional | Phase recruitment | yes → yes | 54 s |
-| F Egyptian Arabic | conditional, Arabic text | Open the Riyadh branch now | no → yes | 63 s |
+| A Riyadh (phased 1,720,000) | Phase recruitment, written by the model | select: Phase recruitment (only costed option inside the approved budget; Postpone marked unknown) | yes, 4 sentences | 52 → 34 s |
+| B Discount 25% (sales user) | none | seek_approval: VP Sales and CFO; approval kept apart from profitability | yes | 52 → 18 s |
+| C Q1 → Q2 net sales (finance user) | none | investigate: figures show what changed, not why | yes | 30 → 28 s |
+| D USD 500k product | insufficient_evidence | gather: list of missing information | yes | 30 → 30 s |
+| E Riyadh as sales user (no budget visible) | **Phase recruitment** ("most cost-effective") | unbudgeted: no preference until a spending limit is confirmed | yes | 54 → 31 s |
+| F Egyptian Arabic, no costs | **Open the Riyadh branch now** | facts_only: no preference; Arabic decision text from the rules | yes, Arabic | 63 → 45 s |
+| G Riyadh, phased 1,850,000 (new) | not run | replan: both costed options over budget, no preference, escalate | yes | → 37 s |
 
-The first run found that the 8B model's review used the full 350-token limit, so its JSON
-was cut off and rejected in 5 of 6 scenarios. The review now asks for at most two one-sentence items with 600 tokens.
+E and F were the review's two critical defects showing on the live model: a preference with
+no budget to check against, and a preference with no costs at all. Both now publish no
+preference. In every corrected run the recommendation, preferred option, per-option
+feasibility and calculations come from the typed decision, and `check_brief` passed at
+compose, after translation and before publish.
 
-Observations:
+Per-stage time on the corrected code (seconds, final run): understanding 3.7–5.6, retrieval
+0–2.3, SQL 0.1, explanation 10–30, translation 6 (F only), verification under 0.1.
+Most of the time is the one explanation call.
 
-- Every number in the briefs came from the deterministic calculations; the checks
-  rejected any model statement with an unknown number or evidence id.
-- E: the sales user's brief cites only the discount policy and the user's own figures,
-  with no budget, executive document or count of withheld items.
-- F: the model preferred "open now" while A preferred phasing. Both are labelled as
-  judgment ("Recommendation is judgment"), the status stays conditional, and the
-  Arabic text kept its negations (all-or-nothing translation check).
-- C: net sales Q1 → Q2 2026 rose 11.0% (USD 80,934,385 → 89,841,424) from the verified query;
-  the brief makes no causal claim and mentions no 2027 data.
-- Retrieval sometimes adds facts that are unrelated but readable (for example policy
-  version lines, or Riyadh facts in D's brief). They are exact quotes the user may open, not
-  leaks, but they add noise; see the limitations in ADR 1002.
-- Speed: about 30–65 s per brief on the 8B model (4 model calls, plus 1 for Arabic).
+### What changed in reliability, measured
+
+- First run of the corrected code: every brief published with the right decision, but 6 of
+  7 explanations were refused whole because one sentence mentioned budget or approval, and
+  runs took 93–211 s.
+- Constrained decoding (sending the reply schema as `response_format`) was the slowdown.
+  The same prompts straight to the gateway: question reading 34 s with the schema against 5 s
+  without, the explanation 69 s against 15 s. It is now an opt-in setting,
+  `CONSULTANT_CONSTRAINED_DECODING`, off by default. Validation is unchanged: strict typed
+  models with no extra keys and bounded sizes.
+- Without the schema the 8B model first wrote the wrong shape (lists as text, pretty-printed
+  JSON that ran out of tokens). The prompt now shows the exact shape and asks for compact
+  one-line JSON. The token limit was not raised.
+- A reply of the wrong shape is still refused whole. Within a well-formed reply, a sentence
+  that names a figure, a budget/cost/approval/profit/compliance conclusion, another option,
+  a wrong direction of change, an unknown option or an unknown evidence id is left out on its
+  own and recorded in `stats.rejections` (`consult_judge_sentences`). Each run left out one or
+  two such sentences; none was published. This is a choice for the owner to judge: it raises
+  how often the model's explanation appears, while every published sentence passes every check.
+- F's translation: the Arabic amount pattern matched «الفرع» ("the branch") as «الف»
+  ("thousand") and refused correct translations. Amount words are now matched as whole words.
+
+### Example, scenario E (Riyadh question as the sales user)
+
+Before (ef808bd): "Based on available data, phased recruitment is the most cost-effective
+option compared to full expansion…", with Phase recruitment preferred although the sales
+user can see no budget.
+
+After: "No approved budget was found to check the costed options against. Do not choose
+between them until the spending limit is confirmed." All three options are marked unknown;
+the model adds only "Postponing the project lacks a defined cost or benefit assessment".

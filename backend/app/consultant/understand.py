@@ -14,7 +14,9 @@ import json
 import re
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
-from typing import Any
+from typing import Annotated, Any
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
 from app.consultant.calc import dec
 from app.consultant.schemas import SOURCE_KEYS, ConsultantInput
@@ -383,39 +385,75 @@ def _overlaps(candidate: str, question: str) -> bool:
     return bool(words) and sum(w[:5] in asked for w in words) * 2 >= len(words)
 
 
-def merge_model_frame(frame: Frame, raw: Any) -> tuple[Frame, list[str]]:
-    """Keep only what passes: no digits anywhere, alternatives grounded in the question,
-    short search topics. Returns the merged frame and the reasons for what was dropped."""
+class FrameReply(BaseModel):
+    """The model's reading of the question: strict types, bounded sizes, no extra keys."""
 
-    dropped: list[str] = []
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    objective: Annotated[str, StringConstraints(max_length=300)] | None = None
+    alternatives: list[Annotated[str, StringConstraints(max_length=160)]] = Field(
+        default_factory=list, max_length=5
+    )
+    constraints: list[Annotated[str, StringConstraints(max_length=200)]] = Field(
+        default_factory=list, max_length=6
+    )
+    searches: list[Annotated[str, StringConstraints(max_length=80)]] = Field(
+        default_factory=list, max_length=6
+    )
+
+
+FRAME_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "objective": {"type": "string", "maxLength": 200},
+        "alternatives": {
+            "type": "array",
+            "items": {"type": "string", "maxLength": 120},
+            "maxItems": 5,
+        },
+        "constraints": {
+            "type": "array",
+            "items": {"type": "string", "maxLength": 160},
+            "maxItems": 6,
+        },
+        "searches": {"type": "array", "items": {"type": "string", "maxLength": 60}, "maxItems": 4},
+    },
+    "required": ["objective", "alternatives", "constraints", "searches"],
+    "additionalProperties": False,
+}
+
+
+def merge_model_frame(frame: Frame, raw: Any) -> tuple[Frame, list[str]]:
+    """Keep only what passes: the whole reply must match ``FrameReply``; then no digits
+    anywhere, alternatives grounded in the question, short search topics. Returns the
+    merged frame and the reasons for what was dropped. Never raises on model output."""
+
     if not isinstance(raw, dict) or not raw:
         return frame, ["empty"]
-    objective = raw.get("objective")
-    if isinstance(objective, str) and objective.strip() and not _DIGIT.search(objective):
+    try:
+        reply = FrameReply.model_validate(raw)
+    except ValidationError as exc:
+        return frame, [f"invalid:{'.'.join(str(p) for p in e['loc'])}" for e in exc.errors()[:3]]
+    dropped: list[str] = []
+    objective = reply.objective
+    if objective and objective.strip() and not _DIGIT.search(objective):
         objective = " ".join(objective.split())[:200]
     else:
         objective = frame.objective
         dropped.append("objective")
     alternatives = list(frame.alternatives)
     if not alternatives:
-        for item in raw.get("alternatives") or []:
-            if (
-                isinstance(item, str)
-                and 2 < len(item) <= 120
-                and not _DIGIT.search(item)
-                and _overlaps(item, frame.question)
-            ):
+        for item in reply.alternatives:
+            if 2 < len(item) <= 120 and not _DIGIT.search(item) and _overlaps(item, frame.question):
                 alternatives.append(" ".join(item.split()))
             else:
                 dropped.append("alternative")
     searches = [
-        " ".join(s.split())
-        for s in (raw.get("searches") or [])
-        if isinstance(s, str) and 2 < len(s) <= 60 and not _DIGIT.search(s)
+        " ".join(s.split()) for s in reply.searches if 2 < len(s) <= 60 and not _DIGIT.search(s)
     ][:4]
     constraints = list(frame.constraints)
-    for item in raw.get("constraints") or []:
-        if isinstance(item, str) and 2 < len(item) <= 160 and _overlaps(item, frame.question):
+    for item in reply.constraints:
+        if 2 < len(item) <= 160 and not _DIGIT.search(item) and _overlaps(item, frame.question):
             constraints.append(" ".join(item.split()))
     merged = replace(
         frame,
@@ -455,9 +493,11 @@ def clarification(frame: Frame) -> str | None:
 
 
 __all__ = [
+    "FRAME_SCHEMA",
     "MONEY",
     "Assumption",
     "Frame",
+    "FrameReply",
     "clarification",
     "frame_messages",
     "merge_model_frame",

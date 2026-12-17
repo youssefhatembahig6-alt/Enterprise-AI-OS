@@ -58,6 +58,7 @@ class Calculation:
     currency: str | None = None
     rounding: str = ROUNDING
     notes: tuple[str, ...] = field(default_factory=tuple)
+    label_ar: str | None = None  # set where the Arabic cannot be built from kind and inputs
 
     @property
     def refs(self) -> tuple[str, ...]:

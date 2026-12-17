@@ -157,6 +157,12 @@ class Settings(BaseSettings):
     # Sales questions are planned by the model from building blocks (app.reporting.analysis);
     # off: only the fixed questions of app.reporting.asked are answered.
     report_planner: bool = Field(default=False, alias="REPORT_PLANNER")
+    # PR 1 consultant: send the reply's JSON schema as the request's response_format
+    # (constrained decoding). Off by default: on the served vLLM it made generation 4-7x
+    # slower (measured 17 Dec 2026); every reply is validated strictly either way.
+    consultant_constrained_decoding: bool = Field(
+        default=False, alias="CONSULTANT_CONSTRAINED_DECODING"
+    )
     report_dispatch: ReportDispatch = Field(default=ReportDispatch.CELERY, alias="REPORT_DISPATCH")
     report_job_lease_seconds: int = Field(
         default=900, alias="REPORT_JOB_LEASE_SECONDS", ge=30, le=3600

@@ -72,6 +72,8 @@ Audit events `integration.read`, `integration.test`, `integration.connect`, `int
 2. Admin → Tenant settings → switch on the **consultant** pack (or add `consultant` to `enabled_packs` with `PUT /api/v1/admin/tenant/settings`). Nothing else is needed: it reads documents and the verified sales report through the employee's existing permissions.
 3. In the chat, **Consultant** appears beside the sources picker. Switch it on, choose sources (documents, policies, verified sales reports) and ask.
 
+Optional: `CONSULTANT_CONSTRAINED_DECODING=true` sends the reply schema to the model as `response_format`. Leave it off with the current vLLM deployment: it made generation 4–7× slower in the 17 December measurement. Replies are validated the same way either way.
+
 Turn it off by removing the pack: new requests get `403 capability_disabled`, a running brief is withheld at publication, and saved briefs stop replaying.
 
 ### Demonstrations (development or disposable stack)
@@ -79,19 +81,19 @@ Turn it off by removing the pack: new requests get `403 capability_disabled`, a 
 | Who | Ask (Consultant on) | Expect |
 |---|---|---|
 | `executive.reader` | Should NileTech continue with the Riyadh expansion, phase recruitment or postpone the project? Full expansion: USD 1,950,000. Phased expansion: USD 1,720,000. | Conditional; full expansion over the approved USD 1.8 million by 150,000; phased leaves 80,000 and saves 230,000; phased preferred; the deferral's cost and the benefits listed as missing; citations to EXEC-2026-09 |
-| same, then edit *Phased expansion* to 1,850,000 → **Recalculate** | | A new turn: phased over by 50,000, no preferred option |
+| same, then edit *Phased expansion* to 1,850,000 → **Recalculate** | | A new turn: both costed options over budget (150,000 and 50,000); no option preferred; "take the decision back to the budget owner or re-plan"; pausing while the deferral is costed is shown as an interim step, never as the better option |
 | `sales.reader` | Should we offer a customer a 25% discount on a standard one-year contract? | VP Sales and the CFO must approve; profitability unknown (cost and margin missing) |
 | `finance.reader` (sources: verified sales reports) | How did net sales change from Q1 2026 to Q2 2026? | Verified figures and an 11.0% change; causes listed as missing; nothing about 2027 |
 | any | Should NileTech invest USD 500,000 in a new product? | Insufficient evidence; expected revenue, total costs, market demand, available budget |
 | `sales.reader` | the Riyadh question | No executive figures, titles or citations; only the employee's own figures |
-| `executive.reader` | إحنا المفروض نفتح فرع الرياض دلوقتي ولا نأجل الموضوع؟ … | Arabic sentences beside English quotes when the translation passes its checks |
+| `executive.reader` | إحنا المفروض نفتح فرع الرياض دلوقتي ولا نأجل الموضوع؟ … | The same status, options, figures and missing items as the English question; the recommendation and every rule sentence in Arabic (written by the rules, not translated); quotes stay in English |
 
 The documents are the department fixtures (`python3 scripts/department_documents.py apply`).
 
 ### Evaluation
 
-- CI (deterministic model double): `backend/tests/unit/test_consultant_rules.py` (rules, calculations, validation) and `backend/tests/integration/test_consultant.py` (scenarios A–F and security through the real API, PostgreSQL and Qdrant). Run them with the disposable services in `TEST_DATABASE_ADMIN_URL`, `TEST_REDIS_URL`, `TEST_QDRANT_URL`.
-- Live model (reported separately): with the Colab gateway serving and a stack where the consultant pack is on, ask the table above and record per question: status, preferred option, `authored_by` (did the model's wording pass validation), `stats.rejections` of the run, the calculation results and whether every citation opens. The run's `stats` hold the frame, plan, evidence counts and model errors; they never hold evidence text.
+- CI (deterministic model double): `backend/tests/unit/test_consultant_rules.py` (rules, calculations, validation), `backend/tests/unit/test_consultant_decisions.py` (the review's contradiction cases, every combination of feasible, over-budget and unknown options, malformed model replies, evidence relevance and conflicts, English and Arabic consistency) and `backend/tests/integration/test_consultant.py` (scenarios A–G and security through the real API, PostgreSQL and Qdrant, and the migration round trip). Run them with the disposable services in `TEST_DATABASE_ADMIN_URL`, `TEST_REDIS_URL`, `TEST_QDRANT_URL`.
+- Live model (reported separately): with the Colab gateway serving and a stack where the consultant pack is on, ask the table above and record per question: status, action, preferred option, each option's feasibility, `authored_by` (did the model's explanation pass validation), `stats.rejections`, `stats.timings` (seconds per stage: understand, retrieve_documents, retrieve_policies, sql_analysis, analyse, explain, translate, verification, total), the calculation results and whether every citation opens. The run's `stats` hold the frame, plan, evidence counts and model errors; they never hold evidence text.
 - Frozen evaluation families and the canonical NileTech dataset are not changed by PR 1.
 
 ### Failure meanings
@@ -100,7 +102,9 @@ The documents are the department fixtures (`python3 scripts/department_documents
 |---|---|
 | "Needs one detail" | the clarification rule fired (no discount size, no decision named, money without currency, mixed currencies) |
 | Insufficient evidence | no usable evidence, an investment without revenue/costs/demand, or no matching policy tier |
-| `authored_by: rules` | the model was unavailable or its wording failed validation twice; the rule text stands |
+| `authored_by: rules` | the model was unavailable or its explanation failed validation twice; the rules' brief stands (the decision itself never depends on the model) |
+| No option preferred, "re-plan" | every costed option is over the binding budget; the variances are shown |
+| No option preferred, "confirm the budget" | no approved budget was found, or documents give different approved budgets that approval status and effective dates do not settle |
 | Brief hidden on reopen | a cited document or the dataset is no longer readable, or the pack was switched off |
 
 ### External infrastructure status (17 December 2026)
@@ -117,4 +121,23 @@ Values are never written here. Check presence with `python3 scripts/dev.py integ
 
 ### Roll back PR 1
 
-Switch the `consultant` pack off first. Reverting the code leaves the data harmless. Downgrading `0033` deletes every consultant run, its chat turns and `consultant_requests`, then restores the earlier checks; take a reviewed backup before downgrading a shared database.
+**Preferred rollback: switch the pack off.** Remove `consultant` from the tenant's packs. New consultant requests get `403 capability_disabled`, running briefs are withheld at publication and saved briefs stop replaying. Nothing is deleted, so switching it back on restores everything. Reverting the PR 1 code while leaving migration 0033 applied is also safe: the table and the widened checks are unused.
+
+**Downgrading 0033 is destructive.** `alembic downgrade 0032_consultant_integrations` deletes every consultant run (with its events, jobs, answer sources and chat turns) and the `consultant_requests` table, then restores the earlier kind and handler checks. It changes nothing else: on an isolated database the downgrade and the re-upgrade leave report runs, legal and document answers, conversations, Google and other integrations, users, roles and grants byte-for-byte identical (`test_migration_0033_downgrade_keeps_everything_but_consultant_records`). Deleted consultant briefs do not come back after a re-upgrade.
+
+Never run the downgrade against the running application. If a downgrade is required:
+
+1. Stop the API and workers (no consultant run may be in flight).
+2. Take a backup and check it can be read:
+
+   ```bash
+   docker compose exec postgres pg_dump -U postgres -d eaios -Fc > var/backups/eaios-before-0033-downgrade.dump
+   ```
+
+   ```bash
+   pg_restore --list var/backups/eaios-before-0033-downgrade.dump | head
+   ```
+
+3. Rehearse the downgrade on a copy restored into a disposable database, and compare row counts of the tables other than `consultant_requests`.
+4. Run the downgrade on the stopped stack, then start it with the PR 1 code reverted.
+5. To undo, restore the backup into the stopped stack's database (`pg_restore --clean`). It replaces all data with the state at backup time.

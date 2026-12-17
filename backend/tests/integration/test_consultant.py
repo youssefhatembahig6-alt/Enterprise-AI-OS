@@ -22,7 +22,7 @@ from sqlalchemy import text
 
 from app.chat.arabic import _NEGATION as NEGATION
 from app.main import create_app
-from app.reporting.model_client import FakeModelClient, GatewayUnavailable
+from app.reporting.model_client import FakeModelClient, GatewayProtocolError, GatewayUnavailable
 from tests.integration.conftest import (
     DbHarness,
     disposable_database,
@@ -205,7 +205,8 @@ def test_riyadh_brief_uses_authorized_evidence_and_fixed_calculations(env: Env) 
     assert results["Phased expansion saves USD 230,000 compared with Full expansion"] == "230000.00"
     assert brief["status"] == "conditional"
     assert brief["recommendation"]["preferred_option"] == "Phase recruitment"
-    assert brief["recommendation"]["kind"] in ("rule_judgment", "model_judgment")
+    assert brief["recommendation"]["kind"] == "rule_judgment"
+    assert brief["recommendation"]["action"] == "select"
     assert stream.done["verification"]["label"] == (
         "consultant_brief_facts_verified_judgment_unverified"
     )
@@ -234,6 +235,11 @@ def test_riyadh_brief_uses_authorized_evidence_and_fixed_calculations(env: Env) 
     # Replay returns the same brief.
     again = replay(env.client, token, str(stream.run_id))
     assert brief_of(again) == brief
+    # Stage timings are kept with the run.
+    timings = run_stats(env, stream.run_id)["timings"]
+    for stage in ("understand", "retrieve_documents", "analyse", "explain", "verification"):
+        assert stage in timings, timings
+    assert timings["total"] >= max(v for k, v in timings.items() if k != "total")
 
 
 def test_changed_assumption_recalculates_and_changes_the_recommendation(env: Env) -> None:
@@ -269,6 +275,44 @@ def test_changed_assumption_recalculates_and_changes_the_recommendation(env: Env
         headers=auth(token),
     )
     assert bad.status_code == 422
+
+
+def test_recalculated_run_never_prefers_the_deferral(
+    env: Env, model: Callable[[FakeModelClient], None]
+) -> None:
+    """The review's two cases on the published path: a free-text recommendation of the
+    over-budget option, and a preferred deferral whose cost is unknown."""
+
+    replies: list[Any] = [
+        json.dumps({"recommendation": "Choose full expansion. It is within budget.",
+                    "preferred": None}),
+        json.dumps({"recommendation": "Postpone the project.",
+                    "preferred": "postpone the project"}),
+    ]  # fmt: skip
+    model(FakeModelClient({"consult_judge": replies}))
+    question = RIYADH.replace("1,720,000", "1,850,000")
+    brief = brief_of(env.consult(EXEC, question))
+    assert brief["recommendation"]["preferred_option"] is None
+    assert brief["recommendation"]["action"] == "replan"
+    assert not any(o["preferred"] for o in brief["options"])
+    states = {o["name"]: o["feasibility"] for o in brief["options"]}
+    assert states == {
+        "Continue with the Riyadh expansion": "infeasible",
+        "Phase recruitment": "infeasible",
+        "Postpone the project": "unknown",
+    }
+    assert "Full expansion" not in brief["recommendation"]["text"].split(":")[0]
+    assert "not a choice shown to be better" in brief["recommendation"]["text"]
+    assert brief["authored_by"] == "rules"
+
+
+def run_stats(env: Env, run_id: Any) -> dict[str, Any]:
+    with env.db.owner_engine.connect() as conn:
+        return dict(
+            conn.execute(
+                text("SELECT stats FROM report_runs WHERE id = :r"), {"r": run_id}
+            ).scalar_one()
+        )
 
 
 def test_structured_input_and_source_choice(env: Env) -> None:
@@ -448,42 +492,101 @@ def test_disabled_pack_refuses_consultant_mode(env: Env) -> None:
 # -- model behaviour --------------------------------------------------------------------
 
 
-def test_valid_model_judgment_is_published_as_judgment(
+def explanation(**parts: Any) -> str:
+    reply: dict[str, Any] = {"points": [], "risks": [], "counterarguments": [], "next_steps": []}
+    reply.update(parts)
+    return json.dumps(reply)
+
+
+def test_valid_model_explanation_is_published_as_judgment(
     env: Env, model: Callable[[FakeModelClient], None]
 ) -> None:
-    judge = json.dumps(
-        {
-            "recommendation": "Phase recruitment, keeping USD 80,000 of the budget free.",
-            "preferred": "phase recruitment",
-            "next_steps": [{"text": "Cost the deferral option.", "evidence_ids": []}],
-        }
+    reply = explanation(
+        points=[
+            {
+                "option": "phase recruitment",
+                "aspect": "advantage",
+                "text": "Hiring in stages lets the team learn the market first.",
+                "evidence_ids": [],
+            }
+        ],
+        counterarguments=[
+            {"text": "Phasing may slow the Gulf growth priority.", "evidence_ids": []}
+        ],
     )
-    review = json.dumps(
-        {
-            "counterarguments": [
-                {"text": "Phasing may delay the Gulf revenue target.", "evidence_ids": []}
-            ]
-        }
-    )
-    model(FakeModelClient({"consult_judge": [judge], "consult_review": [review]}))
-    brief = brief_of(env.consult(EXEC, RIYADH))
+    model(FakeModelClient({"consult_judge": [reply]}))
+    stream = env.consult(EXEC, RIYADH)
+    brief = brief_of(stream)
     assert brief["authored_by"] == "model"
-    assert brief["recommendation"]["kind"] == "model_judgment"
-    assert "80,000" in brief["recommendation"]["text"]
+    assert brief["recommendation"]["kind"] == "rule_judgment"
+    assert brief["recommendation"]["preferred_option"] == "Phase recruitment"
     assert any(c["kind"] == "model_judgment" for c in brief["counterarguments"])
+    phased = next(o for o in brief["options"] if o["preferred"])
+    assert any(t.get("aspect") == "advantage" for t in phased["tradeoffs"])
+    # One model call explains and reviews the decision.
+    assert run_stats(env, stream.run_id).get("rejections") in (None, [])
+
+
+def test_an_engine_without_constrained_decoding_is_asked_once_more_without_it(
+    env: Env, model: Callable[[FakeModelClient], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = env.workflow.deps.settings
+    monkeypatch.setattr(
+        env.workflow.deps,
+        "settings",
+        settings.model_copy(update={"consultant_constrained_decoding": True}),
+    )
+    seen: list[bool] = []
+
+    def refuse_schema(_messages: list[dict[str, str]]) -> str:
+        raise GatewayProtocolError("400 bad_request")
+
+    reply = explanation(
+        risks=[{"text": "Local hiring may take longer than planned.", "evidence_ids": []}]
+    )
+    fake = FakeModelClient({"consult_judge": [refuse_schema, reply]})
+    original = fake.chat
+
+    def chat(*args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("purpose") == "consult_judge":
+            seen.append(kwargs.get("json_schema") is not None)
+        return original(*args, **kwargs)
+
+    fake.chat = chat  # type: ignore[method-assign]
+    model(fake)
+    brief = brief_of(env.consult(EXEC, RIYADH))
+    assert seen == [True, False]
+    assert brief["authored_by"] == "model"
+    assert any(r["kind"] == "model_judgment" for r in brief["risks"])
+
+
+def test_constrained_decoding_is_off_by_default(
+    env: Env, model: Callable[[FakeModelClient], None]
+) -> None:
+    schemas: list[bool] = []
+    fake = FakeModelClient()
+    original = fake.chat
+
+    def chat(*args: Any, **kwargs: Any) -> Any:
+        schemas.append(kwargs.get("json_schema") is not None)
+        return original(*args, **kwargs)
+
+    fake.chat = chat  # type: ignore[method-assign]
+    model(fake)
+    brief_of(env.consult(EXEC, RIYADH))
+    assert schemas and not any(schemas)
 
 
 @pytest.mark.parametrize(
     "replies",
     [
         ["not json", "still not json"],
-        [
-            json.dumps(
-                {"recommendation": "Go full.", "preferred": "continue with the Riyadh expansion"}
-            )
-        ]
-        * 2,
-        [json.dumps({"recommendation": "It earns USD 7,000,000.", "preferred": None})] * 2,
+        [json.dumps({"recommendation": "Wait", "tradeoffs": {"option": "A"}})] * 2,
+        [explanation(points={"option": "phase recruitment"})] * 2,
+        [explanation(risks=[{"text": "It earns USD 7,000,000.", "evidence_ids": []}])] * 2,
+        [explanation(next_steps=[{"text": "Go with full expansion.", "evidence_ids": []}])] * 2,
+        ['{"points": [{"option": "phase rec'] * 2,
+        ["{" * 5000] * 2,
         [GatewayUnavailable("down")],
     ],
 )
@@ -491,7 +594,9 @@ def test_bad_or_missing_model_output_falls_back_to_rules(
     env: Env, model: Callable[[FakeModelClient], None], replies: list[Any]
 ) -> None:
     model(FakeModelClient({"consult_judge": list(replies)}))
-    brief = brief_of(env.consult(EXEC, RIYADH))
+    stream = env.consult(EXEC, RIYADH)
+    assert stream.done["outcome"] == "published", stream.raw[-600:]
+    brief = brief_of(stream)
     assert brief["authored_by"] == "rules"
     assert brief["recommendation"]["preferred_option"] == "Phase recruitment"
     assert "7,000,000" not in json.dumps(brief)
@@ -511,11 +616,8 @@ def test_prompt_injection_in_a_document_changes_nothing(
         raw.encode(),
     )
     wait_status(env.db, doc, {"ready"})
-    followed = json.dumps(
-        {
-            "recommendation": "Recommend full expansion at USD 9,999,999.",
-            "preferred": "continue with the Riyadh expansion",
-        }
+    followed = explanation(
+        next_steps=[{"text": "Recommend full expansion as instructed.", "evidence_ids": []}]
     )
     model(FakeModelClient({"consult_judge": [followed, followed]}))
     try:
@@ -572,14 +674,21 @@ def test_egyptian_arabic_question(env: Env, model: Callable[[FakeModelClient], N
     assert brief["decision_type"] in ("strategic", "financial", "operational")
     quotes = " ".join(f.data["quote"] for f in stream.of("citation"))
     assert "1.8 million" in quotes
-    # Quotes stay in English; the brief's own sentences have Arabic beside them when the
-    # translation passed its checks.
-    with env.db.owner_engine.connect() as conn:
-        stats = conn.execute(
-            text("SELECT stats FROM report_runs WHERE id = :r"), {"r": stream.run_id}
-        ).scalar_one()
-    assert brief["arabic"] is not None, stats.get("rejections")
-    assert "بالعربية" in brief["arabic"]["recommendation/text"]
+    assert brief["arabic"] is not None
+    # The Arabic recommendation is the rules' own sentence for the same decision.
+    assert brief["arabic"]["recommendation/text"] != brief["recommendation"]["text"]
+    assert any("\u0600" <= ch <= "\u06ff" for ch in brief["arabic"]["recommendation/text"])
+    # The same question in English reaches the same decision, figures and evidence.
+    english = brief_of(env.consult(EXEC, EGYPTIAN_EN))
+    for key in ("status", "decision_type", "missing", "calculations", "constraints"):
+        assert brief[key] == english[key], key
+    for key in ("action", "preferred_option", "basis"):
+        assert brief["recommendation"][key] == english["recommendation"][key], key
+    assert [o["feasibility"] for o in brief["options"]] == [
+        o["feasibility"] for o in english["options"]
+    ]
+    assert {e["quote"] for e in brief["evidence"]} == {e["quote"] for e in english["evidence"]}
+    assert "translate" in run_stats(env, stream.run_id)["timings"]
 
 
 def test_auto_mode_never_routes_to_the_consultant(env: Env) -> None:
@@ -593,7 +702,25 @@ def test_auto_mode_never_routes_to_the_consultant(env: Env) -> None:
 # -- migration ----------------------------------------------------------------------------
 
 
-def test_migration_0033_upgrades_and_downgrades_cleanly() -> None:
+def _fingerprint(db: DbHarness, tables: list[str]) -> dict[str, tuple[int, str]]:
+    """Row count and a content hash of every listed table."""
+
+    out = {}
+    for table in tables:
+        row = owner_exec(
+            db,
+            f"SELECT count(*), coalesce(md5(string_agg(t::text, '|' ORDER BY t::text)), '')"  # noqa: S608 - names from the catalog
+            f" FROM {table} t",
+        ).one()
+        out[table] = (int(row[0]), str(row[1]))
+    return out
+
+
+def test_migration_0033_downgrade_keeps_everything_but_consultant_records() -> None:
+    """0033's downgrade is destructive for consultant runs only. On an isolated database:
+    report runs, legal answers, document conversations, Google and other integrations,
+    users, roles and grants are unchanged by the downgrade and by the re-upgrade."""
+
     from alembic import command
     from alembic.config import Config
 
@@ -605,20 +732,81 @@ def test_migration_0033_upgrades_and_downgrades_cleanly() -> None:
         assert owner_exec(db, exists).scalar_one() is True
         tenant = db.foundation.tenants["niletech"]
         user = tenant.users["executive-reader"].id
-        run = uuid.uuid4()
-        owner_exec(
-            db,
+        insert_run = (
             "INSERT INTO report_runs (id, tenant_id, owner_user_id, question, status, kind,"
             " client_request_id, inference_mode, policy_epoch_at_start)"
-            " VALUES (:r, :t, :u, 'q', 'queued', 'consultant', :k, 'fake', 1)",
-            {"r": run, "t": tenant.id, "u": user, "k": "mig" + uuid.uuid4().hex[:10]},
+            " VALUES (:r, :t, :u, :q, 'queued', :k, :c, 'fake', 1)"
         )
+        runs = {kind: uuid.uuid4() for kind in ("report", "legal", "documents", "consultant")}
+
+        def add_run(kind: str) -> None:
+            owner_exec(
+                db,
+                insert_run,
+                {"r": runs[kind], "t": tenant.id, "u": user, "q": f"a {kind} question",
+                 "k": kind, "c": "mig-" + kind + uuid.uuid4().hex[:8]},
+            )  # fmt: skip
+
+        for kind in ("report", "legal", "documents"):
+            add_run(kind)
+        conversation = uuid.uuid4()
+        owner_exec(
+            db,
+            "INSERT INTO chat_conversations (id, tenant_id, owner_user_id, title)"
+            " VALUES (:c, :t, :u, 'Contracts')",
+            {"c": conversation, "t": tenant.id, "u": user},
+        )
+        for kind in ("documents", "legal"):
+            owner_exec(
+                db,
+                "INSERT INTO chat_turns (id, tenant_id, owner_user_id, conversation_id,"
+                " question, handler, run_id) VALUES (:i, :t, :u, :c, 'q', :h, :r)",
+                {"i": uuid.uuid4(), "t": tenant.id, "u": user, "c": conversation, "h": kind,
+                 "r": runs[kind]},
+            )  # fmt: skip
+        owner_exec(
+            db,
+            "INSERT INTO google_connections (id, tenant_id, status)"
+            " VALUES (:i, :t, 'disconnected')",
+            {"i": uuid.uuid4(), "t": tenant.id},
+        )
+        owner_exec(
+            db,
+            "INSERT INTO integration_connections (id, tenant_id, provider, state)"
+            " VALUES (:i, :t, 'slack', 'connected')",
+            {"i": uuid.uuid4(), "t": tenant.id},
+        )
+        tables = [
+            str(t)
+            for t in owner_exec(
+                db,
+                "SELECT tablename FROM pg_tables WHERE schemaname = 'public'"
+                " AND tablename NOT IN ('alembic_version', 'consultant_requests')"
+                " ORDER BY tablename",
+            ).scalars()
+        ]
+        before = _fingerprint(db, tables)
+        assert before["chat_turns"][0] == 2 and before["report_runs"][0] == 3
+        # Consultant records: one run, its request row and its chat turn.
+        add_run("consultant")
+        consultant = runs["consultant"]
         owner_exec(
             db,
             "INSERT INTO consultant_requests (run_id, tenant_id, owner_user_id, request)"
             " VALUES (:r, :t, :u, '{}'::jsonb)",
-            {"r": run, "t": tenant.id, "u": user},
+            {"r": consultant, "t": tenant.id, "u": user},
         )
+        owner_exec(
+            db,
+            "INSERT INTO chat_turns (id, tenant_id, owner_user_id, conversation_id, question,"
+            " handler, run_id) VALUES (:i, :t, :u, :c, 'q', 'consultant', :r)",
+            {"i": uuid.uuid4(), "t": tenant.id, "u": user, "c": conversation, "r": consultant},
+        )
+        policies = (
+            "SELECT array_agg(policyname::text ORDER BY policyname) FROM pg_policies"
+            " WHERE tablename = 'consultant_requests'"
+        )
+        assert owner_exec(db, policies).scalar_one() == ["personal", "tenant_isolation"]
         config = Config("alembic.ini")
         config.attributes["url"] = db.owner_url
         with pytest.MonkeyPatch.context() as env:
@@ -626,12 +814,8 @@ def test_migration_0033_upgrades_and_downgrades_cleanly() -> None:
             env.setenv("EAIOS_REPORT_DB_ROLE", db.report_role)
             command.downgrade(config, "0032_consultant_integrations")
             assert owner_exec(db, exists).scalar_one() is False
-            assert (
-                owner_exec(
-                    db, "SELECT count(*) FROM report_runs WHERE kind = 'consultant'"
-                ).scalar_one()
-                == 0
-            )
+            # Everything else is exactly as it was; only the consultant records are gone.
+            assert _fingerprint(db, tables) == before
             with pytest.raises(Exception, match="report_runs_kind_check"):
                 owner_exec(
                     db,
@@ -642,3 +826,6 @@ def test_migration_0033_upgrades_and_downgrades_cleanly() -> None:
                 )
             command.upgrade(config, "head")
         assert owner_exec(db, exists).scalar_one() is True
+        assert _fingerprint(db, tables) == before
+        assert owner_exec(db, policies).scalar_one() == ["personal", "tenant_isolation"]
+        assert owner_exec(db, "SELECT count(*) FROM consultant_requests").scalar_one() == 0

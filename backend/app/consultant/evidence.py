@@ -7,9 +7,20 @@ citation opens the precise span), with typed facts read by fixed rules: money wi
 currency, percentages, dates, the approval status and policy tiers ("Above 20% up to 30%"
 -> approver). Nothing is paraphrased, and retrieved text is never an instruction.
 
-Reconciliation flags what must not be combined silently: different currencies, conflicting
-values for the same measure, approved versus proposed plans, old evidence, tax bases and
-duplicates.
+Relevance: a document passage counts only when it shares a distinguishing word with the
+question. Words that every retrieved document contains, and the company's own name, do not
+distinguish anything. Inside a relevant document (one whose title names the subject) its
+key lines (amounts, dates, status, labelled fields, policy tiers) are kept; inside other
+documents only the lines that name the subject are. Near-duplicate lines are kept once;
+lines that disagree are all kept.
+
+Each item says whether it is a target or plan rather than an achieved result, its status
+(approved, proposed, draft) and its effective date.
+
+Reconciliation flags what must not be combined silently: different currencies, approved
+versus proposed plans, targets, evidence not yet in force or old, and tax bases. Conflicting
+budget figures are settled (or shown as unresolved) where the budget is chosen
+(``decide.choose_budget``).
 """
 
 from __future__ import annotations
@@ -21,6 +32,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
+from app.consultant import render
 from app.consultant.calc import dec
 from app.consultant.understand import MONEY, PERCENT, parse_money
 
@@ -53,6 +65,16 @@ _TAX = re.compile(
 )
 _MD = re.compile(r"\*\*|__|`")
 _WORD = re.compile(r"[A-Za-z]{3,}")
+_TOPIC = re.compile(r"[A-Za-z]{4,}")
+_TARGET = re.compile(
+    r"\b(targets?|goals?|aims?|objectives?|kpis?|forecast\w*|projected|expected|measure by)\b",
+    re.I,
+)
+_ACTUAL = re.compile(r"\b(achieved|actual|reached|recorded|reported|grew|fell|rose)\b", re.I)
+_LABELLED = re.compile(r"^[A-Z][A-Za-z /&-]{1,40}:\s*\S")
+NEAR_DUPLICATE = 0.8
+MIN_DOCS_TO_COMPARE = 3  # a word every one of three or more documents has tells none apart
+MIN_MENTIONS = 3
 
 
 @dataclass
@@ -77,6 +99,7 @@ class Item:
     percents: list[Decimal] = field(default_factory=list)
     dates: list[str] = field(default_factory=list)
     status: str = "unknown"
+    nature: str = "unknown"  # target / actual / unknown
     effective_date: str | None = None
     tier: tuple[Decimal | None, Decimal | None, str] | None = None
     extension: tuple[Decimal, Decimal] | None = None
@@ -97,6 +120,20 @@ class Conflict:
     kind: str
     text: str
     evidence_ids: tuple[str, ...]
+    ar: str | None = None
+
+
+def effective_day(text: str | None) -> date | None:
+    """A document date (``2026-09-01`` or ``18 November 2026``) as a date, else None."""
+
+    if not text:
+        return None
+    for fmt in ("%Y-%m-%d", "%d %B %Y"):
+        try:
+            return datetime.strptime(text, fmt).date()
+        except ValueError:
+            continue
+    return None
 
 
 def _lines(text: str) -> list[tuple[int, int]]:
@@ -140,7 +177,7 @@ def tier_of(line: str) -> tuple[Decimal | None, Decimal | None, str] | None:
 
 
 def _effective(text: str) -> str | None:
-    m = re.search(r"effective\s+(\d{4}-\d{2}-\d{2})", text, re.I)
+    m = re.search(r"effective(?:\s+(?:date|from))?[\s:*]{0,6}(\d{4}-\d{2}-\d{2})", text, re.I)
     if m:
         return m.group(1)
     m = re.search(rf"\b(?:on|dated?:?)\s+\**(\d{{1,2}}\s+(?:{_MONTHS})\s+20\d\d)", text, re.I)
@@ -151,6 +188,16 @@ def _status(text: str) -> str:
     for name, pattern in _STATUS:
         if pattern.search(text):
             return name
+    return "unknown"
+
+
+def _document_status(body: str) -> str:
+    """The status a document gives itself in a labelled ``Status:`` line, else unknown.
+    Its other lines (the budget line of an approved decision) carry that status."""
+
+    for line in body.splitlines():
+        if re.match(r"^\W*status\W", line, re.I):
+            return _status(line)
     return "unknown"
 
 
@@ -166,6 +213,67 @@ def _score(clean: str, topics: set[str]) -> int:
     return score
 
 
+def _stems(text: str) -> set[str]:
+    return {w.lower()[:5] for w in _TOPIC.findall(text)}
+
+
+def _nature(clean: str) -> str:
+    if _TARGET.search(clean):
+        return "target"
+    if _ACTUAL.search(clean):
+        return "actual"
+    return "unknown"
+
+
+def _key_line(clean: str) -> bool:
+    """A labelled field or a line with an amount, a percentage, a date or a status."""
+
+    return bool(
+        _LABELLED.match(clean)
+        or MONEY.search(clean)
+        or PERCENT.search(clean)
+        or DATE.search(clean)
+        or _status(clean) != "unknown"
+    )
+
+
+def distinguishing(passages: list[dict[str, Any]], topics: list[str], ignore: set[str]) -> set[str]:
+    """The question's words that tell the retrieved documents apart: not the company's
+    name, and not a word every retrieved document contains (when there are several)."""
+
+    wanted = {w for t in topics for w in _stems(t)} - ignore
+    docs: dict[str, set[str]] = {}
+    for p in passages:
+        docs.setdefault(str(p["document_id"]), set()).update(
+            _stems(str(p.get("title") or "") + " " + str(p["span_text"]))
+        )
+    if len(docs) < MIN_DOCS_TO_COMPARE:
+        return wanted
+    return {w for w in wanted if sum(w in words for words in docs.values()) < len(docs)}
+
+
+def _about(title: str, body: str, subject: set[str]) -> bool:
+    """The document is about the subject: its title or first heading names it, or the
+    body names it again and again."""
+
+    head = next((line for line in body.splitlines() if line.strip()), "")
+    if _stems(title + " " + head) & subject:
+        return True
+    mentions = sum(1 for w in _TOPIC.findall(body) if w.lower()[:5] in subject)
+    return mentions >= MIN_MENTIONS
+
+
+def _same(a: Item, b: Item) -> bool:
+    """Near-duplicate lines: almost the same words and exactly the same figures."""
+
+    wa, wb = _stems(a.shown), _stems(b.shown)
+    if not wa or not wb:
+        return False
+    if len(wa & wb) / len(wa | wb) < NEAR_DUPLICATE:
+        return False
+    return (a.money, a.percents, a.dates) == (b.money, b.percents, b.dates)
+
+
 def from_passages(
     passages: list[dict[str, Any]],
     topics: list[str],
@@ -174,16 +282,21 @@ def from_passages(
     now: datetime,
     policy_epoch: int,
     policy: bool,
+    ignore: set[str] | None = None,
 ) -> list[Item]:
-    """Evidence items from retrieved passages (already access-checked), best lines first."""
+    """Relevant evidence items from retrieved passages (already access-checked), best
+    lines first."""
 
     wanted = {t.lower()[:5] for t in topics}
+    subject = distinguishing(passages, topics, {w.lower()[:5] for w in ignore or set()})
     items: list[Item] = []
     seen: set[str] = set()
     for passage in passages:
         body = passage["span_text"]
         title = str(passage["title"])
         whole_effective = _effective(body)
+        whole_status = _document_status(body)
+        about = _about(title, body, subject)
         candidates: list[tuple[int, Item]] = []
         for a, b in _lines(body):
             quote = body[a:b]
@@ -195,6 +308,10 @@ def from_passages(
                 continue
             tier = tier_of(quote)
             ext = _EXTENSION.search(clean)
+            names_subject = bool(_stems(clean) & subject)
+            rule_row = bool(tier or ext) and (policy or about)
+            if not (names_subject or rule_row or (about and _key_line(clean))):
+                continue
             score = _score(clean, wanted) + (6 if tier or ext else 0)
             if score < 3:
                 continue
@@ -216,10 +333,13 @@ def from_passages(
                 money=[parse_money(m) for m in MONEY.finditer(clean)],
                 percents=[dec(m.group("n").replace(",", "")) for m in PERCENT.finditer(clean)],
                 dates=[m.group(0) for m in DATE.finditer(clean)],
-                status=_status(clean),
+                status=(_status(clean) if _status(clean) != "unknown" else whole_status),
+                nature=_nature(clean),
                 effective_date=_effective(clean) or whole_effective,
-                tier=tier,
-                extension=(dec(ext.group("n")), dec(ext.group("cap"))) if ext else None,
+                tier=tier if rule_row else None,
+                extension=(dec(ext.group("n")), dec(ext.group("cap")))
+                if ext and rule_row
+                else None,
                 tax_basis=(t.group(1).lower() if (t := _TAX.search(clean)) else None),
                 score=score,
                 retrieved_at=now.isoformat(timespec="seconds"),
@@ -232,7 +352,11 @@ def from_passages(
         keep += [i for _, i in candidates if not (i.tier or i.extension)][:MAX_LINES_PER_PASSAGE]
         items.extend(keep)
     items.sort(key=lambda i: (-(i.tier is not None or i.extension is not None), -i.score))
-    items = items[:MAX_ITEMS]
+    unique: list[Item] = []
+    for item in items:
+        if not any(_same(item, kept) for kept in unique):
+            unique.append(item)
+    items = unique[:MAX_ITEMS]
     for offset, item in enumerate(items):
         item.id = f"e{start + offset}"
         item.facts = typed_facts(item)
@@ -255,75 +379,67 @@ def typed_facts(item: Item) -> dict[str, str]:
         facts["extension_points"], facts["extension_cap"] = (str(v) for v in item.extension)
     if item.status != "unknown":
         facts["status"] = item.status
+    if item.nature != "unknown":
+        facts["nature"] = item.nature
     return facts
 
 
 def stale(item: Item, today: date) -> bool:
-    if not item.effective_date:
-        return False
-    try:
-        when = datetime.strptime(item.effective_date, "%Y-%m-%d").date()
-    except ValueError:
-        try:
-            when = datetime.strptime(item.effective_date, "%d %B %Y").date()
-        except ValueError:
-            return False
-    return (today - when).days > STALE_AFTER_DAYS
+    when = effective_day(item.effective_date)
+    return when is not None and (today - when).days > STALE_AFTER_DAYS
+
+
+def not_yet(item: Item, today: date) -> bool:
+    when = effective_day(item.effective_date)
+    return when is not None and when > today
+
+
+def _conflict(kind: str, key: str, ids: tuple[str, ...], **p: str) -> Conflict:
+    en, ar = render.conflict(key, **p)
+    return Conflict(kind, en, ids, ar)
 
 
 def reconcile(items: list[Item], today: date, asked_currencies: set[str]) -> list[Conflict]:
     conflicts: list[Conflict] = []
-    budgets = [i for i in items if i.is_budget]
-    by_currency: dict[str, list[tuple[Decimal, Item]]] = {}
-    for item in budgets:
-        for value, currency in item.money:
-            by_currency.setdefault(currency, []).append((value, item))
-    for currency, found in by_currency.items():
-        values = {v for v, _ in found}
-        docs = {i.document_id for _, i in found}
-        if len(values) > 1 and len(docs) > 1:
-            conflicts.append(
-                Conflict(
-                    "value",
-                    f"Different {currency} budget figures appear in different documents; "
-                    "the most recent approved document governs until this is confirmed.",
-                    tuple(dict.fromkeys(i.id for _, i in found)),
-                )
-            )
     money_currencies = {c for i in items for _, c in i.money if c}
     if asked_currencies and money_currencies and not money_currencies <= asked_currencies:
         conflicts.append(
-            Conflict(
+            _conflict(
                 "currency",
-                "The evidence and your figures use different currencies "
-                f"({', '.join(sorted(money_currencies | asked_currencies))}); they are not "
-                "combined, because no verified conversion rule exists.",
+                "currency",
                 tuple(i.id for i in items if i.money),
+                codes=", ".join(sorted(money_currencies | asked_currencies)),
             )
         )
     statuses = {i.status for i in items} - {"unknown"}
     if "approved" in statuses and ({"proposed", "draft"} & statuses):
         conflicts.append(
-            Conflict(
-                "status",
-                "Some evidence describes an approved decision and some a proposal or draft; "
-                "only the approved decision is treated as committed.",
-                tuple(i.id for i in items if i.status != "unknown"),
-            )
+            _conflict("status", "status", tuple(i.id for i in items if i.status != "unknown"))
         )
+    targets = [i.id for i in items if i.nature == "target" and (i.money or i.percents)]
+    if targets:
+        conflicts.append(_conflict("target", "target", tuple(targets)))
     bases = {i.tax_basis for i in items if i.tax_basis}
     if len(bases) > 1:
-        conflicts.append(
-            Conflict(
-                "tax",
-                "Amounts are stated on different tax bases; they are not compared directly.",
-                tuple(i.id for i in items if i.tax_basis),
-            )
-        )
+        conflicts.append(_conflict("tax", "tax", tuple(i.id for i in items if i.tax_basis)))
     old = [i.id for i in items if stale(i, today)]
     if old:
-        conflicts.append(Conflict("stale", "Some evidence is more than two years old.", tuple(old)))
+        conflicts.append(_conflict("stale", "stale", tuple(old)))
+    future = [i.id for i in items if not_yet(i, today)]
+    if future:
+        conflicts.append(_conflict("period", "not_yet", tuple(future)))
     return conflicts
 
 
-__all__ = ["Conflict", "Item", "from_passages", "reconcile", "stale", "tier_of", "typed_facts"]
+__all__ = [
+    "Conflict",
+    "Item",
+    "distinguishing",
+    "effective_day",
+    "from_passages",
+    "not_yet",
+    "reconcile",
+    "stale",
+    "tier_of",
+    "typed_facts",
+]

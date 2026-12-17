@@ -143,3 +143,23 @@ test("a decision brief never gets the Checked chip, and says its recommendation 
   assert.match(verificationText(done)?.text ?? "", /recommendation is judgment/);
   assert.ok(answerChecks(view).some((p) => p.text === "Recommendation is judgment" && p.warn));
 });
+
+test("an option's budget state has three values, and unknown is never within budget", async () => {
+  const { feasibilityOf, feasibilityLabel, aspectLabel, constraintRole } = await import("../src/consultant.js");
+  assert.equal(feasibilityOf({ feasible: null, feasibility: "unknown" }), "unknown");
+  assert.equal(feasibilityOf({ feasible: null }), "unknown");
+  assert.equal(feasibilityOf({ feasible: false }), "infeasible");
+  assert.equal(feasibilityLabel("unknown").text, "Not known");
+  assert.equal(feasibilityLabel("infeasible", true).text, "يتجاوز الميزانية");
+  assert.notEqual(feasibilityLabel("unknown").tone, feasibilityLabel("feasible").tone);
+  assert.equal(aspectLabel("disadvantage"), "Disadvantage");
+  assert.equal(constraintRole("hypothetical"), "Your scenario only");
+});
+
+test("option names and assumption labels use the checked Arabic, and quotes never do", () => {
+  const b = brief({
+    arabic: { "options/0/name": "التوظيف على مراحل", "recommendation/text": "نص القاعدة" },
+  });
+  assert.equal(localized(b, ["options", 0, "name"], "Phase recruitment"), "التوظيف على مراحل");
+  assert.equal(localized(b, ["facts", 0, "text"], "Budget: USD 1.8 million"), "Budget: USD 1.8 million");
+});

@@ -33,7 +33,8 @@ Assignment: `../planning/claude-consultant.md`. Owner tasks: `../planning/owner-
 - ☑ Web: Consultant switch with sources, decision brief view, editable assumptions, Arabic/RTL, both themes
 - ☑ Scenarios A–F in CI with the deterministic model double; restricted employee, cross-tenant, revocation mid-run and after, injection, malformed output, model unavailable, cancel
 - ☑ Readiness HTTPS-or-local fix; Tavily recorded; Tavily key refused for the Brave adapter
-- ⧗ Live gateway evaluation (needs the Colab model up; reported separately from the fake model)
+- ☑ Live gateway evaluation (reported separately from the fake model, `docs/evidence/pr1-consultant/`)
+- ☑ Codex review of `ef808bd` corrected: typed authoritative decision rendered in English and Arabic, three-state feasibility, strict model-reply schemas, whole-brief verification after composing, translating and before publishing, budget selection and hypothetical budgets as scenarios, relevance and dedup, stage timings, migration survival test and rollback steps
 
 ## PR 2 — Google Docs (depends on 0, 1)
 

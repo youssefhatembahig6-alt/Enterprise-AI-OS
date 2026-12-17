@@ -26,7 +26,9 @@ Limits: ≤5 alternatives, ≤6 constraints, ≤8 assumptions, labels ≤120 cha
 
 ## Events
 
-Status labels, in order (each `completed` once): `consult_understand` "Understanding your business decision", `consult_policies` "Checking company policies" (policy questions), `consult_evidence` "Retrieving authorized evidence", `consult_compare` "Comparing alternatives", `consult_calculate` "Calculating financial impact", `consult_review` "Reviewing risks", `consult_brief` "Preparing your recommendation", then `publication`. Arabic questions add `translation` and, when the translation passed, `answer_translation`.
+Status labels, in order (each `completed` once): `consult_understand` "Understanding your business decision", `consult_policies` "Checking company policies" (policy questions), `consult_evidence` "Retrieving authorized evidence", `consult_compare` "Comparing alternatives", `consult_calculate` "Calculating financial impact", `consult_review` "Reviewing risks", `consult_brief` "Preparing your recommendation", then `publication`. Arabic questions add `translation` and, when the translation of names and model sentences passed, `answer_translation`.
+
+The run's `stats.timings` holds seconds per stage: `prepare`, `understand`, `plan`, `retrieve`, `retrieve_documents`, `retrieve_policies`, `sql_analysis`, `analyse`, `explain`, `compose`, `translate`, `verification`, `publish` and `total` (stages that did not run are absent).
 
 After validation and the access recheck, in this order: one `token` `{"part": "brief", "message_id", "brief": Brief}`; one `citation` per cited document passage (the document citation shape plus `evidence_id`); `done` with `verification.label = "consultant_brief_facts_verified_judgment_unverified"` and `verification.authored_by`. Replay re-authorizes the token, citations and done exactly as for document answers.
 
@@ -36,19 +38,20 @@ After validation and the access recheck, in this order: one `token` `{"part": "b
 |---|---|
 | `status` | `recommend`, `conditional`, `insufficient_evidence`, `clarify` |
 | `objective`, `decision_type`, `as_of`, `language` | `decision_type` ∈ policy, historical, financial, strategic, operational |
-| `recommendation` | `{text, kind: rule_judgment \| model_judgment, basis[], preferred_option}`; null when `clarify` |
+| `recommendation` | `{text, kind: rule_judgment, action, basis[], preferred_option}`; null when `clarify`. Written by the rules from the typed decision. `action` ∈ select, compare, replan, unbudgeted, seek_approval, not_permitted, investigate, gather, facts_only. `basis` is `[cost ref, budget ref, variance calculation id]` when an option is preferred, else empty. (`model_judgment` stays in the schema for briefs published before the review corrections.) |
 | `clarification` | the one question, when `clarify` |
-| `facts[]`, `risks[]`, `counterarguments[]`, `next_steps[]`, `reconsider_if[]` | statements `{text, kind, evidence_ids[], calculation_ids[]}` |
-| `options[]` | `{name, feasible (true, false or null = unknown), reason, cost, cost_ref, tradeoffs[], preferred}` |
+| `facts[]`, `risks[]`, `counterarguments[]`, `next_steps[]`, `reconsider_if[]`, `scenarios[]` | statements `{text, kind, evidence_ids[], calculation_ids[], aspect?}`; `aspect` (advantage, disadvantage, uncertainty) on model points about an option. `scenarios` are calculations with the employee's hypothetical budget, never used for the decision |
+| `options[]` | `{name, feasibility: feasible \| infeasible \| unknown, feasible (true, false or null, kept for older clients), reason, reason_calc, cost, cost_ref, tradeoffs[], preferred}`; `reason_calc` is the option's own budget calculation |
+| `constraints[]` | `{role: official \| assumption \| hypothetical, label, shown, ref}`: the binding budget (official, or the employee's figure when no official one exists) and a hypothetical one shown as a scenario |
 | `calculations[]` | `{id k1…, kind, label, formula, inputs[{label, value, unit, currency, ref, shown}], result, shown, unit, currency, rounding, notes[], refs[]}` |
-| `financial_impact[]` | ids of money calculations |
+| `financial_impact[]` | ids of money calculations used for the decision (scenario calculations excluded) |
 | `assumptions[]` | `{id a1…, label, value, unit, currency, origin, change, kind: "user_assumption"}` |
 | `missing[]` | what management must provide |
-| `conflicts[]` | `{kind: currency \| period \| value \| status \| duplicate \| tax \| stale, text, evidence_ids[]}` |
+| `conflicts[]` | `{kind: currency \| period \| value \| status \| duplicate \| tax \| stale \| target, text, evidence_ids[]}` |
 | `coverage[]` | `{source: documents \| policies \| sales_reports \| connectors, state: complete \| partial \| none \| not_requested \| unavailable}`; never distinguishes forbidden from absent |
-| `evidence[]` | `{id e1…, source_type: document \| policy \| sql_report \| user_assumption, title, citation_id, quote, facts{}, effective_date, retrieved_at, authorization, completeness, freshness, verification: exact_quote \| verified_query \| user_supplied, status}` |
-| `authored_by` | `rules`, or `model` when the model's wording passed validation |
-| `arabic` | `{"recommendation/text": "…", "missing/0": "…", …}` when the question was Arabic and the translation passed; quotes are never translated |
+| `evidence[]` | `{id e1…, source_type: document \| policy \| sql_report \| user_assumption, title, citation_id, quote, facts{}, effective_date, retrieved_at, authorization, completeness, freshness, verification: exact_quote \| verified_query \| user_supplied, status, nature: target \| actual \| unknown}` |
+| `authored_by` | `rules`, or `model` when the model's explanation passed validation and appears in the brief |
+| `arabic` | `{"recommendation/text": "…", "options/0/name": "…", "missing/0": "…", …}` for an Arabic question. Rule sentences (recommendation, budget results, calculations, missing items, conflicts, counterarguments and next steps from the rules) are written in Arabic by the rules; option names, assumption labels and model sentences appear only when their translation passed its checks. Quotes are never translated |
 
 Statement kinds: `verified_fact`, `calculated`, `user_assumption`, `rule_judgment`, `model_judgment`, `missing`. A recommendation can never be `verified_fact`.
 

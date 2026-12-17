@@ -1,29 +1,62 @@
-"""Stages 5-7 by fixed rules: calculate, evaluate alternatives, review.
+"""Stages 5-7 by fixed rules: calculate, evaluate alternatives, decide.
 
 ``decide`` turns the frame, the normalised evidence and any verified sales facts into a
-``Draft``: options with costs and feasibility (hard constraints first), calculations with
-their inputs, the policy rule that applies, the status, what is missing, risks, counter-
-arguments and what would change the outcome. It never invents a figure, a weight or a
-probability. The model may later reword the recommendation and add trade-offs (validated),
-but the status, feasibility and numbers come from here.
+``Draft`` whose ``decision`` is authoritative: the status, the action (select one option,
+compare several, re-plan, confirm the budget, seek approval, investigate or gather
+information), the option preferred and the evidence basis of that preference. The model
+never sets any of these; it may only explain them (``judge``), and every sentence that
+carries the decision is rendered from these typed values (``render``).
+
+Feasibility has three states. An option is ``feasible`` or ``infeasible`` only when its
+cost and the binding budget are both known in one currency; otherwise it is ``unknown``,
+and an unknown option is never preferred.
+
+The binding budget is the official one found in the documents. When documents disagree,
+an approved figure beats a proposed one and a later effective date beats an earlier one;
+if that does not settle it, no budget binds and the conflict is shown. A budget the
+employee states is used only when no official budget is found (and is then labelled as
+their figure); next to an official budget it, like a percentage change of the budget, is a
+scenario: calculated and shown, never used for the decision.
 """
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from datetime import UTC, date, datetime
 from decimal import Decimal
+from typing import Literal
 
-from app.consultant import calc
-from app.consultant.evidence import Conflict, Item
+from app.consultant import calc, render
+from app.consultant.evidence import Conflict, Item, effective_day
 from app.consultant.understand import Assumption, Frame
 
+Feasibility = Literal["feasible", "infeasible", "unknown"]
+Action = Literal[
+    "select",
+    "compare",
+    "replan",
+    "unbudgeted",
+    "seek_approval",
+    "not_permitted",
+    "investigate",
+    "gather",
+    "facts_only",
+]
 _STOP = frozenset(
     "the a an of to with and or our we project option plan cost costs".split()  # noqa: SIM905
 )
 _DEFER = re.compile(r"\b(postpone|delay|defer|wait|pause|keep|status quo|do nothing|hold)\w*", re.I)
 _RISK = re.compile(
     r"\b(risks?|delays?|uncertain\w*|depend\w*|registration|shortfall|churn)\b", re.I
+)
+_NEEDS_KEYS = (
+    "expected revenue",
+    "total costs",
+    "market demand",
+    "available budget",
+    "current performance measures",
+    "known risks or issues",
 )
 
 
@@ -33,25 +66,40 @@ class Stmt:
     kind: str
     evidence_ids: list[str] = field(default_factory=list)
     calculation_ids: list[str] = field(default_factory=list)
+    ar: str | None = None  # the rule's own Arabic, with «names»; None for model text
+    aspect: str | None = None  # advantage / disadvantage / uncertainty (model points)
 
     def as_dict(self) -> dict[str, object]:
-        return {
+        out: dict[str, object] = {
             "text": self.text,
             "kind": self.kind,
             "evidence_ids": self.evidence_ids,
             "calculation_ids": self.calculation_ids,
         }
+        if self.aspect is not None:
+            out["aspect"] = self.aspect
+        return out
+
+
+def _stmt(pair: tuple[str, str], kind: str, refs: list[str] | None = None,
+          calcs: list[str] | None = None) -> Stmt:  # fmt: skip
+    return Stmt(pair[0], kind, list(refs or []), list(calcs or []), ar=pair[1])
 
 
 @dataclass
 class OptionDraft:
     name: str
     cost: calc.Input | None = None
-    feasible: bool | None = None
+    feasibility: Feasibility = "unknown"
     reason: str | None = None
+    reason_calc: str | None = None  # the variance calculation behind the feasibility
     preferred: bool = False
     defer: bool = False
     tradeoffs: list[Stmt] = field(default_factory=list)
+
+    @property
+    def feasible(self) -> bool | None:
+        return {"feasible": True, "infeasible": False}.get(self.feasibility)
 
 
 @dataclass
@@ -63,26 +111,61 @@ class SalesFact:
     values: dict[str, tuple[Decimal, str | None]]  # period label -> (net sales, currency)
 
 
+@dataclass(frozen=True)
+class Decision:
+    """The authoritative decision. Everything decision-critical in the brief is rendered
+    from this, in English and Arabic."""
+
+    status: str
+    action: Action
+    preferred: str | None = None
+    basis: tuple[str, ...] = ()
+    budget_kind: str | None = None  # official / assumption, or None when nothing binds
+    budget_conflict: bool = False
+    fits: tuple[tuple[str, str], ...] = ()  # (option, headroom shown)
+    over: tuple[tuple[str, str], ...] = ()  # (option, excess shown)
+    unknown: tuple[str, ...] = ()  # options whose feasibility is unknown
+    pause: str | None = None  # a deferral option, never preferred without its cost
+    policy_who: str | None = None
+
+
 @dataclass
 class Draft:
-    status: str
+    decision: Decision
     options: list[OptionDraft]
     calculations: list[calc.Calculation]
     facts: list[Stmt]
     risks: list[Stmt]
     counterarguments: list[Stmt]
     missing: list[str]
+    missing_ar: list[str]
     next_steps: list[Stmt]
     reconsider_if: list[Stmt]
-    recommendation: str
-    preferred: str | None
-    basis: list[str]
     budget: calc.Input | None = None
+    hypothetical: calc.Input | None = None
+    scenarios: list[Stmt] = field(default_factory=list)
     policy: Stmt | None = None
+    conflicts: list[Conflict] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
 
+    @property
+    def status(self) -> str:
+        return self.decision.status
+
+    @property
+    def preferred(self) -> str | None:
+        return self.decision.preferred
+
+    @property
+    def basis(self) -> list[str]:
+        return list(self.decision.basis)
+
+    @property
+    def recommendation(self) -> str:
+        return render.headline(self.decision, "en")
+
     def numbers(self) -> set[Decimal]:
-        """Every figure the brief may state: calculation inputs and results."""
+        """Every figure the brief states: calculation inputs and results."""
 
         out: set[Decimal] = set()
         for c in self.calculations:
@@ -95,25 +178,115 @@ def _words(text: str) -> set[str]:
     return {w.lower()[:5] for w in re.findall(r"[A-Za-z]{3,}", text)} - {s[:5] for s in _STOP}
 
 
-def _input(a: Assumption) -> calc.Input:
+def _input(a: Assumption, label: str | None = None) -> calc.Input:
     unit = a.unit if a.unit in ("money", "percent", "months", "count") else "money"
-    return calc.Input(a.label, a.value, unit, a.currency, a.id)  # type: ignore[arg-type]
+    return calc.Input(label or a.label, a.value, unit, a.currency, a.id)  # type: ignore[arg-type]
 
 
-def _budget(frame: Frame, items: list[Item]) -> tuple[calc.Input | None, list[str]]:
-    notes: list[str] = []
-    for a in frame.money_assumptions():
-        if "budget" in a.label.lower():
-            return _input(a), notes
-    currencies = {a.currency for a in frame.money_assumptions() if a.currency}
+# -- the binding budget ------------------------------------------------------------------------
+
+
+@dataclass
+class BudgetChoice:
+    binding: calc.Input | None = None
+    kind: str | None = None  # official / assumption
+    hypothetical: calc.Input | None = None
+    conflict: bool = False
+    conflicts: list[Conflict] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+
+
+_STATUS_RANK = {"approved": 2, "unknown": 1, "proposed": 0, "draft": 0}
+
+
+def choose_budget(frame: Frame, items: list[Item]) -> BudgetChoice:
+    out = BudgetChoice()
+    mine = [a for a in frame.money_assumptions() if "budget" in a.label.lower()]
+    asked = {a.currency for a in frame.money_assumptions() if a.currency}
+    # One figure per document: its first budget line's first amount.
+    per_doc: dict[str, tuple[Decimal, str, Item]] = {}
     for item in items:
-        if not item.is_budget:
+        if not item.is_budget or item.nature == "target":
             continue
-        for value, currency in item.money:
-            if not currencies or currency in currencies:
-                return calc.Input("the approved budget", value, "money", currency, item.id), notes
-            notes.append("budget_currency_differs")
-    return None, notes
+        value, currency = item.money[0]
+        if asked and currency not in asked:
+            out.notes.append("budget_currency_differs")
+            continue
+        per_doc.setdefault(str(item.document_id or item.id), (value, currency, item))
+    found = list(per_doc.values())
+    chosen: tuple[Decimal, str, Item] | None = None
+    if len({(v, c) for v, c, _ in found}) == 1:
+        chosen = max(found, key=lambda f: _STATUS_RANK.get(f[2].status, 1))
+    elif found:
+        best = max(_STATUS_RANK.get(i.status, 1) for _, _, i in found)
+        top = [f for f in found if _STATUS_RANK.get(f[2].status, 1) == best]
+        why = ("approved", "المعتمد") if best == 2 and len(top) < len(found) else None
+        if len({(v, c) for v, c, _ in top}) > 1:
+            dated = [(effective_day(f[2].effective_date), f) for f in top]
+            if all(d for d, _ in dated):
+                latest = max(d for d, _ in dated if d)
+                newest = [f for d, f in dated if d == latest]
+                if len({(v, c) for v, c, _ in newest}) == 1:
+                    top, why = newest, ("most recent", "الأحدث")
+        if len({(v, c) for v, c, _ in top}) == 1 and why is not None:
+            chosen = top[0]
+            en, ar = render.conflict(
+                "value_resolved",
+                currency=chosen[1],
+                why=why[0],
+                why_ar=why[1],
+                chosen=calc.show(chosen[0], "money", chosen[1]),
+            )
+            out.conflicts.append(Conflict("value", en, tuple(f[2].id for f in found), ar))
+        else:
+            en, ar = render.conflict("value_unresolved", currency=found[0][1])
+            out.conflicts.append(Conflict("value", en, tuple(f[2].id for f in found), ar))
+            out.conflict = True
+    if chosen is not None:
+        value, currency, item = chosen
+        out.binding = calc.Input(
+            render.BUDGET_LABELS["official"][0], value, "money", currency, item.id
+        )
+        out.kind = "official"
+        if mine:
+            out.hypothetical = _input(mine[0], render.BUDGET_LABELS["hypothetical"][0])
+    elif mine and not out.conflict:
+        out.binding = _input(mine[0], render.BUDGET_LABELS["assumption"][0])
+        out.kind = "assumption"
+    elif mine:
+        out.hypothetical = _input(mine[0], render.BUDGET_LABELS["hypothetical"][0])
+    return out
+
+
+# -- policies -------------------------------------------------------------------------------
+
+
+def _current_tiers(items: list[Item], today: date) -> tuple[list[Item], list[Conflict]]:
+    """The tier rows of the policy version in force: one document, the latest effective
+    date not in the future. Different versions that cannot be ordered are a conflict."""
+
+    by_doc: dict[str, list[Item]] = {}
+    for item in items:
+        if item.tier or item.extension:
+            by_doc.setdefault(str(item.document_id or item.id), []).append(item)
+    if len(by_doc) <= 1:
+        return [i for rows in by_doc.values() for i in rows], []
+    dated = {doc: effective_day(rows[0].effective_date) for doc, rows in by_doc.items()}
+    in_force = {doc: d for doc, d in dated.items() if d is not None and d <= today}
+    tiers = {doc: {i.tier for i in rows if i.tier} for doc, rows in by_doc.items()}
+    if len({frozenset(t) for t in tiers.values()}) == 1:
+        doc = next(iter(by_doc))
+        return by_doc[doc], []
+    if in_force and len(in_force) == len(dated):
+        latest = max(in_force.values())
+        docs = [doc for doc, d in in_force.items() if d == latest]
+        if len(docs) == 1:
+            en, ar = render.conflict("policy_version", date=latest.isoformat())
+            ids = tuple(i.id for rows in by_doc.values() for i in rows)
+            return by_doc[docs[0]], [Conflict("period", en, ids, ar)]
+    en, ar = render.conflict("policy_unresolved")
+    ids = tuple(i.id for rows in by_doc.values() for i in rows)
+    return [], [Conflict("period", en, ids, ar)]
 
 
 def _tier_for(items: list[Item], percent: Decimal, multi_year: bool) -> tuple[Item, str] | None:
@@ -131,6 +304,9 @@ def _tier_for(items: list[Item], percent: Decimal, multi_year: bool) -> tuple[It
         if above and within:
             return item, who
     return None
+
+
+# -- options --------------------------------------------------------------------------------
 
 
 def _cost_inputs(frame: Frame, names: list[str]) -> tuple[dict[str, calc.Input], list[str]]:
@@ -173,12 +349,29 @@ def _cost_inputs(frame: Frame, names: list[str]) -> tuple[dict[str, calc.Input],
     return costs, extra
 
 
+class _Missing:
+    def __init__(self) -> None:
+        self.en: list[str] = []
+        self.ar: list[str] = []
+
+    def add(self, key: str, **p: str) -> None:
+        en, ar = render.missing(key, **p)
+        if en not in self.en:
+            self.en.append(en)
+            self.ar.append(ar)
+
+    def __contains__(self, en: str) -> bool:
+        return en in self.en
+
+
 def decide(  # noqa: PLR0915 - one pass over the decision rules
     frame: Frame,
     items: list[Item],
     conflicts: list[Conflict],
     sales: list[SalesFact],
+    today: date | None = None,
 ) -> Draft:
+    today = today or datetime.now(UTC).date()
     calcs: list[calc.Calculation] = []
 
     def cid() -> str:
@@ -191,35 +384,48 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
     ][:8]
     facts += [Stmt(s.text, "verified_fact", [s.evidence_id]) for s in sales]
     risks = [Stmt(i.shown, "verified_fact", [i.id]) for i in items if _RISK.search(i.shown)][:4]
-    missing: list[str] = []
+    missing = _Missing()
     next_steps: list[Stmt] = []
     counter: list[Stmt] = []
     reconsider: list[Stmt] = []
+    scenarios: list[Stmt] = []
     notes: list[str] = []
+    found_conflicts: list[Conflict] = []
 
-    # -- options and costs -------------------------------------------------------------
+    # -- options, costs and the budget --------------------------------------------------------
     names = list(frame.alternatives)
     costs, extra = _cost_inputs(frame, names)
     names += [e for e in extra if e not in names]
     options = [OptionDraft(n, costs.get(n), defer=bool(_DEFER.search(n))) for n in names]
 
-    budget, budget_notes = _budget(frame, items)
-    notes += budget_notes
+    choice = choose_budget(frame, items)
+    notes += choice.notes
+    found_conflicts += choice.conflicts
+    budget, hypothetical = choice.binding, choice.hypothetical
     for change in frame.changes():
         what = change.label.lower()
         sign = Decimal(-1) if change.change == "decrease" else Decimal(1)
-        if "budget" in what and budget is not None:
-            what_if = calc.scaled(cid(), budget, sign * change.value, "Budget after the change")
+        if "budget" in what:
+            base = budget or hypothetical
+            if base is None:
+                missing.add("budget")
+                continue
+            what_if = calc.scaled(cid(), base, sign * change.value, "Budget after the change")
             calcs.append(what_if)
-            budget = calc.Input(
-                "the changed budget", what_if.result, "money", budget.currency, what_if.id
+            # A changed budget is the employee's scenario, never the binding budget.
+            hypothetical = calc.Input(
+                render.BUDGET_LABELS["hypothetical"][0],
+                what_if.result,
+                "money",
+                base.currency,
+                what_if.id,
             )
             continue
         hit = [o for o in options if o.cost and _words(change.label) & _words(o.name)]
         if not hit and "cost" in what:
             hit = [o for o in options if o.cost]
         if not hit:
-            missing.append(f"which costs the {change.value}% change applies to")
+            missing.add("change_target", name=f"{change.value.normalize():f}")
             continue
         for option in hit:
             assert option.cost is not None  # noqa: S101 - filtered above
@@ -228,18 +434,22 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
             )
             calcs.append(what_if)
             option.cost = calc.Input(
-                f"{option.name} (changed)",
-                what_if.result,
-                "money",
-                option.cost.currency,
+                f"{option.name} (changed)", what_if.result, "money", option.cost.currency,
                 what_if.id,
-            )
+            )  # fmt: skip
 
-    # -- hard constraints first -----------------------------------------------------------
+    # -- hard constraints first: three-state feasibility -------------------------------------
     for option in options:
         if option.cost is None:
+            option.tradeoffs.append(
+                Stmt(
+                    "Its cost is not known, so it was not checked against the budget.",
+                    "rule_judgment",
+                    ar="تكلفته غير معروفة، لذلك لم تتم مقارنته بالميزانية.",
+                )
+            )
             continue
-        if budget is None:
+        if budget is None or choice.kind is None:
             continue
         try:
             v = calc.variance(cid(), option.cost, budget)
@@ -249,12 +459,15 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
             continue
         calcs.append(v)
         over = v.kind == "budget_variance"
-        option.feasible = not over
-        option.reason = v.label
+        option.feasibility = "infeasible" if over else "feasible"
+        option.reason, option.reason_calc = v.label, v.id
         if over:
+            option.tradeoffs.append(
+                Stmt(v.label, "calculated", list(v.refs), [v.id], ar=render.calc_ar(v))
+            )
             counter.append(
-                Stmt(
-                    f"{option.name} becomes affordable only if the budget rises by {v.shown()}.",
+                _stmt(
+                    render.over_counter(option.name, choice.kind, v.shown()),
                     "calculated",
                     list(v.refs),
                     [v.id],
@@ -262,9 +475,8 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
             )
         else:
             reconsider.append(
-                Stmt(
-                    f"The cost of {option.name} rises by more than {v.shown()} "
-                    f"(the headroom left in {budget.label}).",
+                _stmt(
+                    render.headroom(option.name, choice.kind, v.shown()),
                     "calculated",
                     list(v.refs),
                     [v.id],
@@ -277,14 +489,29 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
             if option is dearest or option.cost is None or dearest.cost is None:
                 continue
             try:
-                s = calc.savings(cid(), option.cost, dearest.cost)
+                calcs.append(calc.savings(cid(), option.cost, dearest.cost))
             except calc.CalculationError:
                 continue
+    if hypothetical is not None:
+        for option in costed:
+            assert option.cost is not None  # noqa: S101 - costed
+            try:
+                s = calc.variance(cid(), option.cost, hypothetical)
+            except calc.CurrencyMismatch:
+                continue
+            s = calc.Calculation(**{**s.__dict__, "notes": (*s.notes, "scenario")})
             calcs.append(s)
+            scenarios.append(
+                _stmt(render.scenario(hypothetical.money(), s), "calculated", list(s.refs), [s.id])
+            )
 
-    # -- policy rules -------------------------------------------------------------------
+    # -- policy rules -------------------------------------------------------------------------
     policy: Stmt | None = None
+    policy_who: str | None = None
+    permitted: bool | None = None
     percent = frame.discount_pct
+    tiers, policy_conflicts = _current_tiers(items, today)
+    found_conflicts += policy_conflicts
     if frame.free_months is not None:
         term = frame.term_months or Decimal(12)
         f = calc.free_months_discount(
@@ -294,41 +521,28 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
         )
         calcs.append(f)
         percent = (percent or Decimal(0)) + f.result
-    if percent is not None and any(i.tier for i in items):
-        found = _tier_for(items, percent, frame.multi_year)
-        ext = next((i for i in items if i.extension), None)
-        if found is not None:
-            item, who = found
+    if percent is not None and tiers:
+        tier = _tier_for(tiers, percent, frame.multi_year)
+        ext = next((i for i in tiers if i.extension), None)
+        if tier is not None:
+            item, who = tier
             refs = [item.id] + ([ext.id] if frame.multi_year and ext else [])
             permitted = not re.search(r"\bnot permitted\b", who, re.I)
-            text = (
-                f"A {calc.show(percent, 'percent')} discount falls in the policy tier "
-                f"“{item.shown}”: {who}."
+            policy_who = who
+            pair = render.policy_tier(
+                calc.show(percent, "percent"), item.shown, who, bool(frame.multi_year and ext)
             )
-            if frame.multi_year and ext:
-                text += (
-                    " The multi-year exception was applied as written in the policy; "
-                    "confirm its reading with the policy owner."
-                )
-            policy = Stmt(text, "calculated", refs)
+            policy = _stmt(pair, "calculated", refs)
             if permitted:
-                next_steps.append(
-                    Stmt(
-                        f"Record the required approval ({who}) before any quote is sent.",
-                        "rule_judgment",
-                        refs,
-                    )
-                )
+                next_steps.append(_stmt(render.record_approval(who), "rule_judgment", refs))
             else:
-                counter.append(
-                    Stmt(f"The policy does not permit it: {who}.", "verified_fact", refs)
-                )
+                counter.append(_stmt(render.not_permitted(who), "verified_fact", refs))
         else:
-            missing.append("a policy tier that covers this discount")
+            missing.add("tier")
     elif frame.decision_type == "policy":
-        missing.append("the company policy that applies to this decision")
+        missing.add("policy")
 
-    # -- what the decision still needs ------------------------------------------------------
+    # -- what the decision still needs --------------------------------------------------------
     have_text = (
         " ".join(i.shown for i in items).lower()
         + " "
@@ -337,159 +551,152 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
     for need in frame.needs:
         if need == "approved budget or constraint":
             if budget is None:
-                missing.append("the approved budget or another spending limit")
+                missing.add("which_budget" if choice.conflict else "budget")
         elif need == "cost of each option":
-            uncosted = [o.name for o in options if o.cost is None]
             if not options:
-                missing.append("the options being considered and the cost of each")
-            for name in uncosted:
-                missing.append(f"the cost (or saving) of “{name}”")
+                missing.add("options")
+            for o in options:
+                if o.cost is None:
+                    missing.add("option_cost", name=o.name)
         elif need == "costed alternatives":
             continue
         elif need == "applicable company policy":
-            if policy is None and "the company policy that applies to this decision" not in missing:
-                missing.append("the company policy that applies to this decision")
+            if policy is None:
+                missing.add("policy")
         elif need == "cost and margin of the deal":
             if not re.search(r"\b(margin|cost)\b", have_text):
-                missing.append(
-                    "the deal's cost and margin, to judge whether the discount is profitable"
-                )
+                missing.add("margin")
         elif need == "verified sales figures for the periods compared":
             if not sales:
-                missing.append("verified sales figures for the periods you named")
+                missing.add("sales")
         elif need in ("expected revenue", "total costs", "market demand", "available budget"):
             key = need.split()[-1][:5]
             if key not in have_text or (need == "available budget" and budget is None):
-                missing.append(need)
-        elif not re.search(need.split()[0][:5], have_text):
-            missing.append(need)
+                missing.add(need)
+        elif need in _NEEDS_KEYS and not re.search(need.split()[0][:5], have_text):
+            missing.add(need)
     if (
         frame.decision_type in ("strategic", "financial")
         and options
-        and not frame.needs.count("expected revenue")
+        and "expected revenue" not in frame.needs
         and not re.search(r"\b(revenue|benefit|return|profit)\b", have_text)
     ):
-        missing.append("the expected revenue or benefit of each option")
+        missing.add("benefit")
     if frame.decision_type == "historical":
-        missing.append("the causes of the change (the sales data records what happened, not why)")
+        missing.add("causes")
     for a in frame.assumptions:
         if a.change is None:
             shown = calc.show(a.value, a.unit, a.currency)  # type: ignore[arg-type]
-            risks.append(
-                Stmt(
-                    f"“{a.label}” ({shown}) is your figure, not a verified company record.",
-                    "user_assumption",
-                    [a.id],
-                )
-            )
-    for c in conflicts:
-        risks.append(Stmt(c.text, "rule_judgment", list(c.evidence_ids)))
+            risks.append(_stmt(render.your_figure(a.label, shown), "user_assumption", [a.id]))
+    all_conflicts = [*conflicts, *found_conflicts]
+    for c in all_conflicts:
+        risks.append(Stmt(c.text, "rule_judgment", list(c.evidence_ids), ar=c.ar))
 
-    # -- status and the rule recommendation -------------------------------------------------
-    feasible = [o for o in options if o.feasible]
-    infeasible = [o for o in options if o.feasible is False]
-    preferred: OptionDraft | None = None
+    # -- status, action and the preference ---------------------------------------------------
+    feasible = [o for o in options if o.feasibility == "feasible"]
+    infeasible = [o for o in options if o.feasibility == "infeasible"]
+    unknown = [o for o in options if o.feasibility == "unknown"]
     evidence_count = len(items) + len(sales)
-    critical = [m for m in missing if not m.startswith("the expected revenue")]
     nothing = evidence_count == 0 and not frame.money_assumptions() and policy is None
-    unknown = any(n in missing for n in ("expected revenue", "total costs", "market demand"))
-    if nothing or unknown or (frame.decision_type == "policy" and policy is None):
+    blind = any(n in missing for n in ("expected revenue", "total costs", "market demand"))
+    if nothing or blind or (frame.decision_type == "policy" and policy is None):
         status = "insufficient_evidence"
     else:
         status = "conditional"
-    if status != "insufficient_evidence" and len(feasible) == 1 and costed:
-        preferred = feasible[0]
+    preferred: OptionDraft | None = None
+    basis: tuple[str, ...] = ()
+    action: Action
+    if status == "insufficient_evidence":
+        action = "gather"
+    elif costed and choice.kind is None:
+        action = "unbudgeted"
+    elif len(feasible) == 1:
+        only = feasible[0]
+        needed = (
+            only.cost.ref if only.cost else None,
+            budget.ref if budget else None,
+            only.reason_calc,
+        )
+        if all(needed):
+            preferred, basis, action = only, tuple(r for r in needed if r), "select"
+        else:  # no evidence basis: no preference
+            action = "facts_only"
+    elif len(feasible) > 1:
+        action = "compare"
+    elif infeasible:
+        action = "replan"
+    elif policy is not None:
+        action = "seek_approval" if permitted else "not_permitted"
+    elif sales:
+        action = "investigate"
+    else:
+        action = "facts_only"
     if (
-        status == "conditional"
+        action == "select"
         and preferred is not None
-        and not missing
-        and not conflicts
+        and not missing.en
+        and not all_conflicts
+        and choice.kind == "official"
         and preferred.cost is not None
-        and preferred.cost.ref
-        and preferred.cost.ref.startswith("e")
+        and str(preferred.cost.ref or "").startswith("e")
     ):
         status = "recommend"
     if preferred is not None:
         preferred.preferred = True
-
-    basis: list[str] = []
-    if status == "insufficient_evidence":
-        recommendation = (
-            "Do not commit yet: the evidence needed to judge this decision is missing. "
-            "Provide the missing information listed below."
-        )
-    elif preferred is not None:
-        basis = [
-            r
-            for r in (
-                preferred.cost.ref if preferred.cost else None,
-                budget.ref if budget else None,
-            )
-            if r
-        ]
-        recommendation = (
-            f"{preferred.name} is the only costed option that fits "
-            f"{budget.label if budget else 'the limit'}"
-            + (
-                ", so it is preferred, subject to the conditions below."
-                if status != "recommend"
-                else "."
-            )
-        )
-    elif costed and budget is not None and not feasible:
-        recommendation = (
-            f"None of the costed options fits {budget.label}. Do not commit to any of them "
-            "until the budget or the costs change"
-            + (" or the deferral option is costed." if any(o.defer for o in options) else ".")
-        )
-    elif len(feasible) > 1:
-        recommendation = (
-            "Several options fit the budget; the evidence does not settle which is better. "
-            "Compare them on the criteria below before choosing."
-        )
-    elif policy is not None:
-        recommendation = (
-            "The policy allows this only with the approval shown; approval does not show the "
-            "deal is profitable, so decide once its cost and margin are known."
-            if not re.search(r"\bnot permitted\b", policy.text, re.I)
-            else "The policy does not permit this without an Executive Committee decision."
-        )
-    elif sales:
-        recommendation = (
-            "The verified figures show what changed, not why. Investigate the drivers before "
-            "acting on the trend."
-        )
-    else:
-        recommendation = (
-            "The evidence found supports the facts below but not a choice between options; "
-            "decide once the missing information is available."
-        )
-    for o in infeasible:
-        o.tradeoffs.append(Stmt(o.reason or "Over budget.", "calculated", [], []))
-
-    for m in missing[:4]:
-        next_steps.append(Stmt(f"Obtain {m}.", "rule_judgment"))
-    if critical and status == "conditional":
-        reconsider.append(
-            Stmt("The missing information changes the cost or benefit picture.", "rule_judgment")
-        )
-    return Draft(
+    if missing.en and status == "conditional" and action in ("select", "compare"):
+        reconsider.append(_stmt(render.MISSING_CHANGES, "rule_judgment"))
+    for en, ar in list(zip(missing.en, missing.ar, strict=True))[:4]:
+        next_steps.append(_stmt(render.obtain(en, ar), "rule_judgment"))
+    decision = Decision(
         status=status,
+        action=action,
+        preferred=preferred.name if preferred else None,
+        basis=basis,
+        budget_kind=choice.kind,
+        budget_conflict=choice.conflict,
+        fits=tuple(
+            (o.name, next(c.shown() for c in calcs if c.id == o.reason_calc))
+            for o in feasible
+            if o.reason_calc
+        ),
+        over=tuple(
+            (o.name, next(c.shown() for c in calcs if c.id == o.reason_calc))
+            for o in infeasible
+            if o.reason_calc
+        ),
+        unknown=tuple(o.name for o in unknown),
+        pause=next((o.name for o in unknown if o.defer), None) if action == "replan" else None,
+        policy_who=policy_who,
+    )
+    return Draft(
+        decision=decision,
         options=options,
         calculations=calcs,
         facts=facts,
         risks=risks,
         counterarguments=counter,
-        missing=list(dict.fromkeys(missing)),
+        missing=missing.en,
+        missing_ar=missing.ar,
         next_steps=next_steps,
         reconsider_if=reconsider,
-        recommendation=recommendation,
-        preferred=preferred.name if preferred else None,
-        basis=basis,
         budget=budget,
+        hypothetical=hypothetical,
+        scenarios=scenarios,
         policy=policy,
+        conflicts=found_conflicts,
         notes=notes,
     )
 
 
-__all__ = ["Draft", "OptionDraft", "SalesFact", "Stmt", "decide"]
+__all__ = [
+    "Action",
+    "BudgetChoice",
+    "Decision",
+    "Draft",
+    "Feasibility",
+    "OptionDraft",
+    "SalesFact",
+    "Stmt",
+    "choose_budget",
+    "decide",
+]
