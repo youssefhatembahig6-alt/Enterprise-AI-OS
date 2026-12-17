@@ -35,7 +35,7 @@ import {
 import { actions, type Schedule } from "./actions";
 import { history } from "./history";
 import { cancelReport, recalculateBrief, type ChatStart, type SourceScope } from "./reports";
-import { approvalCovers, type ConsultantInput, type ConsultantSource, type LiveSource, type WebApproval } from "./consultant";
+import { approvalCovers, webRefusal, type ConsultantInput, type ConsultantSource, type LiveSource, type WebApproval } from "./consultant";
 import { integrations, liveAvailability, LIVE_KEYS } from "./integrations";
 import { ConnectorMenu, ConnectorPage } from "./Connectors";
 import { GoogleCards } from "./GoogleCards";
@@ -185,6 +185,18 @@ export function ChatPage({
   const [liveSources, setLiveSources] = useState<Partial<Record<LiveSource, boolean>>>({});
   const [webQuery, setWebQuery] = useState("");
   const [webApproval, setWebApproval] = useState<WebApproval | null>(null);
+  // The server screens the query and issues a single-use approval (purpose "consultant").
+  const requestWebApproval = useCallback(
+    async (query: string): Promise<WebApproval> => {
+      try {
+        const a = await integrations.approveWeb(token, query, "consultant");
+        return { query: a.query, approval_id: a.approval_id, expires_at: a.expires_at };
+      } catch (err) {
+        throw new Error(webRefusal(err instanceof ApiError ? err.code : undefined));
+      }
+    },
+    [token],
+  );
   useEffect(() => {
     if (!consult || !consultantOn) return;
     let stale = false;
@@ -411,7 +423,7 @@ export function ChatPage({
               : ["documents"],
               // One approved query per approval: sent with this question, then voided.
               ...(consultSources.includes("web_search") && approvalCovers(webApproval, webQuery)
-                ? { web_query: webApproval.query, web_query_sha256: webApproval.sha256 }
+                ? { web_query: webApproval.query, web_approval_id: webApproval.approval_id }
                 : {}) }
           : null;
       if (consultInput?.web_query) setWebApproval(null);
@@ -1210,6 +1222,7 @@ export function ChatPage({
                   onWebQuery={setWebQuery}
                   webApproval={webApproval}
                   onWebApproval={setWebApproval}
+                  requestWebApproval={requestWebApproval}
                 />
               ) : null}
               {googleStatus?.available ? (

@@ -56,15 +56,18 @@ export interface ConsultantInput {
   constraints?: string[];
   horizon?: string;
   sources?: ConsultantSource[];
-  /** PR 6: the exact public query the employee approved, and its SHA-256. */
+  /** PR 6: the exact public query the employee approved, and the server's single-use
+   *  approval for it (spent by this question's one search). */
   web_query?: string;
-  web_query_sha256?: string;
+  web_approval_id?: string;
 }
 
-/** An approval of one exact public web query. Editing the text voids it. */
+/** A server-issued approval of one exact public web query. Editing the text voids it, and
+ *  it expires (10 minutes) or is spent by one search. */
 export interface WebApproval {
   query: string;
-  sha256: string;
+  approval_id: string;
+  expires_at: string;
 }
 
 export const WEB_PROVIDER = { name: "Tavily", host: "api.tavily.com", creditsPerQuery: 1 } as const;
@@ -75,9 +78,39 @@ export function webApprovalText(query: string): string {
     `Uses ${WEB_PROVIDER.creditsPerQuery} search credit of today’s budget. Nothing else from this chat, your documents or your sources is sent.`;
 }
 
-/** The approval still covers this exact text (trimmed). */
-export function approvalCovers(approval: WebApproval | null, query: string): approval is WebApproval {
-  return approval !== null && approval.query === query.trim() && query.trim().length >= 3;
+/** The approval still covers this exact text (trimmed, spaces collapsed) and has not expired. */
+export function approvalCovers(
+  approval: WebApproval | null,
+  query: string,
+  now: number = Date.now(),
+): approval is WebApproval {
+  const text = query.trim().split(/\s+/).join(" ");
+  return (
+    approval !== null &&
+    approval.query === text &&
+    text.length >= 3 &&
+    Date.parse(approval.expires_at) > now
+  );
+}
+
+/** Why the server refused an approval, in the employee's words. */
+export function webRefusal(code: string | undefined): string {
+  switch (code) {
+    case "query_unsafe":
+      return "Not sent: the query names the company, a customer or a person, or holds an amount, link, ID or confidential wording. Rephrase it as a general public question.";
+    case "query_check_unavailable":
+      return "Not sent: the query could not be checked against the company's private names. Try again later.";
+    case "quota_exhausted":
+      return "Not sent: today's web search budget is used up.";
+    case "user_rate_limited":
+      return "Not sent: you have reached this hour's web search limit.";
+    case "approval_used":
+      return "That approval was already used. Approve the query again.";
+    case "query_not_approved":
+      return "The approval no longer covers this text. Approve the query again.";
+    default:
+      return "The query could not be approved. Other sources are unaffected.";
+  }
 }
 
 export type BriefStatus = "recommend" | "conditional" | "insufficient_evidence" | "clarify";

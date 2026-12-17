@@ -112,6 +112,7 @@ def test_published_openapi_matches_app() -> None:
         "/api/v1/connectors/{provider}/status",
         "/api/v1/connectors/{provider}/test",
         "/api/v1/connectors/{provider}/preview",
+        "/api/v1/connectors/web_search/approvals",
         "/api/v1/connectors/{provider}/start",
         "/api/v1/connectors/{provider}/disconnect",
         "/api/v1/connectors/evidence/{evidence_id}",

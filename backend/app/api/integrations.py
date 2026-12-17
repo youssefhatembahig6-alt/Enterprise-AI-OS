@@ -4,6 +4,7 @@
 * ``GET  /api/v1/connectors/{provider}/status``        one provider's card
 * ``POST /api/v1/connectors/{provider}/test``          connection check (no business data)
 * ``POST /api/v1/connectors/{provider}/preview``       one bounded, typed read
+* ``POST /api/v1/connectors/web_search/approvals``  single-use consent to one web query
 * ``POST /api/v1/connectors/{provider}/start``         personal binding (Docs, Jira)
 * ``POST /api/v1/connectors/{provider}/disconnect``    local unlink (new generation)
 * ``PUT  /api/v1/connectors/jira/site``                choose one of the listed Jira sites
@@ -22,7 +23,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from html import escape
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, Query, Request, Response
@@ -181,6 +182,21 @@ def preview(
     the provider's own request model (unknown fields are refused)."""
 
     return _call(lambda: service.preview(ctx, provider, body))
+
+
+class WebApprovalIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    query: str = Field(min_length=3, max_length=200)
+    purpose: Literal["preview", "consultant"]
+
+
+@router.post("/connectors/web_search/approvals")
+def approve_web_query(body: WebApprovalIn, ctx: CurrentContext, service: Service) -> dict[str, Any]:
+    """The employee approves sending exactly this text to Tavily once (1 credit). Refused
+    with nothing stored when the query is not safe, search is not allowed or the budget
+    is used; otherwise a single-use approval valid for 10 minutes."""
+
+    return _call(lambda: service.approve_web(ctx, body.query, body.purpose))
 
 
 @router.post("/connectors/{provider}/start")

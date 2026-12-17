@@ -9,10 +9,9 @@ import { useCallback, useEffect, useId, useState } from "react";
 import { openConsent, preopen } from "./GoogleCards";
 import { ApiError } from "./api";
 import { admin, type AdminUser } from "./admin";
-import { webApprovalText } from "./consultant";
+import { approvalCovers, webApprovalText, webRefusal, type WebApproval } from "./consultant";
 import { BusinessLogo } from "./BusinessLogos";
 import {
-  approvedQueryDigest,
   cardView,
   integrations,
   type AdminOverview,
@@ -97,7 +96,20 @@ export function IntegrationCards({ token }: { token: string }) {
   const [docInput, setDocInput] = useState("");
   const [query, setQuery] = useState("");
   const [odooOp, setOdooOp] = useState<"odoo.read_invoices" | "odoo.read_sales_orders">("odoo.read_invoices");
-  const [approved, setApproved] = useState<string | null>(null);
+  // A server-issued, single-use approval (purpose "preview") of exactly this text.
+  const [approved, setApproved] = useState<WebApproval | null>(null);
+  const approve = () => run("web_search", async () => {
+    try {
+      const a = await integrations.approveWeb(token, query, "preview");
+      setApproved({ query: a.query, approval_id: a.approval_id, expires_at: a.expires_at });
+    } catch (e) {
+      throw new ApiError(e instanceof ApiError ? e.status : 400, {
+        code: e instanceof ApiError ? e.code : "approve",
+        message: webRefusal(e instanceof ApiError ? e.code : undefined),
+        request_id: null,
+      });
+    }
+  });
 
   const refresh = useCallback(async () => {
     try {
@@ -144,9 +156,9 @@ export function IntegrationCards({ token }: { token: string }) {
   const preview = (provider: Provider) => run(provider, async () => {
     let body: Record<string, unknown>;
     if (provider === "web_search") {
-      if (approved === null || approved !== query.trim()) throw new ApiError(400, { code: "approve", message: "Approve the exact query first.", request_id: null });
-      body = webSearchBody(query, await approvedQueryDigest(query));
-      setApproved(null); // one query per approval
+      if (!approvalCovers(approved, query)) throw new ApiError(400, { code: "approve", message: "Approve the exact query first.", request_id: null });
+      body = webSearchBody(approved);
+      setApproved(null); // one query per approval: the server has spent it
     } else if (provider === "google_docs") {
       setResults(r=>({...r,google_docs:undefined}));
       const selected=await integrations.selectDocument(token,docInput.trim(),docLabel.trim() || "Selected document");
@@ -265,10 +277,11 @@ export function IntegrationCards({ token }: { token: string }) {
             <label><span>Public query (no company names, people or amounts)</span>
               <input value={query} onChange={e => { setQuery(e.target.value); setApproved(null); }} maxLength={200} />
             </label>
-            {query.trim().length >= 3 && approved !== query.trim() ? <p className="muted">
+            {query.trim().length >= 3 && !approvalCovers(approved, query) ? <p className="muted">
               {webApprovalText(query)}
-              <button type="button" className="btn sm" onClick={() => setApproved(query.trim())}>Approve this query</button>
+              <button type="button" className="btn sm" disabled={busy !== null} onClick={() => void approve()}>{busy === "web_search" ? "Checking…" : "Approve this query"}</button>
             </p> : null}
+            {approvalCovers(approved, query) ? <small role="status">Approved for one search (expires in 10 minutes). <button type="button" className="btn sm" onClick={() => setApproved(null)}>Withdraw</button></small> : null}
           </div> : null}
           {errors[provider] ? <p role="alert">{errors[provider]}</p> : null}
           {result ? <Preview result={result} token={token} invalidate={()=>{
@@ -285,7 +298,7 @@ export function IntegrationCards({ token }: { token: string }) {
             if (!next) setResults(r => ({ ...r, [provider]: undefined }));
             void run(provider, () => integrations.setSwitch(token, provider, next));
           }} /> : null}
-        {view.actions.map(action => <button key={action} type="button" className="btn sm" disabled={busy !== null || (action === "preview" && provider === "web_search" && approved !== query.trim())}
+        {view.actions.map(action => <button key={action} type="button" className="btn sm" disabled={busy !== null || (action === "preview" && provider === "web_search" && !approvalCovers(approved, query))}
           onClick={() => {
             if (action === "test") void run(provider, () => integrations.test(token, provider));
             if (action === "connect" && (provider === "google_docs" || provider === "jira")) void run(provider,async()=>{

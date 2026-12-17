@@ -612,6 +612,18 @@
             ],
             "title": "Sources"
           },
+          "web_approval_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Web Approval Id"
+          },
           "web_query": {
             "anyOf": [
               {
@@ -624,18 +636,6 @@
               }
             ],
             "title": "Web Query"
-          },
-          "web_query_sha256": {
-            "anyOf": [
-              {
-                "pattern": "^[0-9a-f]{64}$",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Web Query Sha256"
           }
         },
         "title": "ConsultantInput",
@@ -3678,6 +3678,31 @@
           "draft_sha256"
         ],
         "title": "VersionRef",
+        "type": "object"
+      },
+      "WebApprovalIn": {
+        "additionalProperties": false,
+        "properties": {
+          "purpose": {
+            "enum": [
+              "preview",
+              "consultant"
+            ],
+            "title": "Purpose",
+            "type": "string"
+          },
+          "query": {
+            "maxLength": 200,
+            "minLength": 3,
+            "title": "Query",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query",
+          "purpose"
+        ],
+        "title": "WebApprovalIn",
         "type": "object"
       }
     },
@@ -7844,6 +7869,55 @@
           }
         ],
         "summary": "All Status",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
+    "/api/v1/connectors/web_search/approvals": {
+      "post": {
+        "description": "The employee approves sending exactly this text to Tavily once (1 credit). Refused\nwith nothing stored when the query is not safe, search is not allowed or the budget\nis used; otherwise a single-use approval valid for 10 minutes.",
+        "operationId": "approve_web_query_api_v1_connectors_web_search_approvals_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebApprovalIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Approve Web Query Api V1 Connectors Web Search Approvals Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Approve Web Query",
         "tags": [
           "integrations"
         ]

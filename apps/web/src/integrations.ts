@@ -137,6 +137,10 @@ const post = <T>(path: string, token: string, body?: unknown) =>
 
 export const integrations = {
   status: (token: string) => request<IntegrationsStatus>(`${base}/status`, {}, token),
+  /** Ask the server for a single-use approval: it screens the text first and refuses
+   *  (query_unsafe, quota_exhausted, ...) before anything is stored or sent. */
+  approveWeb: (token: string, query: string, purpose: "preview" | "consultant") =>
+    post<WebApprovalOut>(`${base}/web_search/approvals`, token, { query: approvalText(query), purpose }),
   test: (token: string, provider: Provider) =>
     post<{ ok: boolean; code: string; account: string | null; fake: boolean }>(`${base}/${provider}/test`, token),
   start: (token: string, provider: "google_docs" | "jira") =>
@@ -300,15 +304,27 @@ export function previewBody(provider: Exclude<Provider, "web_search">, input = "
   }
 }
 
-/** SHA-256 of the exact approved query, bound to the request (the server recomputes it). */
-export async function approvedQueryDigest(query: string): Promise<string> {
-  const bytes = new TextEncoder().encode(query.trim());
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, "0")).join("");
+/** The exact text an approval covers: trimmed, inner spaces collapsed (as the server does). */
+export function approvalText(query: string): string {
+  return query.trim().split(/\s+/).join(" ");
 }
 
-export function webSearchBody(query: string, digest: string): Record<string, unknown> {
-  return { query: query.trim(), approved_query_sha256: digest, count: 5 };
+/** A single-use approval the server issued for one exact query. */
+export interface WebApprovalOut {
+  approval_id: string;
+  query: string;
+  provider: string;
+  destination: string;
+  credits: number;
+  purpose: "preview" | "consultant";
+  expires_at: string;
+  used_today: number;
+  daily_budget: number;
+}
+
+/** The body of one approved web preview: the approved text and the server's approval ID. */
+export function webSearchBody(approval: { query: string; approval_id: string }): Record<string, unknown> {
+  return { query: approval.query, approval_id: approval.approval_id, count: 5 };
 }
 
 /** A Slack member ID as Slack shows it (U… or W…), checked before it is sent. */

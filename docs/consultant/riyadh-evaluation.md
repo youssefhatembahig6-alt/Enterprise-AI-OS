@@ -33,7 +33,9 @@ Expected brief (all asserted):
 - Recommendation: **conditional, Phase hiring**.
 - The advice makes no "cleared", legal-clearance, profit or guarantee claim.
 
-## Scenarios (33 test cases, 7 in Arabic)
+## Scenarios (45 test cases, 8 Arabic runs)
+
+The original 33 cases are unchanged. Twelve security cases (group s) were added after the Codex review.
 
 `backend/tests/integration/test_riyadh_evaluation.py`
 
@@ -70,6 +72,14 @@ Expected brief (all asserted):
 | i2 | Privacy · **AR** | Model prompts, Arabic (translation on) | Same |
 | i3 ×3 | Privacy (1 **AR**) | Query with an amount, the tenant name, or Arabic "1.8 مليون" | Refused, nothing sent, brief still complete |
 | i4 | Consent | Query edited after approval | Refused, nothing sent |
+| s1 ×2 | Revocation after publish (1 **AR**) | Slack member removed after the brief was published | Replay shows no brief text; Slack content absent |
+| s2 | Revocation after publish | Jira NT-1 hidden from the reader after publication | Replay hidden; NT-1 summary absent |
+| s3 | Revocation after publish | Forecast document unshared at Google after publication | Replay hidden; the costs absent |
+| s4 | Approval replay | The same server approval used by two runs | Second run sends nothing; one Tavily query in all |
+| s5 | Concurrency | Two runs at once with one approval | Exactly one query; one run shows web search unavailable |
+| s6 | Quota race | Two employees, one budget slot left, at once | Exactly one query |
+| s7 ×2 | Incomplete screen | Name lists cannot be read whole, when approving or when sending | `query_check_unavailable` or unavailable; nothing sent; decision unchanged |
+| s8 ×3 | Privacy (1 Arabic text) | A private query sent under the approval of another text: amount, Arabic company name and amount, Cyrillic look-alike | Refused at use; nothing sent |
 
 Scenario c1 found a real bug. The phrase "approved budget" was read as a policy question (`approv\w*`), so the Riyadh question came back "insufficient evidence" and asked for a discount policy. This PR fixes the pattern, and a unit test covers it.
 
@@ -77,7 +87,7 @@ Scenario c1 found a real bug. The phrase "approved budget" was read as a policy 
 
 ```bash
 cd backend
-.venv/bin/pytest -q tests/integration/test_riyadh_evaluation.py   # ~2.5 min
+.venv/bin/pytest -q tests/integration/test_riyadh_evaluation.py   # ~3 min
 ```
 
 It needs the integration services (PostgreSQL, Redis, Qdrant) that the rest of `tests/integration` uses.
@@ -91,7 +101,7 @@ It needs the integration services (PostgreSQL, Redis, Qdrant) that the rest of `
    - Add the sources: Odoo company 1, Jira project NT, Slack channel `C0RIYADH001`.
    - Approve the Jira account and link the Slack member for the executive reader.
 3. As `niletech/executive-reader`, connect Google Docs and add the forecast document. Connect Jira and choose the site.
-4. In Chat, turn **Consultant** on and tick every live source. Enter the public query "Saudi Arabia foreign company commercial registration steps" and press **Approve this query**.
+4. In Chat, turn **Consultant** on and tick every live source. Enter the public query "Saudi Arabia foreign company commercial registration steps" and press **Approve this query**. The server screens the text and issues a single-use approval for 10 minutes; it is spent by the next question. Ask again with web search and you must approve again.
 5. Ask the EN question, then the AR one. The brief should show:
    - Phase hiring, conditional.
    - 150,000 over and 80,000 headroom.
@@ -103,8 +113,10 @@ It needs the integration services (PostgreSQL, Redis, Qdrant) that the rest of `
    - Disconnect Google Docs: costs disappear.
    - Switch Web search off.
    - Ask as `niletech/sales-reader`: no confidential figures.
+   - Remove the executive from the Slack channel in the fake (or unshare the document), then reopen the published brief: it is hidden, not shown from storage.
+   - Type a query with "NileTech" or an amount and press **Approve this query**: it is refused with the reason, and nothing is sent.
 
-For the scenario clock in a demo stack, the tests patch the clock. A demo on the real clock shows NT-1 as overdue by the real number of days since 10 March 2027, or not overdue before then.
+For the scenario clock in a demo stack, the tests patch the clock. A demo on the real clock shows NT-1 as overdue by the real number of days since 10 March 2027, or not overdue before then. Say so to the audience: **the numbers in this document (5 days overdue) hold only at the fixed test clock of 15 March 2027**; the app's own clock is never changed for a demo.
 
 ## Live status (as of this PR)
 

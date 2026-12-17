@@ -13,6 +13,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import Connection, text
+from sqlalchemy.exc import IntegrityError
 
 from app.integrations.contracts import (
     EXTERNAL_REF,
@@ -336,24 +337,34 @@ class IntegrationAdmin:
                         409, "one_channel_only", "Only one Slack channel can be allowed in v1."
                     )
             source_id = uuid.uuid4()
-            conn.execute(
-                text(
-                    "INSERT INTO integration_sources (id, tenant_id, provider, object_kind,"
-                    " external_ref, label, classification, allowed_groups, created_by)"
-                    " VALUES (:id, :t, :p, :k, :r, :l, :c, :g, :u)"
-                ),
-                {
-                    "id": source_id,
-                    "t": ctx.tenant_id,
-                    "p": provider.value,
-                    "k": SOURCE_KINDS[provider],
-                    "r": body.external_ref,
-                    "l": body.label,
-                    "c": body.classification,
-                    "g": sorted(set(body.allowed_groups)),
-                    "u": ctx.user_id,
-                },
-            )
+            try:
+                # The count above answers the usual case; the partial unique index
+                # (migration 0037) decides a concurrent add of another Slack channel.
+                with conn.begin_nested():
+                    conn.execute(
+                        text(
+                            "INSERT INTO integration_sources (id, tenant_id, provider, object_kind,"
+                            " external_ref, label, classification, allowed_groups, created_by)"
+                            " VALUES (:id, :t, :p, :k, :r, :l, :c, :g, :u)"
+                        ),
+                        {
+                            "id": source_id,
+                            "t": ctx.tenant_id,
+                            "p": provider.value,
+                            "k": SOURCE_KINDS[provider],
+                            "r": body.external_ref,
+                            "l": body.label,
+                            "c": body.classification,
+                            "g": sorted(set(body.allowed_groups)),
+                            "u": ctx.user_id,
+                        },
+                    )
+            except IntegrityError as exc:
+                if provider is Provider.SLACK:
+                    raise IntegrationError(
+                        409, "one_channel_only", "Only one Slack channel can be allowed in v1."
+                    ) from exc
+                raise
             self._audit(conn, ctx, "integration.source_add", {"provider": provider.value})
         return {"source_id": str(source_id)}
 
