@@ -67,7 +67,12 @@ class Workspace:
         )
 
     def request(
-        self, path: str, body: dict[str, Any] | None = None, **params: str
+        self,
+        path: str,
+        body: dict[str, Any] | None = None,
+        *,
+        distinguish_not_found: bool = False,
+        **params: str,
     ) -> dict[str, Any]:
         base = self.google.settings.google_fake_base_url or (
             "https://sheets.googleapis.com"
@@ -85,6 +90,8 @@ class Workspace:
                     json=body,
                 ) as response,
             ):
+                if distinguish_not_found and response.status_code == 404:
+                    raise GoogleError(404, "not_found", "Google resource not found.")
                 if response.status_code in (401, 403, 404):
                     raise GoogleError(
                         403, "google_access", "Check Google permissions and resource access."

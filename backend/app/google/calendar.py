@@ -152,11 +152,18 @@ def approve(ws: Workspace, draft: UUID, *, check_only: bool = False) -> dict[str
         result = (
             ws.request(EVENTS, event, sendUpdates="all")
             if row.state == "draft"
-            else ws.request(EVENTS + "/" + draft.hex)
+            else ws.request(EVENTS + "/" + draft.hex, distinguish_not_found=True)
         )
         if result.get("id") != draft.hex or result.get("status") == "cancelled":
             raise GoogleError(502, "unconfirmed", "Event unconfirmed.")
     except GoogleError as e:
+        if row.state == "sending" and e.code == "not_found":
+            # Keep the claim so retries can only look up the event, never insert it again.
+            raise GoogleError(
+                409,
+                "not_created",
+                "Google has no record of this event yet. Check again in a moment, or start over.",
+            ) from e
         raise GoogleError(
             502, "unconfirmed", "Delivery unconfirmed. Check status before scheduling again."
         ) from e

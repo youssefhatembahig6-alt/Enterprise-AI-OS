@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { ApiError } from "./api";
-import { call } from "./google";
+import { calendarErrorState, call } from "./google";
 
 export function WorkspaceLogo({ service }: { service: "calendar" | "sheets" }) {
   const calendar = service === "calendar";
@@ -84,6 +84,12 @@ export function CalendarPanel({ token, guests }: { token: string; guests: string
       })));
     } catch (err) { setError(failure(err)); } finally { setBusy(false); }
   }
+  function startOver() {
+    setDraft(undefined);
+    setUncertain(false);
+    setSent(false);
+    setError("");
+  }
   async function approve(id: string) {
     setBusy(true); setError("");
     try {
@@ -91,7 +97,7 @@ export function CalendarPanel({ token, guests }: { token: string; guests: string
       setSent(true);
     } catch (err) {
       setError(failure(err));
-      setUncertain(!(err instanceof ApiError) || err.status >= 500);
+      setUncertain(calendarErrorState(uncertain, err instanceof ApiError ? err.status : undefined) === "uncertain");
     } finally { setBusy(false); }
   }
   const event = draft?.event;
@@ -116,9 +122,13 @@ export function CalendarPanel({ token, guests }: { token: string; guests: string
       <p>Guests · {event.attendees.map(a => a.email).join(", ") || "None"}</p>
       <p style={{whiteSpace:"pre-wrap"}}>{event.description}</p>
       {sent ? <p role="status">Event created in Google Calendar.</p> : <>
-        <small>Approval creates the event and notifies all guests. This proposal expires in 10 minutes.</small>
+        {uncertain
+          ? <small>Check delivery again or start over. Starting over will not cancel an invitation that was already sent.</small>
+          : <small>Approval creates the event and notifies all guests. This proposal expires in 10 minutes.</small>}
         <div className="row end wrap">
-          {!uncertain && <button type="button" className="btn" disabled={busy} onClick={() => { setDraft(undefined); setError(""); }}>Edit</button>}
+          <button type="button" className="btn" disabled={busy} onClick={startOver}>
+            {uncertain ? "Start over" : "Edit"}
+          </button>
           <button type="button" className="btn p" disabled={busy} onClick={() => void approve(draft.draft_id)}>
             {busy ? "Checking…" : uncertain ? "Check delivery" : "Approve and schedule"}
           </button>
