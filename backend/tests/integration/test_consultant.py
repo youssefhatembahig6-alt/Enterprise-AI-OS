@@ -1276,6 +1276,36 @@ def test_jira_restricted_issue_is_absent_for_an_employee_who_cannot_see_it(
     assert "Jira NT-5 is explicitly blocked by NT-1, which is not done." in raw
 
 
+def test_jira_restriction_after_publication_hides_the_stored_brief(
+    env: Env, live: Callable[..., None]
+) -> None:
+    live("jira", {"jira.search_issues": ["all-staff"]}, "NT")
+    connect_jira(env, EXEC)
+    stream = env.consult(
+        EXEC,
+        "Should we proceed with Riyadh as planned, phase hiring, or delay?",
+        consultant={**PLAN, "sources": ["jira"]},
+    )
+    brief = brief_of(stream)
+    assert "NT-1" in json.dumps(brief)
+    token = env.token(EXEC)
+    fake = env.client.app.state.integrations.fake_providers  # type: ignore[attr-defined]
+    assert brief_of(replay(env.client, token, str(stream.run_id))) == brief
+    # Issue security changes at Jira after publication; nothing changes locally.
+    fake.jira_hidden.add("NT-1")
+    try:
+        hidden = replay(env.client, token, str(stream.run_id))
+        nt1 = next(e for e in brief["evidence"] if "NT-1" in json.dumps(e))
+        opened = env.client.get(
+            f"/api/v1/connectors/evidence/{nt1['facts']['integration_evidence']}",
+            headers=auth(token),
+        ).json()
+    finally:
+        fake.jira_hidden.clear()
+    assert not hidden.of("token") and "NT-1" not in hidden.raw
+    assert opened["state"] == "revoked" and "url" not in opened
+
+
 # -- Codex review (PR 3): stored evidence after remote or local revocation ---------------
 
 

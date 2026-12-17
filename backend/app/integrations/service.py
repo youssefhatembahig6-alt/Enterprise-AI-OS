@@ -41,6 +41,7 @@ from app.integrations.contracts import (
     ConnectionState,
     DocsReadRequest,
     Evidence,
+    JiraSearchRequest,
     Operation,
     Outcome,
     Provider,
@@ -80,6 +81,7 @@ SESSION_ONLY = frozenset(Provider)
 # local state cannot see a remote removal, so their stored evidence is shown again only
 # after the provider confirms it (``reverify``); see ``policy.REMOTE_ACCESS``.
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+_ISSUE_KEY = re.compile(r"[A-Z][A-Z0-9]{1,9}-\d{1,9}")
 MAX_CONCURRENT_PER_TENANT = 2
 
 
@@ -801,7 +803,14 @@ class IntegrationService:
                     detail_code="changed_during_read",
                 )
             items = (
-                [{"hash": item.content_hash(), "url": item.locator.url} for item in result.evidence]
+                [
+                    {
+                        "hash": item.content_hash(),
+                        "url": item.locator.url,
+                        "ref": item.locator.object_ref,
+                    }
+                    for item in result.evidence
+                ]
                 if verify_only
                 else self._store_evidence(conn, ctx, provider, operation, grant, result.evidence)
             )
@@ -1008,10 +1017,49 @@ class IntegrationService:
         """Per evidence row: None when the provider confirms access now, else a reason.
         A provider without a remote check here fails closed."""
 
-        check = {Provider.GOOGLE_DOCS: self._docs_still_shared}.get(provider)
+        check = {
+            Provider.GOOGLE_DOCS: self._docs_still_shared,
+            Provider.JIRA: self._jira_issues_visible,
+        }.get(provider)
         if check is None:
             return {row.id: "no_remote_check" for row in rows}
         return check(ctx, rows)
+
+    def _jira_issues_visible(self, ctx: Caller, rows: list[Any]) -> dict[Any, str | None]:
+        """Each stored issue must still be returned to this user's own grant by a fixed
+        ``key in (...)`` search over allowlisted projects (no stored text is trusted)."""
+
+        keys = sorted({row.object_ref for row in rows if _ISSUE_KEY.fullmatch(row.object_ref)})
+        out: dict[Any, str | None] = {
+            row.id: "invalid_reference" for row in rows if row.object_ref not in keys
+        }
+        visible: set[str] = set()
+        reason: str | None = None
+        for start in range(0, len(keys), 20):
+            chunk = tuple(keys[start : start + 20])
+            projects = tuple(sorted({k.split("-")[0] for k in chunk}))[:3]
+            try:
+                result = self.read(
+                    ctx,
+                    Operation.JIRA_SEARCH,
+                    JiraSearchRequest(projects=projects, issue_keys=chunk, limit=20),
+                    verify_only=True,
+                )
+            except IntegrationError as exc:
+                reason = exc.code
+                break
+            if result["outcome"] not in ("ok", "empty"):
+                reason = str(result["outcome"])
+                break
+            visible |= {str(e["ref"]) for e in result["evidence"]}
+        for row in rows:
+            if row.id in out:
+                continue
+            if reason is not None:
+                out[row.id] = reason
+            else:
+                out[row.id] = None if row.object_ref in visible else "issue_not_visible"
+        return out
 
     def _docs_still_shared(self, ctx: Caller, rows: list[Any]) -> dict[Any, str | None]:
         out: dict[Any, str | None] = {}

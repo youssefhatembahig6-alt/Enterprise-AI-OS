@@ -444,6 +444,31 @@ def test_duplicate_keys_across_sites_never_mix_and_switching_site_ends_old_citat
     assert j.preview(FINANCE, OPEN).status_code == 200
 
 
+def test_citation_rechecks_issue_visibility_with_the_readers_own_grant(j: J) -> None:
+    """A stored Jira link is handed out only after this reader's grant still returns the
+    issue now; an issue restricted after the read is revoked, with no link."""
+
+    j.ready()
+    shown = j.preview(FINANCE, {"issue_keys": ["NT-1"]}).json()["evidence"]
+    citation = f"{BASE}/evidence/{shown[0]['id']}"
+    token = auth(j.token(FINANCE))
+    calls = len(j.fake.requests)
+    opened = j.client.get(citation, headers=token).json()
+    assert opened["state"] == "valid" and opened["url"].endswith("/browse/NT-1")
+    asked = [r for r in j.fake.requests[calls:] if r.path.endswith("/search/jql")]
+    assert asked and 'key in ("NT-1")' in asked[0].query["jql"][0]
+    assert asked[0].headers["authorization"].startswith("Bearer ")  # the reader's token
+    j.fake.jira_hidden.add("NT-1")
+    try:
+        opened = j.client.get(citation, headers=token).json()
+    finally:
+        j.fake.jira_hidden.clear()
+    assert opened == {"state": "revoked", "reason": "issue_not_visible"}
+    assert "url" not in opened
+    # Restored at Jira: the same citation opens again.
+    assert j.client.get(citation, headers=token).json()["state"] == "valid"
+
+
 def test_disconnect_erases_tokens_and_reports_remote_removal_pending(j: J) -> None:
     j.ready()
     r = j.client.post(f"{BASE}/jira/disconnect", headers=auth(j.token(FINANCE)))
