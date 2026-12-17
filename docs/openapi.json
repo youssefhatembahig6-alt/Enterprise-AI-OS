@@ -724,23 +724,11 @@
             "title": "Execution Key",
             "type": "string"
           },
-          "mailpit_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Mailpit Id"
-          },
           "message_id": {
             "title": "Message Id",
             "type": "string"
           },
           "provider": {
-            "default": "mailpit",
             "title": "Provider",
             "type": "string"
           },
@@ -766,18 +754,6 @@
               }
             ],
             "title": "Provider Message Id"
-          },
-          "smtp_accepted_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Smtp Accepted At"
           },
           "status": {
             "title": "Status",
@@ -811,7 +787,8 @@
           "execution_key",
           "message_id",
           "status",
-          "attempts"
+          "attempts",
+          "provider"
         ],
         "title": "DeliveryOut",
         "type": "object"
@@ -864,9 +841,9 @@
         "additionalProperties": false,
         "properties": {
           "provider": {
-            "default": "mailpit",
+            "default": "draft",
             "enum": [
-              "mailpit",
+              "draft",
               "gmail"
             ],
             "title": "Provider",
@@ -1009,7 +986,7 @@
             "type": "string"
           },
           "provider": {
-            "default": "mailpit",
+            "default": "draft",
             "title": "Provider",
             "type": "string"
           },
@@ -2381,9 +2358,10 @@
       },
       "ScheduleCreate": {
         "additionalProperties": false,
-        "description": "A scheduled task. The rule is either a clock time (``run_time`` in ``timezone`` on\nthe ``weekdays`` bitmask, Monday = 1 ... Sunday = 64) or, as for the first scheduled\nbriefings, an interval from ``first_run_at``.\n\nThe recipient is a user id, or ``to_manager``: the owner's manager as recorded at\neach run. ``auto_send`` is the owner's standing approval, given in this signed-in\nsession, to send each run's verified report without reviewing it (ADR 0603).",
+        "description": "A scheduled task. The rule is either a clock time (``run_time`` in ``timezone`` on\nthe ``weekdays`` bitmask, Monday = 1 ... Sunday = 64) or, as for the first scheduled\nbriefings, an interval from ``first_run_at``.\n\nThe recipient is a user id, or ``to_manager``: the owner's manager as recorded at\neach run. Scheduled tasks create review-only drafts.",
         "properties": {
           "auto_send": {
+            "const": false,
             "default": false,
             "title": "Auto Send",
             "type": "boolean"
@@ -2501,6 +2479,7 @@
             "type": "boolean"
           },
           "auto_send": {
+            "const": false,
             "default": false,
             "title": "Auto Send",
             "type": "boolean"
@@ -2614,6 +2593,7 @@
           "auto_send": {
             "anyOf": [
               {
+                "const": false,
                 "type": "boolean"
               },
               {
@@ -3611,7 +3591,7 @@
     }
   },
   "info": {
-    "description": "Identity, tenant isolation and health (M0); verified SQL reports (M2) and authorized document answers with exact citations (M3), streamed over Server-Sent Events; Google Drive sync, scoped administration and tenant configuration (M4); legal clause/expiry answers, GitHub repositories with code citations and desktop local folders (M5); human-approved email drafts from verified reports delivered through a durable outbox to Mailpit, and review-only scheduled briefings (M6); a General chat mode answered by the model alone and a model status check (M8).",
+    "description": "Identity, tenant isolation and health (M0); verified SQL reports (M2) and authorized document answers with exact citations (M3), streamed over Server-Sent Events; Google Drive sync, scoped administration and tenant configuration (M4); legal clause/expiry answers, GitHub repositories with code citations and desktop local folders (M5); human-approved email drafts from verified reports delivered through a durable outbox via Gmail, and review-only scheduled briefings (M6); a General chat mode answered by the model alone and a model status check (M8).",
     "title": "Enterprise AI OS API",
     "version": "0.6.0-m6"
   },

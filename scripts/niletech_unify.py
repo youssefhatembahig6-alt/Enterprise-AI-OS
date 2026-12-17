@@ -32,7 +32,7 @@ import sys
 from pathlib import Path
 from typing import BinaryIO
 
-VOLUMES = ("postgres-data", "redis-data", "qdrant-data", "storage-data", "mailpit-data")
+VOLUMES = ("postgres-data", "redis-data", "qdrant-data", "storage-data")
 APP_SERVICES = ("api", "worker", "worker-background", "scheduler", "frontend")
 TOOL_IMAGE = "postgres:17.6-bookworm"  # already pulled for the database; has tar and cp
 OVERRIDE = "infra/niletech/compose.unified.yaml"

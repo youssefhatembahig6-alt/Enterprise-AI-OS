@@ -1,22 +1,17 @@
 """M7 functional acceptance: one real-model smoke test in a Colab T4 runtime, loopback only.
 
 Flow under test: verified sales report (real Qwen3-8B-AWQ through the gateway) -> email
-draft -> human approval -> durable outbox -> exactly one message in a local Mailpit.
+draft, saved for review without delivery.
 
 Reuses the M3/M5 Colab setup (``ml/colab-m3/run_m3_colab.py``: PostgreSQL 17, Redis,
 Qdrant, the hash-locked backend venv, migrate, seed-dev) and adds what M6 needs:
 
   business   ``app.cli import-business-data`` (NileTech niletech-0.1.6, hash-verified)
-  mailpit    Mailpit v1.27.11 (same version as compose.yaml), SMTP 127.0.0.1:1025,
-             API 127.0.0.1:8025; nothing leaves the runtime
   api        uvicorn on 127.0.0.1:18000, MODEL_MODE=gateway, REPORT_DISPATCH=inline
-  worker     Celery worker + beat for outbox recovery and reconciliation. With
-             REPORT_DISPATCH=inline the API itself delivers through the durable outbox
-             (app/main.py); in Compose the worker does
-  demo       ``scripts/m6_demo.py`` (the M6 runner, unchanged)
+  worker     Celery worker and beat
+  demo       scripts/m6_demo.py
   checks     independent checks on the demo output: every report event says
-             ``inference_mode == "gateway"``, run published, and Mailpit holds exactly one
-             message in total (a fresh Mailpit database)
+             inference_mode == "gateway", report published and draft saved.
   bundle     /content/m7-smoke-evidence-<stamp>.zip after a secret scan
 
     python run_m7_smoke_colab.py vllm-env   # once per runtime (M1 pinned vLLM venv)
@@ -42,45 +37,13 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "colab-m3"))
 import run_m3_colab as m3  # noqa: E402
 
-MAILPIT_VERSION = "v1.27.11"
-MAILPIT = "http://127.0.0.1:8025"
 STEPS: dict[str, object] = {}
 
 
 def env(**extra: str) -> dict[str, str]:
     return m3.app_env(
-        SMTP_HOST="127.0.0.1",
-        SMTP_PORT="1025",
-        MAILPIT_API_URL=MAILPIT,
         **extra,
     )
-
-
-def mailpit() -> None:
-    binary = Path("/content/mailpit")
-    if not binary.exists():
-        m3.sh(
-            "cd /content && wget -q https://github.com/axllent/mailpit/releases/download/"
-            f"{MAILPIT_VERSION}/mailpit-linux-amd64.tar.gz"
-            " && tar xzf mailpit-linux-amd64.tar.gz mailpit",
-            "mailpit.log",
-        )
-    db = m3.RUN / "mailpit.db"
-    db.unlink(missing_ok=True)  # fresh inbox: the total count is part of the check
-    subprocess.Popen(  # noqa: S603
-        [
-            str(binary),
-            "--smtp",
-            "127.0.0.1:1025",
-            "--listen",
-            "127.0.0.1:8025",
-            "--database",
-            str(db),
-        ],
-        stdout=open(m3.LOGS / "mailpit.log", "a"),  # noqa: SIM115 - child process owns the log
-        stderr=subprocess.STDOUT,
-    )
-    m3.wait_http(f"{MAILPIT}/readyz")
 
 
 def celery(kind: str) -> None:
@@ -127,8 +90,6 @@ def demo() -> Path:
             str(m3.REPO / "scripts" / "m6_demo.py"),
             "--api",
             m3.API,
-            "--mailpit",
-            MAILPIT,
             "--credentials",
             str(m3.SECRETS / "dev-credentials.json"),
         ],
@@ -200,7 +161,6 @@ def checks(evidence: Path) -> bool:
             if isinstance(e.get("data"), dict) and "inference" in e["data"]
         }
     )
-    total = m3.get_json(f"{MAILPIT}/api/v1/messages")["total"]  # type: ignore[index]
     result = {
         "report_outcome": done.get("outcome"),
         "report_verification_label": (done.get("verification") or {}).get("label"),
@@ -209,15 +169,13 @@ def checks(evidence: Path) -> bool:
         "report_seconds": log["report"]["seconds"],
         "final_status": log["final"]["status"],
         "final_version": log["final"]["version"],
-        "mailpit_total_messages": total,
-        "mailpit_message_id": log["mailpit"]["message_id"],
     }
     result["pass"] = (
         STEPS.get("m6_demo_exit") == 0
         and done.get("outcome") == "published"
         and not problems
-        and log["final"]["status"] == "delivered"
-        and total == 1
+        and log["final"]["status"] == "draft"
+        and log["final"]["delivery"] is None
     )
     (m3.OUT / "checks.json").write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result, indent=2))
@@ -233,11 +191,10 @@ def bundle() -> Path:
             "nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader",
             check=False,
         ).stdout.strip(),
-        "mailpit": MAILPIT_VERSION,
         "settings": {
             "MODEL_MODE": "gateway",
             "REPORT_DISPATCH": "inline",
-            "delivery": "API inline outbox dispatch; Celery worker + beat for recovery",
+            "delivery": "review only",
             "network": "loopback only",
         },
     }
@@ -285,7 +242,6 @@ def main() -> None:
         env=env(),
         cwd=m3.BACKEND,
     )
-    mailpit()
     start_api()
     celery("worker")
     celery("beat")

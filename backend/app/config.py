@@ -203,13 +203,6 @@ class Settings(BaseSettings):
     # read-only token and the repositories it may sync (app/connectors/github.py).
     github_connector_config: str | None = Field(default=None, alias="GITHUB_CONNECTOR_CONFIG")
 
-    # M6 email actions: development delivery through Mailpit (SMTP) and reconciliation
-    # through Mailpit's HTTP API. No other mail server is supported in version 1.
-    smtp_host: str = Field(default="mailpit", alias="SMTP_HOST")
-    smtp_port: int = Field(default=1025, alias="SMTP_PORT", ge=1, le=65535)
-    smtp_timeout_seconds: float = Field(default=10.0, alias="SMTP_TIMEOUT_SECONDS", gt=0, le=60)
-    mailpit_api_url: str = Field(default="http://mailpit:8025", alias="MAILPIT_API_URL")
-    mail_from: str = Field(default="Enterprise AI OS <no-reply@eaios.local>", alias="MAIL_FROM")
     mail_message_id_domain: str = Field(
         default="eaios.local", alias="MAIL_MESSAGE_ID_DOMAIN", pattern=r"^[a-z0-9.-]{1,100}$"
     )
@@ -217,7 +210,7 @@ class Settings(BaseSettings):
         default=900, alias="ACTION_APPROVAL_TTL_SECONDS", ge=30, le=86400
     )
     # A claimed send older than this is treated as a possible crash: it becomes
-    # ``uncertain`` and is reconciled against Mailpit, never blindly retried.
+    # ``uncertain`` and requires review.
     email_dispatch_lease_seconds: int = Field(
         default=120, alias="EMAIL_DISPATCH_LEASE_SECONDS", ge=1, le=3600
     )
@@ -225,7 +218,7 @@ class Settings(BaseSettings):
 
     # ADR 0604: one Google account per demo tenant (OAuth in the system browser). Every
     # value is optional: without the client file and key, Google stays unavailable and
-    # the app (Mailpit, uploads, legacy Drive) works as before.
+    # the app (uploads, legacy Drive) works as before.
     google_signin_client_file: str | None = Field(default=None, alias="GOOGLE_SIGNIN_CLIENT_FILE")
     google_oauth_client_file: str | None = Field(default=None, alias="GOOGLE_OAUTH_CLIENT_FILE")
     google_token_key_file: str | None = Field(default=None, alias="GOOGLE_TOKEN_KEY_FILE")

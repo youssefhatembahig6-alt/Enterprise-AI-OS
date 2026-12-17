@@ -52,7 +52,6 @@ x-backend-env: &backend-env
   GITHUB_CONNECTOR_CONFIG: ${GITHUB_CONNECTOR_CONFIG:-}
   PASSWORD_VERIFY_CONCURRENCY: ${PASSWORD_VERIFY_CONCURRENCY:-2}
   PASSWORD_VERIFY_QUEUE_TIMEOUT_SECONDS: ${PASSWORD_VERIFY_QUEUE_TIMEOUT_SECONDS:-5}
-  MAIL_FROM: ${MAIL_FROM:-Enterprise AI OS <no-reply@eaios.local>}
   ACTION_APPROVAL_TTL_SECONDS: ${ACTION_APPROVAL_TTL_SECONDS:-900}
   # ADR 0604: the tenant's Google connection (OAuth Drive PDFs, personal Gmail send). Secret files
   # live in GOOGLE_SECRETS_DIR (default ./var/secrets/google, git-ignored), mounted read-only at

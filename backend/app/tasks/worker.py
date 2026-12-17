@@ -77,7 +77,7 @@ celery_app.conf.update(
             "schedule": 30.0,
         },
         # M6: outbox re-dispatch, crash recovery (expired claims -> uncertain),
-        # reconciliation against Mailpit, and scheduled briefings.
+        # delivery recovery, and scheduled briefings.
         "process-due-actions": {
             "task": "app.tasks.actions.process_due_actions",
             "schedule": 30.0,

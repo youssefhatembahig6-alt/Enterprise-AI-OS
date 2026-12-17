@@ -4,7 +4,7 @@
 Standard library only. Every command passes ``-p eaios-m7acc -f compose.yaml -f
 infra/acceptance/compose.m7.yaml --env-file var/m7-acceptance/.env``, so the stack has
 its own project name, volumes, image tags and ports:
-web http://localhost:13000, API http://localhost:18000, Mailpit http://localhost:18025.
+web http://localhost:13000, API http://localhost:18000.
 The project cannot be redirected: COMPOSE_PROJECT_NAME and the other COMPOSE_* path
 variables are dropped from child processes, the passthrough refuses global -p/-f/
 --env-file/--project-directory, and a read-only ``docker compose config`` check that the
@@ -46,7 +46,6 @@ ENV = STATE / ".env"
 CREDS = STATE / "dev-credentials.json"
 API = "http://localhost:18000"
 WEB = "http://localhost:13000"
-MAILPIT = "http://localhost:18025"
 PROJECT = "eaios-m7acc"
 
 
@@ -369,8 +368,6 @@ def runners() -> None:
             "scripts/m6_demo.py",
             "--api",
             API,
-            "--mailpit",
-            MAILPIT,
             "--credentials",
             str(CREDS),
         ],

@@ -10,7 +10,7 @@ The result is one application: one frontend, one API with its workers, one datab
 | --- | --- | --- |
 | Code | `main` at 0cccb6c (live checkout `Grad-wt-local-app`) | `feat/niletech-data`: 0cccb6c plus migration 0028, answer fixes, corpus tools |
 | Database schema | 0027_google_connections | 0028_document_dataset (adds an optional dataset binding to documents) |
-| Volumes in use | `eaios_postgres-data`, `_redis-data`, `_qdrant-data`, `_storage-data`, `_mailpit-data` | `eaios-nt_*` copies of those five |
+| Volumes in use | `eaios_postgres-data`, `_redis-data`, `_qdrant-data`, `_storage-data` | `eaios-nt_*` copies of those four |
 | Documents | 88 active (70 archive files, 15 department documents, 1 uploaded sales register, 2 Drive files), as of the 13 December backup | the same 88, plus 349 corpus editions (27 pilot and 303 new records, 19 of them with Arabic editions). The 70 archive files count as corpus records and are not added twice. |
 | Users, groups, chats, reports, schedules, Google connection, sales tables | as they are | carried over unchanged in the copies |
 | Frontend and desktop code | 0cccb6c | identical (no file under `apps/` or `packages/` changed), so the desktop app needs no reinstall |

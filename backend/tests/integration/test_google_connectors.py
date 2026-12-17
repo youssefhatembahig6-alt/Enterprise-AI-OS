@@ -919,7 +919,7 @@ def test_a_recipient_outside_the_allowlist_is_refused(g: G) -> None:
     owner_exec(g.db, "UPDATE users SET status = 'active' WHERE id = :u", {"u": uid})
     try:
         g.denied(_draft(g.client, token, str(stream.run_id), uid), "recipient_not_allowlisted")
-        assert _draft(g.client, token, str(stream.run_id), uid, "mailpit").status_code == 201
+        assert _draft(g.client, token, str(stream.run_id), uid, "draft").status_code == 201
     finally:
         owner_exec(g.db, "UPDATE users SET status = 'inactive' WHERE id = :u", {"u": uid})
 
@@ -930,8 +930,23 @@ def test_only_the_bound_sender_can_use_gmail(g: G) -> None:
     stream = ask(g.client, token, Q1)
     r = _draft(g.client, token, str(stream.run_id), g.uid(FINANCE))
     g.denied(r, "gmail_sender_not_authorized")
-    # Mailpit stays the default and still works for everyone.
-    assert _draft(g.client, token, str(stream.run_id), g.uid(FINANCE), "mailpit").status_code == 201
+    # An omitted provider cannot authorize Gmail delivery.
+    draft = g.client.post(
+        "/api/v1/actions/email-drafts",
+        headers=auth(token),
+        json={"source_run_id": str(stream.run_id), "recipient_user_id": g.uid(FINANCE)},
+    ).json()
+    assert draft["provider"] == "draft"
+    g.denied(
+        g.client.post(
+            f"/api/v1/actions/email-drafts/{draft['action_id']}/approve",
+            headers=auth(token),
+            json={"version": draft["version"], "draft_sha256": draft["draft_sha256"]},
+        ),
+        "connector_disabled",
+    )
+    assert _outbox(g, draft["action_id"]) is None
+    assert _draft(g.client, token, str(stream.run_id), g.uid(FINANCE), "mailpit").status_code == 422
 
 
 def test_gmail_disconnected_or_reconnected_blocks_an_approved_draft(g: G) -> None:
@@ -1009,7 +1024,7 @@ def test_rejected_credentials_block_the_send_and_ask_to_reconnect(g: G) -> None:
     assert g.connection().status == "reconnect_required"
 
 
-def test_gmail_never_falls_back_to_mailpit(g: G) -> None:
+def test_gmail_never_falls_back_after_disconnect(g: G) -> None:
     g.reset("gmail")
     token, draft = _report_draft(g)
     approval = _approve(g.client, token, draft)

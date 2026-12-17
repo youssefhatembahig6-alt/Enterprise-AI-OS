@@ -5,13 +5,10 @@
 #     --env-file var/m7-acceptance/.env ...
 # Differences from compose.yaml: its own project name (so its own named volumes),
 # its own image tags (building never retags the owner's eaios-* images), and
-# published ports 18000 (API), 13000 (web) and 18025 (Mailpit), all on 127.0.0.1.
+# published ports 18000 (API) and 13000 (web), all on 127.0.0.1.
 name: eaios-m7acc
 
 services:
-  mailpit:
-    ports: !override
-      - "127.0.0.1:18025:8025"
   migrate:
     image: eaios-backend:m7acc
   api:

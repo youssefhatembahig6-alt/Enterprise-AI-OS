@@ -30,7 +30,6 @@ CONNECTORS: dict[str, str] = {
     "google_drive": "Google Drive folder sync",
     "github": "GitHub repository sync (code)",
     "local_folder": "Desktop local folder with backend-assigned sharing",
-    "mailpit": "Development email delivery through Mailpit (approved sends only)",
     "sheets": "Read Google Sheets targets",
     "calendar": "Google Calendar availability and approved invitations",
     "gmail": "Approved email through the connected Google account (Gmail API, send only)",
@@ -104,7 +103,7 @@ def load_settings(conn: Connection) -> TenantSettings:
         return NOTHING_ENABLED
     return TenantSettings(
         enabled_packs=frozenset(row.enabled_packs),
-        enabled_connectors=frozenset(row.enabled_connectors),
+        enabled_connectors=frozenset(row.enabled_connectors).intersection(CONNECTORS),
         sync_mode=row.sync_mode,
         sync_interval_seconds=int(row.sync_interval_seconds),
         max_staleness_seconds=int(row.max_staleness_seconds),

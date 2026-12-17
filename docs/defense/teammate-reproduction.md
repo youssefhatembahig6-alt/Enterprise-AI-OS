@@ -2,7 +2,7 @@
 
 **Status: OPEN.** The M8 roadmap exit criterion says *"another team member reproduces setup and results"*. This item stays open until a teammate, on **their own machine**, follows this page and returns the filled-in record below. The owner's runs (including the 29 November validation of the merged commit) do not count for it.
 
-Everything here uses the **labelled fake model** (`MODEL_MODE=fake`), synthetic NileTech fixtures, and Mailpit on loopback. No GPU, model endpoint, paid API key, Google Drive or GitHub token is needed, and no email leaves the machine. These are setup and plumbing results, never model results.
+Use synthetic fixtures and review-only drafts for this walkthrough.
 
 ## What to test
 
@@ -34,7 +34,7 @@ python3 scripts/m7_acceptance.py seed
 python3 scripts/m7_acceptance.py seed-legal     # ends: all 3 legal fixtures ready and searchable
 python3 scripts/smoke_stack.py --api http://localhost:18000 --web http://localhost:13000 --origin http://localhost:13000 --credentials var/m7-acceptance/dev-credentials.json
 python3 scripts/m2_demo_capture.py --api http://localhost:18000 --credentials var/m7-acceptance/dev-credentials.json
-python3 scripts/m6_demo.py --api http://localhost:18000 --mailpit http://localhost:18025 --credentials var/m7-acceptance/dev-credentials.json
+python3 scripts/m6_demo.py --api http://localhost:18000 --credentials var/m7-acceptance/dev-credentials.json
 ```
 
 Expected results (owner's reference run of the same commands on a disposable stack, 29 November 2026, fake model):
@@ -43,7 +43,7 @@ Expected results (owner's reference run of the same commands on a disposable sta
 | --- | --- |
 | `smoke_stack.py` | `smoke: all checks passed` (13 PASS lines) |
 | `m2_demo_capture.py` | `order_count: 291`, `net_sales: USD 80,934,385.00`, `verification: figures_verified_narrative_dev_checked` |
-| `m6_demo.py` | ends `delivered: exactly one Mailpit message … to ['finance.reader@niletech.example']` |
+| `m6_demo.py` | Ends with `Saved the revised draft for review` |
 | Browser | http://localhost:13000 shows the sign-in page; after sign-in the chat header reads **Real model offline** (expected: the normal UI is real-model only and this stack runs the fake double) |
 
 Never paste passwords, `.env` contents or tokens into the record or a chat. The credentials file is `var/m7-acceptance/dev-credentials.json` (mode 0600).

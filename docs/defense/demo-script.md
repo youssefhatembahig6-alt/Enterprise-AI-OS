@@ -2,11 +2,7 @@
 
 > **Real-model only (M8, PR #23).** The employee-facing chat now sends questions only while the real Qwen model is connected; on the fake-model presentation stack the normal UI shows **Real model offline** and Send is disabled. To run this script live, either use the real model (the private Colab chat preview, notebook cells 1–3 and 7) or a UI built for automated tests with `VITE_TEST_ALLOW_FAKE_MODEL=true` (runbook, "Real-model only"), which shows **FAKE model (test build)** wherever this script says **FAKE model**.
 
-The demo runs on the **presentation stack** ([setup Path A](setup-clean-checkout.md#path-a--presentation-stack-recommended-for-the-defense)): app at http://localhost:13000, Mailpit at http://localhost:18025, organization `niletech` for every sign-in. Every run is labelled **FAKE INFERENCE**. Say this once at the start: *"The live demo uses a labelled stand-in model so it is deterministic and needs no GPU. The same workflows were run with the real Qwen model in Colab; I'll show that evidence at the end."*
-
-Priorities, in order: **(1)** document permissions and citations, **(2)** a verified sales report, **(3)** approval followed by exactly one Mailpit delivery. Sections 4 and 5 are optional and can be dropped to fit the time.
-
-Rehearsed on 27 November 2026 on commit `491dfba` with the earlier single-page dashboard ([rehearsal.md](rehearsal.md)). **Updated for the NileTech Assistant layout** (PR #21): after sign-in the app opens on the chat (**Ask**), and the icon rail on the left holds **Files and sources**, **Approvals**, **Activity log** (administrators) and **Settings**. The figures, refusals and Mailpit behaviour are the same; only where you click has changed. **Updated for automatic routing** (M8): there is no source picker; the server routes each question and every answer carries a small label naming the handler that replied (**Documents**, **Sales report (SQL)**, **Contracts**, **Code repositories**, **General**). Chats are saved per employee under **Recents**.
+Use the [presentation stack](setup-clean-checkout.md#path-a--presentation-stack) with disposable data. Demonstrate document permissions and citations, a verified sales report and a review-only draft. Keep live Gmail disabled.
 
 **Layout cheat sheet.** Type in the composer and press **Enter**; there is nothing to choose. The small label at the top of each answer names the handler that replied. The small teal numbers in an answer are citations: clicking one opens the **Sources** panel on the right and asks the server for that passage again. The top bar says *"Limited to what <name> can open"* and shows the orange **FAKE model** chip. Sign out from the avatar at the bottom of the rail.
 
@@ -14,9 +10,7 @@ Rehearsed on 27 November 2026 on commit `491dfba` with the earlier single-page d
 
 1. Reset to clean fixtures ([Reset procedure](#reset-procedure)). Then run the pre-flight `smoke_stack.py` command from the setup guide. It must end with `smoke: all checks passed`.
 2. Look up the passwords for `sales.reader`, `finance.reader` (and `access.admin` if you plan the optional extra). The file changes on every reset. Keep the passwords off the shared screen: use a password manager, or type them from a second device.
-3. Mailpit: open http://localhost:18025. The inbox must show **0** messages.
-4. Browser: tab 1 at http://localhost:13000, tab 2 at http://localhost:18025. Use a window at least 1200 px wide, so the sidebar and the Sources panel sit side by side; zoom about 110 %. Close the developer tools.
-5. An open app keeps its session for up to 12 hours. Reloading the page, or letting the computer sleep for more than 15 minutes, means signing in again.
+3. Open http://localhost:13000 in a desktop browser. Sign in again if the session expired.
 
 ## 0. Opening (1 minute)
 
@@ -49,24 +43,9 @@ Still signed in as `finance.reader`. Optionally click **New chat** in the sideba
 
 Talking point: figures are compared exactly against the stored query result. The SQL runs under a separate read-only, row-scoped database role (ADR 0201, 0202, 0204).
 
-## 3. Approval, then exactly one Mailpit delivery (4 minutes)
+## 3. Review a verified report draft
 
-Still `finance.reader`, under the report from section 2.
-
-| # | Click / type | Expected result |
-| --- | --- | --- |
-| 3.0 | Click **Send email** under the report | A small form opens under the report: *Email "Fulfilled sales, Q1 2026" to …* |
-| 3.1 | Recipient → **Sales Reader (unauthorized for finance)** → **Prepare draft for approval** | Red alert under the form: *"The recipient is not authorized to see this report."* |
-| 3.2 | Recipient → **Finance Reader** → **Prepare draft for approval** | **Approvals** opens on the new draft for that exact report: **Pending approval**, Version 1. Nothing has been sent |
-| 3.3 | **Approve this version** | *"You approved version 1. The approval expires at … and any edit cancels it."* **Send now** appears |
-| 3.4 | Click the end of **Subject**, type ` (edited)` | **Send now** disappears immediately |
-| 3.5 | **Save as new version** | *Version 2 (edited)*, **Draft — not approved** |
-| 3.6 | Switch to the Mailpit tab | Still **0** messages |
-| 3.7 | Back to the app: **Approve this version** → **Send now** | **Delivered to Mailpit** · *delivered · attempts 1 · Message-ID <…@eaios.local>* |
-| 3.8 | Mailpit tab (reload) | Exactly **1** message, To `finance.reader@niletech.example`, subject *Verified report: Fulfilled sales, Q1 2026 (edited)*, body with the verified figures. Match the Message-ID if asked |
-| 3.9 | After about 30 seconds, reload Mailpit again | Still exactly **1**. The reconciler never re-sends a confirmed delivery |
-
-Do steps 3.3 to 3.7 within 15 minutes, because approvals expire. Talking point: the approval is bound to the exact draft version, the actor, the session, and the tenant. Forged, reused, and pre-edit approvals are rejected with 409 (shown by `m6_demo.py` and in the [M6 evidence](../evidence/m6/README.md)). If you asked for two reports, each report's own **Email this report for approval** button opens the form for that report.
+From the verified report, choose **Send email**, select an authorized recipient and prepare a draft. Open **Approvals**, verify the PDF, edit the subject and save a new version. Confirm that the draft is marked **Review only** and cannot be sent.
 
 ## 4. Optional: contracts with fixed-rule verification (1 minute)
 
@@ -90,7 +69,7 @@ Not rehearsed in this layout. Both passed in the M7 browser walkthrough ([M7 DEM
 
 ## 6. Closing: real-model evidence (1–2 minutes)
 
-Open [architecture-and-evidence.md § What was tested where](architecture-and-evidence.md#what-was-tested-where) and show the [Colab smoke `checks.json`](../evidence/m7-functional/2026-11-26-colab-real-model-smoke/checks.json). On a Colab T4, Qwen3-8B-AWQ produced the same verified figures, and the approved v2 produced exactly one Mailpit message. State the limitations: the checker is a development baseline with an uncalibrated threshold, and live Drive/GitHub are not part of the live demo.
+Use the [evidence guide](architecture-and-evidence.md) to distinguish historical runs from this demonstration.
 
 ## If something goes wrong
 
@@ -98,8 +77,6 @@ Open [architecture-and-evidence.md § What was tested where](architecture-and-ev
 | --- | --- |
 | Top bar shows **API unreachable** | `docker compose -p eaios-m7acc ps`. If something is unhealthy, run `python3 scripts/m7_acceptance.py up` (about 1 minute), sign in again |
 | Answers or drafts suddenly fail, or the page looks signed out | Session ended (reload, long sleep, or 12 hours). Avatar → **Sign out** (or reload), sign in again, redo the last step |
-| **Send now** missing after approving | An edit is unsaved, or the approval expired. **Save as new version**, then **Approve this version** again |
-| Mailpit shows more than 1 message | Leftover from a rehearsal or a runner. Say so, point to the Message-ID matching the app, and reset before the next run |
 | A report shows *model unavailable* | The stack was started without `MODEL_MODE=fake`. Check `var/m7-acceptance/.env`, then `up` |
 | Nothing works | Switch to the recording ([rehearsal.md § Recording outline](rehearsal.md#recording-outline)) |
 
@@ -115,6 +92,4 @@ python3 scripts/m7_acceptance.py seed
 python3 scripts/m7_acceptance.py seed-legal
 ```
 
-Then look up the new passwords and check that Mailpit shows 0.
-
-Quick reset (between two back-to-back runs, no rebuild): in Mailpit, click **Delete all** (only after the send shows *delivered*). The old draft stays listed under **Your drafts**. If you used section 5, put `all-staff` back on Sales Reader under rail → **Activity log** → **Users**. Use the full reset whenever possible.
+Look up the newly generated credentials before signing in.

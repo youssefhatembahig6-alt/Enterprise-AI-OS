@@ -19,7 +19,7 @@ Sign in as that administrator and connect Drive. The migration checks that the n
 
 ## Shared account setup for deployments without Google sign-in
 
-Everything here is optional. With no Google settings the app runs as before, and New Chat shows both Google cards as **Unavailable**. Mailpit stays the default mail path.
+Everything here is optional. With no Google settings the app runs as before, and New Chat shows both Google cards as **Unavailable**. Drafts remain review-only.
 
 Never paste a client secret, token or key value into chat, a ticket, a screenshot or a log. The commands below never print one.
 
@@ -93,7 +93,7 @@ Never paste a client secret, token or key value into chat, a ticket, a screensho
 
 ## 3. Kill switch and stopping things
 
-- **Stop real email at once:** set `GMAIL_LIVE_SEND_ENABLED=false` and run `docker compose up -d api worker worker-background`. Approving and sending Gmail drafts is refused, and queued Gmail rows become blocked at claim. Nothing is re-routed to Mailpit.
+- **Stop real email at once:** set `GMAIL_LIVE_SEND_ENABLED=false` and run `docker compose up -d api worker worker-background`. Approving and sending Gmail drafts is refused, and queued Gmail rows become blocked at claim. There is no fallback delivery service.
 - **Stop one service:** open **Manage** on the card and choose **Disconnect Google Drive** or **Disconnect Gmail**.
   - Drive content is denied at once (policy versions are bumped).
   - Queued Gmail sends are blocked.
@@ -105,7 +105,7 @@ Never paste a client secret, token or key value into chat, a ticket, a screensho
 
 ## 4. Uncertain Gmail deliveries
 
-A Gmail send whose outcome is unknown (timeout, a 5xx error, or a worker that died after starting the request) stays **uncertain** (`gmail_outcome_unknown`). The app never re-sends it and never checks Mailpit for it. To review:
+A Gmail send whose outcome is unknown (timeout, a 5xx error, or a worker that died after starting the request) stays **uncertain** (`gmail_outcome_unknown`). The app never re-sends it. To review:
 
 1. Open the sender's Gmail **Sent** folder and look for the subject or the Message-ID.
 2. List the uncertain rows:
@@ -116,13 +116,9 @@ A Gmail send whose outcome is unknown (timeout, a 5xx error, or a worker that di
 
 A send that provably never started (no attempt marker) is retried automatically, up to `EMAIL_MAX_ATTEMPTS`. A 429 response is retried the same way. A 401 or 403 response blocks the send and marks the connection *reconnect needed*.
 
-## 5. Going back to Mailpit (rollback)
+## 5. Disabling delivery
 
-1. Set `GMAIL_LIVE_SEND_ENABLED=false` and restart the API and workers.
-2. Disconnect Google in New Chat.
-3. Pause the Drive source.
-
-New drafts default to **Local test inbox (Mailpit)**. Existing Mailpit rows were never touched.
+Set `GMAIL_LIVE_SEND_ENABLED=false` and recreate the API and workers with the changed environment. Disconnect Gmail if needed. Existing drafts retain their original sender binding. Scheduled reports always produce review-only drafts.
 
 **Downgrading migration 0027** refuses while any Gmail outbox row is pending, dispatching or uncertain. Resolve those rows first. Then run:
 ```bash
@@ -183,7 +179,7 @@ cd backend && .venv/bin/pytest -q tests/unit/test_google_units.py tests/integrat
 npm run test:web && npm run test:desktop
 ```
 
-The integration tests need the test PostgreSQL, Redis, Qdrant and Mailpit (see `docs/runbook.md` → Checks). They use only the in-process fake Google and never contact Google.
+The integration tests need the test PostgreSQL, Redis and Qdrant (see `docs/runbook.md` → Checks). They use only the in-process fake Google and never contact Google.
 
 ## Google Sheets and Calendar
 

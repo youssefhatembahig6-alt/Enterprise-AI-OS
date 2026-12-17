@@ -74,7 +74,7 @@ def draft_sha256(
             "content_type": "application/pdf",
         }
     # ADR 0604: a Gmail version binds the provider, the connected sender address and the
-    # connection generation; a Mailpit version (None) hashes exactly as before.
+    # connection generation; an unbound version (None) hashes exactly as before.
     if provider is not None:
         if sender_email is None or connection_generation is None:
             raise ValueError("a provider needs its sender and connection generation")

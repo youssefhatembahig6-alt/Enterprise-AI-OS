@@ -22,7 +22,7 @@ name = "NileTech Solutions"
   # general chat mode (the model alone, no company data).
   [tenants.settings]
   enabled_packs = ["documents", "sales_reports", "legal", "code", "actions", "general"]
-  enabled_connectors = ["upload", "google_drive", "github", "local_folder", "mailpit"]
+  enabled_connectors = ["upload", "google_drive", "github", "local_folder"]
   sync_mode = "demo"
 
   [[tenants.roles]]

@@ -22,12 +22,9 @@ export interface Delivery {
   status: string;
   status_reason: string | null;
   attempts: number;
-  smtp_accepted_at: string | null;
   confirmed_at: string | null;
   uncertain_since: string | null;
-  mailpit_id: string | null;
-  /** ADR 0604: "gmail" once queued for the tenant's Gmail; Mailpit otherwise. */
-  provider?: "mailpit" | "gmail";
+  provider?: "retired" | "gmail";
   provider_message_id?: string | null;
   provider_accepted_at?: string | null;
 }
@@ -62,12 +59,12 @@ export interface Draft {
   /** "report" (a verified report, PDF attached) or "drive_answer" (cited Drive PDFs). */
   source_kind?: "report" | "drive_answer";
   /** Bound into the draft: changing it needs a new draft. */
-  provider?: "mailpit" | "gmail";
+  provider?: "draft" | "gmail";
   /** The From address Gmail will use (Gmail drafts only). */
   sender?: string | null;
 }
 
-export type Provider = "mailpit" | "gmail";
+export type Provider = "draft" | "gmail";
 
 export interface Approval {
   approval_token: string;
@@ -134,7 +131,7 @@ function taskBody(t: TaskFields): Record<string, unknown> {
     run_time: t.runTime,
     weekdays: t.weekdays,
     timezone: t.timezone,
-    auto_send: t.autoSend,
+    auto_send: false,
   };
 }
 
@@ -208,7 +205,7 @@ export const actions = {
     call<Recipient[]>(token, runId ? `/recipients?run_id=${encodeURIComponent(runId)}` : "/recipients"),
   drafts: (token: string) => call<Draft[]>(token, "/email-drafts"),
   draft: (token: string, id: string) => call<Draft>(token, `/email-drafts/${id}`),
-  create: (token: string, sourceRunId: string, recipientUserId: string, provider: Provider = "mailpit") =>
+  create: (token: string, sourceRunId: string, recipientUserId: string, provider: Provider = "draft") =>
     call<Draft>(token, "/email-drafts", "POST", {
       source_run_id: sourceRunId,
       recipient_user_id: recipientUserId,
@@ -251,6 +248,7 @@ export const GMAIL_STATUS_TEXT: Record<string, string> = {
 };
 
 export function statusText(d: Pick<Draft, "status" | "provider">): string {
+  if (d.provider === "draft" && ["draft", "approved"].includes(d.status)) return "Review only — create a new Gmail draft to send.";
   const gmail = d.provider === "gmail" ? GMAIL_STATUS_TEXT[d.status] : undefined;
   if (gmail) return gmail;
   return STATUS_TEXT[d.status] ?? d.status;
@@ -263,8 +261,8 @@ export const STATUS_TEXT: Record<string, string> = {
   queued: "Queued for delivery",
   sending: "Sending",
   uncertain:
-    "Delivery uncertain — the mail server may have accepted it. It is being checked against Mailpit and will not be re-sent blindly.",
-  delivered: "Delivered to Mailpit",
+    "Delivery uncertain — check the original sending account before taking further action.",
+  delivered: "Delivered",
   blocked: "Blocked — access or settings changed before sending",
   failed: "Failed — not delivered",
   cancelled: "Cancelled",

@@ -1,6 +1,6 @@
 # Clean-checkout setup guide (M8)
 
-This guide takes a fresh clone to a seeded, demo-ready stack. Everything runs locally with the **labelled fake model** (`MODEL_MODE=fake`), disposable fixtures, and Mailpit for email. No GPU, model endpoint, paid API key, Google Drive, or GitHub token is needed.
+This guide takes a fresh clone to a seeded, demo-ready stack. Everything runs locally with the **labelled fake model** (`MODEL_MODE=fake`), disposable fixtures and review-only drafts. No GPU, model endpoint, paid API key, Google Drive, or GitHub token is needed.
 
 ## Verification record
 
@@ -31,7 +31,7 @@ This guide takes a fresh clone to a seeded, demo-ready stack. Everything runs lo
 | Python **3.11 or newer** on the host (standard library only) | Helper scripts. `m3_demo.py` and `m7_acceptance.py` import `tomllib`, which first appeared in 3.11 | 3.13.5 |
 | git | Clone. The test container also reads git | — |
 | About 3 GB of free RAM | Compose memory limits total about 2.7 GB | 16 GB laptop with two other stacks running |
-| About 2 GB of disk for images | Backend 582 MB, PostgreSQL 625 MB, Qdrant 259 MB, SeaweedFS 205 MB, web, Redis and Mailpit under 200 MB together | — |
+| About 2 GB of disk for images | Backend 582 MB, PostgreSQL 625 MB, Qdrant 259 MB, SeaweedFS 205 MB, web and Redis under 200 MB together | — |
 | Network on the first build | Base images, PyPI and npm packages are fetched during `docker build` | — |
 | Free loopback ports | 13000, 18000, 18025 for the presentation stack; 3000, 8000, 8025 for the default stack | — |
 | Debian: membership of the `docker` group | Otherwise wrap each command as `sg docker -c "<command>"` | — |
@@ -52,7 +52,7 @@ python3 scripts/m7_acceptance.py seed            # users, NileTech sales data, d
 python3 scripts/m7_acceptance.py seed-legal      # 3 contracts; exits 0 only if all are ready and searchable
 ```
 
-Open http://localhost:13000 (app) and http://localhost:18025 (Mailpit). After sign-in, the chat header reads **Real model offline** and **Send** is disabled. That is expected since M8 (PR #22/#23): the normal UI is real-model only, and this stack runs the labelled fake double. To type questions on this stack (rehearsal, live demo), serve the automated-test UI build (`VITE_TEST_ALLOW_FAKE_MODEL=true`, badge **FAKE model (test build)**) as the runbook's "Real-model only" section and [demo-script.md](demo-script.md) describe.
+Open http://localhost:13000 (app). After sign-in, the chat header reads **Real model offline** and **Send** is disabled. That is expected since M8 (PR #22/#23): the normal UI is real-model only, and this stack runs the labelled fake double. To type questions on this stack (rehearsal, live demo), serve the automated-test UI build (`VITE_TEST_ALLOW_FAKE_MODEL=true`, badge **FAKE model (test build)**) as the runbook's "Real-model only" section and [demo-script.md](demo-script.md) describe.
 
 To print one user's password (the file is git-ignored, mode 0600; never paste it anywhere):
 
@@ -68,7 +68,7 @@ Pre-flight check that sends no email:
 python3 scripts/smoke_stack.py --api http://localhost:18000 --web http://localhost:13000 --origin http://localhost:13000 --credentials var/m7-acceptance/dev-credentials.json
 ```
 
-Do **not** run `m7_acceptance.py runners` right before presenting. It runs `m6_demo.py`, which leaves an email in Mailpit, and the desktop smoke, which needs `npm install`.
+Do **not** run `m7_acceptance.py runners` right before presenting. It runs `m6_demo.py`, which saves a draft, and the desktop smoke, which needs `npm install`.
 
 ## Path B — default development stack
 
@@ -86,7 +86,7 @@ python3 scripts/dev.py import-business-data
 python3 scripts/m3_demo.py seed          # document corpus, waits for ingestion
 ```
 
-Then open http://localhost:3000, with Mailpit at http://localhost:8025. To use the legal contracts on this path, upload `backend/fixtures/legal/files/*` as `access.admin` with the permissions in `legal.toml`, as the runbook's M5 section describes.
+Then open http://localhost:3000. To use the legal contracts on this path, upload `backend/fixtures/legal/files/*` as `access.admin` with the permissions in `legal.toml`, as the runbook's M5 section describes.
 
 ## Missing prerequisites found
 

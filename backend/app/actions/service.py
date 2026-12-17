@@ -156,7 +156,7 @@ def binding_of(v: store.VersionRow) -> gate.DeliveryBinding | None:
 def current_binding(conn: Any, provider: str, owner: UUID | None) -> gate.DeliveryBinding | None:
     """The binding of a new draft: Gmail binds the connection as it is now."""
 
-    if provider == "mailpit":
+    if provider != "gmail":
         return None
     row = conn.execute(
         grant_sql(
@@ -235,8 +235,8 @@ class ActionService:
             origin=action.origin,
             source_run_id=action.source_run_id,
             source_kind=gate.source_kind(run) if run is not None else "report",
-            provider=version.provider or "mailpit",
-            sender=version.sender_email or _address_of(self.settings.mail_from),
+            provider=version.provider or "draft",
+            sender=version.sender_email,
             version=action.version,
             draft_sha256=version.draft_sha256,
             recipient=RecipientOut(
@@ -542,7 +542,7 @@ class ActionService:
                     version=current.version,
                     approval_id=approval.id,
                     message_id=message_id,
-                    provider=current.provider or "mailpit",
+                    provider=current.provider or "draft",
                 )
                 store.set_action(conn, action.id, status="queued")
                 self._audit(
@@ -705,25 +705,11 @@ class ActionService:
         except BadTimezone as exc:
             raise ActionError(422, "invalid_timezone", "Unknown time zone.") from exc
 
-    def _audit_auto_send(self, conn: Any, ctx: AccessContext, schedule_id: UUID, on: bool) -> None:
-        """The owner's standing approval (or its withdrawal), given in this session."""
-
-        self._audit(
-            conn,
-            ctx,
-            tenant_id=ctx.tenant_id,
-            user_id=ctx.user_id,
-            action="briefing.auto_send",
-            decision="allow" if on else "info",
-            reason="auto_send_approved" if on else "auto_send_withdrawn",
-            details={"schedule_id": str(schedule_id), "session_id": str(ctx.session_id)},
-        )
-
     def create_schedule(
         self, ctx: AccessContext, body: ScheduleCreate, kind_of: Callable[[str], str]
     ) -> ScheduleOut:
         with tenant_transaction(self.engine, ctx.tenant_id, ctx.user_id) as conn:
-            if reason := gate.capability(conn, delivery=body.auto_send):
+            if reason := gate.capability(conn, delivery=False):
                 raise gate_error(reason)
             self._check_question(body.question, kind_of)
             self._check_zone(body.timezone)
@@ -754,7 +740,7 @@ class ActionService:
                 weekdays=body.weekdays,
                 timezone=body.timezone,
                 to_manager=body.to_manager,
-                auto_send=body.auto_send,
+                auto_send=False,
             )
             store.insert_schedule(conn, row)
             self._audit(
@@ -773,8 +759,6 @@ class ActionService:
                     "auto_send": row.auto_send,
                 },
             )
-            if row.auto_send:
-                self._audit_auto_send(conn, ctx, row.id, True)
             saved = store.load_schedule(conn, row.id, ctx.user_id)
             assert saved is not None  # noqa: S101
             return _schedule_out(conn, saved, self.settings)
@@ -827,10 +811,8 @@ class ActionService:
                         datetime.now(UTC), body.run_time, body.weekdays, body.timezone
                     ),
                 )
-            if body.auto_send is not None and body.auto_send != schedule.auto_send:
-                if body.auto_send and (reason := gate.capability(conn, delivery=True)):
-                    raise gate_error(reason)
-                changes["auto_send"] = body.auto_send
+            if schedule.auto_send:
+                changes["auto_send"] = False
             if not changes:
                 raise ActionError(422, "no_changes", "Nothing to change.")
             store.update_schedule(conn, schedule.id, **changes)
@@ -844,8 +826,6 @@ class ActionService:
                 reason="schedule_updated",
                 details={"schedule_id": str(schedule.id), "fields": sorted(changes)},
             )
-            if "auto_send" in changes:
-                self._audit_auto_send(conn, ctx, schedule.id, changes["auto_send"])
             saved = store.load_schedule(conn, schedule.id, ctx.user_id)
             assert saved is not None  # noqa: S101
             return _schedule_out(conn, saved, self.settings)
@@ -948,11 +928,11 @@ def create_draft_in(
     origin: str,
     sender_name: str,
     request_id: str | None,
-    provider: str = "mailpit",
+    provider: str = "draft",
     settings: Settings | None = None,
 ) -> store.ActionRow:
     """Create version 1 of a draft inside the caller's tenant transaction. Used by the
-    API and by scheduled briefings (always Mailpit); never creates an approval."""
+    API and by scheduled briefings (review only); never creates an approval."""
 
     binding = current_binding(conn, provider, mailbox_owner(settings, owner_user_id))
     result = gate.check(
@@ -1095,104 +1075,12 @@ def _insert_draft(
             "draft_sha256": sha,
             "attachment_sha256": pdf.sha256 if pdf is not None else None,
             "attachment_bytes": pdf.size if pdf is not None else None,
-            "provider": binding.provider if binding else "mailpit",
+            "provider": binding.provider if binding else "draft",
         },
     )
     action = store.load_action(conn, action_id)
     assert action is not None  # noqa: S101
     return action
-
-
-@dataclass(frozen=True, slots=True)
-class StandingSend:
-    """The result of an auto-send attempt: queued (``execution_key``) or a reason."""
-
-    execution_key: UUID | None
-    reason: str | None
-
-
-def queue_standing_send(
-    conn: Any,
-    settings: Settings,
-    *,
-    tenant_id: UUID,
-    schedule: store.ScheduleRow,
-    action_id: UUID,
-) -> StandingSend:
-    """Send a scheduled task's new draft without a review, on the owner's standing
-    approval (``auto_send``, given in a signed-in session when the task was saved or
-    edited; ADR 0603). Runs in the scheduler's tenant transaction.
-
-    The same current-state checks as an interactive send run here, under the tenant
-    policy-epoch lock: sender, packs and the mail connector, source access and the
-    recipient's access. The approval row is bound to the schedule instead of a session,
-    is never handed out as a token, and is consumed in this transaction together with the
-    outbox row, so delivery treats it exactly as a consumed session approval."""
-
-    conn.execute(text("SELECT lock_tenant_policy_epoch()"))
-    action = store.load_action(conn, action_id, schedule.owner_user_id, lock=True)
-    if action is None or action.status != "draft":
-        return StandingSend(None, "action_unavailable")
-    current = store.load_version(conn, action.id, action.version)
-    assert current is not None  # noqa: S101
-    result = gate.check(
-        conn,
-        owner_user_id=schedule.owner_user_id,
-        source_run_id=action.source_run_id,
-        recipient_user_id=current.recipient_user_id,
-        delivery=True,
-        expected_source_sha=current.source_sha256,
-        expected_email=current.recipient_email,
-        settings=settings,
-    )
-    if not result.ok:
-        return StandingSend(None, result.reason or "blocked")
-    approval_id = uuid.uuid4()
-    store.insert_approval(
-        conn,
-        approval_id=approval_id,
-        tenant_id=tenant_id,
-        action_id=action.id,
-        version=current.version,
-        draft_sha=current.draft_sha256,
-        actor=schedule.owner_user_id,
-        session_id=None,
-        # Never handed out: nobody can present it to the send endpoint.
-        token_sha=token_hash(secrets.token_urlsafe(32)),
-        ttl_seconds=settings.action_approval_ttl_seconds,
-        schedule_id=schedule.id,
-    )
-    if not store.consume_approval(conn, approval_id):
-        return StandingSend(None, "approval_rejected")
-    key = uuid.uuid4()
-    store.insert_outbox(
-        conn,
-        execution_key=key,
-        tenant_id=tenant_id,
-        action_id=action.id,
-        version=current.version,
-        approval_id=approval_id,
-        message_id=f"<{key}@{settings.mail_message_id_domain}>",
-    )
-    store.set_action(conn, action.id, status="queued")
-    record_audit_event(
-        conn,
-        request_id=None,
-        tenant_id=tenant_id,
-        user_id=schedule.owner_user_id,
-        event_type="action.email",
-        action="email.send",
-        decision="allow",
-        reason="queued_auto_send",
-        details={
-            "action_id": str(action.id),
-            "approval_id": str(approval_id),
-            "schedule_id": str(schedule.id),
-            "execution_key": str(key),
-            "version": current.version,
-        },
-    )
-    return StandingSend(key, None)
 
 
 def _delivery(outbox: store.OutboxRow | None) -> DeliveryOut | None:
@@ -1204,20 +1092,12 @@ def _delivery(outbox: store.OutboxRow | None) -> DeliveryOut | None:
         status=outbox.status,
         status_reason=outbox.status_reason,
         attempts=outbox.attempts,
-        smtp_accepted_at=outbox.smtp_accepted_at,
         confirmed_at=outbox.confirmed_at,
         uncertain_since=outbox.uncertain_since,
-        mailpit_id=outbox.mailpit_id,
         provider=outbox.provider,
         provider_message_id=outbox.provider_message_id,
         provider_accepted_at=outbox.provider_accepted_at,
     )
-
-
-def _address_of(mail_from: str) -> str:
-    from email.utils import parseaddr  # noqa: PLC0415
-
-    return parseaddr(mail_from)[1] or mail_from
 
 
 def rule_text(s: store.ScheduleRow) -> str:
@@ -1272,7 +1152,7 @@ def _schedule_out(conn: Any, s: store.ScheduleRow, settings: Settings | None = N
         weekdays=s.weekdays,
         timezone=s.timezone,
         rule=rule_text(s),
-        auto_send=s.auto_send,
+        auto_send=False,
         next_run_at=s.next_run_at,
         active=s.active,
         created_at=s.created_at,
