@@ -120,6 +120,7 @@ def test_published_openapi_matches_app() -> None:
         "/api/v1/admin/integrations",
         "/api/v1/admin/integrations/policies",
         "/api/v1/admin/integrations/sources",
+        "/api/v1/admin/integrations/{provider}/switch",
         "/api/v1/admin/integrations/sources/{source_id}",
         "/api/v1/admin/integrations/slack-mappings",
         "/api/v1/admin/integrations/slack-mappings/{user_id}",

@@ -170,6 +170,46 @@ def test_everything_is_off_by_default(h: H) -> None:
     assert not h.fake.requests  # nothing reached any provider
 
 
+def test_card_switch_is_operator_only_seeds_defaults_once_and_keeps_policies(h: H) -> None:
+    switch = "/api/v1/admin/integrations/odoo/switch"
+    r = h.client.put(switch, json={"enabled": True}, headers=auth(h.token(FINANCE)))
+    assert (r.status_code, code(r)) == (403, "forbidden")
+    r = h.client.put(
+        switch,
+        json={"enabled": True, "tenant_id": h.tenant("isolation-test")},
+        headers=auth(h.token(OPERATOR)),
+    )
+    assert r.status_code == 422
+
+    on = h.admin("PUT", "/odoo/switch", {"enabled": True})
+    assert on["seeded_policies"] == ["odoo.read_sales_orders", "odoo.read_invoices"]
+    policies = {p["operation"]: p for p in h.admin("GET", "")["policies"]}
+    assert policies["odoo.read_invoices"]["allowed_groups"] == ["finance-team"]
+    assert policies["odoo.read_invoices"]["enabled"] is True
+    assert "all-staff" not in policies["odoo.read_sales_orders"]["allowed_groups"]
+    status = h.client.get(f"{BASE}/odoo/status", headers=auth(h.token(FINANCE))).json()
+    assert status["tenant_enabled"] is True and status["state"] != "disabled"
+    # The other tenant is untouched.
+    other = h.client.get(f"{BASE}/odoo/status", headers=auth(h.token(OTHER))).json()
+    assert other["state"] == "disabled"
+
+    # An operator's narrower policy survives off/on; nothing is re-seeded.
+    h.policy("odoo.read_invoices", ["finance-team"], enabled=False)
+    assert h.admin("PUT", "/odoo/switch", {"enabled": False})["enabled"] is False
+    r = h.preview(FINANCE, "odoo", INVOICES)
+    assert (r.status_code, code(r)) == (403, "disabled")
+    assert h.admin("PUT", "/odoo/switch", {"enabled": True})["seeded_policies"] == []
+    policies = {p["operation"]: p for p in h.admin("GET", "")["policies"]}
+    assert policies["odoo.read_invoices"]["enabled"] is False
+    events = owner_exec(
+        h.db,
+        "SELECT count(*) FROM audit_events WHERE action = 'integration.switch' AND tenant_id = :t",
+        {"t": h.tenant("niletech")},
+    ).scalar_one()
+    assert events == 3
+    assert not h.fake.requests
+
+
 def test_requests_cannot_name_identity_or_unknown_fields(h: H) -> None:
     setup_odoo(h)
     for extra in (

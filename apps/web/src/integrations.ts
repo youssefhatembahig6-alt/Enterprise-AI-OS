@@ -120,6 +120,10 @@ export const integrations = {
     request<{ source_id: string; document: string; label: string }[]>(`${base}/google_docs/documents`, {}, token),
   compareDocument: (token: string, run: string, source_id: string) =>
     post<DocsCheck>(`/api/v1/consultant/runs/${encodeURIComponent(run)}/google-docs`, token, { source_id }),
+  /** Operators only: turn one provider on or off for the whole workspace. */
+  setSwitch: (token: string, provider: Provider, enabled: boolean) =>
+    request<{ provider: Provider; enabled: boolean; seeded_policies: Operation[] }>(
+      `/api/v1/admin/integrations/${provider}/switch`, { method: "PUT", body: JSON.stringify({ enabled }) }, token),
   selectDocument: (token: string, document: string, label: string) =>
     post<{ source_id: string }>(`${base}/google_docs/documents`, token, { document, label }),
 };
@@ -145,7 +149,7 @@ export function cardView(status: ProviderStatus | undefined): CardView {
   const actions: CardView["actions"] = [];
   switch (status.state) {
     case "disabled":
-      return { label: "Off", tone: "muted", detail: "Not enabled for this workspace.", actions };
+      return { label: "Off", tone: "muted", detail: status.can_manage ? "Turn it on to let allowed staff use it." : "Not enabled for this workspace.", actions };
     case "denied":
       return { label: "No access", tone: "muted", detail: "Ask an administrator for access.", actions };
     case "setup_needed":
