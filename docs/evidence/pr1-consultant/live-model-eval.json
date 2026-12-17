@@ -1,0 +1,236 @@
+[
+ {
+  "case": "A Riyadh",
+  "user": "executive-reader",
+  "seconds": 156.5,
+  "outcome": "published",
+  "status": "conditional",
+  "preferred": "Phase recruitment",
+  "authored_by": "model",
+  "recommendation": "Given the budget constraints, the phased recruitment option is more feasible and aligns with the approved budget. The full expansion exceeds the budget, making it less viable.",
+  "calculations": [
+   [
+    "Full expansion exceeds the approved budget by USD 150,000",
+    "150000.00"
+   ],
+   [
+    "Phased expansion leaves USD 80,000 of the approved budget",
+    "80000.00"
+   ],
+   [
+    "Phased expansion saves USD 230,000 compared with Full expansion",
+    "230000.00"
+   ]
+  ],
+  "missing": [
+   "the cost (or saving) of “postpone the project”",
+   "the expected revenue or benefit of each option"
+  ],
+  "arabic": false,
+  "arabic_recommendation": null,
+  "citations": 6,
+  "rejections": [
+   {
+    "why": [
+     "reply with one JSON object only"
+    ],
+    "stage": "consult_review",
+    "attempt": 0
+   },
+   {
+    "why": [
+     "reply with one JSON object only"
+    ],
+    "stage": "consult_review",
+    "attempt": 1
+   }
+  ]
+ },
+ {
+  "case": "B Discount",
+  "user": "sales-reader",
+  "seconds": 62.6,
+  "outcome": "published",
+  "status": "conditional",
+  "preferred": null,
+  "authored_by": "model",
+  "recommendation": "Offering a discount requires approval from VP Sales and the CFO, as a 25% discount falls within the 'Above 20% up to 30% — VP Sales and the CFO' tier.",
+  "calculations": [],
+  "missing": [
+   "the deal's cost and margin, to judge whether the discount is profitable"
+  ],
+  "arabic": false,
+  "arabic_recommendation": null,
+  "citations": 7,
+  "rejections": [
+   {
+    "stage": "frame",
+    "dropped": [
+     "alternative",
+     "alternative"
+    ]
+   },
+   {
+    "why": [
+     "reply with one JSON object only"
+    ],
+    "stage": "consult_review",
+    "attempt": 0
+   },
+   {
+    "why": [
+     "reply with one JSON object only"
+    ],
+    "stage": "consult_review",
+    "attempt": 1
+   }
+  ]
+ },
+ {
+  "case": "C Historical",
+  "user": "finance-reader",
+  "seconds": 58.4,
+  "outcome": "published",
+  "status": "conditional",
+  "preferred": null,
+  "authored_by": "model",
+  "recommendation": "The net sales increased by 11% from Q1 to Q2 2026. Consider the reasons behind the increase before deciding on the next step.",
+  "calculations": [
+   [
+    "Net sales change from Q1 2026 to Q2 2026: +11%",
+    "11.0"
+   ]
+  ],
+  "missing": [
+   "the causes of the change (the sales data records what happened, not why)"
+  ],
+  "arabic": false,
+  "arabic_recommendation": null,
+  "citations": 0,
+  "rejections": [
+   {
+    "stage": "frame",
+    "dropped": [
+     "alternative"
+    ]
+   },
+   {
+    "why": [
+     "reply with one JSON object only"
+    ],
+    "stage": "consult_review",
+    "attempt": 0
+   },
+   {
+    "why": [
+     "reply with one JSON object only"
+    ],
+    "stage": "consult_review",
+    "attempt": 1
+   }
+  ]
+ },
+ {
+  "case": "D Insufficient",
+  "user": "executive-reader",
+  "seconds": 61.3,
+  "outcome": "published",
+  "status": "insufficient_evidence",
+  "preferred": null,
+  "authored_by": "model",
+  "recommendation": "The investment decision lacks sufficient evidence due to missing data on expected revenue, total costs, and market demand.",
+  "calculations": [],
+  "missing": [
+   "expected revenue",
+   "total costs",
+   "market demand"
+  ],
+  "arabic": false,
+  "arabic_recommendation": null,
+  "citations": 6,
+  "rejections": [
+   {
+    "why": [
+     "reply with one JSON object only"
+    ],
+    "stage": "consult_review",
+    "attempt": 0
+   },
+   {
+    "why": [
+     "reply with one JSON object only"
+    ],
+    "stage": "consult_review",
+    "attempt": 1
+   }
+  ]
+ },
+ {
+  "case": "E Restricted",
+  "user": "sales-reader",
+  "seconds": 59.4,
+  "outcome": "published",
+  "status": "conditional",
+  "preferred": "Phase recruitment",
+  "authored_by": "model",
+  "recommendation": "Based on available data, phased recruitment is the most cost-effective option compared to full expansion. However, the decision should consider the approved budget and expected revenue.",
+  "calculations": [
+   [
+    "Phased expansion saves USD 230,000 compared with Full expansion",
+    "230000.00"
+   ]
+  ],
+  "missing": [
+   "the approved budget or another spending limit",
+   "the cost (or saving) of “postpone the project”",
+   "the expected revenue or benefit of each option"
+  ],
+  "arabic": false,
+  "arabic_recommendation": null,
+  "citations": 1,
+  "rejections": [
+   {
+    "why": [
+     "evidence_ids must be ids from the data block"
+    ],
+    "stage": "consult_judge",
+    "attempt": 0
+   }
+  ]
+ },
+ {
+  "case": "F Egyptian Arabic",
+  "user": "executive-reader",
+  "seconds": 83.7,
+  "outcome": "published",
+  "status": "conditional",
+  "preferred": "Open the Riyadh branch now",
+  "authored_by": "model",
+  "recommendation": "Based on the approved decision and the chosen option, the company should proceed with opening the Riyadh branch as planned.",
+  "calculations": [],
+  "missing": [
+   "the cost (or saving) of “open the Riyadh branch now”",
+   "the cost (or saving) of “postpone the matter”",
+   "the expected revenue or benefit of each option"
+  ],
+  "arabic": true,
+  "arabic_recommendation": "بناءً على القرار المعتمد والخيار المختار، يجب أن تقوم الشركة بفتح فرع الرياض كما كان مخططًا.",
+  "citations": 9,
+  "rejections": [
+   {
+    "why": [
+     "reply with one JSON object only"
+    ],
+    "stage": "consult_review",
+    "attempt": 0
+   },
+   {
+    "why": [
+     "reply with one JSON object only"
+    ],
+    "stage": "consult_review",
+    "attempt": 1
+   }
+  ]
+ }
+]
