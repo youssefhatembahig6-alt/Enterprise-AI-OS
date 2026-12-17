@@ -366,6 +366,8 @@ class FakeProviders:
     )
     # Jira account IDs that cannot see the restricted issue NT-3.
     jira_restricted: set[str] = field(default_factory=set)
+    # Issue keys hidden from every account (issue security set after a read).
+    jira_hidden: set[str] = field(default_factory=set)
     # Atlassian 3LO doubles: one-use authorization codes (code -> account ID), current
     # rotating refresh tokens (token -> account ID), the sites the grant reaches, the
     # scopes granted, and /me answers that differ from the token's account.
@@ -481,10 +483,12 @@ class FakeProviders:
             wanted = json.loads(request.content or b"{}").get("allfields") or []
             known = set(rows[0]) | {"invoice_origin"}
             return httpx.Response(200, json={f: {"type": "char"} for f in wanted if f in known})
-        if method != "search_read":
+        if method not in ("search_read", "search_count"):
             return httpx.Response(403, json={"name": "odoo.exceptions.AccessError"})
         body = json.loads(request.content or b"{}")
         rows = [r for r in rows if _matches(r, body.get("domain", []))]
+        if method == "search_count":
+            return httpx.Response(200, json=len(rows))
         rows.sort(key=lambda r: r["id"])
         offset = int(body.get("offset", 0))
         limit = int(body.get("limit", 80))
@@ -557,8 +561,28 @@ class FakeProviders:
         jql = params.get("jql", "")
         every = _jira_issues() if cloud == JIRA_CLOUD_ID else _other_site_issues()
         issues = [i for i in every if f'"{i["key"].split("-")[0]}"' in jql]
+        if self.jira_hidden:
+            issues = [i for i in issues if i["key"] not in self.jira_hidden]
         if account in self.jira_restricted:
-            issues = [i for i in issues if i["key"] != "NT-3"]
+            # Like Jira: the hidden issue is absent, and so are links that point to it.
+            issues = [
+                {
+                    **i,
+                    "fields": {
+                        **i["fields"],
+                        "issuelinks": [
+                            link
+                            for link in i["fields"].get("issuelinks") or []
+                            if (link.get("inwardIssue") or link.get("outwardIssue") or {}).get(
+                                "key"
+                            )
+                            != "NT-3"
+                        ],
+                    },
+                }
+                for i in issues
+                if i["key"] != "NT-3"
+            ]
         if 'statusCategory != "Done"' in jql:
             issues = [i for i in issues if i["fields"]["status"]["statusCategory"]["key"] != "done"]
         if 'statusCategory = "Done"' in jql:

@@ -41,6 +41,7 @@ from app.integrations.contracts import (
     ConnectionState,
     DocsReadRequest,
     Evidence,
+    JiraSearchRequest,
     Operation,
     Outcome,
     Provider,
@@ -52,6 +53,7 @@ from app.integrations.contracts import (
 )
 from app.integrations.jira_oauth import JiraConnect, JiraUnavailable
 from app.integrations.policy import (
+    REMOTE_ACCESS,
     Denied,
     Grant,
     authorize,
@@ -67,6 +69,7 @@ from app.integrations.secrets import (
     aad,
     static_credential,
 )
+from app.integrations.web_screen import ScreenIncomplete, private_names, screen
 from app.repositories.audit import record_audit_event
 from app.security.context import AccessContext
 
@@ -75,6 +78,11 @@ logger = logging.getLogger("eaios.integrations")
 EVIDENCE_TTL = timedelta(hours=12)
 # v1: sensitive external results are session-only (never in history, exports or tasks).
 SESSION_ONLY = frozenset(Provider)
+# Providers that decide access themselves (sharing, issue security, channel membership):
+# local state cannot see a remote removal, so their stored evidence is shown again only
+# after the provider confirms it (``reverify``); see ``policy.REMOTE_ACCESS``.
+EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+_ISSUE_KEY = re.compile(r"[A-Z][A-Z0-9]{1,9}-\d{1,9}")
 MAX_CONCURRENT_PER_TENANT = 2
 
 
@@ -99,6 +107,7 @@ _DENIAL_MESSAGES = {
     "query_unsafe": "This query may contain private information and was kept local.",
     "quota_exhausted": "The search budget for today is used up.",
     "query_check_unavailable": "The query could not be checked, so it was not sent.",
+    "approval_used": "This approval was already used. Approve the query again.",
     "user_rate_limited": "You have reached the hourly search limit.",
     "busy": "Other connector reads are running. Try again in a moment.",
     "changed_during_read": "Access changed while reading. Nothing from this read is shown.",
@@ -110,66 +119,8 @@ def denied(code: str) -> IntegrationError:
     return IntegrationError(403, code, _DENIAL_MESSAGES.get(code, "Access denied."))
 
 
-# The web search screen (consultant PR 6). A query leaves only if it carries nothing
-# private: the employee approves the exact text, and this screen refuses it if it
-# contains any of these, whatever the approval.
-_UNSAFE_QUERY = [
-    re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+"),  # email
-    re.compile(r"(?i)\b(?:https?://|www\.|ftp://)"),  # URLs
-    re.compile(r"(?i)\b[a-z0-9-]+\.(?:local|internal|corp|lan|intranet|localhost)\b"),
-    re.compile(r"(?i)\blocalhost\b"),
-    re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b"),  # IPv4
-    re.compile(r"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b"),  # UUID
-    re.compile(
-        r"[\d\u0660-\u0669][\d\u0660-\u0669,.\s]{4,}[\d\u0660-\u0669]"
-    ),  # long numbers: amounts, IDs, phones
-    re.compile(
-        r"(?i)(?:usd|eur|sar|egp|aed|gbp|\$|€|£|ريال|جنيه|دولار)\s?[\d\u0660-\u0669]"
-    ),  # money
-    re.compile(
-        r"(?i)[\d\u0660-\u0669][\d\u0660-\u0669.,]*\s?(?:k|m|bn|mn|million|billion|thousand|مليون|ألف)\b"
-    ),
-    re.compile(r"(?i)[\d\u0660-\u0669]\s?(?:usd|eur|sar|egp|aed|gbp|ريال|جنيه|دولار)"),
-    re.compile(
-        r"(?i)\b(?:password|passwd|secret|token|bearer|api[_ -]?key|private key|"
-        r"xox[abpr]-|tvly-|sk-[a-z0-9]|ghp_|akia[0-9a-z]{4})"
-    ),
-    re.compile(r"\b[A-Z][A-Z0-9]{1,9}-\d+\b"),  # issue keys (NT-1)
-    re.compile(r"\b[CUWGT][A-Z0-9]{8,12}\b"),  # Slack IDs
-    re.compile(r"(?i)\b(?:INV|RINV|BILL|S)/?\d{2,}"),  # invoice and order numbers
-    re.compile(r"(?i)\b(?:confidential|internal only|restricted)\b"),
-]
-
-
-def unsafe_query(query: str, private_terms: tuple[str, ...]) -> bool:
-    lowered = query.lower()
-    if any(p.search(query) for p in _UNSAFE_QUERY):
-        return True
-    return any(term and len(term) >= 3 and term.lower() in lowered for term in private_terms)
-
-
-def private_terms(conn: Connection, ctx: Caller) -> tuple[str, ...]:
-    """Names this tenant must not send to a search provider: the tenant, its people and
-    its customers (read now, under the tenant's row-level security)."""
-
-    terms = [ctx.tenant_slug, ctx.tenant_name, ctx.email, ctx.display_name]
-    rows = conn.execute(
-        text("SELECT email, display_name FROM users ORDER BY email LIMIT 2000")
-    ).all()
-    for row in rows:
-        terms += [str(row.email), str(row.email).split("@")[0], str(row.display_name or "")]
-    try:
-        with conn.begin_nested():
-            terms += [
-                str(name)
-                for name in conn.execute(
-                    text("SELECT name FROM sales_customers ORDER BY name LIMIT 5000")
-                ).scalars()
-            ]
-    except Exception as exc:
-        raise Denied("query_check_unavailable") from exc
-    # A first name alone is too common to block; a full name or a company name is not.
-    return tuple(t.strip() for t in terms if t and (" " in t.strip() or len(t.strip()) >= 6))
+WEB_APPROVAL_TTL = timedelta(minutes=10)
+WEB_DESTINATION = "api.tavily.com"
 
 
 class Caller(Protocol):
@@ -778,6 +729,9 @@ class IntegrationService:
     ) -> dict[str, Any]:
         model = REQUEST_MODELS[provider]
         request = model.model_validate(body)
+        if isinstance(request, WebSearchRequest):
+            # A preview spends only a preview approval, whatever the body says.
+            request = request.model_copy(update={"purpose": "preview"})
         operation = Operation(request.operation)  # type: ignore[attr-defined]
         return self.read(ctx, operation, request)
 
@@ -845,7 +799,14 @@ class IntegrationService:
                     detail_code="changed_during_read",
                 )
             items = (
-                [{"hash": item.content_hash(), "url": item.locator.url} for item in result.evidence]
+                [
+                    {
+                        "hash": item.content_hash(),
+                        "url": item.locator.url,
+                        "ref": item.locator.object_ref,
+                    }
+                    for item in result.evidence
+                ]
                 if verify_only
                 else self._store_evidence(conn, ctx, provider, operation, grant, result.evidence)
             )
@@ -924,18 +885,77 @@ class IntegrationService:
                 {"provider": OPERATION_PROVIDER_LOOKUP[operation].value},
             )
 
-    def _check_web(self, conn: Connection, ctx: Caller, request: WebSearchRequest) -> None:
-        if request.approved_query_sha256 != query_digest(request.query):
-            raise Denied("query_not_approved")
-        if unsafe_query(request.query, private_terms(conn, ctx)):
+    # -- web search approvals (Codex review) ---------------------------------------------
+
+    def _screen_web(self, conn: Connection, ctx: Caller, query: str) -> None:
+        try:
+            names = private_names(conn, ctx.tenant_slug, ctx.tenant_name)
+        except ScreenIncomplete as exc:
+            raise Denied("query_check_unavailable") from exc
+        names += [ctx.email, ctx.display_name]
+        if screen(query, names).reason is not None:
             raise Denied("query_unsafe")
-        day = conn.execute(
-            text(
-                "SELECT count(*) FROM integration_usage WHERE provider = 'web_search'"
-                " AND used_at > now() - interval '1 day'"
-            ),
-        ).scalar_one()
-        if day >= self.settings.web_search_daily_tenant_budget:
+
+    def approve_web(self, ctx: AccessContext, query: str, purpose: str) -> dict[str, Any]:
+        """Record the employee's consent to send exactly ``query`` to Tavily once.
+
+        Refused before anything is stored when the employee may not search, the query is
+        not safe to send, or today's budget is used up. The text itself is not stored."""
+
+        text_ = " ".join(query.split())
+        now = self.clock()
+        try:
+            with self._tx(ctx) as conn:
+                authorize(conn, ctx.user_id, Operation.WEB_SEARCH)
+                self._screen_web(conn, ctx, text_)
+                used, budget = self._web_quota(conn, ctx)
+                approval = uuid.uuid4()
+                conn.execute(
+                    text(
+                        "INSERT INTO integration_web_approvals (id, tenant_id, user_id,"
+                        " query_sha256, provider, destination, purpose, created_at, expires_at)"
+                        " VALUES (:id, :t, :u, :h, 'web_search', :d, :p, :now, :exp)"
+                    ),
+                    {
+                        "id": approval,
+                        "t": ctx.tenant_id,
+                        "u": ctx.user_id,
+                        "h": query_digest(text_),
+                        "d": WEB_DESTINATION,
+                        "p": purpose,
+                        "now": now,
+                        "exp": now + WEB_APPROVAL_TTL,
+                    },
+                )
+                self._audit(conn, ctx, "web.search", "allow", "approved", {"purpose": purpose})
+        except Denied as exc:
+            self._deny_audit(ctx, Operation.WEB_SEARCH, exc.code)
+            raise denied(exc.code) from exc
+        return {
+            "approval_id": str(approval),
+            "query": text_,
+            "provider": "Tavily",
+            "destination": WEB_DESTINATION,
+            "credits": 1,
+            "purpose": purpose,
+            "expires_at": (now + WEB_APPROVAL_TTL).isoformat(),
+            "used_today": used,
+            "daily_budget": budget,
+        }
+
+    def _web_quota(self, conn: Connection, ctx: Caller) -> tuple[int, int]:
+        """Tenant day and user hour counts, refused when either limit is reached."""
+
+        budget = self.settings.web_search_daily_tenant_budget
+        day = int(
+            conn.execute(
+                text(
+                    "SELECT count(*) FROM integration_usage WHERE provider = 'web_search'"
+                    " AND used_at > now() - interval '1 day'"
+                ),
+            ).scalar_one()
+        )
+        if day >= budget:
             raise Denied("quota_exhausted")
         hour = conn.execute(
             text(
@@ -946,6 +966,46 @@ class IntegrationService:
         ).scalar_one()
         if hour >= self.settings.web_search_hourly_user_limit:
             raise Denied("user_rate_limited")
+        return day, budget
+
+    def _check_web(self, conn: Connection, ctx: Caller, request: WebSearchRequest) -> None:
+        """Before the one outbound call: screen again, then, serialized per tenant across
+        every worker (transaction advisory lock), check quota, consume the approval and
+        reserve the quota slot in the same transaction. A failure rolls all of it back; a
+        success commits both before Tavily is called, so a reused, concurrent, edited,
+        expired or another user's approval never reaches the network."""
+
+        conn.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+            {"k": f"web_search:{ctx.tenant_id}"},
+        )
+        self._screen_web(conn, ctx, request.query)
+        self._web_quota(conn, ctx)
+        consumed = conn.execute(
+            text(
+                "UPDATE integration_web_approvals SET consumed_at = clock_timestamp()"
+                " WHERE id = :id AND user_id = :u AND provider = 'web_search'"
+                " AND destination = :d AND purpose = :p AND query_sha256 = :h"
+                " AND consumed_at IS NULL AND expires_at > :now RETURNING id"
+            ),
+            {
+                "id": request.approval_id,
+                "u": ctx.user_id,
+                "d": WEB_DESTINATION,
+                "p": request.purpose,
+                "h": query_digest(" ".join(request.query.split())),
+                "now": self.clock(),
+            },
+        ).first()
+        if consumed is None:
+            used = conn.execute(
+                text(
+                    "SELECT 1 FROM integration_web_approvals WHERE id = :id AND user_id = :u"
+                    " AND consumed_at IS NOT NULL"
+                ),
+                {"id": request.approval_id, "u": ctx.user_id},
+            ).first()
+            raise Denied("approval_used" if used else "query_not_approved")
         conn.execute(
             text(
                 "INSERT INTO integration_usage (tenant_id, user_id, provider)"
@@ -979,9 +1039,10 @@ class IntegrationService:
                 text(
                     "INSERT INTO integration_evidence (id, tenant_id, user_id, provider, operation,"
                     " connection_id, generation, source_id, object_ref, locator, content_hash,"
-                    " classification, evidence_kind, observed_at, session_only, expires_at)"
+                    " classification, evidence_kind, observed_at, session_only, expires_at,"
+                    " verified_at)"
                     " VALUES (:id, :t, :u, :p, :o, :c, :g, :s, :r, CAST(:l AS jsonb), :h, :cl,"
-                    " :k, :at, :so, :exp)"
+                    " :k, :at, :so, :exp, :now)"
                 ),
                 {
                     "id": evidence_id,
@@ -1000,6 +1061,7 @@ class IntegrationService:
                     "at": item.observed_at,
                     "so": provider in SESSION_ONLY,
                     "exp": now + EVIDENCE_TTL,
+                    "now": now,
                 },
             )
             out.append(_evidence_view(evidence_id, item, classification))
@@ -1014,6 +1076,145 @@ class IntegrationService:
             Provider.ODOO: item.locator.detail.get("company_id", ""),
         }.get(provider)
         return grant.sources.get(ref) if ref else None
+
+    # -- remote re-verification (Codex review) ------------------------------------------
+
+    def reverify(self, ctx: Caller, evidence_ids: list[str]) -> str | None:
+        """Ask each remote-access provider whether the owner may still see the objects
+        behind stored evidence, before a stored brief is replayed or opened.
+
+        Confirmed evidence gets ``verified_at = now``; anything refused, unreachable or
+        failing gets the epoch, so ``evidence_still_allowed`` hides it at once (also on a
+        timeout). Returns None when everything was confirmed, else the first reason."""
+
+        wanted = sorted({str(i) for i in evidence_ids})
+        if not wanted:
+            return None
+        with self._tx(ctx) as conn:
+            rows = conn.execute(
+                text(
+                    "SELECT id, provider, operation, object_ref, source_id, locator"
+                    " FROM integration_evidence WHERE id = ANY(CAST(:ids AS uuid[]))"
+                    " AND user_id = :u AND provider = ANY(:p)"
+                ),
+                {"ids": wanted, "u": ctx.user_id, "p": sorted(p.value for p in REMOTE_ACCESS)},
+            ).all()
+        by_provider: dict[Provider, list[Any]] = {}
+        for row in rows:
+            by_provider.setdefault(Provider(row.provider), []).append(row)
+        first: str | None = None
+        for provider, group in by_provider.items():
+            try:
+                verdicts = self._remote_check(ctx, provider, group)
+            except Exception:
+                logger.warning("evidence_reverify_failed", extra={"provider": provider.value})
+                verdicts = {row.id: "unavailable" for row in group}
+            self._mark_verified(ctx, verdicts)
+            for row in group:
+                reason = verdicts.get(row.id, "unverified")
+                if reason is not None and first is None:
+                    first = reason
+        return first
+
+    def _mark_verified(self, ctx: Caller, verdicts: dict[Any, str | None]) -> None:
+        ok = [str(i) for i, reason in verdicts.items() if reason is None]
+        bad = [str(i) for i, reason in verdicts.items() if reason is not None]
+        with self._tx(ctx) as conn:
+            for ids, at in ((ok, self.clock()), (bad, EPOCH)):
+                if ids:
+                    conn.execute(
+                        text(
+                            "UPDATE integration_evidence SET verified_at = :at"
+                            " WHERE id = ANY(CAST(:ids AS uuid[])) AND user_id = :u"
+                        ),
+                        {"at": at, "ids": ids, "u": ctx.user_id},
+                    )
+
+    def _remote_check(
+        self, ctx: Caller, provider: Provider, rows: list[Any]
+    ) -> dict[Any, str | None]:
+        """Per evidence row: None when the provider confirms access now, else a reason.
+        A provider without a remote check here fails closed."""
+
+        check = {
+            Provider.GOOGLE_DOCS: self._docs_still_shared,
+            Provider.JIRA: self._jira_issues_visible,
+            Provider.SLACK: self._slack_still_member,
+        }.get(provider)
+        if check is None:
+            return {row.id: "no_remote_check" for row in rows}
+        return check(ctx, rows)
+
+    def _slack_still_member(self, ctx: Caller, rows: list[Any]) -> dict[Any, str | None]:
+        """Membership, identity, workspace and channel eligibility can all change at Slack
+        without any change here: the full eligibility check runs again (fail closed)."""
+
+        with self._tx(ctx) as conn:
+            try:
+                grant = authorize(conn, ctx.user_id, Operation.SLACK_HISTORY)
+            except Denied as exc:
+                return {row.id: exc.code for row in rows}
+            credential = self._credential(conn, Provider.SLACK, grant.connection)
+        reason = self._slack_eligible(ctx, grant, credential)
+        return {row.id: reason for row in rows}
+
+    def _jira_issues_visible(self, ctx: Caller, rows: list[Any]) -> dict[Any, str | None]:
+        """Each stored issue must still be returned to this user's own grant by a fixed
+        ``key in (...)`` search over allowlisted projects (no stored text is trusted)."""
+
+        keys = sorted({row.object_ref for row in rows if _ISSUE_KEY.fullmatch(row.object_ref)})
+        out: dict[Any, str | None] = {
+            row.id: "invalid_reference" for row in rows if row.object_ref not in keys
+        }
+        visible: set[str] = set()
+        reason: str | None = None
+        for start in range(0, len(keys), 20):
+            chunk = tuple(keys[start : start + 20])
+            projects = tuple(sorted({k.split("-")[0] for k in chunk}))[:3]
+            try:
+                result = self.read(
+                    ctx,
+                    Operation.JIRA_SEARCH,
+                    JiraSearchRequest(projects=projects, issue_keys=chunk, limit=20),
+                    verify_only=True,
+                )
+            except IntegrationError as exc:
+                reason = exc.code
+                break
+            if result["outcome"] not in ("ok", "empty"):
+                reason = str(result["outcome"])
+                break
+            visible |= {str(e["ref"]) for e in result["evidence"]}
+        for row in rows:
+            if row.id in out:
+                continue
+            if reason is not None:
+                out[row.id] = reason
+            else:
+                out[row.id] = None if row.object_ref in visible else "issue_not_visible"
+        return out
+
+    def _docs_still_shared(self, ctx: Caller, rows: list[Any]) -> dict[Any, str | None]:
+        out: dict[Any, str | None] = {}
+        for document in sorted({row.object_ref for row in rows}):
+            mine = [row for row in rows if row.object_ref == document]
+            source = next((row.source_id for row in mine if row.source_id), None)
+            try:
+                result = self.read(
+                    ctx,
+                    Operation.DOCS_READ,
+                    DocsReadRequest(document=document, source_ids=(source,) if source else ()),
+                    verify_only=True,
+                )
+                reason = (
+                    None
+                    if result["outcome"] in ("ok", "empty", "truncated")
+                    else str(result["outcome"])
+                )
+            except IntegrationError as exc:
+                reason = exc.code
+            out.update({row.id: reason for row in mine})
+        return out
 
     def recheck_evidence(self, ctx: Caller, evidence_id: UUID) -> dict[str, Any]:
         """Before a citation opens: is this evidence still the caller's to see?"""
@@ -1050,13 +1251,6 @@ class IntegrationService:
                 v[0] for v in grant.sources.values()
             }:
                 return {"state": "revoked", "reason": "source_removed"}
-            if row.provider == Provider.SLACK.value:
-                credential = self._credential(conn, Provider.SLACK, grant.connection)
-        if row.provider == Provider.SLACK.value:
-            # Membership and identity can change at Slack without any change here.
-            reason = self._slack_eligible(ctx, grant, credential)
-            if reason is not None:
-                return {"state": "revoked", "reason": reason}
         if row.provider == Provider.GOOGLE_DOCS.value:
             try:
                 current = self.read(
@@ -1066,15 +1260,19 @@ class IntegrationService:
                     verify_only=True,
                 )
             except IntegrationError:
+                self._mark_verified(ctx, {evidence_id: "revoked"})
                 return {"state": "revoked"}
+            readable = current["outcome"] in ("ok", "empty", "truncated")
+            self._mark_verified(ctx, {evidence_id: None if readable else "revoked"})
             for candidate in current["evidence"]:
                 if candidate["hash"] == row.content_hash:
                     return {"state": "valid", "url": candidate["url"]}
-            return {
-                "state": "changed"
-                if current["outcome"] in ("ok", "empty", "truncated")
-                else "revoked"
-            }
+            return {"state": "changed" if readable else "revoked"}
+        if Provider(row.provider) in REMOTE_ACCESS:
+            # Never hand out a stored link before the provider confirms access now.
+            reason = self.reverify(ctx, [str(evidence_id)])
+            if reason is not None:
+                return {"state": "revoked", "reason": reason}
         return {"state": "valid", "url": (row.locator or {}).get("url")}
 
 

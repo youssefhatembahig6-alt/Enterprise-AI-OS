@@ -417,8 +417,8 @@ class ConsultantWorkflow(ReportWorkflow):
             raw = requests_store.load(conn, state["run_id"])
         extra = ConsultantInput.model_validate(raw) if raw else None
         web = (
-            (extra.web_query, extra.web_query_sha256)
-            if extra and extra.web_query and extra.web_query_sha256
+            (extra.web_query, str(extra.web_approval_id))
+            if extra and extra.web_query and extra.web_approval_id
             else None
         )
         external = live.gather(

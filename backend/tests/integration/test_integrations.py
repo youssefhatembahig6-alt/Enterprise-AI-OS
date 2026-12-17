@@ -14,6 +14,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
@@ -100,6 +101,17 @@ class H:
 
     def preview(self, ref: str, provider: str, body: dict[str, Any]) -> Any:
         return self.post(ref, f"/{provider}/preview", body)
+
+    def approve(self, ref: str, query: str, purpose: str = "preview") -> Any:
+        return self.post(ref, "/web_search/approvals", {"query": query, "purpose": purpose})
+
+    def approval(self, ref: str, query: str, purpose: str = "preview") -> str:
+        r = self.approve(ref, query, purpose)
+        assert r.status_code == 200, r.text
+        return str(r.json()["approval_id"])
+
+    def web(self, ref: str, query: str, approval_id: str) -> Any:
+        return self.preview(ref, "web_search", {"query": query, "approval_id": approval_id})
 
 
 INVOICES = {"operation": "odoo.read_invoices", "date_from": "2027-01-01", "date_to": "2027-03-31"}
@@ -436,20 +448,21 @@ def test_web_search_needs_exact_approval_safe_query_and_budget(h: H) -> None:
     assert h.post(OPERATOR, "/web_search/test").json()["ok"] is True
     h.policy("web.search", ["all-staff"])
     query = "Saudi Arabia business registration official guidance"
+    approval = h.approval(FINANCE, query)
+    shown = h.approve(FINANCE, query).json()
+    assert shown["provider"] == "Tavily" and shown["destination"] == "api.tavily.com"
+    assert shown["credits"] == 1 and shown["query"] == query and shown["expires_at"]
+    # The approval covers exactly the approved text: an edit is not approved.
+    assert code(h.web(FINANCE, query + " now", approval)) == "query_not_approved"
+    # A client-made SHA-256 is no longer an approval.
     digest = hashlib.sha256(query.encode()).hexdigest()
-    wrong = h.preview(
-        FINANCE, "web_search", {"query": query + " now", "approved_query_sha256": digest}
-    )
-    assert code(wrong) == "query_not_approved"
+    legacy = h.preview(FINANCE, "web_search", {"query": query, "approved_query_sha256": digest})
+    assert legacy.status_code in (400, 422)
     unsafe_q = "NileTech Riyadh registration"
-    unsafe = h.preview(
-        FINANCE,
-        "web_search",
-        {"query": unsafe_q, "approved_query_sha256": hashlib.sha256(unsafe_q.encode()).hexdigest()},
-    )
-    assert code(unsafe) == "query_unsafe"
+    assert code(h.approve(FINANCE, unsafe_q)) == "query_unsafe"  # nothing stored
+    assert code(h.web(FINANCE, unsafe_q, approval)) == "query_unsafe"
     assert not h.fake.requests  # nothing left the server before approval and screening
-    ok = h.preview(FINANCE, "web_search", {"query": query, "approved_query_sha256": digest})
+    ok = h.web(FINANCE, query, approval)
     assert ok.status_code == 200 and ok.json()["outcome"] == "ok"
     assert {e["kind"] for e in ok.json()["evidence"]} == {"public_lead"}
     (sent,) = h.fake.requests
@@ -457,14 +470,14 @@ def test_web_search_needs_exact_approval_safe_query_and_budget(h: H) -> None:
     assert not sent.query and json.loads(sent.body)["query"] == query
     assert h.fake.web_queries == [query]  # exactly the approved text, nothing added
     assert "niletech" not in (sent.body + str(sent.query)).lower()
-    assert (
-        h.preview(
-            FINANCE, "web_search", {"query": query, "approved_query_sha256": digest}
-        ).status_code
-        == 200
-    )
-    limited = h.preview(FINANCE, "web_search", {"query": query, "approved_query_sha256": digest})
-    assert code(limited) == "user_rate_limited"
+    # Single use: the same approval never sends a second query.
+    assert code(h.web(FINANCE, query, approval)) == "approval_used"
+    assert len(h.fake.requests) == 1
+    second = h.approval(FINANCE, query)
+    assert h.web(FINANCE, query, second).status_code == 200
+    # The hourly limit (2 in this harness) refuses the next approval outright.
+    assert code(h.approve(FINANCE, query)) == "user_rate_limited"
+    assert len(h.fake.web_queries) == 2
 
 
 def test_one_failing_provider_leaves_the_others_usable(h: H) -> None:
@@ -499,7 +512,8 @@ def test_migration_0032_upgrades_and_downgrades_cleanly() -> None:
     tables = "SELECT count(*) FROM information_schema.tables WHERE table_name LIKE 'integration_%'"
     with disposable_database(seed=True, revision="0031_google_workspace") as db:
         migrate(db, "head")
-        assert owner_exec(db, tables).scalar_one() == 7
+        # Seven tables from 0032 and the web search approvals from 0038.
+        assert owner_exec(db, tables).scalar_one() == 8
         owner_exec(
             db,
             "UPDATE tenant_settings SET enabled_connectors ="
@@ -519,7 +533,8 @@ def test_migration_0032_upgrades_and_downgrades_cleanly() -> None:
             with pytest.raises(Exception, match="enabled_connectors_check"):
                 owner_exec(db, "UPDATE tenant_settings SET enabled_connectors = '{odoo}'")
             command.upgrade(config, "head")
-        assert owner_exec(db, tables).scalar_one() == 7
+        # Seven tables from 0032 and the web search approvals from 0038.
+        assert owner_exec(db, tables).scalar_one() == 8
 
 
 def test_web_search_canaries_never_leave_the_server(h: H) -> None:
@@ -542,12 +557,7 @@ def test_web_search_canaries_never_leave_the_server(h: H) -> None:
             "niletech solutions riyadh",
             f"{operator.email.split('@')[0]} profile",
         ):
-            r = h.preview(
-                FINANCE,
-                "web_search",
-                {"query": q, "approved_query_sha256": hashlib.sha256(q.encode()).hexdigest()},
-            )
-            assert code(r) == "query_unsafe", q
+            assert code(h.approve(FINANCE, q)) == "query_unsafe", q
         assert not h.fake.requests and not h.fake.web_queries
     finally:
         owner_exec(h.db, "DELETE FROM sales_customers WHERE name = 'Canary Trading Company'")
@@ -564,7 +574,315 @@ def test_web_search_tenant_daily_quota(h: H, monkeypatch: pytest.MonkeyPatch) ->
         service.settings.model_copy(update={"web_search_daily_tenant_budget": 1}),
     )
     q = "Saudi Arabia commercial registration steps"
-    body = {"query": q, "approved_query_sha256": hashlib.sha256(q.encode()).hexdigest()}
-    assert h.preview(FINANCE, "web_search", body).status_code == 200
-    assert code(h.preview(SALES, "web_search", body)) == "quota_exhausted"
+    early = h.approval(SALES, q)  # approved while budget remained
+    assert h.web(FINANCE, q, h.approval(FINANCE, q)).status_code == 200
+    assert code(h.approve(SALES, q)) == "quota_exhausted"
+    assert code(h.web(SALES, q, early)) == "quota_exhausted"  # rechecked at use
     assert len(h.fake.web_queries) == 1
+
+
+def test_only_one_active_slack_channel_even_under_concurrent_adds(h: H) -> None:
+    """Two operators adding different Slack channels at once: one wins, the other gets
+    one_channel_only; the database index enforces it whatever the timing."""
+
+    import threading
+
+    h.enable("slack")
+    token = auth(h.token(OPERATOR))
+    statuses: list[int] = []
+    barrier = threading.Barrier(2)
+
+    def add(channel: str) -> None:
+        barrier.wait()
+        r = h.client.post(
+            "/api/v1/admin/integrations/sources",
+            json={
+                "provider": "slack",
+                "external_ref": channel,
+                "label": channel,
+                "allowed_groups": ["all-staff"],
+            },
+            headers=token,
+        )
+        statuses.append(r.status_code)
+
+    threads = [threading.Thread(target=add, args=(c,)) for c in ("C0RIYADH001", "C0OTHER0001")]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(30)
+    assert sorted(statuses) == [200, 409]
+    active = owner_exec(
+        h.db,
+        "SELECT count(*) FROM integration_sources WHERE provider = 'slack' AND active"
+        " AND owner_user_id IS NULL AND tenant_id = :t",
+        {"t": h.tenant("niletech")},
+    ).scalar_one()
+    assert active == 1
+    # The invariant holds below the service too: a second direct insert is refused.
+    with pytest.raises(Exception, match="integration_sources_one_slack_channel"):
+        owner_exec(
+            h.db,
+            "INSERT INTO integration_sources (id, tenant_id, provider, object_kind,"
+            " external_ref, label, classification, allowed_groups, created_by)"
+            " SELECT gen_random_uuid(), tenant_id, 'slack', object_kind, 'C0THIRD0001', 'x',"
+            " classification, allowed_groups, created_by FROM integration_sources"
+            " WHERE provider = 'slack' AND tenant_id = :t",
+            {"t": h.tenant("niletech")},
+        )
+
+
+def test_migration_0037_refuses_duplicates_and_round_trips() -> None:
+    from alembic import command
+    from alembic.config import Config
+
+    index = (
+        "SELECT count(*) FROM pg_indexes WHERE indexname = 'integration_sources_one_slack_channel'"
+    )
+    with disposable_database(seed=True, revision="0036_jira_oauth") as db:
+        tenant = db.foundation.tenants["niletech"]
+        creator = next(iter(tenant.users.values())).id
+        for channel in ("C0RIYADH001", "C0OTHER0001"):
+            owner_exec(
+                db,
+                "INSERT INTO integration_sources (id, tenant_id, provider, object_kind,"
+                " external_ref, label, classification, allowed_groups, created_by)"
+                " VALUES (gen_random_uuid(), :t, 'slack', 'channel', :c, :c, 'internal',"
+                " '{all-staff}', :u)",
+                {"t": tenant.id, "c": channel, "u": creator},
+            )
+        with pytest.raises(Exception, match="more than one active Slack channel"):
+            migrate(db, "0037_slack_one_channel")
+        owner_exec(
+            db, "UPDATE integration_sources SET active = false WHERE external_ref = 'C0OTHER0001'"
+        )
+        migrate(db, "0037_slack_one_channel")
+        assert owner_exec(db, index).scalar_one() == 1
+        config = Config("alembic.ini")
+        config.attributes["url"] = db.owner_url
+        with pytest.MonkeyPatch.context() as env:
+            env.setenv("EAIOS_APP_DB_ROLE", db.app_role)
+            env.setenv("EAIOS_REPORT_DB_ROLE", db.report_role)
+            command.downgrade(config, "0036_jira_oauth")
+            assert owner_exec(db, index).scalar_one() == 0
+            command.upgrade(config, "0037_slack_one_channel")
+        assert owner_exec(db, index).scalar_one() == 1
+
+
+# -- web search approvals and screening (Codex review, PR 6) --------------------------------
+
+
+def _web_ready(h: H) -> None:
+    h.enable("web_search")
+    assert h.post(OPERATOR, "/web_search/test").json()["ok"] is True
+    h.policy("web.search", ["all-staff"])
+
+
+def _together(n: int, work: Any) -> list[Any]:
+    import threading
+
+    barrier = threading.Barrier(n)
+    out: list[Any] = [None] * n
+
+    def run(i: int) -> None:
+        barrier.wait()
+        out[i] = work(i)
+
+    threads = [threading.Thread(target=run, args=(i,)) for i in range(n)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(60)
+    return out
+
+
+def test_one_approval_sends_at_most_one_query_even_under_concurrent_replay(h: H) -> None:
+    _web_ready(h)
+    q = "Saudi Arabia commercial registration steps"
+    approval = h.approval(FINANCE, q)
+    token = auth(h.token(FINANCE))
+    body = {"query": q, "approval_id": approval}
+    results = _together(
+        6, lambda _: h.client.post(BASE + "/web_search/preview", json=body, headers=token)
+    )
+    statuses = sorted(r.status_code for r in results)
+    assert statuses == [200, 403, 403, 403, 403, 403], statuses
+    assert {code(r) for r in results if r.status_code == 403} == {"approval_used"}
+    assert h.fake.web_queries == [q]  # exactly one outbound query
+    used = owner_exec(
+        h.db,
+        "SELECT count(*) FROM integration_usage WHERE provider = 'web_search' AND tenant_id = :t",
+        {"t": h.tenant("niletech")},
+    ).scalar_one()
+    assert used == 1
+
+
+def test_tenant_budget_holds_under_concurrent_approved_searches(
+    h: H, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Several workers' requests at once, each with its own valid approval: the per-tenant
+    advisory lock makes the count-and-reserve atomic, so the budget is never exceeded."""
+
+    _web_ready(h)
+    service = h.client.app.state.integrations  # type: ignore[attr-defined]
+    monkeypatch.setattr(
+        service,
+        "settings",
+        service.settings.model_copy(update={"web_search_daily_tenant_budget": 2}),
+    )
+    q = "Riyadh office lease market overview"
+    people = [FINANCE, SALES, "niletech/engineering-reader", FINANCE]
+    approvals = [h.approval(ref, q) for ref in people[:3]]
+    approvals.append(h.approval(FINANCE, q))
+    tokens = [auth(h.token(ref)) for ref in people]
+    results = _together(
+        4,
+        lambda i: h.client.post(
+            BASE + "/web_search/preview",
+            json={"query": q, "approval_id": approvals[i]},
+            headers=tokens[i],
+        ),
+    )
+    ok = [r for r in results if r.status_code == 200]
+    refused = [code(r) for r in results if r.status_code != 200]
+    assert len(ok) == 2 and set(refused) <= {"quota_exhausted", "user_rate_limited"}
+    assert len(h.fake.web_queries) == 2
+
+
+def test_approval_is_bound_to_user_purpose_and_expiry(h: H) -> None:
+    _web_ready(h)
+    q = "Saudi Arabia commercial registration steps"
+    # Another employee cannot use my approval.
+    mine = h.approval(FINANCE, q)
+    assert code(h.web(SALES, q, mine)) == "query_not_approved"
+    # A consultant approval cannot be spent by the connector preview.
+    consultant = h.approval(FINANCE, q, "consultant")
+    assert code(h.web(FINANCE, q, consultant)) == "query_not_approved"
+    # An unknown or expired approval sends nothing.
+    assert code(h.web(FINANCE, q, "00000000-0000-4000-8000-000000000000")) == ("query_not_approved")
+    owner_exec(
+        h.db,
+        "UPDATE integration_web_approvals SET created_at = created_at - interval '1 hour',"
+        " expires_at = created_at - interval '50 minutes' WHERE id = :id",
+        {"id": mine},
+    )
+    assert code(h.web(FINANCE, q, mine)) == "query_not_approved"
+    assert not h.fake.requests
+    # The approval stores the digest, never the query text.
+    row = (
+        owner_exec(
+            h.db,
+            "SELECT * FROM integration_web_approvals WHERE id = :id",
+            {"id": consultant},
+        )
+        .mappings()
+        .one()
+    )
+    assert q not in " ".join(str(v) for v in row.values())
+    assert row["query_sha256"] == hashlib.sha256(q.encode()).hexdigest()
+
+
+def test_approval_rows_are_personal_and_tenant_isolated(h: H) -> None:
+    from sqlalchemy import text
+
+    from app.db.engine import create_app_engine, tenant_transaction
+
+    _web_ready(h)
+    mine = h.approval(FINANCE, "Saudi Arabia commercial registration steps")
+    tenant = UUID(h.tenant("niletech"))
+    engine = create_app_engine(h.db.app_url, pool_size=1)
+    with tenant_transaction(engine, tenant, user_id=UUID(h.uid(SALES))) as conn:
+        hidden = conn.execute(
+            text("SELECT count(*) FROM integration_web_approvals WHERE id = :id"), {"id": mine}
+        ).scalar()
+        assert hidden == 0  # another employee never sees my approval
+        assert (
+            conn.execute(
+                text("UPDATE integration_web_approvals SET consumed_at = NULL WHERE id = :id"),
+                {"id": mine},
+            ).rowcount
+            == 0
+        )
+        # The app role cannot widen an approval or forge one for someone else.
+        with (
+            pytest.raises(Exception, match=r"permission denied|row-level security"),
+            conn.begin_nested(),
+        ):
+            conn.execute(
+                text("UPDATE integration_web_approvals SET expires_at = now() + interval '1 day'")
+            )
+    with tenant_transaction(engine, tenant, user_id=UUID(h.uid(FINANCE))) as conn:
+        assert (
+            conn.execute(
+                text("SELECT count(*) FROM integration_web_approvals WHERE id = :id"), {"id": mine}
+            ).scalar()
+            == 1
+        )
+    engine.dispose()
+
+
+def test_screen_reads_every_customer_and_fails_closed(
+    h: H, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No 2,000-user or 5,000-customer cut-off: a customer whose name sorts after 6,000
+    others is still blocked, short names are blocked as whole words, and a screen that
+    cannot read a list whole refuses the query."""
+
+    from app.integrations import web_screen
+
+    _web_ready(h)
+    t = h.tenant("niletech")
+    owner_exec(
+        h.db,
+        "INSERT INTO sales_customers (tenant_id, id, name, region, country, since_date)"
+        " SELECT :t, gen_random_uuid(), 'Bulk Customer ' || g, 'Gulf', 'SA', '2025-01-01'"
+        " FROM generate_series(1, 6000) g",
+        {"t": t},
+    )
+    owner_exec(
+        h.db,
+        "INSERT INTO sales_customers (tenant_id, id, name, region, country, since_date) VALUES"
+        " (:t, gen_random_uuid(), 'Zzyzx Holdings', 'Gulf', 'SA', '2025-01-01'),"
+        " (:t, gen_random_uuid(), 'ACM', 'Gulf', 'SA', '2025-01-01'),"
+        " (:t, gen_random_uuid(), 'شركة النخبة للتجارة', 'Gulf', 'SA', '2025-01-01')",
+        {"t": t},
+    )
+    try:
+        for q in (
+            "zzyzx holdings riyadh",
+            "acm riyadh office",
+            "شركه النخبه للتجاره في الرياض",  # spelt with taa marbuta and alef variants
+            "ZZYZX HOLDINGS",  # full-width letters
+        ):
+            assert code(h.approve(FINANCE, q)) == "query_unsafe", q
+        assert h.approve(FINANCE, "academy riyadh office").status_code == 200  # not "acm"
+        monkeypatch.setattr(web_screen, "MAX_NAMES", 100)
+        assert code(h.approve(FINANCE, "Saudi registration steps")) == "query_check_unavailable"
+        assert not h.fake.requests
+    finally:
+        owner_exec(
+            h.db,
+            "DELETE FROM sales_customers WHERE tenant_id = :t AND (name LIKE 'Bulk Customer %'"
+            " OR name IN ('Zzyzx Holdings', 'ACM', 'شركة النخبة للتجارة'))",
+            {"t": t},
+        )
+
+
+def test_migration_0038_round_trip() -> None:
+    from alembic import command
+    from alembic.config import Config
+
+    table = "SELECT to_regclass('integration_web_approvals') IS NOT NULL"
+    with disposable_database(seed=True, revision="0037_slack_one_channel") as db:
+        assert owner_exec(db, table).scalar_one() is False
+        migrate(db, "0038_web_approvals")
+        assert owner_exec(db, table).scalar_one() is True
+        config = Config("alembic.ini")
+        config.attributes["url"] = db.owner_url
+        with pytest.MonkeyPatch.context() as env:
+            env.setenv("EAIOS_APP_DB_ROLE", db.app_role)
+            env.setenv("EAIOS_REPORT_DB_ROLE", db.report_role)
+            command.downgrade(config, "0037_slack_one_channel")
+            assert owner_exec(db, table).scalar_one() is False
+        migrate(db, "0038_web_approvals")
+        assert owner_exec(db, table).scalar_one() is True

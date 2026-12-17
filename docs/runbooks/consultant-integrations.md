@@ -193,6 +193,11 @@ Switch Odoo off on its card (or remove `odoo` from the connectors). No migration
 3. The callback refuses scopes beyond the three above, verifies the account with `/me`, lists the sites the grant reaches (`accessible-resources`), and stores the access and rotating refresh tokens sealed under `INTEGRATION_TOKEN_KEY_FILE` (associated data: provider, tenant, connection, generation, purpose). One Atlassian account binds to one employee per tenant.
 4. The card shows **Waiting for approval** until an operator approves the account (the operator sees it on the same card: email, account name, Atlassian account ID → **Approve**). Then **Choose a site**: nothing is read until the employee picks one. Changing the site is a new generation: earlier Jira citations stop opening.
 
+   **Issue visibility after a read.** Before a Jira citation opens, and before a stored brief with Jira evidence is replayed, the server runs a fixed `project in (...) AND key in (...)` search with the reader's own grant.
+   - An issue the reader can no longer see is `revoked` and no link is returned. A brief that used it is hidden whole, so no key, title, count or fact leaks.
+   - If the check cannot run (outage, expired grant), the result is also hidden.
+   - A "blocked by" link to an issue the reader did not get back is never shown.
+
 ### Token lifecycle
 
 - The access token is refreshed under the connection's row lock (one refresh for concurrent reads); Atlassian's new refresh token replaces the old one in the same transaction.
@@ -210,7 +215,7 @@ Overdue = open issue whose due date is before the run's as-of date (whole calend
 ### Configure (operator)
 
 - `.env`: `JIRA_CLIENT_FILE=/run/secrets/eaios-integrations/jira-client.json` (`client_id`, `client_secret`), `INTEGRATION_TOKEN_KEY_FILE=/run/secrets/eaios-integrations/token.key`, `JIRA_REDIRECT_URI=http://localhost:8000/connectors/jira/callback` (must equal the Atlassian app's callback URL).
-- Migration `0035_jira_oauth` (requests table, lookup function, `jira` identity mappings). Roll back: `alembic downgrade 0034_personal_docs` removes Jira approvals and pending requests; connections and evidence stay and stop reading (no approval).
+- Migration `0036_jira_oauth` (requests table, lookup function, `jira` identity mappings), on top of `0035_evidence_verification`. Roll back: `alembic downgrade 0035_evidence_verification` removes Jira approvals and pending requests. Connections and evidence stay but stop reading, because there is no approval. Disconnect first and revoke the app at Atlassian by hand.
 - Allowlist the project: `POST /api/v1/admin/integrations/sources` `{"provider":"jira","external_ref":"NT","label":"Riyadh expansion","allowed_groups":["all-staff"]}`.
 
 ### Live check
@@ -241,7 +246,8 @@ Slack messages are conversation: they never approve anything or change a Jira st
 ### Configure (operator)
 
 1. `.env`: `SLACK_BOT_TOKEN_FILE=/run/secrets/eaios-integrations/slack-bot.token`, `SLACK_WORKSPACE_ID=T…`. Bot scopes: `channels:read`, `channels:history`, `users:read`.
-2. Switch Slack on, **Test** (`auth.test`), allowlist the channel: `POST /api/v1/admin/integrations/sources` `{"provider":"slack","external_ref":"C…","label":"#nt-riyadh-demo","allowed_groups":["all-staff"]}` (one channel only), invite the bot to the channel, link employees' member IDs.
+2. Switch Slack on, **Test** (`auth.test`), allowlist the channel: `POST /api/v1/admin/integrations/sources` `{"provider":"slack","external_ref":"C…","label":"#nt-riyadh-demo","allowed_groups":["all-staff"]}`. Only one channel is allowed: migration `0037_slack_one_channel` enforces one active shared channel per tenant, so a concurrent second add is refused with 409 `one_channel_only`. The upgrade stops if a tenant already has two; remove one first. Then invite the bot to the channel and link employees' member IDs.
+3. **After publication.** Replay of a stored brief and every Slack citation run the full eligibility check again at Slack: workspace, linked member active and not a guest, channel public, unarchived and unshared, and both the bot and the member in it. Removal from the channel, archiving, deactivation or an unreachable Slack hides the whole brief and refuses the link.
 
 ### Live check (17 Dec 2026)
 
@@ -256,9 +262,15 @@ Only the exact query the employee approved, to `https://api.tavily.com/search` (
 ### Consent
 
 - The employee ticks *Web search* in the Consultant menu (or uses the card preview), types a public query and presses **Approve this query**. The dialog states the exact text, the provider (Tavily, api.tavily.com) and the cost (1 search credit of today's budget).
-- The approval is bound to that text: the browser sends the text with its SHA-256 and the server recomputes it. Any edit voids the approval; one approval covers one question.
-- The server screens the text again whatever the approval: emails, links, internal host names, IP addresses, UUIDs, long numbers, amounts and currencies (Latin and Arabic digits), secrets and key prefixes, Jira keys, Slack IDs, invoice and order numbers, "confidential", and the names of the tenant, its staff (full names, emails, mailbox names) and its customers (`sales_customers`). If the screen cannot run, nothing is sent (`query_check_unavailable`).
-- Limits: `WEB_SEARCH_DAILY_TENANT_BUDGET` per tenant per day, `WEB_SEARCH_HOURLY_USER_LIMIT` per employee per hour. A 429 from Tavily returns Retry-After and is never retried.
+- **The approval is issued and kept by the server** (`POST /api/v1/connectors/web_search/approvals`, migration `0038_web_approvals`). Pressing the button asks the server; it checks the employee may search, screens the text and checks the budget, and only then records an approval bound to the tenant, the employee, the SHA-256 of the exact text (inner spaces collapsed), the provider and destination (`web_search`, `api.tavily.com`), the purpose (`preview` for the connector card, `consultant` for one Consultant question) and an expiry 10 minutes later. The query text itself is not stored. Rows are tenant-isolated and personal under row-level security; the app role can only set `consumed_at`.
+- **Single use, atomically.** Before the one outbound call the server takes a per-tenant transaction advisory lock, screens again, checks both limits, marks the approval consumed (`UPDATE … WHERE consumed_at IS NULL AND expires_at > now … RETURNING`) and reserves the quota slot, all in one transaction that commits before Tavily is called. A reused, concurrent, edited, expired, other-purpose or another employee's approval is refused (`approval_used` or `query_not_approved`) and nothing is sent: one approval allows at most one outbound query, across every API and worker process. A client-made SHA-256 is no longer accepted.
+- **Screen** (`app/integrations/web_screen.py`), applied when approving and again at use, whatever the approval. Text is normalized first (Unicode NFKC, case folding, zero-width and bidi controls removed, Cyrillic and Greek look-alikes mapped to Latin, Arabic diacritics and tatweel removed, alef/yaa/taa marbuta unified, Arabic-Indic and Persian digits mapped). Refused: emails, links, internal host names, IPv4/IPv6 addresses, UUIDs, long numbers, money and amounts with scale words (English and Arabic), secrets and key prefixes, Jira keys, Slack and Atlassian account IDs, invoice and order numbers, confidential wording (English and Arabic), and private names matched as whole words or phrases at any length: the tenant's name and slug, every user's full name, email and mailbox name, every customer name (`sales_customers`), and every linked Slack or Atlassian account. A name of six or more letters also matches with the spaces removed. There is no 2,000-user or 5,000-customer cut-off: every row is read under the tenant's row-level security, and if any list cannot be read whole (an error, or more than 200,000 names) nothing is sent (`query_check_unavailable`). A first name alone is not a private term; the full name is.
+- Limits: `WEB_SEARCH_DAILY_TENANT_BUDGET` per tenant per day, `WEB_SEARCH_HOURLY_USER_LIMIT` per employee per hour, checked when approving and again, under the lock, at use. A 429 from Tavily returns Retry-After and is never retried.
+
+### Retention and processing (owner to confirm)
+
+- **On our side:** the approval row keeps only the SHA-256 of the query, never its text; the audit log records the decision without the text; results are stored as integration evidence (title, domain, URL, snippet, dates) under the same personal, tenant-isolated retention as other connector evidence, and are deleted with it.
+- **At Tavily:** the query text and our API key reach Tavily. How long Tavily keeps queries, whether it uses them for training or analytics, and where it processes them were **not verified** in this work: no Tavily terms or data processing agreement were reviewed and no live call was made. Before switching web search on for real staff, the owner should confirm Tavily's retention, processing location and sub-processors against the company's policy and record the decision here.
 
 ### Results
 

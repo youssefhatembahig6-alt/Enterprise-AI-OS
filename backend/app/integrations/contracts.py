@@ -208,8 +208,11 @@ _QUERY_TEXT = Annotated[str, StringConstraints(min_length=3, max_length=200, str
 class WebSearchRequest(_Request):
     operation: Literal["web.search"] = "web.search"
     query: _QUERY_TEXT
-    # The SHA-256 of the exact query text the user approved (PR 6 binds the approval).
-    approved_query_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    # A single-use approval the server issued to this user for this exact text, provider,
+    # destination and purpose (POST /api/v1/connectors/web_search/approvals).
+    approval_id: UUID
+    # Set by the server, never by the browser: the preview API always uses "preview".
+    purpose: Literal["preview", "consultant"] = "preview"
     count: int = Field(default=5, ge=1, le=5)
 
 

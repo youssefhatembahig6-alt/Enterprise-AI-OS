@@ -49,11 +49,10 @@ from app.integrations.contracts import (
     ReadResult,
     SlackHistoryRequest,
     WebSearchRequest,
-    query_digest,
 )
 from app.integrations.http import Deadline, ProviderError, ProviderHttp, check_origin
 from app.integrations.secrets import TokenSealer, aad, read_secret_file
-from app.integrations.service import unsafe_query
+from app.integrations.web_screen import normalize, screen
 from app.tenancy.config import CONNECTORS, PACKS
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -152,7 +151,7 @@ def test_requests_refuse_identity_and_passthrough_fields() -> None:
     with pytest.raises(ValidationError):
         SlackHistoryRequest(days=30)
     with pytest.raises(ValidationError):
-        WebSearchRequest(query="x" * 201, approved_query_sha256="0" * 64)
+        WebSearchRequest(query="x" * 201, approval_id=uuid.uuid4())
 
 
 def test_jql_is_built_from_validated_values_and_allowed_projects() -> None:
@@ -325,7 +324,10 @@ def test_odoo_orders_exclude_cancelled_and_other_companies_and_page_stably() -> 
         "account.move:22",
         "account.move:24",
     ]
-    assert [r.body.count('"offset"') for r in fake.requests] == [1, 1]
+    reads = [r for r in fake.requests if r.path.endswith("/search_read")]
+    assert [r.body.count('"offset"') for r in reads] == [1, 1]
+    # A short last page is confirmed by a count before the read is called complete.
+    assert [r.path.rsplit("/", 1)[1] for r in fake.requests][-1] == "search_count"
     truncated = odoo_read(fakes.FakeProviders(), "odoo.read_invoices", page=1, limit=1)
     assert truncated.outcome is Outcome.TRUNCATED  # never a total from a cut result
 
@@ -587,7 +589,7 @@ def test_web_results_are_safe_deduplicated_public_leads() -> None:
     fake = fakes.FakeProviders()
     adapter = WebSearchAdapter(http(fake, fakes.TAVILY_ORIGIN))
     query = "business registration official guidance"
-    request = WebSearchRequest(query=query, approved_query_sha256=query_digest(query))
+    request = WebSearchRequest(query=query, approval_id=uuid.uuid4())
     result = adapter.read(ctx(Provider.WEB_SEARCH, set(), "fake-tavily-key"), request, BUDGET)
     urls = [e.locator.object_ref for e in result.evidence]
     assert urls == [
@@ -619,7 +621,7 @@ def test_web_results_are_safe_deduplicated_public_leads() -> None:
 
 def test_web_search_sends_only_a_tavily_shaped_key_and_handles_429() -> None:
     query = "business registration official guidance"
-    request = WebSearchRequest(query=query, approved_query_sha256=query_digest(query))
+    request = WebSearchRequest(query=query, approval_id=uuid.uuid4())
     fake = fakes.FakeProviders()
     adapter = WebSearchAdapter(http(fake, fakes.TAVILY_ORIGIN))
     live = ctx(Provider.WEB_SEARCH, set(), "xoxb-not-a-tavily-key", fake=False)
@@ -658,21 +660,17 @@ def test_web_search_sends_only_a_tavily_shaped_key_and_handles_429() -> None:
     ],
 )
 def test_web_query_screen_blocks_private_content(query: str) -> None:
-    from app.integrations.service import unsafe_query
-
-    assert unsafe_query(query, ())
+    assert unsafe_query(query, [])
 
 
 def test_web_query_screen_allows_plain_public_questions() -> None:
-    from app.integrations.service import unsafe_query
-
     for query in (
         "Saudi Arabia foreign company commercial registration steps",
         "Riyadh office lease market trends",
         "تسجيل شركة أجنبية في السعودية",
     ):
-        assert not unsafe_query(query, ("Acme Holdings Ltd",))
-    assert unsafe_query("acme holdings ltd riyadh", ("Acme Holdings Ltd",))
+        assert not unsafe_query(query, ["Acme Holdings Ltd"])
+    assert unsafe_query("acme holdings ltd riyadh", ["Acme Holdings Ltd"])
 
 
 @pytest.mark.parametrize(
@@ -697,6 +695,10 @@ def test_unsafe_result_links_are_dropped(url: str) -> None:
     assert safe_result_url(url) is None
 
 
+def unsafe_query(query: str, names: list[str] | tuple[str, ...]) -> bool:
+    return screen(query, list(names)).reason is not None
+
+
 def test_local_query_screen_keeps_private_values_local() -> None:
     private = ("niletech", "NileTech Solutions", "finance.reader@niletech.example")
     assert not unsafe_query("Saudi Arabia business registration official guidance", private)
@@ -708,6 +710,82 @@ def test_local_query_screen_keeps_private_values_local() -> None:
         "xoxb-123 token",
     ):
         assert unsafe_query(bad, private), bad
+
+
+# The names below stand for a tenant's private lists; all synthetic.
+SCREEN_NAMES = [
+    "niletech",
+    "NileTech Solutions",
+    "finance.reader@niletech.test",
+    "Finance Reader",
+    "Canary Trading Company",
+    "ACM",
+    "\u0634\u0631\u0643\u0629 \u0627\u0644\u0646\u062e\u0628\u0629",  # Arabic customer
+    "U0FAKEMEM1",
+]
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        # English and Arabic amounts, Arabic-Indic and Persian digits
+        "Riyadh 1.8M budget",
+        "phased hiring $150,000",
+        "budget 2 million",
+        "\u0645\u064a\u0632\u0627\u0646\u064a\u0629 \u0661\u066b\u0668 \u0645\u0644\u064a\u0648\u0646",
+        "\u0662 \u0645\u0644\u064a\u0648\u0646 \u062f\u0648\u0644\u0627\u0631",
+        "cost \u06f1\u06f5\u06f0\u06f0\u06f0\u06f0 total",
+        # identifiers
+        "NT-12 status",
+        "order S00011",
+        "employee U0FAKEMEM1",
+        "atlassian 5b10ac8d82e05b22cc7d4ef5",
+        "fe80::1 admin",
+        # confidential phrases, English and Arabic (with and without diacritics)
+        "internal use only plan",
+        "under NDA terms",
+        "\u0645\u0630\u0643\u0631\u0629 \u0633\u0631\u064a\u0629",
+        "\u0633\u0650\u0631\u0651\u064a\u0651\u0629 \u0627\u0644\u062e\u0637\u0629",
+        "\u0643\u0644\u0645\u0629 \u0627\u0644\u0645\u0631\u0648\u0631 \u0644\u0644\u0646\u0638\u0627\u0645",
+        # private names: spacing, case, full-width, zero-width and look-alike letters
+        "nile tech riyadh",
+        "NILETECH riyadh",
+        "\uff2e\uff49\uff4c\uff45\uff34\uff45\uff43\uff48",
+        "Nile\u200bTech riyadh",
+        "N\u0456leTech riyadh",  # Cyrillic i
+        "acm riyadh",  # a short customer name, as a whole word
+        "finance reader role",
+        "finance.reader profile",
+        "\u0634\u0631\u0643\u0647 \u0627\u0644\u0646\u062e\u0628\u0647 \u0627\u0644\u0631\u064a\u0627\u0636",
+        "\u0634\u0631\u0643\u0629 \u0627\u0644\u0646\u0640\u0640\u062e\u0628\u0629",  # tatweel
+    ],
+)
+def test_screen_blocks_private_content_in_any_script(query: str) -> None:
+    assert unsafe_query(query, SCREEN_NAMES), query
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Saudi Arabia foreign company commercial registration steps",
+        "Riyadh office lease market trends 2027",
+        "\u062a\u0633\u062c\u064a\u0644 \u0634\u0631\u0643\u0629 \u0623\u062c\u0646\u0628\u064a\u0629 \u0641\u064a \u0627\u0644\u0633\u0639\u0648\u062f\u064a\u0629",
+        "academy riyadh office",  # contains "acm" letters but not the word
+        "community hiring guidance Riyadh",
+        "\u0637\u0631\u064a\u0642 \u0633\u0631\u064a\u0639",  # "fast road": not "secret"
+        "Vision 2030 business licensing",
+    ],
+)
+def test_screen_allows_plain_public_questions_in_any_script(query: str) -> None:
+    assert not unsafe_query(query, SCREEN_NAMES), query
+
+
+def test_normalize_folds_scripts_and_controls() -> None:
+    assert normalize("\uff2e\uff49\uff4c\uff45 \u200b Tech") == "nile tech"
+    assert normalize("\u0661\u0662\u06f3") == "123"
+    assert normalize("\u0625\u0633\u0644\u0627\u0645\u064f") == normalize(
+        "\u0627\u0633\u0644\u0627\u0645"
+    )
 
 
 # -- secrets and configuration -------------------------------------------------------------
@@ -879,3 +957,13 @@ def test_docs_clipped_text_and_unsupported_runs_are_visible() -> None:
     assert result.evidence[1].completeness is Completeness.PARTIAL
     assert result.evidence[2].locator.detail["unsupported"] == "inline"
     assert (result.evidence[1].locator.url or "").endswith("?tab=t.costs%26other%3D1")
+
+
+def test_odoo_server_page_cap_is_never_mistaken_for_a_complete_read() -> None:
+    """A provider that returns fewer rows than asked (a server cap) while more exist:
+    the count shows it, the read is truncated and no total can be built from it."""
+
+    fake = fakes.FakeProviders(page_size=1)
+    result = odoo_read(fake, "odoo.read_invoices", page=80, limit=80)
+    assert result.outcome is Outcome.TRUNCATED
+    assert result.completeness is Completeness.PARTIAL
