@@ -28,8 +28,6 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    app = app_role_name()
-    op.execute(f"""
-        REVOKE UPDATE (verified_at) ON integration_evidence FROM {app};
-        ALTER TABLE integration_evidence DROP COLUMN verified_at;
-    """)
+    # Dropping the column drops its grant too. No role name here: a downgrade must not
+    # depend on EAIOS_APP_DB_ROLE (later downgrades and their tests run without it).
+    op.execute("ALTER TABLE integration_evidence DROP COLUMN verified_at")

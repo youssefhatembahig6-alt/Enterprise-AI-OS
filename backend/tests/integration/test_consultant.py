@@ -977,6 +977,48 @@ def test_migration_0034_round_trip_and_shared_connection_cannot_enable_docs() ->
         assert owner_exec(db, column).scalar_one() == 2
 
 
+def test_migration_0035_evidence_verification_round_trip() -> None:
+    """0035 adds ``verified_at`` (existing rows take their observation time), lets the app
+    role update only that column, and downgrades then re-upgrades cleanly."""
+
+    from alembic import command
+    from alembic.config import Config
+
+    from tests.integration.conftest import migrate
+
+    column = (
+        "SELECT count(*) FROM information_schema.columns"
+        " WHERE table_name = 'integration_evidence' AND column_name = 'verified_at'"
+    )
+    grant = (
+        "SELECT count(*) FROM information_schema.column_privileges WHERE table_name ="
+        " 'integration_evidence' AND privilege_type = 'UPDATE' AND grantee = :r"
+    )
+    with disposable_database(seed=True, revision="0034_personal_docs") as db:
+        assert owner_exec(db, column).scalar_one() == 0
+        migrate(db, "0035_evidence_verification")
+        assert owner_exec(db, column).scalar_one() == 1
+        # The app role may update verified_at and nothing else of a stored evidence row.
+        assert owner_exec(db, grant, {"r": db.app_role}).scalar_one() == 1
+        config = Config("alembic.ini")
+        config.attributes["url"] = db.owner_url
+        # The downgrade needs no role name: older downgrade tests run it without
+        # EAIOS_APP_DB_ROLE, and the disposable app role is not "eaios_app".
+        with pytest.MonkeyPatch.context() as env:
+            env.delenv("EAIOS_APP_DB_ROLE", raising=False)
+            command.downgrade(config, "0034_personal_docs")
+        assert owner_exec(db, column).scalar_one() == 0
+        assert owner_exec(db, grant, {"r": db.app_role}).scalar_one() == 0
+        with pytest.MonkeyPatch.context() as env:
+            env.setenv("EAIOS_APP_DB_ROLE", db.app_role)
+            env.setenv("EAIOS_REPORT_DB_ROLE", db.report_role)
+            command.upgrade(config, "0035_evidence_verification")
+        assert owner_exec(db, column).scalar_one() == 1
+
+
+# -- PR 3: live business sources (Odoo; Docs costs) through the consultant -----------------
+
+
 @pytest.fixture
 def live(env: Env, monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., None]]:
     """Switch connectors on with policies and sources; the scenario clock (15 March 2027)
@@ -1340,6 +1382,77 @@ def test_slack_failures_leave_the_brief_without_slack(
     assert "Registration cleared" not in json.dumps(brief)
 
 
+@pytest.mark.parametrize("change", ["removed", "outage", "archived"])
+def test_slack_change_after_publication_hides_the_stored_brief(
+    env: Env, live: Callable[..., None], change: str
+) -> None:
+    """Removal from the channel, an unreachable Slack or an archived channel after the
+    brief was published: the local link is intact, yet replay and the citation refuse."""
+
+    from app.integrations import fakes
+
+    live("slack", {"slack.read_channel_history": ["all-staff"]}, fakes.SLACK_CHANNEL)
+    map_slack(env, EXEC)
+    stream = env.consult(
+        EXEC,
+        "Should we proceed with Riyadh as planned, phase hiring, or delay?",
+        consultant={**PLAN, "sources": ["slack"]},
+    )
+    brief = brief_of(stream)
+    assert by_source(brief, "slack")
+    token = env.token(EXEC)
+    assert brief_of(replay(env.client, token, str(stream.run_id))) == brief
+    fake = env.client.app.state.integrations.fake_providers  # type: ignore[attr-defined]
+    item = by_source(brief, "slack")[0]["facts"]["integration_evidence"]
+    if change == "removed":
+        fake.slack_members[fakes.SLACK_CHANNEL].discard(fakes.SLACK_MEMBER)
+    elif change == "outage":
+        fake.fail["slack"] = "unavailable"
+    else:
+        fake.slack_channels[fakes.SLACK_CHANNEL]["is_archived"] = True
+    try:
+        hidden = replay(env.client, token, str(stream.run_id))
+        opened = env.client.get(f"/api/v1/connectors/evidence/{item}", headers=auth(token))
+    finally:
+        fake.slack_members[fakes.SLACK_CHANNEL].add(fakes.SLACK_MEMBER)
+        fake.fail.pop("slack", None)
+        fake.slack_channels[fakes.SLACK_CHANNEL]["is_archived"] = False
+    assert not hidden.of("token") and "Registration cleared" not in hidden.raw
+    assert opened.json()["state"] == "revoked" and "url" not in opened.json()
+    # Everything restored at Slack: the brief opens again after a fresh confirmation.
+    assert brief_of(replay(env.client, token, str(stream.run_id))) == brief
+
+
+def test_jira_restriction_after_publication_hides_the_stored_brief(
+    env: Env, live: Callable[..., None]
+) -> None:
+    live("jira", {"jira.search_issues": ["all-staff"]}, "NT")
+    connect_jira(env, EXEC)
+    stream = env.consult(
+        EXEC,
+        "Should we proceed with Riyadh as planned, phase hiring, or delay?",
+        consultant={**PLAN, "sources": ["jira"]},
+    )
+    brief = brief_of(stream)
+    assert "NT-1" in json.dumps(brief)
+    token = env.token(EXEC)
+    fake = env.client.app.state.integrations.fake_providers  # type: ignore[attr-defined]
+    assert brief_of(replay(env.client, token, str(stream.run_id))) == brief
+    # Issue security changes at Jira after publication; nothing changes locally.
+    fake.jira_hidden.add("NT-1")
+    try:
+        hidden = replay(env.client, token, str(stream.run_id))
+        nt1 = next(e for e in brief["evidence"] if "NT-1" in json.dumps(e))
+        opened = env.client.get(
+            f"/api/v1/connectors/evidence/{nt1['facts']['integration_evidence']}",
+            headers=auth(token),
+        ).json()
+    finally:
+        fake.jira_hidden.clear()
+    assert not hidden.of("token") and "NT-1" not in hidden.raw
+    assert opened["state"] == "revoked" and "url" not in opened
+
+
 # -- PR 6: public web search (Tavily) ------------------------------------------------------
 
 
@@ -1447,114 +1560,6 @@ def test_unapproved_or_private_web_queries_are_never_sent(
     assert {c["source"]: c["state"] for c in brief["coverage"]}["web_search"] == "unavailable"
     assert not by_source(brief, "web_search")
     assert len(fake.web_queries) == before, why
-
-
-def test_migration_0035_evidence_verification_round_trip() -> None:
-    """0035 adds ``verified_at`` (existing rows take their observation time), lets the app
-    role update only that column, and downgrades then re-upgrades cleanly."""
-
-    from alembic import command
-    from alembic.config import Config
-
-    from tests.integration.conftest import migrate
-
-    column = (
-        "SELECT count(*) FROM information_schema.columns"
-        " WHERE table_name = 'integration_evidence' AND column_name = 'verified_at'"
-    )
-    grant = (
-        "SELECT count(*) FROM information_schema.column_privileges WHERE table_name ="
-        " 'integration_evidence' AND privilege_type = 'UPDATE' AND grantee = :r"
-    )
-    with disposable_database(seed=True, revision="0034_personal_docs") as db:
-        assert owner_exec(db, column).scalar_one() == 0
-        migrate(db, "0035_evidence_verification")
-        assert owner_exec(db, column).scalar_one() == 1
-        # The app role may update verified_at and nothing else of a stored evidence row.
-        assert owner_exec(db, grant, {"r": db.app_role}).scalar_one() == 1
-        config = Config("alembic.ini")
-        config.attributes["url"] = db.owner_url
-        with pytest.MonkeyPatch.context() as env:
-            env.setenv("EAIOS_APP_DB_ROLE", db.app_role)
-            env.setenv("EAIOS_REPORT_DB_ROLE", db.report_role)
-            command.downgrade(config, "0034_personal_docs")
-            assert owner_exec(db, column).scalar_one() == 0
-            assert owner_exec(db, grant, {"r": db.app_role}).scalar_one() == 0
-            command.upgrade(config, "0035_evidence_verification")
-        assert owner_exec(db, column).scalar_one() == 1
-
-
-# -- PR 3: live business sources (Odoo; Docs costs) through the consultant -----------------
-
-
-def test_slack_change_after_publication_hides_the_stored_brief(
-    env: Env, live: Callable[..., None], change: str
-) -> None:
-    """Removal from the channel, an unreachable Slack or an archived channel after the
-    brief was published: the local link is intact, yet replay and the citation refuse."""
-
-    from app.integrations import fakes
-
-    live("slack", {"slack.read_channel_history": ["all-staff"]}, fakes.SLACK_CHANNEL)
-    map_slack(env, EXEC)
-    stream = env.consult(
-        EXEC,
-        "Should we proceed with Riyadh as planned, phase hiring, or delay?",
-        consultant={**PLAN, "sources": ["slack"]},
-    )
-    brief = brief_of(stream)
-    assert by_source(brief, "slack")
-    token = env.token(EXEC)
-    assert brief_of(replay(env.client, token, str(stream.run_id))) == brief
-    fake = env.client.app.state.integrations.fake_providers  # type: ignore[attr-defined]
-    item = by_source(brief, "slack")[0]["facts"]["integration_evidence"]
-    if change == "removed":
-        fake.slack_members[fakes.SLACK_CHANNEL].discard(fakes.SLACK_MEMBER)
-    elif change == "outage":
-        fake.fail["slack"] = "unavailable"
-    else:
-        fake.slack_channels[fakes.SLACK_CHANNEL]["is_archived"] = True
-    try:
-        hidden = replay(env.client, token, str(stream.run_id))
-        opened = env.client.get(f"/api/v1/connectors/evidence/{item}", headers=auth(token))
-    finally:
-        fake.slack_members[fakes.SLACK_CHANNEL].add(fakes.SLACK_MEMBER)
-        fake.fail.pop("slack", None)
-        fake.slack_channels[fakes.SLACK_CHANNEL]["is_archived"] = False
-    assert not hidden.of("token") and "Registration cleared" not in hidden.raw
-    assert opened.json()["state"] == "revoked" and "url" not in opened.json()
-    # Everything restored at Slack: the brief opens again after a fresh confirmation.
-    assert brief_of(replay(env.client, token, str(stream.run_id))) == brief
-
-
-def test_jira_restriction_after_publication_hides_the_stored_brief(
-    env: Env, live: Callable[..., None]
-) -> None:
-    live("jira", {"jira.search_issues": ["all-staff"]}, "NT")
-    connect_jira(env, EXEC)
-    stream = env.consult(
-        EXEC,
-        "Should we proceed with Riyadh as planned, phase hiring, or delay?",
-        consultant={**PLAN, "sources": ["jira"]},
-    )
-    brief = brief_of(stream)
-    assert "NT-1" in json.dumps(brief)
-    token = env.token(EXEC)
-    fake = env.client.app.state.integrations.fake_providers  # type: ignore[attr-defined]
-    assert brief_of(replay(env.client, token, str(stream.run_id))) == brief
-    # Issue security changes at Jira after publication; nothing changes locally.
-    fake.jira_hidden.add("NT-1")
-    try:
-        hidden = replay(env.client, token, str(stream.run_id))
-        nt1 = next(e for e in brief["evidence"] if "NT-1" in json.dumps(e))
-        opened = env.client.get(
-            f"/api/v1/connectors/evidence/{nt1['facts']['integration_evidence']}",
-            headers=auth(token),
-        ).json()
-    finally:
-        fake.jira_hidden.clear()
-    assert not hidden.of("token") and "NT-1" not in hidden.raw
-    assert opened["state"] == "revoked" and "url" not in opened
 
 
 # -- Codex review (PR 3): stored evidence after remote or local revocation ---------------
