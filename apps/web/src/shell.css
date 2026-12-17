@@ -497,6 +497,10 @@ dialog.mbox .cnote.crit { color: var(--crit); font-size: 12.5px; margin-top: 8px
 .eaios-shell .scope-menu label { display: flex; gap: 8px; align-items: flex-start; padding: 8px; border-radius: var(--r); cursor: pointer; font-size: 13px; }
 .eaios-shell .scope-menu label:hover { background: var(--surface2); }
 .eaios-shell .scope-menu label.off { cursor: default; opacity: .55; }
+/* The Consultant web query: label above a full-width field, not a checkbox row. */
+.eaios-shell .scope-menu .web-approval label { flex-direction: column; align-items: stretch; gap: 4px; cursor: text; }
+.eaios-shell .scope-menu .web-approval label:hover { background: none; }
+.eaios-shell .scope-menu .web-approval input { width: 100%; }
 .eaios-shell .scope-menu small { display: block; color: var(--muted); font-size: 12px; }
 @media (max-width: 560px) {
   .eaios-shell .gapps { margin-top: 14px; }
@@ -558,6 +562,16 @@ dialog.mbox .workspace-tools { margin-block: 16px; overflow-wrap: anywhere; font
 .eaios-shell .integration-row small.crit { color: var(--crit); }
 .eaios-shell .integration-input { display: grid; gap: 4px; margin-top: 8px; font-size: 12.5px; }
 .eaios-shell .integration-input input { width: 100%; }
+/* Text fields in the connector cards and the Consultant web query: visible, focusable boxes
+   (they had no border, so the field could not be told from the text around it). */
+.eaios-shell :is(.integration-input, .web-approval, .integration-row) :is(input:not([type]), input[type=text], select) {
+  min-width: 0; font: inherit; color: inherit; background: var(--surface);
+  border: 1px solid var(--line); border-radius: 7px; padding: 6px 8px;
+}
+.eaios-shell :is(.integration-input, .web-approval, .integration-row) :is(input, select):focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 1px;
+}
+.eaios-shell :is(.integration-input, .web-approval) [role=alert] { color: var(--warn); }
 .eaios-shell .integration-preview { margin-top: 8px; font-size: 12.5px; }
 .eaios-shell .integration-preview ul { margin: 4px 0 0; padding-inline-start: 18px; }
 .eaios-shell .integration-preview q { display: block; color: var(--muted); }

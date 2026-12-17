@@ -139,7 +139,9 @@ export interface CalcInput {
   value: string;
   unit: string;
   currency: string | null;
-  ref: string;
+  /** An evidence id ("e3"), an assumption id ("a1"), or null for a fixed value such as
+   *  the as-of date of a days-past-due calculation. */
+  ref: string | null;
   shown: string;
 }
 
@@ -339,8 +341,16 @@ export function constraintRole(role: Constraint["role"], ar = false): string {
   return ar ? ROLES[role].ar : ROLES[role].en;
 }
 
-export function citationFor(brief: DecisionBrief, evidenceId: string): string | null {
+export function citationFor(brief: DecisionBrief, evidenceId: string | null): string | null {
+  if (!evidenceId) return null;
   return brief.evidence.find((e) => e.id === evidenceId)?.citation_id ?? null;
+}
+
+/** Where a calculation input comes from, as shown beside it. */
+export function inputSourceText(ref: string | null, ar = false): string {
+  if (!ref) return ar ? "قيمة ثابتة" : "fixed value";
+  if (ref.startsWith("a")) return `${ar ? "افتراضك" : "your assumption"} ${ref}`;
+  return `${ar ? "دليل" : "evidence"} ${ref}`;
 }
 
 /** The numbers a recalculation changes, as the server expects them: plain decimals. */
