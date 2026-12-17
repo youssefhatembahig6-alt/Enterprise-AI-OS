@@ -27,6 +27,7 @@ from app.integrations.policy import load_principal, operation_allowed, tenant_en
 from app.integrations.service import IntegrationError, IntegrationService, denied
 from app.repositories.audit import record_audit_event
 from app.security.context import AccessContext
+from app.tenancy.config import load_settings, update_settings
 
 Key = Field(pattern=r"^[a-z][a-z0-9_-]{0,62}$")
 
@@ -37,6 +38,24 @@ class IntegrationPolicyIn(BaseModel):
     enabled: bool
     allowed_roles: list[str] = Field(default_factory=list, max_length=20)
     allowed_groups: list[str] = Field(default_factory=list, max_length=20)
+
+
+class IntegrationSwitchIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool
+
+
+# Who may read when an operator first switches a provider on and no policy exists yet for
+# an operation. Groups that do not exist in the tenant are skipped; an existing policy is
+# never changed by the switch (turning a provider off keeps it for the next time).
+DEFAULT_POLICY_GROUPS: dict[Operation, tuple[str, ...]] = {
+    Operation.DOCS_READ: ("all-staff",),
+    Operation.ODOO_SALES: ("finance-team", "sales-team", "executive-management-team"),
+    Operation.ODOO_INVOICES: ("finance-team",),  # invoices stay finance-only
+    Operation.JIRA_SEARCH: ("all-staff",),
+    Operation.SLACK_HISTORY: ("all-staff",),
+    Operation.WEB_SEARCH: ("all-staff",),
+}
 
 
 class IntegrationSourceIn(BaseModel):
@@ -231,6 +250,70 @@ class IntegrationAdmin:
                 {"operation": body.operation.value, "enabled": body.enabled},
             )
         return {"operation": body.operation.value, "enabled": body.enabled}
+
+    def set_switch(
+        self, ctx: AccessContext, provider: Provider, body: IntegrationSwitchIn
+    ) -> dict[str, Any]:
+        """Turn one provider on or off for the whole tenant (the card toggle).
+
+        Off takes effect on the next policy check, including mid-run rechecks. On adds the
+        tenant switch and, only for operations that have no policy yet, a default policy
+        for the groups in ``DEFAULT_POLICY_GROUPS``."""
+
+        seeded: list[str] = []
+        with self.service._tx(ctx) as conn:
+            self._operator(conn, ctx)
+            connectors = set(load_settings(conn).enabled_connectors)
+            if body.enabled:
+                connectors.add(provider.value)
+            else:
+                connectors.discard(provider.value)
+            update_settings(
+                conn,
+                tenant_id=ctx.tenant_id,
+                packs=None,
+                connectors=sorted(connectors),
+                sync_mode=None,
+                updated_by=ctx.user_id,
+            )
+            if body.enabled:
+                for op in PROVIDER_OPERATIONS[provider]:
+                    exists = conn.execute(
+                        text("SELECT 1 FROM integration_policies WHERE operation = :o"),
+                        {"o": op.value},
+                    ).first()
+                    if exists is not None:
+                        continue
+                    groups = (
+                        conn.execute(
+                            text("SELECT key FROM groups WHERE key = ANY(:k) ORDER BY key"),
+                            {"k": list(DEFAULT_POLICY_GROUPS[op])},
+                        )
+                        .scalars()
+                        .all()
+                    )
+                    conn.execute(
+                        text(
+                            "INSERT INTO integration_policies (tenant_id, provider, operation,"
+                            " enabled, allowed_roles, allowed_groups, updated_by)"
+                            " VALUES (:t, :p, :o, true, '{}', :g, :u)"
+                        ),
+                        {
+                            "t": ctx.tenant_id,
+                            "p": provider.value,
+                            "o": op.value,
+                            "g": list(groups),
+                            "u": ctx.user_id,
+                        },
+                    )
+                    seeded.append(op.value)
+            self._audit(
+                conn,
+                ctx,
+                "integration.switch",
+                {"provider": provider.value, "enabled": body.enabled, "seeded": seeded},
+            )
+        return {"provider": provider.value, "enabled": body.enabled, "seeded_policies": seeded}
 
     # -- shared sources --------------------------------------------------------------
 

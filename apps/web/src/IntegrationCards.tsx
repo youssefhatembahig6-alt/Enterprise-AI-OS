@@ -276,6 +276,15 @@ export function IntegrationCards({ token }: { token: string }) {
             setErrors(e=>({...e,google_docs:"Access or content changed. Preview the document again."}));
           }} /> : null}
         </div>
+        {s?.can_manage && typeof s.tenant_enabled === "boolean" ? <button type="button" role="switch" className="connector-toggle"
+          aria-checked={s.tenant_enabled} aria-label={`${NAMES[provider]} for this workspace`} disabled={busy !== null}
+          title={s.tenant_enabled ? "On for this workspace" : "Off for this workspace"}
+          onClick={() => {
+            const next = !s.tenant_enabled;
+            if (!next && !window.confirm(`Turn off ${NAMES[provider]} for everyone? Reads stop at once and its evidence must be checked again.`)) return;
+            if (!next) setResults(r => ({ ...r, [provider]: undefined }));
+            void run(provider, () => integrations.setSwitch(token, provider, next));
+          }} /> : null}
         {view.actions.map(action => <button key={action} type="button" className="btn sm" disabled={busy !== null || (action === "preview" && provider === "web_search" && approved !== query.trim())}
           onClick={() => {
             if (action === "test") void run(provider, () => integrations.test(token, provider));

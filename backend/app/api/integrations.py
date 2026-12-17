@@ -11,6 +11,7 @@
 * ``GET  /api/v1/connectors/evidence/{id}``            recheck before a citation opens
 * ``GET|POST /api/v1/connectors/google_docs/documents`` the caller's selected documents
 * ``DELETE /api/v1/connectors/sources/{id}``           remove a selection (owner) or entry
+* ``PUT  /api/v1/admin/integrations/{provider}/switch`` tenant on/off toggle (operators)
 * ``/api/v1/admin/integrations…``                      operator policies, sources, mappings
 
 No route accepts a tenant, user, role, credential, origin, URL to fetch, model, domain,
@@ -36,6 +37,7 @@ from app.integrations.admin import (
     IntegrationAdmin,
     IntegrationPolicyIn,
     IntegrationSourceIn,
+    IntegrationSwitchIn,
     JiraMappingIn,
     SlackMappingIn,
 )
@@ -204,6 +206,14 @@ def admin_policy(
     body: IntegrationPolicyIn, ctx: CurrentContext, service: Service
 ) -> dict[str, Any]:
     return _call(lambda: IntegrationAdmin(service).set_policy(ctx, body))
+
+
+@router.put("/admin/integrations/{provider}/switch")
+def admin_switch(
+    provider: Provider, body: IntegrationSwitchIn, ctx: CurrentContext, service: Service
+) -> dict[str, Any]:
+    """Turn one provider on or off for the caller's tenant (operators only)."""
+    return _call(lambda: IntegrationAdmin(service).set_switch(ctx, provider, body))
 
 
 @router.post("/admin/integrations/sources")

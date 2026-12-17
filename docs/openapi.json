@@ -1704,6 +1704,20 @@
         "title": "IntegrationSourceIn",
         "type": "object"
       },
+      "IntegrationSwitchIn": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "IntegrationSwitchIn",
+        "type": "object"
+      },
       "JiraMappingIn": {
         "additionalProperties": false,
         "description": "Approve one employee's Atlassian account (the ID ``/me`` verified at connect).",
@@ -5725,6 +5739,65 @@
           }
         ],
         "summary": "Admin Remove Source",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
+    "/api/v1/admin/integrations/{provider}/switch": {
+      "put": {
+        "description": "Turn one provider on or off for the caller's tenant (operators only).",
+        "operationId": "admin_switch_api_v1_admin_integrations__provider__switch_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Provider"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IntegrationSwitchIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Admin Switch Api V1 Admin Integrations  Provider  Switch Put",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Admin Switch",
         "tags": [
           "integrations"
         ]
