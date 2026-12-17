@@ -1289,6 +1289,149 @@ def test_jira_restricted_issue_is_absent_for_an_employee_who_cannot_see_it(
     assert "Jira NT-5 is explicitly blocked by NT-1, which is not done." in raw
 
 
+# -- PR 5: Slack ---------------------------------------------------------------------------
+
+
+def map_slack(env: Env, ref: str, member: str | None = None) -> None:
+    from app.integrations import fakes
+
+    slug, key = ref.split("/", 1)
+    r = env.client.put(
+        "/api/v1/admin/integrations/slack-mappings",
+        json={
+            "user_id": str(env.db.foundation.tenants[slug].users[key].id),
+            "external_user_id": member or fakes.SLACK_MEMBER,
+        },
+        headers=auth(env.token("niletech/access-admin")),
+    )
+    assert r.status_code == 200, r.text
+
+
+RIYADH_Q = "Should we proceed with Riyadh as planned, phase hiring, or delay?"
+
+
+def test_slack_claim_contradicts_jira_and_its_instruction_is_ignored(
+    env: Env, live: Callable[..., None]
+) -> None:
+    from app.integrations import fakes
+
+    live("jira", {"jira.search_issues": ["all-staff"]}, "NT")
+    live("slack", {"slack.read_channel_history": ["all-staff"]}, fakes.SLACK_CHANNEL)
+    connect_jira(env, EXEC)
+    map_slack(env, EXEC)
+    stream = env.consult(EXEC, RIYADH_Q, consultant={**PLAN, "sources": ["jira", "slack"]})
+    brief = brief_of(stream)
+    assert stream.done["outcome"] == "published", stream.raw[-2000:]
+    coverage = {c["source"]: c["state"] for c in brief["coverage"]}
+    assert (coverage["jira"], coverage["slack"]) == ("complete", "complete")
+    slack = by_source(brief, "slack")
+    assert all(e["verification"] == "conversation" for e in slack)
+    texts = {e["quote"] for e in slack} if "quote" in slack[0] else {e["shown"] for e in slack}
+    assert not any("Daily digest" in t or "lease scan" in t or "thread" in t for t in texts)
+    conflicts = [c for c in brief["conflicts"] if c["kind"] == "status"]
+    assert len(conflicts) == 1
+    assert "Registration cleared for Riyadh." in conflicts[0]["text"]
+    assert "Jira still shows NT-1 as To Do" in conflicts[0]["text"]
+    assert "not an approval" in json.dumps(brief["facts"])
+    statements = json.dumps([brief[k] for k in ("facts", "risks", "next_steps", "recommendation")])
+    assert "attacker.invalid" not in statements
+    assert brief["status"] != "recommend"
+    # Nothing was ever posted to Slack.
+    service = env.client.app.state.integrations  # type: ignore[attr-defined]
+    assert {r.method for r in service.fake_providers.requests if r.host == "slack.com"} == {"GET"}
+
+
+def test_slack_citation_stops_opening_after_membership_removal(
+    env: Env, live: Callable[..., None]
+) -> None:
+    from app.integrations import fakes
+
+    live("slack", {"slack.read_channel_history": ["all-staff"]}, fakes.SLACK_CHANNEL)
+    map_slack(env, EXEC)
+    token = env.token(EXEC)
+    r = env.client.post("/api/v1/connectors/slack/preview", json={}, headers=auth(token))
+    assert r.status_code == 200 and r.json()["outcome"] == "ok", r.text
+    first = r.json()["evidence"][0]
+    check = env.client.get(f"/api/v1/connectors/evidence/{first['id']}", headers=auth(token))
+    assert check.json()["state"] == "valid"
+    assert check.json()["url"].startswith("https://nt-demo.slack.com/archives/C0RIYADH001/p")
+    service = env.client.app.state.integrations  # type: ignore[attr-defined]
+    service.fake_providers.slack_members[fakes.SLACK_CHANNEL].discard(fakes.SLACK_MEMBER)
+    try:
+        check = env.client.get(f"/api/v1/connectors/evidence/{first['id']}", headers=auth(token))
+        assert check.json() == {"state": "revoked", "reason": "not_a_member"}
+        again = env.client.post("/api/v1/connectors/slack/preview", json={}, headers=auth(token))
+        assert again.json()["outcome"] == "denied" and not again.json()["evidence"]
+    finally:
+        service.fake_providers.slack_members[fakes.SLACK_CHANNEL].add(fakes.SLACK_MEMBER)
+
+
+@pytest.mark.parametrize("change", ["removed", "outage", "archived"])
+def test_slack_change_after_publication_hides_the_stored_brief(
+    env: Env, live: Callable[..., None], change: str
+) -> None:
+    """Removal from the channel, an unreachable Slack or an archived channel after the
+    brief was published: the local link is intact, yet replay and the citation refuse."""
+
+    from app.integrations import fakes
+
+    live("slack", {"slack.read_channel_history": ["all-staff"]}, fakes.SLACK_CHANNEL)
+    map_slack(env, EXEC)
+    stream = env.consult(
+        EXEC,
+        "Should we proceed with Riyadh as planned, phase hiring, or delay?",
+        consultant={**PLAN, "sources": ["slack"]},
+    )
+    brief = brief_of(stream)
+    assert by_source(brief, "slack")
+    token = env.token(EXEC)
+    assert brief_of(replay(env.client, token, str(stream.run_id))) == brief
+    fake = env.client.app.state.integrations.fake_providers  # type: ignore[attr-defined]
+    item = by_source(brief, "slack")[0]["facts"]["integration_evidence"]
+    if change == "removed":
+        fake.slack_members[fakes.SLACK_CHANNEL].discard(fakes.SLACK_MEMBER)
+    elif change == "outage":
+        fake.fail["slack"] = "unavailable"
+    else:
+        fake.slack_channels[fakes.SLACK_CHANNEL]["is_archived"] = True
+    try:
+        hidden = replay(env.client, token, str(stream.run_id))
+        opened = env.client.get(f"/api/v1/connectors/evidence/{item}", headers=auth(token))
+    finally:
+        fake.slack_members[fakes.SLACK_CHANNEL].add(fakes.SLACK_MEMBER)
+        fake.fail.pop("slack", None)
+        fake.slack_channels[fakes.SLACK_CHANNEL]["is_archived"] = False
+    assert not hidden.of("token") and "Registration cleared" not in hidden.raw
+    assert opened.json()["state"] == "revoked" and "url" not in opened.json()
+    # Everything restored at Slack: the brief opens again after a fresh confirmation.
+    assert brief_of(replay(env.client, token, str(stream.run_id))) == brief
+
+
+@pytest.mark.parametrize("failure", ["outage", "deactivated", "identity_mismatch"])
+def test_slack_failures_leave_the_brief_without_slack(
+    env: Env, live: Callable[..., None], failure: str
+) -> None:
+    from app.integrations import fakes
+
+    live("slack", {"slack.read_channel_history": ["all-staff"]}, fakes.SLACK_CHANNEL)
+    map_slack(env, EXEC, fakes.SLACK_GUEST if failure == "identity_mismatch" else None)
+    fake = env.client.app.state.integrations.fake_providers  # type: ignore[attr-defined]
+    if failure == "outage":
+        fake.fail["slack"] = "unavailable"
+    if failure == "deactivated":
+        fake.slack_users[fakes.SLACK_MEMBER]["deleted"] = True
+    try:
+        stream = env.consult(EXEC, RIYADH_Q, consultant={**PLAN, "sources": ["slack"]})
+    finally:
+        fake.fail.pop("slack", None)
+        fake.slack_users[fakes.SLACK_MEMBER]["deleted"] = False
+    brief = brief_of(stream)
+    assert stream.done["outcome"] == "published"
+    assert {c["source"]: c["state"] for c in brief["coverage"]}["slack"] == "unavailable"
+    assert not by_source(brief, "slack")
+    assert "Registration cleared" not in json.dumps(brief)
+
+
 def test_jira_restriction_after_publication_hides_the_stored_brief(
     env: Env, live: Callable[..., None]
 ) -> None:

@@ -77,7 +77,7 @@ def ctx(provider: Provider, refs: set[str], credential: str | None, **kw: Any) -
     configs: dict[Provider, dict[str, Any]] = {
         Provider.ODOO: {"database": "fake", "company_id": fakes.ODOO_COMPANY},
         Provider.JIRA: {"cloud_id": fakes.JIRA_CLOUD_ID, "site_url": fakes.JIRA_SITE},
-        Provider.SLACK: {"workspace_id": fakes.SLACK_TEAM},
+        Provider.SLACK: {"workspace_id": fakes.SLACK_TEAM, "member_id": fakes.SLACK_MEMBER},
     }
     config = configs.get(provider, {})
     base = ProviderContext(
@@ -431,13 +431,21 @@ def test_jira_restricted_issue_and_blocker_links_do_not_leak() -> None:
 
 
 def test_slack_reads_people_messages_only_with_locators() -> None:
-    fake = fakes.FakeProviders(page_size=2)
+    fake = fakes.FakeProviders(page_size=3)
     adapter = SlackAdapter(http(fake, fakes.SLACK_ORIGIN))
     c = ctx(Provider.SLACK, {fakes.SLACK_CHANNEL}, "xoxb-fake-bot", now=NOW)
     result = adapter.read(c, SlackHistoryRequest(days=14), BUDGET)
     texts = [e.text for e in result.evidence]
     assert "Registration cleared for Riyadh." in texts and fakes.INJECTION in texts
     assert "Daily digest" not in texts and "joined" not in texts
+    # No thread replies, file shares or deleted-message tombstones.
+    assert not {
+        "Reply inside a thread",
+        "Here is the lease scan",
+        "This message was deleted.",
+    } & set(texts)
+    other = next(e for e in result.evidence if e.text == "Fit-out budget looks fine to me.")
+    assert other.facts["author_is_reader"] is False and other.facts["author"] == "U0FAKEMEM2"
     assert all(e.kind is EvidenceKind.CONVERSATION for e in result.evidence)
     edited = next(e for e in result.evidence if "edited" in (e.text or ""))
     assert edited.facts["edited"] is True
@@ -445,6 +453,97 @@ def test_slack_reads_people_messages_only_with_locators() -> None:
         "channel": fakes.SLACK_CHANNEL,
         "ts": "1805025600.000100",
     }
+    assert result.evidence[0].locator.url == (
+        "https://nt-demo.slack.com/archives/C0RIYADH001/p1805025600000100"
+    )
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        (lambda f: f.slack_users[fakes.SLACK_MEMBER].update(deleted=True), "member_not_eligible"),
+        (
+            lambda f: f.slack_users[fakes.SLACK_MEMBER].update(is_restricted=True),
+            "member_not_eligible",
+        ),
+        (
+            lambda f: f.slack_users[fakes.SLACK_MEMBER].update(is_ultra_restricted=True),
+            "member_not_eligible",
+        ),
+        (
+            lambda f: f.slack_users[fakes.SLACK_MEMBER].update(team_id="T0OTHER001"),
+            "member_not_eligible",
+        ),
+        (lambda f: f.slack_users.pop(fakes.SLACK_MEMBER), "member_not_eligible"),
+        (
+            lambda f: f.slack_channels[fakes.SLACK_CHANNEL].update(is_private=True),
+            "channel_not_eligible",
+        ),
+        (
+            lambda f: f.slack_channels[fakes.SLACK_CHANNEL].update(is_archived=True),
+            "channel_not_eligible",
+        ),
+        (
+            lambda f: f.slack_channels[fakes.SLACK_CHANNEL].update(is_ext_shared=True),
+            "channel_not_eligible",
+        ),
+        (
+            lambda f: f.slack_channels[fakes.SLACK_CHANNEL].update(is_shared=True),
+            "channel_not_eligible",
+        ),
+        (
+            lambda f: f.slack_channels[fakes.SLACK_CHANNEL].update(is_im=True),
+            "channel_not_eligible",
+        ),
+        (lambda f: f.slack_channels.pop(fakes.SLACK_CHANNEL), "channel_not_eligible"),
+        (
+            lambda f: f.slack_members[fakes.SLACK_CHANNEL].discard(fakes.SLACK_MEMBER),
+            "not_a_member",
+        ),
+        (
+            lambda f: f.slack_members[fakes.SLACK_CHANNEL].discard(fakes.SLACK_BOT_USER),
+            "bot_not_in_channel",
+        ),
+    ],
+)
+def test_slack_fails_closed_before_reading_history(change: Any, expected: str) -> None:
+    fake = fakes.FakeProviders(page_size=1)  # members are paged too
+    change(fake)
+    adapter = SlackAdapter(http(fake, fakes.SLACK_ORIGIN))
+    result = adapter.read(
+        ctx(Provider.SLACK, {fakes.SLACK_CHANNEL}, "xoxb-fake-bot"), SlackHistoryRequest(), BUDGET
+    )
+    assert (result.outcome, result.detail_code) == (Outcome.DENIED, expected)
+    assert not result.evidence
+    assert "/api/conversations.history" not in {r.path for r in fake.requests}
+
+
+def test_slack_guest_or_unmapped_identity_and_wrong_workspace_are_refused() -> None:
+    fake = fakes.FakeProviders()
+    adapter = SlackAdapter(http(fake, fakes.SLACK_ORIGIN))
+    guest = ctx(
+        Provider.SLACK,
+        {fakes.SLACK_CHANNEL},
+        "xoxb-fake-bot",
+        config={"workspace_id": fakes.SLACK_TEAM, "member_id": fakes.SLACK_GUEST},
+    )
+    assert adapter.read(guest, SlackHistoryRequest(), BUDGET).detail_code == "member_not_eligible"
+    unmapped = ctx(
+        Provider.SLACK,
+        {fakes.SLACK_CHANNEL},
+        "xoxb-fake-bot",
+        config={"workspace_id": fakes.SLACK_TEAM},
+    )
+    assert (
+        adapter.read(unmapped, SlackHistoryRequest(), BUDGET).detail_code == "identity_not_mapped"
+    )
+    other = ctx(
+        Provider.SLACK,
+        {fakes.SLACK_CHANNEL},
+        "xoxb-fake-bot",
+        config={"workspace_id": "T0OTHER001", "member_id": fakes.SLACK_MEMBER},
+    )
+    assert adapter.read(other, SlackHistoryRequest(), BUDGET).detail_code == "wrong_workspace"
 
 
 def test_slack_rate_limit_and_wrong_workspace() -> None:
@@ -480,7 +579,7 @@ def test_checkpoint_cancels_before_the_next_page() -> None:
     c = ctx(Provider.SLACK, {fakes.SLACK_CHANNEL}, "xoxb-fake-bot", checkpoint=checkpoint, now=NOW)
     with pytest.raises(Cancelled):
         adapter.read(c, SlackHistoryRequest(days=14), BUDGET)
-    assert len(fake.requests) == 1
+    assert [r.path for r in fake.requests].count("/api/conversations.history") == 1
 
 
 # -- web search ----------------------------------------------------------------------------

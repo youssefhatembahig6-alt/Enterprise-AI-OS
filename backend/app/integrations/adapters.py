@@ -686,10 +686,27 @@ class JiraAdapter(_Base):
 
 
 class SlackAdapter(_Base):
-    """conversations.history on the allowlisted channel (PR 5 adds membership checks)."""
+    """One allowlisted public channel, read for one mapped employee (consultant PR 5).
+
+    Before every read (and before a citation opens) the bot and the employee are checked
+    at Slack, fail closed:
+
+    * ``auth.test``: the bot token belongs to the configured workspace.
+    * ``users.info``: the mapped member exists in that workspace and is an active full
+      member (not deleted, not a guest, not external, not a bot).
+    * ``conversations.info``: the channel is a public, unarchived channel of this workspace,
+      not shared with another organization, not a DM or group DM.
+    * ``conversations.members``: both the bot and the employee are members now.
+
+    Then ``conversations.history`` for at most 14 days and 50 messages, cursor-paginated.
+    Only people's top-level messages are kept: no bots, joins, files, thread replies or
+    deleted messages. Edited messages are marked. Permalinks are built from the verified
+    workspace URL. Slack text is untrusted conversation, never approval or status.
+    """
 
     provider = Provider.SLACK
     operations = (Operation.SLACK_HISTORY,)
+    MEMBER_PAGES = 5
 
     def _call(
         self,
@@ -713,6 +730,8 @@ class SlackAdapter(_Base):
                 "account_inactive": "unauthorized",
                 "not_in_channel": "forbidden",
                 "channel_not_found": "not_found",
+                "user_not_found": "not_found",
+                "missing_scope": "forbidden",
             }.get(error, "provider_error")
             raise ProviderError(code)
         return body
@@ -727,20 +746,97 @@ class SlackAdapter(_Base):
             return TestResult(False, "wrong_workspace")
         return TestResult(True, "ok", _clip(str(body.get("team", "")), 120))
 
+    def verify(self, ctx: ProviderContext, deadline: Deadline) -> tuple[str, str]:
+        """Raise ``Refused`` (with a safe code) unless the bot and the employee may read
+        the one allowlisted channel now. Returns (channel, workspace URL)."""
+
+        if len(ctx.allowed_refs) != 1:
+            raise Refused("channel_not_allowed")
+        channel = next(iter(ctx.allowed_refs))
+        workspace = str(ctx.config.get("workspace_id") or "")
+        member = str(ctx.config.get("member_id") or "")
+        if not workspace or not member:
+            raise Refused("identity_not_mapped")
+        auth = self._call(ctx, "auth.test", deadline)
+        bot = str(auth.get("user_id") or "")
+        url = str(auth.get("url") or "")
+        if auth.get("team_id") != workspace or not bot:
+            raise Refused("wrong_workspace")
+        if not re.fullmatch(r"https://[a-z0-9][a-z0-9-]{0,62}\.slack\.com/", url):
+            raise Refused("invalid_response")
+        try:
+            user = self._call(ctx, "users.info", deadline, {"user": member}).get("user") or {}
+        except ProviderError as exc:
+            if exc.code == "not_found":
+                raise Refused("member_not_eligible") from exc
+            raise
+        if (
+            user.get("id") != member
+            or user.get("deleted")
+            or user.get("is_bot")
+            or user.get("is_restricted")
+            or user.get("is_ultra_restricted")
+            or user.get("is_stranger")
+            or user.get("team_id") != workspace
+        ):
+            raise Refused("member_not_eligible")
+        try:
+            info = self._call(ctx, "conversations.info", deadline, {"channel": channel})
+        except ProviderError as exc:
+            if exc.code == "not_found":
+                raise Refused("channel_not_eligible") from exc
+            raise
+        ch = info.get("channel") or {}
+        team = ch.get("context_team_id") or ch.get("shared_team_ids", [workspace])[0]
+        if (
+            ch.get("id") != channel
+            or not ch.get("is_channel")
+            or ch.get("is_private")
+            or ch.get("is_archived")
+            or ch.get("is_im")
+            or ch.get("is_mpim")
+            or ch.get("is_group")
+            or ch.get("is_shared")
+            or ch.get("is_ext_shared")
+            or ch.get("is_org_shared")
+            or ch.get("is_pending_ext_shared")
+            or team != workspace
+        ):
+            raise Refused("channel_not_eligible")
+        found: set[str] = set()
+        cursor = ""
+        for _ in range(self.MEMBER_PAGES):
+            params = {"channel": channel, "limit": 200}
+            if cursor:
+                params["cursor"] = cursor
+            page = self._call(ctx, "conversations.members", deadline, params)
+            found |= {str(m) for m in page.get("members") or []} & {bot, member}
+            cursor = str((page.get("response_metadata") or {}).get("next_cursor") or "")
+            if found == {bot, member} or not cursor:
+                break
+        if bot not in found:
+            raise Refused("bot_not_in_channel")
+        if member not in found:
+            raise Refused("not_a_member")
+        return channel, url
+
     def read(
         self, ctx: ProviderContext, request: SlackHistoryRequest, budget: Budget
     ) -> ReadResult:
-        if len(ctx.allowed_refs) != 1:  # v1: exactly one designated channel
-            return ReadResult(Outcome.DENIED, detail_code="channel_not_allowed")
-        channel = next(iter(ctx.allowed_refs))
-        oldest = (ctx.now - timedelta(days=request.days)).timestamp()
         deadline = Deadline.start(budget)
-        messages: list[dict[str, Any]] = []
+        try:
+            channel, url = self.verify(ctx, deadline)
+        except Refused as exc:
+            return ReadResult(Outcome.DENIED, provider_calls=self.http.calls, detail_code=exc.code)
+        except ProviderError as exc:
+            return _failure(exc, self.http.calls)
+        oldest = (ctx.now - timedelta(days=request.days)).timestamp()
+        messages: dict[str, dict[str, Any]] = {}
         cursor, pages, more = "", 0, True
         try:
             while more and pages < budget.max_pages and len(messages) < request.limit:
                 ctx.checkpoint()
-                params = {
+                params: dict[str, Any] = {
                     "channel": channel,
                     "oldest": f"{oldest:.6f}",
                     "limit": request.limit - len(messages),
@@ -750,31 +846,57 @@ class SlackAdapter(_Base):
                     params["cursor"] = cursor
                 body = self._call(ctx, "conversations.history", deadline, params)
                 pages += 1
-                messages += [m for m in body.get("messages") or [] if isinstance(m, dict)]
+                for m in body.get("messages") or []:
+                    if isinstance(m, dict) and m.get("ts"):
+                        messages.setdefault(str(m["ts"]), m)  # dedupe across pages
                 cursor = str((body.get("response_metadata") or {}).get("next_cursor") or "")
                 more = bool(body.get("has_more")) and bool(cursor)
         except ProviderError as exc:
             return _failure(exc, self.http.calls)
         items = []
-        for m in messages:
-            ts = str(m.get("ts", ""))
-            # v1: people's top-level messages only (no bots, joins, files or thread replies).
-            if m.get("subtype") or m.get("bot_id") or not m.get("user") or not ts:
+        dropped = 0
+        for ts, m in messages.items():
+            # People's top-level messages only: no bots, joins, files, thread replies or
+            # deleted messages (tombstones).
+            if (
+                m.get("subtype")
+                or m.get("bot_id")
+                or not m.get("user")
+                or m.get("files")
+                or (m.get("thread_ts") and m.get("thread_ts") != ts)
+                or not str(m.get("text") or "").strip()
+            ):
+                dropped += 1
                 continue
-            if m.get("thread_ts") and m.get("thread_ts") != ts:
+            try:
+                posted = datetime.fromtimestamp(float(ts), UTC)
+            except (ValueError, OverflowError):
+                dropped += 1
                 continue
-            posted = datetime.fromtimestamp(float(ts), UTC)
+            if posted.timestamp() < oldest:
+                continue
+            author = str(m.get("user"))
             items.append(
                 self._evidence(
                     ctx,
-                    locator=Locator(f"{channel}:{ts}", {"channel": channel, "ts": ts}),
+                    locator=Locator(
+                        f"{channel}:{ts}",
+                        {"channel": channel, "ts": ts},
+                        f"{url}archives/{channel}/p{ts.replace('.', '')}",
+                    ),
                     classification="internal",
                     title=f"Slack message {posted:%Y-%m-%d %H:%M} UTC",
                     text=_clip(str(m.get("text", "")), 500),
-                    facts={"edited": bool(m.get("edited")), "author_mapped": False},
+                    facts={
+                        "edited": bool(m.get("edited")),
+                        "author": author,
+                        "author_is_reader": author == ctx.config.get("member_id"),
+                        "posted_at": posted.isoformat(),
+                    },
                     effective_from=posted.date(),
                 )
             )
+        items.sort(key=lambda e: e.locator.detail["ts"], reverse=True)
         if not items:
             return ReadResult(Outcome.EMPTY, provider_calls=self.http.calls)
         truncated = more
@@ -784,6 +906,14 @@ class SlackAdapter(_Base):
             Completeness.PARTIAL if truncated else Completeness.COMPLETE,
             provider_calls=self.http.calls,
         )
+
+
+class Refused(Exception):
+    """A Slack eligibility check failed (fail closed). ``code`` is safe to show."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
 
 
 # -- Public web search ---------------------------------------------------------------------
