@@ -29,6 +29,7 @@ from app.api import (
     signin,
 )
 from app.api import google as google_api
+from app.api import integrations as integrations_api
 from app.api import model as model_api
 from app.api import voice as voice_api
 from app.api.errors import install_error_handlers
@@ -48,6 +49,7 @@ from app.documents.ingest import DocumentService
 from app.documents.qdrant import QdrantClient
 from app.google.wiring import allowed_roots, build_google, gmail_delivery
 from app.google.wiring import drive_clients as drive_clients_for_google
+from app.integrations.service import IntegrationService
 from app.logging_setup import configure_logging, request_id_var
 from app.reporting.factory import build_components, build_object_store
 from app.reporting.model_client import ModelClient, build_model_client
@@ -67,12 +69,14 @@ def create_app(  # noqa: PLR0915
     mailer: Mailer | None = None,
     mail_lookup: MailLookup | None = None,
     google_transport: httpx.BaseTransport | None = None,
+    integrations_transport: httpx.BaseTransport | None = None,
 ) -> FastAPI:
     """Build the API. ``model``, ``drive_clients`` and ``github_clients`` override the
     model client and the Google Drive / GitHub client factories (tests inject doubles).
     ``mailer`` / ``mail_lookup`` override SMTP delivery and the Mailpit lookup (M6).
     ``google_transport`` sends every Google call (OAuth, Drive, Gmail) to a test double
-    (ADR 0604)."""
+    (ADR 0604). ``integrations_transport`` does the same for the consultant integrations
+    (ADR 1001); with ``INTEGRATIONS_FAKE`` and no transport the offline fakes answer."""
 
     settings = settings or get_settings()
     configure_logging()
@@ -175,6 +179,7 @@ def create_app(  # noqa: PLR0915
     # ADR 0604: the tenant's Google connection (OAuth, OAuth-backed Drive, Gmail).
     google = build_google(engine, settings, google_transport)
     app.state.google = google
+    app.state.integrations = IntegrationService(engine, settings, integrations_transport)
     delivery = EmailDelivery(
         engine,
         settings,
@@ -350,4 +355,6 @@ def create_app(  # noqa: PLR0915
     app.include_router(actions.router)
     app.include_router(google_api.router)
     app.include_router(google_api.callback_router)
+    # After the Google routes: /connectors/google/* is matched there first.
+    app.include_router(integrations_api.router)
     return app

@@ -399,6 +399,14 @@ def cmd_export_openapi(args: argparse.Namespace) -> None:
     print(f"openapi: wrote {args.output}")
 
 
+def cmd_integrations_status(_: argparse.Namespace) -> None:
+    from app.config import get_settings
+    from app.integrations.readiness import print_report
+
+    missing = print_report(get_settings())
+    print(f"\n{missing} item(s) missing. No secret values were printed.")
+
+
 def _add_google_commands(sub: Any) -> None:
     """ADR 0604 development commands: demo users and demo PDFs."""
 
@@ -478,6 +486,9 @@ def main(argv: list[str] | None = None) -> None:
     )
     reader.set_defaults(func=cmd_add_drive_reader)
     _add_google_commands(sub)
+    sub.add_parser(
+        "integrations-status", help="consultant integrations: redacted readiness"
+    ).set_defaults(func=cmd_integrations_status)
     export = sub.add_parser("export-openapi", help="write the OpenAPI schema")
     export.add_argument("--output", default=str(BACKEND_ROOT.parent / "docs/openapi.json"))
     export.set_defaults(func=cmd_export_openapi)

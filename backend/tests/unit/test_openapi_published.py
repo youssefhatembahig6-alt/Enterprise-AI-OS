@@ -103,6 +103,22 @@ def test_published_openapi_matches_app() -> None:
         "/api/v1/connectors/google/calendar/drafts/{draft_id}/approve",
         "/api/v1/connectors/google/calendar/drafts/{draft_id}/check",
         "/connectors/google/callback",
+        # ADR 1001: consultant integrations (reads only; no generic passthrough route)
+        "/api/v1/connectors/status",
+        "/api/v1/connectors/{provider}/status",
+        "/api/v1/connectors/{provider}/test",
+        "/api/v1/connectors/{provider}/preview",
+        "/api/v1/connectors/{provider}/start",
+        "/api/v1/connectors/{provider}/disconnect",
+        "/api/v1/connectors/evidence/{evidence_id}",
+        "/api/v1/connectors/google_docs/documents",
+        "/api/v1/connectors/sources/{source_id}",
+        "/api/v1/admin/integrations",
+        "/api/v1/admin/integrations/policies",
+        "/api/v1/admin/integrations/sources",
+        "/api/v1/admin/integrations/sources/{source_id}",
+        "/api/v1/admin/integrations/slack-mappings",
+        "/api/v1/admin/integrations/slack-mappings/{user_id}",
     }
     chat = generated["paths"]["/api/v1/chat"]["post"]["responses"]["200"]["content"]
     assert "text/event-stream" in chat

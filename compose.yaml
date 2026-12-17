@@ -73,6 +73,24 @@ x-backend-env: &backend-env
   # Development only (refused in production): the local fake Google (profile fake-google).
   GOOGLE_FAKE_BASE_URL: ${GOOGLE_FAKE_BASE_URL:-}
   GOOGLE_FAKE_AUTH_BASE_URL: ${GOOGLE_FAKE_AUTH_BASE_URL:-}
+  # ADR 1001: consultant integrations. Each provider is also off per tenant until an
+  # operator switches it on. Secret files live in INTEGRATION_SECRETS_DIR (default
+  # ./var/secrets/integrations, git-ignored), mounted read-only at
+  # /run/secrets/eaios-integrations on api, worker and worker-background only.
+  # See docs/runbooks/consultant-integrations.md and infra/integrations.env.example.
+  INTEGRATIONS_FAKE: ${INTEGRATIONS_FAKE:-false}
+  INTEGRATION_TOKEN_KEY_FILE: ${INTEGRATION_TOKEN_KEY_FILE:-}
+  ODOO_BASE_URL: ${ODOO_BASE_URL:-}
+  ODOO_DATABASE: ${ODOO_DATABASE:-}
+  ODOO_COMPANY_ID: ${ODOO_COMPANY_ID:-}
+  ODOO_API_KEY_FILE: ${ODOO_API_KEY_FILE:-}
+  JIRA_CLIENT_FILE: ${JIRA_CLIENT_FILE:-}
+  JIRA_REDIRECT_URI: ${JIRA_REDIRECT_URI:-http://localhost:8000/connectors/jira/callback}
+  SLACK_BOT_TOKEN_FILE: ${SLACK_BOT_TOKEN_FILE:-}
+  SLACK_WORKSPACE_ID: ${SLACK_WORKSPACE_ID:-}
+  WEB_SEARCH_API_KEY_FILE: ${WEB_SEARCH_API_KEY_FILE:-}
+  WEB_SEARCH_DAILY_TENANT_BUDGET: ${WEB_SEARCH_DAILY_TENANT_BUDGET:-10}
+  WEB_SEARCH_HOURLY_USER_LIMIT: ${WEB_SEARCH_HOURLY_USER_LIMIT:-3}
 
 services:
   postgres:
@@ -168,6 +186,7 @@ services:
       - ${GOOGLE_SIGNIN_DIR:-./var/secrets/signin}:/run/secrets/eaios-signin:ro
       - ./var/connectors:/run/eaios/connectors:ro
       - ${GOOGLE_SECRETS_DIR:-./var/secrets/google}:/run/secrets/eaios-google:ro
+      - ${INTEGRATION_SECRETS_DIR:-./var/secrets/integrations}:/run/secrets/eaios-integrations:ro
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
@@ -199,6 +218,7 @@ services:
       - ${GOOGLE_SIGNIN_DIR:-./var/secrets/signin}:/run/secrets/eaios-signin:ro
       - ./var/connectors:/run/eaios/connectors:ro
       - ${GOOGLE_SECRETS_DIR:-./var/secrets/google}:/run/secrets/eaios-google:ro
+      - ${INTEGRATION_SECRETS_DIR:-./var/secrets/integrations}:/run/secrets/eaios-integrations:ro
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -225,6 +245,7 @@ services:
       - ${GOOGLE_SIGNIN_DIR:-./var/secrets/signin}:/run/secrets/eaios-signin:ro
       - ./var/connectors:/run/eaios/connectors:ro
       - ${GOOGLE_SECRETS_DIR:-./var/secrets/google}:/run/secrets/eaios-google:ro
+      - ${INTEGRATION_SECRETS_DIR:-./var/secrets/integrations}:/run/secrets/eaios-integrations:ro
     depends_on:
       migrate:
         condition: service_completed_successfully

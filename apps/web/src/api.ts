@@ -65,7 +65,8 @@ export interface Readiness {
   model_inference: string;
 }
 
-async function request<T>(path: string, init: RequestInit = {}, token?: string): Promise<T> {
+/** Exported for the integration client (integrations.ts); same error contract. */
+export async function request<T>(path: string, init: RequestInit = {}, token?: string): Promise<T> {
   const headers = new Headers(init.headers);
   if (init.body) headers.set("Content-Type", "application/json");
   if (token) headers.set("Authorization", bearer(token));

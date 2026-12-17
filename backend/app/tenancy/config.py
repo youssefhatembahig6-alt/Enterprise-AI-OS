@@ -23,6 +23,7 @@ PACKS: dict[str, str] = {
     "code": "Code answers over synced repositories with file, revision and line citations (M5)",
     "actions": "Approved email, scheduled briefings and Calendar invitations",
     "general": "General questions answered by the model alone, without company data (M8)",
+    "consultant": "AI Business Consultant: advisory decision briefs from authorized sources",
 }
 CONNECTORS: dict[str, str] = {
     "upload": "Manual upload with explicit sharing",
@@ -33,6 +34,13 @@ CONNECTORS: dict[str, str] = {
     "sheets": "Read Google Sheets targets",
     "calendar": "Google Calendar availability and approved invitations",
     "gmail": "Approved email through the connected Google account (Gmail API, send only)",
+    # Consultant integrations (ADR 1001): live, user-initiated reads only. Each one is
+    # independent; operations are switched separately in integration_policies.
+    "google_docs": "Read selected Google Docs with your own Google account",
+    "odoo": "Read confirmed sales orders and posted invoices from Odoo",
+    "jira": "Read Jira Cloud issues with your own Atlassian account",
+    "slack": "Read one designated Slack channel through the workspace bot",
+    "web_search": "Public web search with per-run approval of the exact query",
 }
 SYNC_MODES: tuple[str, ...] = ("demo", "nightly")
 RUN_KIND_PACK: dict[str, str] = {

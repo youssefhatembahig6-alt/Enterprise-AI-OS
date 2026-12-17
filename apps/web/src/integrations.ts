@@ -1,0 +1,211 @@
+/**
+ * Consultant integrations (ADR 1001): Google Docs, Odoo, Jira Cloud, Slack and public web
+ * search. Status cards, connection test, one bounded preview read, personal connection
+ * (Docs and Jira) and local disconnect. Pure view logic lives here so node:test covers it.
+ *
+ * The browser never sees a provider credential and never names a tenant, user, role,
+ * origin, URL to fetch, JQL or domain: the server resolves all of those.
+ */
+
+import { request } from "./api.js";
+
+export const PROVIDERS = ["google_docs", "odoo", "jira", "slack", "web_search"] as const;
+export type Provider = (typeof PROVIDERS)[number];
+
+export const OPERATIONS = {
+  google_docs: ["docs.read_document"],
+  odoo: ["odoo.read_sales_orders", "odoo.read_invoices"],
+  jira: ["jira.search_issues"],
+  slack: ["slack.read_channel_history"],
+  web_search: ["web.search"],
+} as const satisfies Record<Provider, readonly string[]>;
+export type Operation = (typeof OPERATIONS)[Provider][number];
+
+export type IntegrationState =
+  | "disabled" | "setup_needed" | "connected" | "expired" | "denied" | "error" | "disconnected";
+export type Outcome = "ok" | "empty" | "truncated" | "stale" | "unavailable" | "denied" | "rate_limited";
+
+export interface ProviderStatus {
+  provider: Provider;
+  state: IntegrationState;
+  tenant_enabled: boolean | null;
+  scope?: "tenant" | "user";
+  configured: boolean | null;
+  operations: Partial<Record<Operation, boolean>>;
+  sources: number;
+  identity_mapped?: boolean | null;
+  connection: {
+    account: string | null;
+    fake: boolean;
+    state: string;
+    connected_at: string | null;
+    last_verified_at: string | null;
+    disconnected_at: string | null;
+    remote_revocation: "not_applicable" | "pending" | "confirmed" | "failed";
+    last_error_code: string | null;
+  } | null;
+  can_manage: boolean;
+  can_disconnect: boolean;
+  fake: boolean;
+}
+
+export interface IntegrationsStatus {
+  fake: boolean;
+  providers: Partial<Record<Provider, ProviderStatus>>;
+}
+
+export interface Evidence {
+  id: string;
+  source: Provider;
+  kind: "internal_record" | "company_policy" | "conversation" | "public_lead" | "user_assumption" | "computed_result";
+  title: string;
+  text: string | null;
+  facts: Record<string, string | number | boolean | null>;
+  money: { amount: string; currency: string }[];
+  locator: { object_ref: string; detail: Record<string, string>; url: string | null };
+  observed_at: string;
+  revision: string | null;
+  classification: string;
+  completeness: "complete" | "partial" | "non_atomic";
+  untrusted: true;
+}
+
+export interface ReadResult {
+  provider: Provider;
+  operation: Operation;
+  outcome: Outcome;
+  completeness: "complete" | "partial" | "non_atomic";
+  retry_after_seconds: number | null;
+  detail_code: string | null;
+  fake: boolean;
+  evidence: Evidence[];
+}
+
+export const NAMES: Record<Provider, string> = {
+  google_docs: "Google Docs",
+  odoo: "Odoo",
+  jira: "Jira Cloud",
+  slack: "Slack",
+  web_search: "Web search",
+};
+
+const base = "/api/v1/connectors";
+const post = <T>(path: string, token: string, body?: unknown) =>
+  request<T>(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) }, token);
+
+export const integrations = {
+  status: (token: string) => request<IntegrationsStatus>(`${base}/status`, {}, token),
+  test: (token: string, provider: Provider) =>
+    post<{ ok: boolean; code: string; account: string | null; fake: boolean }>(`${base}/${provider}/test`, token),
+  start: (token: string, provider: "google_docs" | "jira") =>
+    post<{ state: string; fake: boolean }>(`${base}/${provider}/start`, token),
+  disconnect: (token: string, provider: Provider) =>
+    post<{ state: string; remote_revocation: string }>(`${base}/${provider}/disconnect`, token),
+  preview: (token: string, provider: Provider, body: Record<string, unknown>) =>
+    post<ReadResult>(`${base}/${provider}/preview`, token, body),
+  recheck: (token: string, evidenceId: string) =>
+    request<{ state: "valid" | "revoked" | "expired"; reason?: string; url?: string | null }>(
+      `${base}/evidence/${encodeURIComponent(evidenceId)}`, {}, token),
+  documents: (token: string) =>
+    request<{ source_id: string; document: string; label: string }[]>(`${base}/google_docs/documents`, {}, token),
+  selectDocument: (token: string, document: string, label: string) =>
+    post<{ source_id: string }>(`${base}/google_docs/documents`, token, { document, label }),
+};
+
+// -- pure view logic ---------------------------------------------------------------------
+
+export interface CardView {
+  label: string;
+  tone: "ok" | "warn" | "crit" | "muted";
+  detail: string;
+  actions: ("test" | "connect" | "preview" | "disconnect")[];
+}
+
+/** One card's text and the actions this caller may take. Unknown or missing status is
+ * shown as an error for that card only; the other providers stay usable. */
+export function cardView(status: ProviderStatus | undefined): CardView {
+  if (!status) return { label: "Unavailable", tone: "crit", detail: "Status could not be loaded.", actions: [] };
+  const fake = status.fake || status.connection?.fake ? " · Fake" : "";
+  const account = status.connection?.account ? ` · ${status.connection.account}` : "";
+  const canRead = Object.values(status.operations).some(Boolean);
+  const personal = status.scope === "user";
+  const actions: CardView["actions"] = [];
+  switch (status.state) {
+    case "disabled":
+      return { label: "Off", tone: "muted", detail: "Not enabled for this workspace.", actions };
+    case "denied":
+      return { label: "No access", tone: "muted", detail: "Ask an administrator for access.", actions };
+    case "setup_needed":
+      if (personal && canRead && status.fake) actions.push("connect");
+      if (!personal && status.can_manage) actions.push("test");
+      return {
+        label: "Setup needed",
+        tone: "warn",
+        detail: personal ? "Connect your own account." : status.can_manage ? "Test the connection to finish setup." : "An administrator has not finished setup.",
+        actions,
+      };
+    case "connected":
+      if (status.can_manage || personal) actions.push("test");
+      if (canRead) actions.push("preview");
+      if (status.can_disconnect) actions.push("disconnect");
+      return { label: "Connected" + fake, tone: "ok", detail: freshness(status) + account, actions };
+    case "expired":
+      if (personal && status.fake) actions.push("connect");
+      if (status.can_disconnect) actions.push("disconnect");
+      return { label: "Expired", tone: "warn", detail: "Reauthorize to keep reading.", actions };
+    case "disconnected":
+      if (personal && canRead && status.fake) actions.push("connect");
+      if (!personal && status.can_manage) actions.push("test");
+      return { label: "Disconnected", tone: "muted", detail: revocationText(status), actions };
+    default:
+      if (status.can_manage || personal) actions.push("test");
+      return { label: "Temporary error", tone: "crit", detail: "Try again shortly. Other connectors are unaffected.", actions };
+  }
+}
+
+function freshness(status: ProviderStatus): string {
+  const at = status.connection?.last_verified_at;
+  return at ? `Checked ${new Date(at).toLocaleString()}` : "Not checked yet";
+}
+
+export function revocationText(status: ProviderStatus): string {
+  switch (status.connection?.remote_revocation) {
+    case "confirmed": return "Unlinked here; access was revoked at the provider.";
+    case "pending": return "Unlinked here; revocation at the provider is not confirmed yet.";
+    case "failed": return "Unlinked here; revoke the app at the provider as well.";
+    default: return "Unlinked here.";
+  }
+}
+
+export function outcomeText(result: Pick<ReadResult, "outcome" | "retry_after_seconds" | "evidence">): string {
+  switch (result.outcome) {
+    case "ok": return `${result.evidence.length} item${result.evidence.length === 1 ? "" : "s"} read.`;
+    case "empty": return "Nothing matched. This is an empty result, not zero.";
+    case "truncated": return `Partial: the first ${result.evidence.length} items only. Totals cannot be taken from this.`;
+    case "stale": return "This source is out of date.";
+    case "rate_limited": return `The provider is busy. Retry in ${result.retry_after_seconds ?? 30} seconds.`;
+    case "denied": return "Access was denied or changed during the read. Nothing is shown.";
+    default: return "The source is unavailable. Nothing is assumed from it.";
+  }
+}
+
+/** Default preview requests. Web search is built separately: its query must be approved. */
+export function previewBody(provider: Exclude<Provider, "web_search">, input = ""): Record<string, unknown> {
+  switch (provider) {
+    case "google_docs": return { document: input.trim() };
+    case "odoo": return { operation: "odoo.read_invoices", date_from: "2027-01-01", date_to: "2027-03-31", limit: 20 };
+    case "jira": return { projects: ["NT"], statuses: ["open"], limit: 20 };
+    case "slack": return { days: 7, limit: 50 };
+  }
+}
+
+/** SHA-256 of the exact approved query, bound to the request (the server recomputes it). */
+export async function approvedQueryDigest(query: string): Promise<string> {
+  const bytes = new TextEncoder().encode(query.trim());
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, "0")).join("");
+}
+
+export function webSearchBody(query: string, digest: string): Record<string, unknown> {
+  return { query: query.trim(), approved_query_sha256: digest, count: 5 };
+}

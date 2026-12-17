@@ -548,3 +548,15 @@ dialog.mbox .workspace-tools { margin-block: 16px; overflow-wrap: anywhere; font
   .eaios-shell .nav .badge { position: absolute; top: -4px; right: -1px; padding-inline: 3px; }
   .eaios-shell .connector-row { gap: 8px; }
 }
+
+/* Consultant integrations (ADR 1001) */
+.eaios-shell .integrations h2 { display: flex; align-items: center; gap: 8px; }
+.eaios-shell .integration-row { align-items: flex-start; }
+.eaios-shell .integration-row small.ok { color: var(--ok); }
+.eaios-shell .integration-row small.warn { color: var(--warn); }
+.eaios-shell .integration-row small.crit { color: var(--crit); }
+.eaios-shell .integration-input { display: grid; gap: 4px; margin-top: 8px; font-size: 12.5px; }
+.eaios-shell .integration-input input { width: 100%; }
+.eaios-shell .integration-preview { margin-top: 8px; font-size: 12.5px; }
+.eaios-shell .integration-preview ul { margin: 4px 0 0; padding-inline-start: 18px; }
+.eaios-shell .integration-preview q { display: block; color: var(--muted); }
