@@ -771,7 +771,10 @@ class IntegrationService:
                 grant.refs,
                 credential,
                 grant.connection.fake,
-                self._config(provider, grant.connection.metadata),
+                {
+                    **self._config(provider, grant.connection.metadata),
+                    **({"member_id": grant.external_user_id} if provider is Provider.SLACK else {}),
+                },
                 self.clock(),
                 checkpoint=lambda: self._recheck(ctx, operation, request, grant),
             )
@@ -829,6 +832,31 @@ class IntegrationService:
             if provider is Provider.ODOO and not verify_only
             else None,
         }
+
+    def _slack_eligible(self, ctx: Caller, grant: Grant, credential: str) -> str | None:
+        from app.integrations.adapters import Refused, SlackAdapter  # noqa: PLC0415
+        from app.integrations.http import Deadline, ProviderError  # noqa: PLC0415
+
+        adapter: SlackAdapter = self._adapter(Provider.SLACK)
+        pctx = ProviderContext(
+            ctx.tenant_id,
+            ctx.user_id,
+            grant.connection.id,
+            grant.connection.generation,
+            grant.connection.external_account,
+            grant.refs,
+            credential,
+            grant.connection.fake,
+            {**self._config(Provider.SLACK, {}), "member_id": grant.external_user_id},
+            self.clock(),
+        )
+        try:
+            adapter.verify(pctx, Deadline.start(self._budget()))
+        except Refused as exc:
+            return exc.code
+        except ProviderError:
+            return "unavailable"  # fail closed: cannot confirm, so it does not open
+        return None
 
     def _recheck(self, ctx: Caller, operation: Operation, request: Any, grant: Grant) -> None:
         with self._tx(ctx) as conn:
@@ -977,6 +1005,13 @@ class IntegrationService:
                 v[0] for v in grant.sources.values()
             }:
                 return {"state": "revoked", "reason": "source_removed"}
+            if row.provider == Provider.SLACK.value:
+                credential = self._credential(conn, Provider.SLACK, grant.connection)
+        if row.provider == Provider.SLACK.value:
+            # Membership and identity can change at Slack without any change here.
+            reason = self._slack_eligible(ctx, grant, credential)
+            if reason is not None:
+                return {"state": "revoked", "reason": reason}
         if row.provider == Provider.GOOGLE_DOCS.value:
             try:
                 current = self.read(

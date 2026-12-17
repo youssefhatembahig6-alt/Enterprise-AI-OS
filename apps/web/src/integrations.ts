@@ -162,6 +162,12 @@ export const integrations = {
   approveJira: (token: string, user_id: string, external_user_id: string) =>
     request<{ mapped: boolean }>("/api/v1/admin/integrations/jira-mappings",
       { method: "PUT", body: JSON.stringify({ user_id, external_user_id }) }, token),
+  mapSlack: (token: string, user_id: string, external_user_id: string) =>
+    request<{ mapped: boolean }>("/api/v1/admin/integrations/slack-mappings",
+      { method: "PUT", body: JSON.stringify({ user_id, external_user_id }) }, token),
+  unmapSlack: (token: string, user_id: string) =>
+    request<{ mapped: boolean }>(`/api/v1/admin/integrations/slack-mappings/${encodeURIComponent(user_id)}`,
+      { method: "DELETE" }, token),
   removeJiraApproval: (token: string, user_id: string) =>
     request<{ mapped: boolean }>(`/api/v1/admin/integrations/jira-mappings/${encodeURIComponent(user_id)}`,
       { method: "DELETE" }, token),
@@ -222,6 +228,9 @@ export function cardView(status: ProviderStatus | undefined): CardView {
       if (status.provider === "jira" && status.identity_mapped === false) {
         if (status.can_disconnect) actions.push("disconnect");
         return { label: "Waiting for approval", tone: "warn", detail: "An administrator must approve this Atlassian account before Jira is read" + account + ".", actions };
+      }
+      if (status.provider === "slack" && status.identity_mapped === false && !status.can_manage) {
+        return { label: "Not linked", tone: "warn", detail: "Ask an administrator to link your Slack account before Slack is read.", actions };
       }
       if (status.provider === "jira" && status.sites && !status.sites.selected) {
         if (status.can_disconnect) actions.push("disconnect");
@@ -296,4 +305,10 @@ export async function approvedQueryDigest(query: string): Promise<string> {
 
 export function webSearchBody(query: string, digest: string): Record<string, unknown> {
   return { query: query.trim(), approved_query_sha256: digest, count: 5 };
+}
+
+/** A Slack member ID as Slack shows it (U… or W…), checked before it is sent. */
+export function slackMemberId(raw: string): string | null {
+  const v = raw.trim().toUpperCase();
+  return /^[UW][A-Z0-9]{8,12}$/.test(v) ? v : null;
 }

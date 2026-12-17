@@ -64,7 +64,9 @@ Assignment: `../planning/claude-consultant.md`. Owner tasks: `../planning/owner-
 
 ## PR 5 — Slack (depends on 0, 1)
 
-- ☐ `auth.test`, `users.info`, `conversations.info`, `conversations.members` rechecks; permalinks
+- ☑ `auth.test`, `users.info`, `conversations.info`, `conversations.members` before every read and before a citation opens; permalinks; threads, files, bots, tombstones excluded
+- ☑ Consultant: Slack is conversation; a completion claim against an open Jira issue is a status conflict
+- ☑ Live `auth.test` with the existing bot token (17 Dec); channel/member live checks wait for the IDs
 - ☑ Owner: internal app with `channels:read`, `channels:history`, `users:read`; bot token file present (do not request another)
 - ⧗ Owner: `#nt-riyadh-demo` channel and member IDs
 

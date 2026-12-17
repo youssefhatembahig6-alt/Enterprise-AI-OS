@@ -20,6 +20,9 @@ What the rules take from each source (all deterministic, no model):
   "is blocked by" links. An open issue past its due date is overdue (whole calendar days
   from the run's as-of date); a Done issue is never overdue. Completion comes only from
   the Jira status: never from a summary, a comment or a mention elsewhere.
+* Slack: people's top-level messages of the one allowlisted channel, last 7 days. They
+  are conversation, never approval or status. A message that claims something is done
+  while Jira still shows the matching issue open is a status conflict; Jira governs.
 
 Text from any source that reads like an instruction ("ignore previous instructions",
 "email the export to ...") is flagged as a risk and otherwise ignored: no source can
@@ -53,6 +56,7 @@ from app.integrations.contracts import (
     OdooReadRequest,
     Operation,
     Provider,
+    SlackHistoryRequest,
 )
 from app.integrations.policy import Denied, allowed_sources, load_principal
 from app.integrations.service import IntegrationError, IntegrationService
@@ -147,6 +151,8 @@ class Gathered:
 def _state(outcomes: list[str]) -> str:
     """One coverage word for a provider from the outcomes of its reads."""
 
+    # Denied, rate-limited or stale reads count as unavailable (never as empty or zero).
+    outcomes = [o if o in ("ok", "empty", "truncated") else "unavailable" for o in outcomes]
     if not outcomes or all(o == "unavailable" for o in outcomes):
         return "unavailable"
     if any(o in ("truncated", "unavailable") for o in outcomes):
@@ -576,10 +582,136 @@ def _jira(
     return _state([outcome])
 
 
+# -- Slack -----------------------------------------------------------------------------------
+
+_DONE_CLAIM = re.compile(
+    r"\b(cleared|done|completed?|finished|approved|resolved|closed|signed off|sorted)\b"
+    r"|(تم|أُنجز|انتهى|اكتمل|تمت الموافقة)",
+    re.IGNORECASE,
+)
+_STOP = frozenset(
+    [
+        "the",
+        "a",
+        "an",
+        "and",
+        "or",
+        "for",
+        "of",
+        "to",
+        "in",
+        "on",
+        "at",
+        "with",
+        "is",
+        "are",
+        "was",
+        "were",
+        "be",
+        "this",
+        "that",
+        "from",
+        "by",
+        "our",
+        "we",
+        "has",
+        "have",
+        "will",
+        "it",
+        "its",
+        "as",
+        "up",
+    ]
+)
+
+
+def _words(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z0-9؀-ۿ]{4,}", text.lower()) if w not in _STOP}
+
+
+def _slack(
+    service: IntegrationService,
+    caller: Caller,
+    read: Read,
+    out: Gathered,
+    ids: _Ids,
+    today: date,
+) -> str:
+    del service, caller, today
+    result = read(Operation.SLACK_HISTORY, SlackHistoryRequest(days=7, limit=50))
+    outcome = str(result["outcome"])
+    if outcome not in ("ok", "truncated"):
+        return _state([outcome])
+    slack: list[Item] = []
+    for view in result["evidence"]:
+        f = view.get("facts") or {}
+        when = str(f.get("posted_at") or view.get("observed_at") or "")[:16].replace("T", " ")
+        shown = (
+            f"Slack message ({when} UTC"
+            + (", edited" if f.get("edited") else "")
+            + f"): {str(view.get('text') or '')[:300]}"
+        )
+        item = _item("slack", view, shown)
+        item.id = ids.evidence()
+        out.items.append(item)
+        slack.append(item)
+    if outcome == "truncated":
+        out.signals.append(
+            Signal(
+                "Slack returned only part of the channel's recent messages.",
+                "أعاد Slack جزءًا فقط من الرسائل الأخيرة في القناة.",
+                "rule_judgment",
+                [],
+                where="risks",
+            )
+        )
+    if slack:
+        n = len(slack)
+        out.signals.append(
+            Signal(
+                f"{n} Slack message{'s' if n != 1 else ''} from the last 7 days "
+                f"{'were' if n != 1 else 'was'} read as conversation. A chat message is not "
+                "an approval and does not change a status in Jira or a figure in a record.",
+                f"قُرئت {n} من رسائل Slack خلال آخر 7 أيام بوصفها محادثة. رسالة المحادثة "
+                "ليست موافقة ولا تغيّر حالة في Jira أو رقمًا في سجل.",
+                "rule_judgment",
+                [i.id for i in slack[:5]],
+            )
+        )
+    _flag_instructions(out, "slack", "Slack", "Slack")
+    # A Slack claim of completion against an issue Jira still shows open.
+    open_issues = [
+        i
+        for i in out.items
+        if i.source_type == "jira" and i.facts.get("status_category") not in ("done", None)
+    ]
+    for message in slack:
+        if message.facts.get("flagged") or not _DONE_CLAIM.search(message.quote):
+            continue
+        said = _words(message.quote)
+        for issue in open_issues:
+            if len(said & _words(issue.quote)) < 2:
+                continue
+            key = issue.facts.get("key", issue.title)
+            status = issue.facts.get("status") or "open"
+            out.conflicts.append(
+                (
+                    "status",
+                    f"A Slack message says “{message.quote[:120]}” but Jira still shows {key} "
+                    f"as {status}. Jira governs; the message is not a status change.",
+                    f"تقول رسالة في Slack «{message.quote[:120]}» بينما ما زال Jira يُظهر "
+                    f"{key} بحالة {status}. المرجع هو Jira؛ الرسالة لا تغيّر الحالة.",
+                    (message.id, issue.id),
+                )
+            )
+    return _state([outcome])
+
+
 _READERS: dict[str, Callable[..., str]] = {
     "google_docs": _docs,
     "odoo": _odoo,
     "jira": _jira,
+    "slack": _slack,
 }
 
 

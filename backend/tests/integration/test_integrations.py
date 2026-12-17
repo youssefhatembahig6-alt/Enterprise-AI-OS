@@ -406,7 +406,17 @@ def test_slack_requires_mapping_and_treats_text_as_evidence(h: H) -> None:
     assert {e["kind"] for e in items} == {"conversation"}
     assert any(e["text"] == fakes.INJECTION for e in items)
     paths = {(x.host, x.path) for x in h.fake.requests}
-    assert paths <= {("slack.com", "/api/auth.test"), ("slack.com", "/api/conversations.history")}
+    assert paths <= {
+        ("slack.com", f"/api/{m}")
+        for m in (
+            "auth.test",
+            "users.info",
+            "conversations.info",
+            "conversations.members",
+            "conversations.history",
+        )
+    }
+    assert all(x.method == "GET" for x in h.fake.requests)  # no posting, ever
     two = h.client.post(
         "/api/v1/admin/integrations/sources",
         headers=auth(h.token(OPERATOR)),

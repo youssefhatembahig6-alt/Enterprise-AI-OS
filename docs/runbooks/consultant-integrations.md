@@ -217,7 +217,37 @@ Overdue = open issue whose due date is before the run's as-of date (whole calend
 
 Pending: it needs a person to approve the consent page in a browser with the test Atlassian account. Offline, the live code path is tested against Atlassian doubles (`tests/integration/test_jira_oauth.py`).
 
-## 10. Live sources in the Consultant (PRs 3–6)
+## 10. Slack (PR 5)
+
+### What is read
+
+One workspace (`SLACK_WORKSPACE_ID`), one allowlisted public channel, for one employee whose Slack member ID an operator has linked (Connectors → Business sources → Slack → *Slack account links*). The existing bot token (`SLACK_BOT_TOKEN_FILE`) is used. No posting, no search, no DMs, no files.
+
+Before **every** read, and again before a Slack citation opens, the app checks at Slack and fails closed:
+
+| Call | Must hold |
+|---|---|
+| `auth.test` | the token's workspace is the configured one; the workspace URL is `https://<name>.slack.com/` |
+| `users.info` (linked member) | exists in this workspace; not deleted, not a guest (`is_restricted`/`is_ultra_restricted`), not external (`is_stranger`), not a bot |
+| `conversations.info` | public channel of this workspace; not archived, private, shared (`is_shared`, `is_ext_shared`, `is_org_shared`, pending), DM or group DM |
+| `conversations.members` (paged) | both the bot and the linked member are members now |
+
+Then `conversations.history`: last 7 days (at most 14), at most 50 messages, cursor-paginated, de-duplicated. Kept: people's top-level messages. Dropped: bots, joins and other subtypes, thread replies, file shares, deleted-message tombstones. Edited messages are marked. Each item has a permalink built from the verified workspace URL and is shown as *Conversation, not approval*. A 429 returns `rate_limited` with Retry-After (never retried).
+
+### In the Consultant
+
+Slack messages are conversation: they never approve anything or change a Jira status. A message that claims completion ("cleared", "done", "approved" …) about an issue Jira still shows open is a **status conflict** (Jira governs) and keeps the brief conditional. Text that reads like an instruction is flagged and ignored. Outage, a removed member, a deactivated or guest account, or a non-matching link leave Slack `unavailable` in coverage; the rest of the brief stands.
+
+### Configure (operator)
+
+1. `.env`: `SLACK_BOT_TOKEN_FILE=/run/secrets/eaios-integrations/slack-bot.token`, `SLACK_WORKSPACE_ID=T…`. Bot scopes: `channels:read`, `channels:history`, `users:read`.
+2. Switch Slack on, **Test** (`auth.test`), allowlist the channel: `POST /api/v1/admin/integrations/sources` `{"provider":"slack","external_ref":"C…","label":"#nt-riyadh-demo","allowed_groups":["all-staff"]}` (one channel only), invite the bot to the channel, link employees' member IDs.
+
+### Live check (17 Dec 2026)
+
+`auth.test` with the configured bot token: ok, workspace matches `SLACK_WORKSPACE_ID` (1 call, read-only). Channel and member checks and history are offline-tested only: the demo channel ID and member IDs are still pending.
+
+## 11. Live sources in the Consultant (PRs 3–6)
 
 - Off unless the employee ticks a live source in the Consultant menu; only connected sources with an allowed operation can be ticked.
 - Each read is `IntegrationService.read` with the run owner's identity (all six policy layers, rechecks between pages and after).

@@ -8,6 +8,7 @@
 import { useCallback, useEffect, useId, useState } from "react";
 import { openConsent, preopen } from "./GoogleCards";
 import { ApiError } from "./api";
+import { admin, type AdminUser } from "./admin";
 import { BusinessLogo } from "./BusinessLogos";
 import {
   approvedQueryDigest,
@@ -19,6 +20,7 @@ import {
   odooTotalText,
   outcomeText,
   previewBody,
+  slackMemberId,
   PROVIDERS,
   type Provider,
   type ReadResult,
@@ -55,7 +57,17 @@ export function Preview({ result, token, invalidate }: { result: Pick<ReadResult
           invalidate();
         }}>{[item.locator.detail.tab,item.locator.detail.heading,"Open in Docs"].filter(Boolean).join(" · ")}</button>}
         {item.kind === "public_lead" ? <small> · Public lead (page not read)</small> : null}
-        {item.kind === "conversation" ? <small> · Conversation, not approval</small> : null}
+        {item.kind === "conversation" ? <small> · Conversation, not approval{item.facts.edited ? " · edited" : ""}</small> : null}
+        {item.source === "slack" && item.locator.url?.startsWith("https://") && /^https:\/\/[a-z0-9-]+\.slack\.com\/archives\//.test(item.locator.url) ? <button className="btn sm" type="button" onClick={async()=>{
+          const win = window.open("about:blank", "_blank");
+          if (win) win.opener = null;
+          try {
+            const check = await integrations.recheck(token, item.id);
+            if (check.state === "valid" && check.url && /^https:\/\/[a-z0-9-]+\.slack\.com\/archives\//.test(check.url)) { win?.location.replace(check.url); return; }
+          } catch { /* closed below */ }
+          win?.close();
+          window.alert("This message can no longer be opened from here.");
+        }}>Open in Slack</button> : null}
         {item.text ? <q dir="auto">{item.text}</q> : null}
         {Object.keys(item.facts).length ? <small dir="auto">{Object.entries(item.facts)
           .filter(([, v]) => v !== null && v !== "")
@@ -76,6 +88,9 @@ export function IntegrationCards({ token }: { token: string }) {
   const [waiting,setWaiting]=useState<Provider|null>(null);
   const [site,setSite]=useState("");
   const [overview,setOverview]=useState<AdminOverview|null>(null);
+  const [people,setPeople]=useState<AdminUser[]>([]);
+  const [slackUser,setSlackUser]=useState("");
+  const [slackMember,setSlackMember]=useState("");
   const [docLabel, setDocLabel] = useState("");
   const [docInput, setDocInput] = useState("");
   const [query, setQuery] = useState("");
@@ -90,8 +105,10 @@ export function IntegrationCards({ token }: { token: string }) {
       setWaiting(w=>w && current.providers[w]?.state==="connected" ? null : w);
       setDocs(connected ? await integrations.documents(token) : []);
       // Operators see Jira accounts waiting for approval (never anyone's token).
-      setOverview(current.providers.jira?.can_manage && current.providers.jira.tenant_enabled
-        ? await integrations.adminOverview(token).catch(()=>null) : null);
+      const manage = (["jira","slack"] as const).some(p=>current.providers[p]?.can_manage && current.providers[p]?.tenant_enabled);
+      setOverview(manage ? await integrations.adminOverview(token).catch(()=>null) : null);
+      if (current.providers.slack?.can_manage && current.providers.slack.tenant_enabled)
+        setPeople(await admin.users(token).then(u=>u.filter(x=>x.status==="active")).catch(()=>[]));
       setLoadFailed(false);
     } catch {
       setLoadFailed(true);
@@ -209,6 +226,31 @@ export function IntegrationCards({ token }: { token: string }) {
                 }}>Remove</button>
               </li>)}
             </ul>
+          </div> : null}
+          {provider==="slack" && overview && s?.can_manage && s.tenant_enabled ? <div className="integration-input" role="group" aria-label="Slack account links">
+            <span>Slack account links (read only the allowlisted channel)</span>
+            <ul>
+              {overview.slack_mappings.map(m=><li key={m.user_id}>
+                <span dir="auto">{m.email} · <code>{m.external_user_id}</code></span>
+                {" "}<button type="button" className="btn sm" disabled={!!busy} onClick={()=>{
+                  if(window.confirm(`Unlink Slack for ${m.email}? Their Slack reads stop at once.`)) void run(provider,()=>integrations.unmapSlack(token,m.user_id));
+                }}>Unlink</button>
+              </li>)}
+            </ul>
+            <label><span>Employee</span>
+              <select value={slackUser} onChange={e=>setSlackUser(e.target.value)}>
+                <option value="">Choose…</option>
+                {people.map(p=><option key={p.user_id} value={p.user_id}>{p.display_name} · {p.email}</option>)}
+              </select>
+            </label>
+            <label><span>Slack member ID</span>
+              <input value={slackMember} onChange={e=>setSlackMember(e.target.value)} placeholder="U0123ABCD" maxLength={13} aria-invalid={slackMember!=="" && !slackMemberId(slackMember)} />
+            </label>
+            <button type="button" className="btn sm" disabled={!!busy || !slackUser || !slackMemberId(slackMember)} onClick={()=>void run(provider,async()=>{
+              await integrations.mapSlack(token,slackUser,slackMemberId(slackMember) ?? "");
+              setSlackUser("");setSlackMember("");
+            })}>Link</button>
+            <p className="muted">Slack checks before every read that this member is active, not a guest, and still in the channel.</p>
           </div> : null}
           {provider === "odoo" && view.actions.includes("preview") ? <label className="integration-input">
             <span>Preview</span>
