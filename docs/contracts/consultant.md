@@ -49,7 +49,7 @@ After validation and the access recheck, in this order: one `token` `{"part": "b
 | `missing[]` | what management must provide |
 | `conflicts[]` | `{kind: currency \| period \| value \| status \| duplicate \| tax \| stale \| target, text, evidence_ids[]}` |
 | `coverage[]` | `{source: documents \| policies \| sales_reports \| connectors, state: complete \| partial \| none \| not_requested \| unavailable}`; never distinguishes forbidden from absent |
-| `evidence[]` | `{id e1…, source_type: document \| policy \| sql_report \| user_assumption, title, citation_id, quote, facts{}, effective_date, retrieved_at, authorization, completeness, freshness, verification: exact_quote \| verified_query \| user_supplied, status, nature: target \| actual \| unknown}` |
+| `evidence[]` | `{id e1…, source_type: document \| policy \| sql_report \| user_assumption, title, citation_id, quote, facts{}, effective_date, retrieved_at, authorization, completeness, freshness, verification: exact_quote \| verified_query \| user_supplied, status: approved \| proposed \| pending \| draft \| rejected \| cancelled \| revoked \| superseded \| unknown, nature: target \| actual \| unknown}` |
 | `authored_by` | `rules`, or `model` when the model's explanation passed validation and appears in the brief |
 | `arabic` | `{"recommendation/text": "…", "options/0/name": "…", "missing/0": "…", …}` for an Arabic question. Rule sentences (recommendation, budget results, calculations, missing items, conflicts, counterarguments and next steps from the rules) are written in Arabic by the rules; option names, assumption labels and model sentences appear only when their translation passed its checks. Quotes are never translated |
 

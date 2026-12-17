@@ -27,6 +27,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Literal
 
+from app.consultant import authority as auth
 from app.consultant import calc, render
 from app.consultant.evidence import Conflict, Item, effective_day
 from app.consultant.understand import Assumption, Frame
@@ -191,102 +192,221 @@ class BudgetChoice:
     binding: calc.Input | None = None
     kind: str | None = None  # official / assumption
     hypothetical: calc.Input | None = None
+    hypothetical_source: str = "yours"  # yours / proposed
     conflict: bool = False
     conflicts: list[Conflict] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
 
 
-_STATUS_RANK = {"approved": 2, "unknown": 1, "proposed": 0, "draft": 0}
-
-
-def choose_budget(frame: Frame, items: list[Item]) -> BudgetChoice:
-    out = BudgetChoice()
-    mine = [a for a in frame.money_assumptions() if "budget" in a.label.lower()]
-    asked = {a.currency for a in frame.money_assumptions() if a.currency}
-    # One figure per document: its first budget line's first amount.
-    per_doc: dict[str, tuple[Decimal, str, Item]] = {}
+def _figures(items: list[Item]) -> list[auth.Figure]:
+    out: list[auth.Figure] = []
     for item in items:
         if not item.is_budget or item.nature == "target":
             continue
-        value, currency = item.money[0]
-        if asked and currency not in asked:
-            out.notes.append("budget_currency_differs")
+        out += auth.figures(
+            item.shown,
+            evidence_id=item.id,
+            document=str(item.document_id or item.id),
+            title=item.title,
+            line=item.line,
+            doc=item.context,
+        )
+    return out
+
+
+def _resolve(
+    found: list[auth.Figure], subject: frozenset[str]
+) -> tuple[list[auth.Figure], str | None]:
+    """Narrow binding figures that disagree to one amount, only by a rule the evidence
+    supports: an explicitly revised figure; a figure about the decision's subject when the
+    others are about something else (another department, project or period); the latest
+    dated approval. Retrieval order never decides. Returns the remaining figures and the
+    reason used (None when nothing applied)."""
+
+    def values(fs: list[auth.Figure]) -> set[tuple[Decimal, str]]:
+        return {f.key for f in fs}
+
+    revised = [f for f in found if f.role == "revised"]
+    if revised and len(values(revised)) == 1:
+        return revised, "revised"
+    about = [f for f in found if f.scope & subject]
+    elsewhere = [f for f in found if f.scope and not f.scope & subject]
+    if (
+        about
+        and elsewhere
+        and len(about) + len(elsewhere) == len(found)
+        and len(values(about)) == 1
+    ):
+        return about, "scope"
+    dated = [(f.dates.effective or f.dates.approved, f) for f in found]
+    if all(d for d, _ in dated):
+        latest = max(d for d, _ in dated if d)
+        newest = [f for d, f in dated if d == latest]
+        if len(values(newest)) == 1:
+            return newest, "most recent"
+    return found, None
+
+
+def _by_authority(
+    found: list[auth.Figure], today: date, out: BudgetChoice
+) -> tuple[list[auth.Figure], list[auth.Figure]]:
+    """Binding figures, and those that may only be scenarios; every figure that does not
+    bind is recorded with the reason."""
+
+    binding: list[auth.Figure] = []
+    scenario: list[auth.Figure] = []
+    for f in found:
+        if f.role in ("historical", "component"):
             continue
-        per_doc.setdefault(str(item.document_id or item.id), (value, currency, item))
-    found = list(per_doc.values())
-    chosen: tuple[Decimal, str, Item] | None = None
-    if len({(v, c) for v, c, _ in found}) == 1:
-        chosen = max(found, key=lambda f: _STATUS_RANK.get(f[2].status, 1))
-    elif found:
-        best = max(_STATUS_RANK.get(i.status, 1) for _, _, i in found)
-        top = [f for f in found if _STATUS_RANK.get(f[2].status, 1) == best]
-        why = ("approved", "المعتمد") if best == 2 and len(top) < len(found) else None
-        if len({(v, c) for v, c, _ in top}) > 1:
-            dated = [(effective_day(f[2].effective_date), f) for f in top]
-            if all(d for d, _ in dated):
-                latest = max(d for d, _ in dated if d)
-                newest = [f for d, f in dated if d == latest]
-                if len({(v, c) for v, c, _ in newest}) == 1:
-                    top, why = newest, ("most recent", "الأحدث")
-        if len({(v, c) for v, c, _ in top}) == 1 and why is not None:
-            chosen = top[0]
-            en, ar = render.conflict(
-                "value_resolved",
-                currency=chosen[1],
-                why=why[0],
-                why_ar=why[1],
-                chosen=calc.show(chosen[0], "money", chosen[1]),
-            )
-            out.conflicts.append(Conflict("value", en, tuple(f[2].id for f in found), ar))
+        ok, why = auth.in_force(f.authority, f.dates, today)
+        if ok:
+            binding.append(f)
+            continue
+        state = why or f.authority
+        if state in auth.SCENARIO_ONLY or state == "future_approval":
+            scenario.append(f)
+        when = f.dates.approved if state == "future_approval" else f.dates.expires
+        en, ar = render.not_binding(state, f.title, when.isoformat() if when else "")
+        out.conflicts.append(Conflict("status", en, (f.evidence_id,), ar))
+    return binding, scenario
+
+
+_WHY = {
+    "revised": ("revised", "المعدّل"),
+    "scope": ("one for this decision", "الخاص بهذا القرار"),
+    "most recent": ("most recent", "الأحدث"),
+}
+
+
+def choose_budget(frame: Frame, items: list[Item], today: date | None = None) -> BudgetChoice:
+    """The company budget the options are checked against, from approved evidence only.
+
+    Each amount on each budget line is a candidate (``authority.figures``). Only an
+    approved figure, approved no later than ``today`` and not expired, can bind; historical
+    and component amounts never do. Proposals, drafts, pending and future-dated approvals
+    can only be scenarios; rejected, cancelled, revoked, superseded and expired figures give
+    no authority at all. Binding figures that disagree are resolved only by ``_resolve``;
+    otherwise the conflict is unresolved and blocks any preference. An employee's figure
+    never replaces an official budget."""
+
+    today = today or datetime.now(UTC).date()
+    out = BudgetChoice()
+    mine = [a for a in frame.money_assumptions() if "budget" in a.label.lower()]
+    asked = {a.currency for a in frame.money_assumptions() if a.currency}
+    subject = auth.scope_words(" ".join([*frame.topics, *frame.alternatives]))
+    found = _figures(items)
+    if asked and any(f.currency not in asked for f in found):
+        out.notes.append("budget_currency_differs")
+        found = [f for f in found if f.currency in asked]
+    binding, scenario = _by_authority(found, today, out)
+    if len({f.currency for f in binding}) > 1:
+        en, ar = render.conflict(
+            "currency", codes=", ".join(sorted({f.currency or "?" for f in binding}))
+        )
+        out.conflicts.append(Conflict("currency", en, tuple(f.evidence_id for f in binding), ar))
+        out.conflict = True
+        binding = []
+    chosen: auth.Figure | None = None
+    if binding:
+        values = {f.key for f in binding}
+        if len(values) == 1:
+            chosen = binding[0]
         else:
-            en, ar = render.conflict("value_unresolved", currency=found[0][1])
-            out.conflicts.append(Conflict("value", en, tuple(f[2].id for f in found), ar))
-            out.conflict = True
+            narrowed, why = _resolve(binding, subject)
+            ids = tuple(dict.fromkeys(f.evidence_id for f in binding))
+            if why is not None and len({f.key for f in narrowed}) == 1:
+                chosen = narrowed[0]
+                en, ar = render.conflict(
+                    "value_resolved",
+                    currency=chosen.currency,
+                    why=_WHY[why][0],
+                    why_ar=_WHY[why][1],
+                    chosen=calc.show(chosen.value, "money", chosen.currency),
+                )
+                out.conflicts.append(Conflict("value", en, ids, ar))
+            else:
+                en, ar = render.conflict("value_unresolved", currency=sorted(values)[0][1] or "?")
+                out.conflicts.append(Conflict("value", en, ids, ar))
+                out.conflict = True
     if chosen is not None:
-        value, currency, item = chosen
         out.binding = calc.Input(
-            render.BUDGET_LABELS["official"][0], value, "money", currency, item.id
+            render.BUDGET_LABELS["official"][0],
+            chosen.value,
+            "money",
+            chosen.currency,
+            chosen.evidence_id,
         )
         out.kind = "official"
-        if mine:
-            out.hypothetical = _input(mine[0], render.BUDGET_LABELS["hypothetical"][0])
     elif mine and not out.conflict:
         out.binding = _input(mine[0], render.BUDGET_LABELS["assumption"][0])
         out.kind = "assumption"
-    elif mine:
+    if mine and out.kind != "assumption":
         out.hypothetical = _input(mine[0], render.BUDGET_LABELS["hypothetical"][0])
+    elif not mine and len({f.key for f in scenario}) == 1:
+        # A proposal (or an approval dated after today) is analysed as a scenario only.
+        f = scenario[0]
+        out.hypothetical = calc.Input(
+            render.BUDGET_LABELS["proposed"][0], f.value, "money", f.currency, f.evidence_id
+        )
+        out.hypothetical_source = "proposed"
     return out
 
 
 # -- policies -------------------------------------------------------------------------------
 
 
+def _policy_in_force(rows: list[Item], today: date) -> tuple[bool, str, str]:
+    """Whether a policy document applies on ``today``: not proposed, pending, draft,
+    rejected, cancelled, revoked or superseded, not approved or effective after today, and
+    not expired. A policy with no status line is a published policy and applies."""
+
+    first = rows[0]
+    state = first.status
+    dates = first.context.dates
+    if state in auth.NOT_BINDING or state in auth.SCENARIO_ONLY:
+        return False, state, ""
+    if dates.approved is not None and dates.approved > today:
+        return False, "future_approval", dates.approved.isoformat()
+    effective = effective_day(first.effective_date) or dates.effective
+    if effective is not None and effective > today:
+        return False, "future_approval", effective.isoformat()
+    if dates.expires is not None and dates.expires < today:
+        return False, "expired", dates.expires.isoformat()
+    return True, "", ""
+
+
 def _current_tiers(items: list[Item], today: date) -> tuple[list[Item], list[Conflict]]:
-    """The tier rows of the policy version in force: one document, the latest effective
-    date not in the future. Different versions that cannot be ordered are a conflict."""
+    """The tier rows of the policy version in force: only versions that apply today
+    (``_policy_in_force``), then one document, the latest effective date. Versions that
+    still disagree and cannot be ordered are a conflict, and no tier is applied."""
 
     by_doc: dict[str, list[Item]] = {}
     for item in items:
         if item.tier or item.extension:
             by_doc.setdefault(str(item.document_id or item.id), []).append(item)
+    notes: list[Conflict] = []
+    for doc, rows in list(by_doc.items()):
+        ok, state, when = _policy_in_force(rows, today)
+        if not ok:
+            en, ar = render.not_binding(state, rows[0].title, when, what="policy")
+            notes.append(Conflict("status", en, tuple(i.id for i in rows), ar))
+            del by_doc[doc]
     if len(by_doc) <= 1:
-        return [i for rows in by_doc.values() for i in rows], []
+        return [i for rows in by_doc.values() for i in rows], notes
     dated = {doc: effective_day(rows[0].effective_date) for doc, rows in by_doc.items()}
-    in_force = {doc: d for doc, d in dated.items() if d is not None and d <= today}
     tiers = {doc: {i.tier for i in rows if i.tier} for doc, rows in by_doc.items()}
     if len({frozenset(t) for t in tiers.values()}) == 1:
         doc = next(iter(by_doc))
-        return by_doc[doc], []
-    if in_force and len(in_force) == len(dated):
-        latest = max(in_force.values())
-        docs = [doc for doc, d in in_force.items() if d == latest]
+        return by_doc[doc], notes
+    ids = tuple(i.id for rows in by_doc.values() for i in rows)
+    if all(dated.values()):
+        latest = max(d for d in dated.values() if d)
+        docs = [doc for doc, d in dated.items() if d == latest]
         if len(docs) == 1:
             en, ar = render.conflict("policy_version", date=latest.isoformat())
-            ids = tuple(i.id for rows in by_doc.values() for i in rows)
-            return by_doc[docs[0]], [Conflict("period", en, ids, ar)]
+            return by_doc[docs[0]], [*notes, Conflict("period", en, ids, ar)]
     en, ar = render.conflict("policy_unresolved")
-    ids = tuple(i.id for rows in by_doc.values() for i in rows)
-    return [], [Conflict("period", en, ids, ar)]
+    return [], [*notes, Conflict("period", en, ids, ar)]
 
 
 def _tier_for(items: list[Item], percent: Decimal, multi_year: bool) -> tuple[Item, str] | None:
@@ -398,7 +518,7 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
     names += [e for e in extra if e not in names]
     options = [OptionDraft(n, costs.get(n), defer=bool(_DEFER.search(n))) for n in names]
 
-    choice = choose_budget(frame, items)
+    choice = choose_budget(frame, items, today)
     notes += choice.notes
     found_conflicts += choice.conflicts
     budget, hypothetical = choice.binding, choice.hypothetical
@@ -502,7 +622,12 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
             s = calc.Calculation(**{**s.__dict__, "notes": (*s.notes, "scenario")})
             calcs.append(s)
             scenarios.append(
-                _stmt(render.scenario(hypothetical.money(), s), "calculated", list(s.refs), [s.id])
+                _stmt(
+                    render.scenario(hypothetical.money(), s, choice.hypothetical_source),
+                    "calculated",
+                    list(s.refs),
+                    [s.id],
+                )
             )
 
     # -- policy rules -------------------------------------------------------------------------

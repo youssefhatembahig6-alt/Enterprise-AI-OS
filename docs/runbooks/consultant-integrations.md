@@ -104,7 +104,8 @@ The documents are the department fixtures (`python3 scripts/department_documents
 | Insufficient evidence | no usable evidence, an investment without revenue/costs/demand, or no matching policy tier |
 | `authored_by: rules` | the model was unavailable or its explanation failed validation twice; the rules' brief stands (the decision itself never depends on the model) |
 | No option preferred, "re-plan" | every costed option is over the binding budget; the variances are shown |
-| No option preferred, "confirm the budget" | no approved budget was found, or documents give different approved budgets that approval status and effective dates do not settle |
+| No option preferred, "confirm the budget" | no approved budget was found (the figure is proposed, pending, draft, rejected, revoked, superseded, expired, approved with a later date, or has no status), or the evidence gives different approved budgets that revision, scope and approval dates do not settle. The conflicts list says which and why |
+| A budget shown only under Scenarios | a proposed or future-dated figure: analysed, never the company's budget |
 | Brief hidden on reopen | a cited document or the dataset is no longer readable, or the pack was switched off |
 
 ### External infrastructure status (17 December 2026)

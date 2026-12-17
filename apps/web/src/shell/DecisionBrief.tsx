@@ -13,6 +13,7 @@ import { useState, type ReactNode } from "react";
 
 import {
   aspectLabel,
+  authorityNote,
   citationFor,
   constraintRole,
   feasibilityLabel,
@@ -160,11 +161,11 @@ export function DecisionBrief({
         </ul>,
         (brief.constraints ?? []).length > 0)}
 
-      {section("Scenarios with your figures", "سيناريوهات بأرقامك",
+      {section("Scenarios (not the company's budget)", "سيناريوهات (ليست ميزانية الشركة)",
         <ul className="db-list">{(brief.scenarios ?? []).map((s, i) => line("scenarios", s, i))}</ul>,
         (brief.scenarios ?? []).length > 0)}
 
-      {section("Financial impact", "الأثر المالي",
+      {section("Calculations", "الحسابات",
         <ul className="db-list">
           {brief.calculations.map((c, i) => (
             <li key={c.id}>
@@ -172,6 +173,9 @@ export function DecisionBrief({
                 <summary>
                   <span className="kind k-calculated">{kindLabel("calculated", ar)}</span>{" "}
                   {t(["calculations", i, "label"], c.label)}
+                  {c.notes.includes("scenario") ? (
+                    <span className="muted small"> · {ar ? "سيناريو فقط" : "scenario only"}</span>
+                  ) : null}
                 </summary>
                 <div className="db-calc" dir="ltr">
                   <div><b>Formula:</b> <code>{c.formula}</code></div>
@@ -256,7 +260,7 @@ export function DecisionBrief({
                   {e.effective_date ? ` · effective ${e.effective_date}` : ""}
                   {e.freshness === "stale" ? " · stale" : ""}
                   {e.nature === "target" ? " · target, not an achieved result" : ""}
-                  {e.status === "proposed" || e.status === "draft" ? ` · ${e.status}` : ""}
+                  {authorityNote(e.status, ar) ? ` · ${authorityNote(e.status, ar)}` : ""}
                 </span>
                 {e.quote ? <blockquote dir="auto">{e.quote}</blockquote> : null}
               </li>

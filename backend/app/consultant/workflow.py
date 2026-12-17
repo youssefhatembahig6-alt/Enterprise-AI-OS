@@ -58,6 +58,7 @@ from app.consultant.understand import (
     merge_model_frame,
     read_frame,
 )
+from app.documents.store import document_heads
 from app.reporting import analysis as an
 from app.reporting import store as runs
 from app.reporting.access import authorize_dataset
@@ -289,6 +290,20 @@ class ConsultantWorkflow(ReportWorkflow):
         passages = found.get("passages") or []
         return list(passages)
 
+    def _heads(self, state: ConsultState, passages: list[dict[str, Any]]) -> dict[str, str]:
+        """The opening text of each document a passage came from (its status and dates)."""
+
+        pairs = [
+            (UUID(str(p["document_id"])), int(p["generation"]))
+            for p in passages
+            if p.get("document_id") and p.get("generation") is not None
+        ]
+        if not pairs:
+            return {}
+        with self._tx(state) as conn:
+            found = document_heads(conn, pairs)
+        return {str(k): v for k, v in found.items()}
+
     def c_retrieve(self, state: ConsultState) -> dict[str, Any]:
         frame = state["frame"]
         coverage = dict(state.get("coverage") or {})
@@ -308,6 +323,7 @@ class ConsultantWorkflow(ReportWorkflow):
                 step = Step.CONSULT_POLICIES if kind == "policies" else Step.CONSULT_EVIDENCE
                 started = time.monotonic()
                 passages = self._documents(state, query)
+                heads = self._heads(state, passages)
                 found = from_passages(
                     passages,
                     list(frame.topics),
@@ -316,6 +332,7 @@ class ConsultantWorkflow(ReportWorkflow):
                     policy_epoch=epoch,
                     policy=kind == "policies",
                     ignore=ignore,
+                    heads=heads,
                 )
                 self._timing(state, f"retrieve_{kind}", time.monotonic() - started)
                 for item in found:

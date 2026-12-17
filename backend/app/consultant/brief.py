@@ -22,6 +22,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from app.consultant import authority as auth
 from app.consultant import guard, render
 from app.consultant.decide import Draft, SalesFact, Stmt
 from app.consultant.evidence import Conflict, Item
@@ -116,7 +117,7 @@ def _evidence(
                 "completeness": "complete",
                 "freshness": "current",
                 "verification": "exact_quote",
-                "status": i.status if i.status in ("approved", "proposed", "draft") else "unknown",
+                "status": i.status if i.status in auth.AUTHORITIES else "unknown",
                 "nature": i.nature if i.nature in ("target", "actual") else "unknown",
             }
         )

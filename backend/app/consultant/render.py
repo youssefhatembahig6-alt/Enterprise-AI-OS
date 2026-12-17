@@ -28,6 +28,7 @@ BUDGET_LABELS = {
     "changed": ("the changed budget", "الميزانية بعد التغيير"),
     "assumption": ("your budget figure", "رقم الميزانية الذي قدّمته"),
     "hypothetical": ("your revised budget", "الميزانية المعدّلة التي افترضتها"),
+    "proposed": ("the proposed budget (not approved)", "الميزانية المقترحة (غير المعتمدة)"),
 }
 _FIXED_AR = dict(BUDGET_LABELS.values())
 _NAME = re.compile(r"«([^«»]{1,160})»")
@@ -173,10 +174,10 @@ def headline(d: Decision, lang: str) -> str:
     if d.action == "unbudgeted":
         if d.budget_conflict:
             return (
-                "تذكر الوثائق ميزانيات معتمدة مختلفة، لذلك لا يمكن مقارنة الخيارات بحد واحد. "
+                "تذكر الأدلة ميزانيات معتمدة مختلفة، لذلك لا يمكن مقارنة الخيارات بحد واحد. "
                 "لا تختر بينها حتى تتأكد الميزانية التي تنطبق."
                 if ar
-                else "The documents give different approved budgets, so the costed options "
+                else "The evidence gives different approved budgets, so the costed options "
                 "cannot be checked against one limit. Do not choose between them until the "
                 "budget that applies is confirmed."
             )
@@ -305,10 +306,61 @@ def your_figure(label: str, shown: str) -> tuple[str, str]:
     )
 
 
-def scenario(budget: str, c: Calculation) -> tuple[str, str]:
+def scenario(budget: str, c: Calculation, source: str = "yours") -> tuple[str, str]:
+    if source == "proposed":
+        return (
+            f"If the budget were {budget} (a figure in the evidence that is not approved, so "
+            f"not the company's budget): {c.label}.",
+            f"لو كانت الميزانية {budget} (رقم وارد في الأدلة غير معتمد، فليس ميزانية الشركة): "
+            f"{calc_ar(c)}.",
+        )
     return (
         f"If the budget were {budget} (your figure, not the approved budget): {c.label}.",
         f"لو كانت الميزانية {budget} (رقمك، وليس الميزانية المعتمدة): {calc_ar(c)}.",
+    )
+
+
+NOT_BINDING = {
+    "proposed": ("proposed, not approved", "مقترح وغير معتمد"),
+    "pending": ("awaiting approval", "بانتظار الاعتماد"),
+    "draft": ("a draft", "مسودة"),
+    "rejected": ("rejected", "مرفوض"),
+    "cancelled": ("cancelled", "ملغى"),
+    "revoked": ("revoked or withdrawn", "أُلغي اعتماده أو سُحب"),
+    "superseded": ("superseded", "حلّ محله غيره"),
+    "unknown": ("not shown to be approved", "لم يثبت أنه معتمد"),
+    "future_approval": (
+        "approved only from {date}, after today",
+        "معتمد اعتبارًا من {date} فقط، بعد اليوم",
+    ),
+    "expired": ("expired on {date}", "انتهت صلاحيته في {date}"),
+}
+
+
+def not_binding(state: str, title: str, when: str = "", what: str = "budget") -> tuple[str, str]:
+    """Why a budget figure (or a policy) in a document does not bind the company."""
+
+    en, ar = NOT_BINDING.get(state, NOT_BINDING["unknown"])
+    en, ar = en.format(date=when), ar.format(date=when)
+    if what == "policy":
+        return (
+            f"The policy “{title}” is {en}; its rules are not applied.",
+            f"السياسة «{title}» {ar}؛ لا تُطبَّق قواعدها.",
+        )
+    scenario_only = state in ("proposed", "pending", "draft", "future_approval")
+    tail_en = (
+        "it is shown only as a scenario, not as the company's budget"
+        if scenario_only
+        else "it gives no spending authority and is shown as evidence only"
+    )
+    tail_ar = (
+        "يظهر كسيناريو فقط، وليس ميزانية الشركة"
+        if scenario_only
+        else "لا يمنح صلاحية إنفاق ويظهر كدليل فقط"
+    )
+    return (
+        f"The budget figure in “{title}” is {en}; {tail_en}.",
+        f"رقم الميزانية في «{title}» {ar}؛ {tail_ar}.",
     )
 
 
@@ -348,16 +400,16 @@ MISSING_CHANGES = (
 
 CONFLICTS = {
     "value_unresolved": (
-        "Different {currency} budget figures appear in different documents and the evidence "
-        "does not show which applies; no option is preferred until it is confirmed.",
-        "تظهر أرقام ميزانية مختلفة بعملة {currency} في وثائق مختلفة ولا تبيّن الأدلة أيها "
-        "ينطبق؛ لا يُفضَّل أي خيار حتى يتأكد ذلك.",
+        "Different {currency} budget figures appear in the evidence and it does not show "
+        "which applies; no option is preferred until it is confirmed.",
+        "تظهر أرقام ميزانية مختلفة بعملة {currency} في الأدلة ولا تبيّن أيها ينطبق؛ لا يُفضَّل "
+        "أي خيار حتى يتأكد ذلك.",
     ),
     "value_resolved": (
-        "Different {currency} budget figures appear in different documents; the {why} one "
-        "({chosen}) is used and the other is shown as evidence.",
-        "تظهر أرقام ميزانية مختلفة بعملة {currency} في وثائق مختلفة؛ استُخدم الرقم {why_ar} "
-        "({chosen}) ويظهر الآخر كدليل.",
+        "Different {currency} budget figures appear in the evidence; the {why} ({chosen}) is "
+        "used and the others are shown as evidence.",
+        "تظهر أرقام ميزانية مختلفة بعملة {currency} في الأدلة؛ استُخدم الرقم {why_ar} "
+        "({chosen}) وتظهر الأرقام الأخرى كأدلة.",
     ),
     "currency": (
         "The evidence and your figures use different currencies ({codes}); they are not "
@@ -413,6 +465,7 @@ __all__ = [
     "missing",
     "name",
     "names_in",
+    "not_binding",
     "not_permitted",
     "obtain",
     "over_counter",

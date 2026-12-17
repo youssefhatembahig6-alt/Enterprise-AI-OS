@@ -391,6 +391,70 @@ def test_vague_request_gets_one_clarification(env: Env) -> None:
 # -- scenario E: restricted employee ----------------------------------------------------
 
 
+WAREHOUSE = (
+    "# Atlas warehouse automation decision\n\n"
+    "**Status:** {status}\n**Decision owner:** Chief Operating Officer\n\n"
+    "## Context\n\nThe Atlas warehouse ships spare parts to regional customers. Picking "
+    "errors and slow dispatch have grown with order volumes this year.\n\n"
+    "## Options\n\n- Install the robot line.\n- Upgrade the conveyor.\n\n"
+    "## Budget\n\n- Budget: EUR 500,000 for the automation project.\n"
+)
+WAREHOUSE_Q = (
+    "Should we install the robot line, upgrade the conveyor or delay the automation project? "
+    "Robot line: EUR 600,000. Conveyor upgrade: EUR 450,000."
+)
+
+
+@pytest.mark.parametrize(
+    ("status", "preferred"),
+    [
+        ("Approved by the board on 1 October 2026", "Upgrade the conveyor"),
+        ("Proposed by operations, awaiting board approval", None),
+        ("Rejected by the board on 1 October 2026", None),
+        ("Approved by the board on 1 October 2027", None),
+    ],
+)
+def test_budget_authority_comes_from_the_documents_own_status(
+    env: Env, status: str, preferred: str | None
+) -> None:
+    """The status sits at the top of the document and the budget in a later chunk: the
+    budget binds only when that status approves it, dated no later than today."""
+
+    doc = upload(
+        env.client,
+        env.db,
+        "atlas-warehouse-automation.md",
+        "Atlas warehouse automation decision",
+        "executive-management",
+        "confidential",
+        WAREHOUSE.format(status=status).encode(),
+    )
+    wait_status(env.db, doc, {"ready"})
+    chunks = owner_exec(
+        env.db,
+        "SELECT ordinal, text FROM document_chunks WHERE document_id = :d ORDER BY ordinal",
+        {"d": doc},
+    ).all()
+    holding = {n for n, body in chunks if "Status:" in body}
+    budget = {n for n, body in chunks if "EUR 500,000" in body}
+    assert holding and budget and not holding & budget  # status and budget in different chunks
+    try:
+        brief = brief_of(env.consult(EXEC, WAREHOUSE_Q))
+        rec = brief["recommendation"]
+        assert rec["preferred_option"] == preferred
+        if preferred:
+            assert "approved budget" in rec["text"]
+        else:
+            assert rec["action"] in ("unbudgeted", "gather", "facts_only")
+            assert not any(c["role"] == "official" for c in brief["constraints"])
+            assert any("budget figure" in c["text"] for c in brief["conflicts"])
+    finally:
+        r = env.client.delete(
+            f"/api/v1/documents/{doc}", headers=auth(env.token("niletech/access-admin"))
+        )
+        assert r.status_code in (200, 202, 204), r.text
+
+
 def test_restricted_employee_sees_nothing_of_the_restricted_brief(env: Env) -> None:
     stream = env.consult(SALES, RIYADH)
     brief = brief_of(stream)

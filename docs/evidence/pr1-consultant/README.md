@@ -10,7 +10,7 @@ browser. That was test harness only; no product code was changed for it.
 
 ## Screenshots
 
-The screenshots were taken at ef808bd, before the review corrections. The layout is the same; the corrected brief adds a budget-state chip on each option, a "Trade-offs by option" section and "Budgets"/"Scenarios" sections, which the web tests cover.
+Screenshots 01–10 were taken at ef808bd, before the review corrections; the layout is the same. Screenshots 11–17 were taken after the second review corrections, on the live model (Qwen3-8B on the Colab gateway). To sign in for them, a local test-only proxy answered the web app's Google sign-in with the disposable test executive's password session; no product code was changed for it.
 
 | File | What it shows | Model |
 |---|---|---|
@@ -24,6 +24,13 @@ The screenshots were taken at ef808bd, before the review corrections. The layout
 | 08-insufficient-evidence-live-model.jpg | USD 500,000 new product (D): insufficient_evidence and what management must provide | live gateway |
 | 09-dark-theme.jpg | Same brief in dark theme | live gateway |
 | 10-mobile-dark.jpg | 375 px phone width, no sideways overflow | live gateway |
+| 11-approved-budget-selects-live-model.jpg | Approved EUR 500,000 budget (control): the conveyor is selected, the only costed option within it | live gateway |
+| 12-approved-budget-alternatives-live-model.jpg | Same brief: options table, "Used for the decision" budget, calculations | live gateway |
+| 13-proposed-budget-is-scenario-only-live-model.jpg | Budget awaiting approval: no preference; the figure is "Scenario only, not the company's budget" | live gateway |
+| 14-two-budgets-one-document-live-model.jpg | One approved document with EUR 500,000 and EUR 400,000: unresolved, no preference | live gateway |
+| 15-proposed-budget-arabic-rtl-live-model.jpg | The proposed-budget question asked in Arabic: same decision, right-to-left | live gateway |
+| 16-proposed-budget-arabic-scenarios-live-model.jpg | Same, budgets, scenarios and calculations in Arabic, scenario calculations tagged | live gateway |
+| 17-riyadh-approved-q2-2027-live-model.jpg | Riyadh: approved 18 November 2026 for a Q2 2027 office; the budget still binds and Phase recruitment is preferred | live gateway |
 
 After recalculating Riyadh with phased = 1,850,000, both costed options are over the
 USD 1,800,000 budget (by 150,000 and 50,000). The corrected brief prefers nothing, says to
@@ -88,3 +95,26 @@ user can see no budget.
 After: "No approved budget was found to check the costed options against. Do not choose
 between them until the spending limit is confirmed." All three options are marked unknown;
 the model adds only "Postponing the project lacks a defined cost or benefit assessment".
+
+## Second review (Codex, `f36a092`): budget authority
+
+Thirteen live runs in `live-model-eval.json` (`second_review`). A–G repeat the earlier
+scenarios with the same results (Riyadh still selects Phase recruitment against the
+approved USD 1,800,000, approved 18 November 2026 for Q2 2027). H–M are new:
+
+| Scenario | Before (`f36a092`, by the reproduction) | After, live model |
+|---|---|---|
+| H budget awaiting approval | "the approved budget", conveyor preferred | unbudgeted, no preference; EUR 500,000 shown only as a scenario |
+| I budget rejected by the board | same | unbudgeted, no preference; "rejected; it gives no spending authority" |
+| J two approved budgets in one document | the first (EUR 500,000) used, conveyor preferred | unbudgeted, no preference; the conflict is shown |
+| K approval dated 1 October 2027 | treated as binding today | unbudgeted, no preference; "approved only from 2027-10-01, after today", scenario only |
+| L approved control | conveyor preferred | conveyor preferred (unchanged) |
+| M H asked in Arabic | — | same decision as H; first run lost the amounts ("600,000 euros" after translation was not read), fixed: currency names are now read |
+
+The restricted sales user's Riyadh brief (E) again contains no executive document, budget,
+date or title. Briefs took 16–47 s.
+
+The first H–M run returned no documents for three cases: the five synthetic site
+documents differed only by site name and one name was three letters long, below the
+four-letter minimum for subject words. The documents were made distinct (different goods
+per site, a longer name); that was a test-data problem, not a decision change.

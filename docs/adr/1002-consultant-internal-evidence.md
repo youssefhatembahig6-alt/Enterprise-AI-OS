@@ -50,9 +50,21 @@ No model text is streamed before the brief is validated; progress is fixed statu
 
 **Status.** `clarify` (one question, nothing retrieved); `insufficient_evidence` (no usable evidence, an investment without revenue, costs or demand, or a policy question without its policy); `recommend` only for `select` with an official budget, an evidence-sourced cost, nothing missing and no conflict; otherwise `conditional`.
 
-**Budgets.** The binding budget is the official one in the documents: one figure per document, an approved figure beats a proposed or draft one, a later effective date beats an earlier one, and anything still unresolved blocks every preference and is shown. A target is never a budget. A budget the employee states binds only when no official budget exists (labelled "your budget figure (not a verified record)", never `recommend`). Next to an official budget, the employee's budget and any "if the budget changed by x%" are scenarios: their variances are calculated, shown under **Scenarios** and kept out of `financial_impact` and the decision. `constraints[]` lists the official and hypothetical values side by side.
+**Budgets.** The binding budget is the official one in the documents, chosen by `choose_budget` from approved evidence only (see *Financial authority* below). A target is never a budget. A budget the employee states binds only when no official budget exists (labelled "your budget figure (not a verified record)", never `recommend`). Next to an official budget, the employee's budget and any "if the budget changed by x%" are scenarios: their variances are calculated, shown under **Scenarios** and kept out of `financial_impact` and the decision. `constraints[]` lists the official and hypothetical values side by side.
 
 **Policies.** When several versions of a policy are retrieved, the version with the latest effective date that is not in the future is used and the others are reported; versions that cannot be ordered are an unresolved conflict and no tier is applied.
+
+### Financial authority (`authority.py`)
+
+Every amount on every budget line is a candidate (`Figure`), with its own evidence id, role, authority, dates and scope. Nothing is collapsed to a document's first figure, and retrieval order never decides.
+
+- **Authority.** `approved`, `proposed`, `pending`, `draft`, `rejected`, `cancelled`, `revoked`, `superseded` or `unknown`, read from the clause, else the line, else the document. Negative and withdrawn states are tested before approval, so "approved" inside "not approved", "approval pending", "previously approved but revoked" or "approval withdrawn" never reads as a current approval. English and Arabic (Arabic diacritics ignored).
+- **Where a document states it.** Its `Status:` line, else a sentence in which a deciding body (board, committee, management, executive...) approves, rejects or revokes, when all such sentences agree. Retrieval returns chunks, so the workflow also reads the opening chunks of each retrieved document (same document, version and generation, so the same permission) and applies that status to the document's budget lines.
+- **Dates.** Approval date, effective date and expiry are read separately from the evaluation date (`today`, passed explicitly in tests). A figure binds only when it is approved, its approval is dated no later than `today`, and it has not expired. An approval given today for a project or period that starts later still binds (the Riyadh office, approved 18 November 2026 for Q2 2027); an approval dated after today does not.
+- **Role.** `historical` (original, previous, "revised from"), `revised`, `component` (of which, including, allocations, or amounts on the line that add up to another) and `budget`. Historical and component amounts never bind.
+- **What does not bind.** Proposed, pending, draft and future-dated figures can only be a scenario ("the proposed budget (not approved)"), shown under **Scenarios**. Rejected, cancelled, revoked, superseded and expired figures give no authority and are only evidence. Unknown never becomes approved. Each is listed as a conflict with the reason, in English and Arabic.
+- **Several binding figures.** Identical amounts are one. Different amounts are narrowed only by a rule the evidence supports: an explicitly revised figure; the figure about the decision's subject when the others are about something else (another department, project or period); the latest dated approval. Otherwise the conflict is unresolved and no option is preferred. Binding figures in different currencies are never combined.
+- **Policies** follow the same rules: a proposed, pending, draft, rejected, cancelled, revoked or superseded policy, one approved or effective after today, or an expired one, is not applied and is listed; the latest version in force is used; versions that still disagree apply no tier. A policy with no status line is a published policy and applies.
 
 ### Verification of the whole brief
 
@@ -88,7 +100,7 @@ Migration 0033: `consultant_requests(run_id, tenant_id, owner_user_id, request j
 
 ### Web and desktop
 
-A **Consultant** switch beside the sources picker (shown only when the tenant has the pack on) with source checkboxes. `DecisionBrief.tsx` renders the brief in contract order with kind badges, an options table (budget state: within budget, over budget or not known), per-option trade-offs with advantage, disadvantage and uncertainty labels, the budgets used (official, or a hypothetical one marked "your scenario only"), scenarios, expandable calculations, citations into the existing sources panel, editable assumptions with **Recalculate**, Arabic (RTL, quotes kept in English) and both themes. The desktop app shares the bundle.
+A **Consultant** switch beside the sources picker (shown only when the tenant has the pack on) with source checkboxes. `DecisionBrief.tsx` renders the brief in contract order with kind badges, an options table (budget state: within budget, over budget or not known), per-option trade-offs with advantage, disadvantage and uncertainty labels, the budgets used (official, or a hypothetical or proposed one marked "scenario only, not the company's budget"), scenarios, expandable calculations (scenario ones tagged), evidence notes for proposed, pending, draft, rejected, cancelled, revoked or superseded sources, citations into the existing sources panel, editable assumptions with **Recalculate**, Arabic (RTL, quotes kept in English) and both themes. The desktop app shares the bundle.
 
 ## Alternatives rejected
 
@@ -112,6 +124,18 @@ A **Consultant** switch beside the sources picker (shown only when the tenant ha
 
 Regression tests: `backend/tests/unit/test_consultant_decisions.py` and the updated `test_consultant_rules.py` and `tests/integration/test_consultant.py`.
 
+## Second review corrections (Codex review of `f36a092`)
+
+| Finding | Root cause | Correction |
+|---|---|---|
+| A proposed or rejected EUR 500,000 was called "the approved budget" and the conveyor was preferred | a single budget figure was official whatever its status; the status reader matched "approved" anywhere and ranked unknown above proposed | explicit authority with negation; only approved figures bind; proposals are scenarios; rejected, revoked, cancelled and superseded give no authority; unknown never binds |
+| An approval dated 1 October 2027 bound a decision on 17 December 2026 | dates were read but not compared with the evaluation date for budgets; the approval date was mixed with the effective date | approval, effective and expiry dates are separate; future approvals and expired figures do not bind; the evaluation date is explicit |
+| Two approved figures in one document: the first was used | one figure per document, the first relevant amount | every amount is a candidate with its role and scope; precedence only from revision, subject scope or a later approval; otherwise unresolved, no preference |
+| Policies | the in-force check ran only when versions differed and ignored status | the same authority and date rules for policy versions |
+| An Arabic question lost its amounts (found in the live run) | after translation, "600,000 euros" was not read as money; only codes and symbols were | currency names after an amount are read (euros, US dollars, Saudi or Qatari riyals, dirhams, Egyptian pounds, pounds sterling, Kuwaiti dinars); a bare "pounds" is not guessed |
+
+Regression tests: `backend/tests/unit/test_consultant_authority.py` (the reproduction, negation, every status, dates with an explicit clock, the ten in-document cases in both orders, shuffled evidence, your budget, policies, Arabic) and `test_budget_authority_comes_from_the_documents_own_status` in the integration tests (status and budget in different chunks).
+
 ## Consequences
 
 - The consultant is as good as the evidence the employee can read; it says what is missing instead of filling gaps.
@@ -122,4 +146,6 @@ Regression tests: `backend/tests/unit/test_consultant_decisions.py` and the upda
 - Relevance is lexical. A document about the subject that never names it in its title, first heading or three times in its text contributes only the lines that name the subject.
 - The concept lists that screen model sentences are finite. A paraphrase they miss is still only labelled judgment and cannot alter the decision, figures or feasibility; the strict schema and rendering carry correctness.
 - Budget lines are recognised by the word "budget" with an amount; a spending limit phrased otherwise is not found and the brief asks for it.
+- Authority, roles and scope are read from wording, in English and Arabic. Wording they do not recognise leaves a figure `unknown` (it does not bind) or two figures in conflict (no preference): the failure is toward caution, never toward approval. Scope is lexical; two budgets for differently named parts of the same subject are treated as a conflict.
+- A document's status is read from its opening chunks; a status stated only deep inside a long document, in a chunk that was not retrieved, is not seen and the budget does not bind.
 - Live evaluation results and stage timings are in `docs/evidence/pr1-consultant/`.

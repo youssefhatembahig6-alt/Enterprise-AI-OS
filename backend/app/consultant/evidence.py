@@ -32,6 +32,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
+from app.consultant import authority as auth
 from app.consultant import render
 from app.consultant.calc import dec
 from app.consultant.understand import MONEY, PERCENT, parse_money
@@ -44,11 +45,6 @@ _MONTHS = "January|February|March|April|May|June|July|August|September|October|N
 DATE = re.compile(
     rf"\b(?:\d{{1,2}}\s+(?:{_MONTHS})\s+20\d\d|(?:{_MONTHS})\s+\d{{1,2}},?\s+20\d\d|"
     rf"20\d\d-\d\d-\d\d|Q[1-4]\s+20\d\d|H[12]\s+20\d\d|(?:end of\s+)?Q[1-4]\s+20\d\d)\b"
-)
-_STATUS = (
-    ("approved", re.compile(r"\b(approved|decided|agreed|signed off)\b", re.I)),
-    ("proposed", re.compile(r"\b(proposed|proposal|under consideration|recommended)\b", re.I)),
-    ("draft", re.compile(r"\bdraft\b", re.I)),
 )
 _TIER = re.compile(
     r"^\|?\s*(?:(?P<above>above|over|more than)\s+(?P<low>\d+(?:\.\d+)?)\s?%)?\s*"
@@ -98,9 +94,11 @@ class Item:
     money: list[tuple[Decimal, str]] = field(default_factory=list)
     percents: list[Decimal] = field(default_factory=list)
     dates: list[str] = field(default_factory=list)
-    status: str = "unknown"
+    status: str = "unknown"  # one of authority.AUTHORITIES
     nature: str = "unknown"  # target / actual / unknown
     effective_date: str | None = None
+    context: auth.DocContext = field(default_factory=auth.DocContext)
+    line: int = 0  # the line's position in its document
     tier: tuple[Decimal | None, Decimal | None, str] | None = None
     extension: tuple[Decimal, Decimal] | None = None
     tax_basis: str | None = None
@@ -126,14 +124,7 @@ class Conflict:
 def effective_day(text: str | None) -> date | None:
     """A document date (``2026-09-01`` or ``18 November 2026``) as a date, else None."""
 
-    if not text:
-        return None
-    for fmt in ("%Y-%m-%d", "%d %B %Y"):
-        try:
-            return datetime.strptime(text, fmt).date()
-        except ValueError:
-            continue
-    return None
+    return auth.day(text)
 
 
 def _lines(text: str) -> list[tuple[int, int]]:
@@ -185,20 +176,7 @@ def _effective(text: str) -> str | None:
 
 
 def _status(text: str) -> str:
-    for name, pattern in _STATUS:
-        if pattern.search(text):
-            return name
-    return "unknown"
-
-
-def _document_status(body: str) -> str:
-    """The status a document gives itself in a labelled ``Status:`` line, else unknown.
-    Its other lines (the budget line of an approved decision) carry that status."""
-
-    for line in body.splitlines():
-        if re.match(r"^\W*status\W", line, re.I):
-            return _status(line)
-    return "unknown"
+    return auth.authority_of(text)
 
 
 def _score(clean: str, topics: set[str]) -> int:
@@ -283,9 +261,12 @@ def from_passages(
     policy_epoch: int,
     policy: bool,
     ignore: set[str] | None = None,
+    heads: dict[str, str] | None = None,
 ) -> list[Item]:
     """Relevant evidence items from retrieved passages (already access-checked), best
-    lines first."""
+    lines first. ``heads`` holds the opening text of each passage's document (same
+    version and generation), so a budget chunk carries the status and dates its document
+    states at the top even when that line was not retrieved."""
 
     wanted = {t.lower()[:5] for t in topics}
     subject = distinguishing(passages, topics, {w.lower()[:5] for w in ignore or set()})
@@ -295,10 +276,11 @@ def from_passages(
         body = passage["span_text"]
         title = str(passage["title"])
         whole_effective = _effective(body)
-        whole_status = _document_status(body)
+        head = (heads or {}).get(str(passage["document_id"]), "")
+        context = auth.doc_context(f"{head}\n{body}" if head and head not in body else body)
         about = _about(title, body, subject)
         candidates: list[tuple[int, Item]] = []
-        for a, b in _lines(body):
+        for position, (a, b) in enumerate(_lines(body)):
             quote = body[a:b]
             clean = _clean(quote)
             if len(clean) < 6 or clean.startswith("Synthetic demo document"):
@@ -333,7 +315,15 @@ def from_passages(
                 money=[parse_money(m) for m in MONEY.finditer(clean)],
                 percents=[dec(m.group("n").replace(",", "")) for m in PERCENT.finditer(clean)],
                 dates=[m.group(0) for m in DATE.finditer(clean)],
-                status=(_status(clean) if _status(clean) != "unknown" else whole_status),
+                # A rule row carries its document's status: "may approve" in a tier
+                # describes the rule, not the policy's own approval.
+                status=(
+                    context.authority
+                    if tier or ext or _status(clean) == "unknown"
+                    else _status(clean)
+                ),
+                context=context,
+                line=position,
                 nature=_nature(clean),
                 effective_date=_effective(clean) or whole_effective,
                 tier=tier if rule_row else None,
@@ -412,7 +402,7 @@ def reconcile(items: list[Item], today: date, asked_currencies: set[str]) -> lis
             )
         )
     statuses = {i.status for i in items} - {"unknown"}
-    if "approved" in statuses and ({"proposed", "draft"} & statuses):
+    if "approved" in statuses and statuses - {"approved"}:
         conflicts.append(
             _conflict("status", "status", tuple(i.id for i in items if i.status != "unknown"))
         )

@@ -35,6 +35,7 @@ Assignment: `../planning/claude-consultant.md`. Owner tasks: `../planning/owner-
 - ☑ Readiness HTTPS-or-local fix; Tavily recorded; Tavily key refused for the Brave adapter
 - ☑ Live gateway evaluation (reported separately from the fake model, `docs/evidence/pr1-consultant/`)
 - ☑ Codex review of `ef808bd` corrected: typed authoritative decision rendered in English and Arabic, three-state feasibility, strict model-reply schemas, whole-brief verification after composing, translating and before publishing, budget selection and hypothetical budgets as scenarios, relevance and dedup, stage timings, migration survival test and rollback steps
+- ☑ Codex review of `f36a092` corrected: explicit financial authority with negation (only approved, current, unexpired figures bind; proposals are scenarios; rejected, revoked, superseded give none), approval, effective and expiry dates against an explicit evaluation date, every amount in a document kept with its role and scope, the same rules for policy versions, document status read from its opening chunks
 
 ## PR 2 — Google Docs (depends on 0, 1)
 

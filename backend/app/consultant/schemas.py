@@ -132,7 +132,17 @@ class Evidence(BaseModel):
     completeness: Literal["complete", "partial", "unknown"] = "complete"
     freshness: Literal["current", "stale", "unknown"] = "unknown"
     verification: Literal["exact_quote", "verified_query", "user_supplied"]
-    status: Literal["approved", "proposed", "draft", "unknown"] = "unknown"
+    status: Literal[
+        "approved",
+        "proposed",
+        "pending",
+        "draft",
+        "rejected",
+        "cancelled",
+        "revoked",
+        "superseded",
+        "unknown",
+    ] = "unknown"
     nature: Literal["target", "actual", "unknown"] = "unknown"
 
 

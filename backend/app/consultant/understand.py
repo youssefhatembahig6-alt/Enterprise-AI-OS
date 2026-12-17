@@ -26,11 +26,24 @@ _SCALE = {"k": Decimal(1000), "thousand": Decimal(1000), "m": Decimal(10**6),
           "bn": Decimal(10**9), "billion": Decimal(10**9)}  # fmt: skip
 _CODES = r"USD|EUR|GBP|EGP|SAR|AED|KWD|QAR"
 _SYMBOL = {"$": "USD", "€": "EUR", "£": "GBP"}
+# Currency names after an amount ("600,000 euros"), as an Arabic question reads once it is
+# translated to English. Plain "pounds" is left out: it does not say which pound.
+_NAMED = (
+    ("QAR", r"qatari\s+riyals?"),
+    ("KWD", r"kuwaiti\s+dinars?"),
+    ("AED", r"(?:uae\s+|emirati\s+)?dirhams?"),
+    ("SAR", r"(?:saudi\s+)?riyals?"),
+    ("EGP", r"egyptian\s+pounds?"),
+    ("GBP", r"pounds?\s+sterling"),
+    ("USD", r"(?:us\s+)?dollars?"),
+    ("EUR", r"euros?"),
+)
+_AFTER = _CODES + "|" + "|".join(pattern for _, pattern in _NAMED)
 _NUM = r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?"
 _SCALE_RE = r"(?:\s?(?:k|m|mn|bn|b|thousand|million|billion))?\b"
 MONEY = re.compile(
     rf"(?:(?P<c1>{_CODES})\s?|(?P<sym>[$€£])\s?)(?P<n1>{_NUM})(?P<s1>{_SCALE_RE})"
-    rf"|(?P<n2>{_NUM})(?P<s2>{_SCALE_RE})\s?(?P<c2>{_CODES})\b",
+    rf"|(?P<n2>{_NUM})(?P<s2>{_SCALE_RE})\s?(?P<c2>{_AFTER})\b",
     re.I,
 )
 PERCENT = re.compile(rf"(?P<n>{_NUM})\s?(?:%|percent\b|per cent\b)", re.I)
@@ -76,7 +89,7 @@ _OPTIONS = re.compile(
 _LABELLED = re.compile(
     rf"(?P<label>[A-Za-z][A-Za-z ()/&-]{{2,60}}?)\s*(?::|=|costs?|would cost|is|at|of)\s*"
     rf"(?P<money>(?:(?:{_CODES})\s?|[$€£]\s?)(?:{_NUM}){_SCALE_RE}"
-    rf"|(?:{_NUM}){_SCALE_RE}\s?(?:{_CODES})\b)",
+    rf"|(?:{_NUM}){_SCALE_RE}\s?(?:{_AFTER})\b)",
     re.I,
 )
 _STOP = frozenset(
@@ -194,6 +207,8 @@ def _number(raw: str) -> Decimal:
 
 def parse_money(match: re.Match[str]) -> tuple[Decimal, str]:
     currency = (match.group("c1") or match.group("c2") or "").upper()
+    if currency and not re.fullmatch(_CODES, currency):
+        currency = next(code for code, pattern in _NAMED if re.fullmatch(pattern, currency, re.I))
     if not currency and match.group("sym"):
         currency = _SYMBOL[match.group("sym")]
     raw = match.group("n1") or match.group("n2")

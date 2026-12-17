@@ -494,7 +494,10 @@ def test_approved_budget_beats_a_proposed_one() -> None:
     _, _, draft = run(OVER, [*ATLAS, proposal])
     assert draft.budget is not None and draft.budget.value == Decimal("500000")
     assert not draft.decision.budget_conflict
-    assert any("approved one" in c.text for c in draft.conflicts)
+    assert any("proposed, not approved" in c.text for c in draft.conflicts)
+    # The proposal is analysed as a scenario, never as the company's budget.
+    assert draft.hypothetical is not None and draft.hypothetical.value == Decimal("700000")
+    assert any("not approved" in s.text for s in draft.scenarios)
 
 
 def test_the_latest_effective_approved_budget_wins() -> None:

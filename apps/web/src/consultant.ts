@@ -215,6 +215,22 @@ const ASPECTS: Record<Aspect, { en: string; ar: string }> = {
   uncertainty: { en: "Uncertain", ar: "غير مؤكد" },
 };
 
+const AUTHORITY: Record<string, { en: string; ar: string }> = {
+  proposed: { en: "proposed, not approved", ar: "مقترح، غير معتمد" },
+  pending: { en: "awaiting approval", ar: "بانتظار الاعتماد" },
+  draft: { en: "draft", ar: "مسودة" },
+  rejected: { en: "rejected", ar: "مرفوض" },
+  cancelled: { en: "cancelled", ar: "ملغى" },
+  revoked: { en: "revoked or withdrawn", ar: "أُلغي اعتماده" },
+  superseded: { en: "superseded", ar: "حلّ محله غيره" },
+};
+
+/** A note for evidence whose own status gives no authority; "" when approved or unknown. */
+export function authorityNote(status: string, ar = false): string {
+  const a = AUTHORITY[status];
+  return a ? (ar ? a.ar : a.en) : "";
+}
+
 export function aspectLabel(a: Aspect, ar = false): string {
   return ar ? ASPECTS[a].ar : ASPECTS[a].en;
 }
@@ -222,7 +238,7 @@ export function aspectLabel(a: Aspect, ar = false): string {
 const ROLES: Record<Constraint["role"], { en: string; ar: string }> = {
   official: { en: "Used for the decision", ar: "مستخدمة في القرار" },
   assumption: { en: "Your figure, used for the decision", ar: "رقمك، مستخدم في القرار" },
-  hypothetical: { en: "Your scenario only", ar: "سيناريو افتراضي فقط" },
+  hypothetical: { en: "Scenario only, not the company's budget", ar: "سيناريو فقط، وليست ميزانية الشركة" },
 };
 
 export function constraintRole(role: Constraint["role"], ar = false): string {

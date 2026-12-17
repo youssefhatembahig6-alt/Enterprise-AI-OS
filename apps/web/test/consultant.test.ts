@@ -145,7 +145,9 @@ test("a decision brief never gets the Checked chip, and says its recommendation 
 });
 
 test("an option's budget state has three values, and unknown is never within budget", async () => {
-  const { feasibilityOf, feasibilityLabel, aspectLabel, constraintRole } = await import("../src/consultant.js");
+  const { feasibilityOf, feasibilityLabel, aspectLabel, constraintRole, authorityNote } = await import(
+    "../src/consultant.js"
+  );
   assert.equal(feasibilityOf({ feasible: null, feasibility: "unknown" }), "unknown");
   assert.equal(feasibilityOf({ feasible: null }), "unknown");
   assert.equal(feasibilityOf({ feasible: false }), "infeasible");
@@ -153,7 +155,11 @@ test("an option's budget state has three values, and unknown is never within bud
   assert.equal(feasibilityLabel("infeasible", true).text, "يتجاوز الميزانية");
   assert.notEqual(feasibilityLabel("unknown").tone, feasibilityLabel("feasible").tone);
   assert.equal(aspectLabel("disadvantage"), "Disadvantage");
-  assert.equal(constraintRole("hypothetical"), "Your scenario only");
+  assert.equal(constraintRole("hypothetical"), "Scenario only, not the company's budget");
+  assert.equal(authorityNote("rejected"), "rejected");
+  assert.equal(authorityNote("proposed", true), "مقترح، غير معتمد");
+  assert.equal(authorityNote("approved"), "");
+  assert.equal(authorityNote("unknown"), "");
 });
 
 test("option names and assumption labels use the checked Arabic, and quotes never do", () => {
