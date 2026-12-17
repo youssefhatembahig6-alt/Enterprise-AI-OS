@@ -19,7 +19,6 @@ results, not live provider checks.
 
 from __future__ import annotations
 
-import hashlib
 import json
 from collections.abc import Callable, Iterator
 from typing import Any
@@ -77,8 +76,15 @@ def translator(english: str) -> FakeModelClient:
     return FakeModelClient({"translate": [answer] * 20})
 
 
-def web(query: str = WEB_Q) -> dict[str, str]:
-    return {"web_query": query, "web_query_sha256": hashlib.sha256(query.encode()).hexdigest()}
+def approve_web(env: Env, who: str, query: str) -> Any:
+    """The employee presses *Approve this query*: the server screens and records a
+    single-use approval (purpose "consultant"), or refuses and records nothing."""
+
+    return env.client.post(
+        "/api/v1/connectors/web_search/approvals",
+        json={"query": query, "purpose": "consultant"},
+        headers=auth(env.token(who)),
+    )
 
 
 @pytest.fixture
@@ -115,8 +121,17 @@ def riyadh(env: Env, live: Callable[..., None]) -> Iterator[Callable[..., dict[s
     admin = auth(env.token("niletech/access-admin"))
     assert env.client.post("/api/v1/connectors/web_search/test", headers=admin).json()["ok"]
 
-    def run(question: str = Q_EN, who: str = EXEC, **consultant: Any) -> dict[str, Any]:
-        body = {"sources": ALL, **web(), **consultant}
+    def run(
+        question: str = Q_EN, who: str = EXEC, approve: str | None = "", **consultant: Any
+    ) -> dict[str, Any]:
+        """``approve`` is the text the employee approved: by default the query sent,
+        ``None`` for no approval. A refused approval leaves the run without one."""
+
+        body = {"sources": ALL, "web_query": WEB_Q, **consultant}
+        text_ = body.get("web_query") if approve == "" else approve
+        if text_ and "web_approval_id" not in consultant:
+            r = approve_web(env, who, text_)
+            body["web_approval_id"] = r.json()["approval_id"] if r.status_code == 200 else None
         body = {k: v for k, v in body.items() if v is not None}
         stream = env.consult(who, question, consultant=body)
         brief = brief_of(stream)
@@ -311,8 +326,7 @@ def test_b5_tavily_disabled_changes_nothing_but_web_coverage(env: Env, riyadh: R
 def test_b6_internal_documents_only_baseline(env: Env, riyadh: Run) -> None:
     calls = len(fake(env).requests)
     question = Q_EN + " Full plan: USD 1,950,000. Phased plan: USD 1,720,000."
-    brief = riyadh(question, sources=["documents", "policies"], web_query=None,
-                   web_query_sha256=None)  # fmt: skip
+    brief = riyadh(question, sources=["documents", "policies"], web_query=None, approve=None)
     assert set(coverage(brief).values()) <= {"complete", "not_requested", "partial"}
     assert brief["recommendation"]["preferred_option"] is not None
     assert "phase" in brief["recommendation"]["preferred_option"].lower()
@@ -585,7 +599,8 @@ def test_i2_connector_text_never_reaches_the_model(
 )
 def test_i3_private_web_queries_are_never_sent(env: Env, riyadh: Run, query: str) -> None:
     sent = len(fake(env).web_queries)
-    brief = riyadh(**web(query))
+    assert approve_web(env, EXEC, query).json()["error"]["code"] == "query_unsafe"
+    brief = riyadh(web_query=query)
     assert coverage(brief)["web_search"] == "unavailable"
     assert len(fake(env).web_queries) == sent
     phased_is_preferred(brief)
@@ -594,6 +609,175 @@ def test_i3_private_web_queries_are_never_sent(env: Env, riyadh: Run, query: str
 def test_i4_query_edited_after_approval_is_never_sent(env: Env, riyadh: Run) -> None:
     sent = len(fake(env).web_queries)
     edited = WEB_Q + " 2027"
-    brief = riyadh(web_query=edited)  # digest still of WEB_Q
+    brief = riyadh(web_query=edited, approve=WEB_Q)  # the approval covers WEB_Q only
     assert coverage(brief)["web_search"] == "unavailable"
     assert len(fake(env).web_queries) == sent
+
+
+# == 6. Security after the Codex review (added; the 33 cases above are unchanged) ===========
+#
+# Revocation after publication, single-use approvals under replay and concurrency, quota
+# races and an incomplete screen. Fake providers only: these are not live checks.
+
+
+def _hidden_on_replay(env: Env, brief: dict[str, Any], marker: str) -> None:
+    token = env.token(EXEC)
+    hidden = replay(env.client, token, brief["_run_id"])
+    assert not hidden.of("token"), "the stored brief was shown after the remote change"
+    assert marker not in hidden.raw
+
+
+@pytest.mark.parametrize("language", ["en", "ar"])
+def test_s1_slack_removal_after_publication_hides_the_stored_brief(
+    env: Env, riyadh: Run, model: UseModel, language: str
+) -> None:
+    from app.integrations import fakes
+
+    if language == "ar":
+        model(translator(Q_EN))
+    brief = riyadh(Q_AR if language == "ar" else Q_EN)
+    assert by_source(brief, "slack")
+    fake(env).slack_members[fakes.SLACK_CHANNEL].discard(fakes.SLACK_MEMBER)
+    try:
+        _hidden_on_replay(env, brief, "Registration cleared")
+    finally:
+        fake(env).slack_members[fakes.SLACK_CHANNEL].add(fakes.SLACK_MEMBER)
+
+
+def test_s2_jira_restriction_after_publication_hides_the_stored_brief(
+    env: Env, riyadh: Run
+) -> None:
+    brief = riyadh()
+    assert "NT-1" in json.dumps(by_source(brief, "jira"))
+    fake(env).jira_hidden.add("NT-1")
+    try:
+        _hidden_on_replay(env, brief, "Complete Riyadh commercial registration")
+    finally:
+        fake(env).jira_hidden.clear()
+
+
+def test_s3_document_unshared_after_publication_hides_the_stored_brief(
+    env: Env, riyadh: Run
+) -> None:
+    from app.integrations import fakes
+
+    brief = riyadh()
+    assert "1,720,000" in json.dumps(brief)
+    fake(env).doc_readers[fakes.DOC_FORECAST] = set()
+    try:
+        _hidden_on_replay(env, brief, "1,720,000")
+    finally:
+        fake(env).doc_readers[fakes.DOC_FORECAST] = {"*"}
+
+
+def test_s4_reused_approval_never_sends_a_second_query(env: Env, riyadh: Run) -> None:
+    r = approve_web(env, EXEC, WEB_Q)
+    assert r.status_code == 200, r.text
+    approval = r.json()["approval_id"]
+    sent = len(fake(env).web_queries)
+    first = riyadh(web_approval_id=approval)
+    assert coverage(first)["web_search"] in {"complete", "partial"}
+    second = riyadh(web_approval_id=approval)
+    assert coverage(second)["web_search"] == "unavailable"
+    assert len(fake(env).web_queries) == sent + 1
+    phased_is_preferred(second)  # the decision never depended on the lead
+
+
+def test_s5_concurrent_runs_with_one_approval_send_one_query(env: Env, riyadh: Run) -> None:
+    import threading
+
+    approval = approve_web(env, EXEC, WEB_Q).json()["approval_id"]
+    sent = len(fake(env).web_queries)
+    barrier = threading.Barrier(2)
+    briefs: list[dict[str, Any]] = []
+
+    def go() -> None:
+        barrier.wait()
+        briefs.append(riyadh(web_approval_id=approval))
+
+    threads = [threading.Thread(target=go) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(300)
+    assert len(briefs) == 2
+    assert len(fake(env).web_queries) == sent + 1
+    assert sorted(coverage(b)["web_search"] == "unavailable" for b in briefs) == [False, True]
+
+
+def test_s6_quota_race_never_exceeds_the_tenant_budget(
+    env: Env, riyadh: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    used = owner_exec(
+        env.db,
+        "SELECT count(*) FROM integration_usage WHERE provider = 'web_search'"
+        " AND used_at > now() - interval '1 day'",
+    ).scalar_one()
+    service = env.client.app.state.integrations  # type: ignore[attr-defined]
+    monkeypatch.setattr(
+        service,
+        "settings",
+        service.settings.model_copy(update={"web_search_daily_tenant_budget": used + 1}),
+    )
+    approvals = [approve_web(env, who, WEB_Q) for who in (EXEC, SALES)]
+    assert all(r.status_code == 200 for r in approvals), [r.text for r in approvals]
+    sent = len(fake(env).web_queries)
+    barrier = threading.Barrier(2)
+    briefs: list[dict[str, Any]] = []
+
+    def go(who: str, approval: str) -> None:
+        barrier.wait()
+        briefs.append(riyadh(who=who, web_approval_id=approval))
+
+    threads = [
+        threading.Thread(target=go, args=(who, r.json()["approval_id"]))
+        for who, r in zip((EXEC, SALES), approvals, strict=True)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(300)
+    assert len(briefs) == 2
+    assert len(fake(env).web_queries) == sent + 1  # one slot, one query
+
+
+@pytest.mark.parametrize("when", ["approving", "sending"])
+def test_s7_incomplete_screen_sends_nothing(
+    env: Env, riyadh: Run, monkeypatch: pytest.MonkeyPatch, when: str
+) -> None:
+    from app.integrations import web_screen
+
+    sent = len(fake(env).web_queries)
+    approval = None
+    if when == "sending":
+        approval = approve_web(env, EXEC, WEB_Q).json()["approval_id"]
+    monkeypatch.setattr(web_screen, "MAX_NAMES", 3)  # the name lists no longer fit
+    if when == "approving":
+        refused = approve_web(env, EXEC, WEB_Q)
+        assert refused.json()["error"]["code"] == "query_check_unavailable"
+        brief = riyadh(approve=None)
+    else:
+        brief = riyadh(web_approval_id=approval)
+    assert coverage(brief)["web_search"] == "unavailable"
+    assert len(fake(env).web_queries) == sent
+    phased_is_preferred(brief)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Riyadh expansion USD 1,800,000 budget",
+        "توسع شركة نايل تك في الرياض بميزانية \u0661\u066b\u0668 مليون",
+        "N\u0456leTech Riyadh registration",  # Cyrillic i
+    ],
+)
+def test_s8_private_query_under_another_texts_approval_is_never_sent(
+    env: Env, riyadh: Run, query: str
+) -> None:
+    sent = len(fake(env).web_queries)
+    brief = riyadh(web_query=query, approve=WEB_Q)
+    assert coverage(brief)["web_search"] == "unavailable"
+    assert len(fake(env).web_queries) == sent
+    phased_is_preferred(brief)
