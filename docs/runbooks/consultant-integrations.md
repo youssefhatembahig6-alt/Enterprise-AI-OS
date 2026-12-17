@@ -224,6 +224,16 @@ Pending: it needs a person to approve the consent page in a browser with the tes
 
 ## 10. Slack (PR 5)
 
+### Upgrade check
+
+Before upgrading past 0036, run this check with the migration role on the approved database copy, then again during the maintenance window. It must return no rows. If it returns a tenant, have its operator choose the one channel to keep and remove the extra source through the admin API before retrying. Migration 0037 refuses duplicates.
+
+```sql
+SELECT tenant_id, count(*) FROM integration_sources
+WHERE provider = 'slack' AND active AND owner_user_id IS NULL
+GROUP BY tenant_id HAVING count(*) > 1;
+```
+
 ### What is read
 
 One workspace (`SLACK_WORKSPACE_ID`), one allowlisted public channel, for one employee whose Slack member ID an operator has linked (Connectors → Business sources → Slack → *Slack account links*). The existing bot token (`SLACK_BOT_TOKEN_FILE`) is used. No posting, no search, no DMs, no files.
@@ -262,7 +272,7 @@ Only the exact query the employee approved, to `https://api.tavily.com/search` (
 ### Consent
 
 - The employee ticks *Web search* in the Consultant menu (or uses the card preview), types a public query and presses **Approve this query**. The dialog states the exact text, the provider (Tavily, api.tavily.com) and the cost (1 search credit of today's budget).
-- **The approval is issued and kept by the server** (`POST /api/v1/connectors/web_search/approvals`, migration `0038_web_approvals`). Pressing the button asks the server; it checks the employee may search, screens the text and checks the budget, and only then records an approval bound to the tenant, the employee, the SHA-256 of the exact text (inner spaces collapsed), the provider and destination (`web_search`, `api.tavily.com`), the purpose (`preview` for the connector card, `consultant` for one Consultant question) and an expiry 10 minutes later. The query text itself is not stored. Rows are tenant-isolated and personal under row-level security; the app role can only set `consumed_at`.
+- **The approval is issued and kept by the server** (`POST /api/v1/connectors/web_search/approvals`, migration `0038_web_approvals`). Pressing the button asks the server; it checks the employee may search, screens the text and checks the budget, and only then records an approval bound to the tenant, the employee, the SHA-256 of the exact text (inner spaces collapsed), the provider and destination (`web_search`, `api.tavily.com`), the purpose (`preview` for the connector card, `consultant` for one Consultant question) and an expiry 10 minutes later. The approval row stores no query text. The Consultant request can still contain it. Submit the exact query returned by the approval endpoint, including its inner spacing. Rows are tenant-isolated and personal under row-level security; the app role can only set `consumed_at`.
 - **Single use, atomically.** Before the one outbound call the server takes a per-tenant transaction advisory lock, screens again, checks both limits, marks the approval consumed (`UPDATE … WHERE consumed_at IS NULL AND expires_at > now … RETURNING`) and reserves the quota slot, all in one transaction that commits before Tavily is called. A reused, concurrent, edited, expired, other-purpose or another employee's approval is refused (`approval_used` or `query_not_approved`) and nothing is sent: one approval allows at most one outbound query, across every API and worker process. A client-made SHA-256 is no longer accepted.
 - **Screen** (`app/integrations/web_screen.py`), applied when approving and again at use, whatever the approval. Text is normalized first (Unicode NFKC, case folding, zero-width and bidi controls removed, Cyrillic and Greek look-alikes mapped to Latin, Arabic diacritics and tatweel removed, alef/yaa/taa marbuta unified, Arabic-Indic and Persian digits mapped). Refused: emails, links, internal host names, IPv4/IPv6 addresses, UUIDs, long numbers, money and amounts with scale words (English and Arabic), secrets and key prefixes, Jira keys, Slack and Atlassian account IDs, invoice and order numbers, confidential wording (English and Arabic), and private names matched as whole words or phrases at any length: the tenant's name and slug, every user's full name, email and mailbox name, every customer name (`sales_customers`), and every linked Slack or Atlassian account. A name of six or more letters also matches with the spaces removed. There is no 2,000-user or 5,000-customer cut-off: every row is read under the tenant's row-level security, and if any list cannot be read whole (an error, or more than 200,000 names) nothing is sent (`query_check_unavailable`). A first name alone is not a private term; the full name is.
 - Limits: `WEB_SEARCH_DAILY_TENANT_BUDGET` per tenant per day, `WEB_SEARCH_HOURLY_USER_LIMIT` per employee per hour, checked when approving and again, under the lock, at use. A 429 from Tavily returns Retry-After and is never retried.

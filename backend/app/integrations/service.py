@@ -907,6 +907,8 @@ class IntegrationService:
         try:
             with self._tx(ctx) as conn:
                 authorize(conn, ctx.user_id, Operation.WEB_SEARCH)
+                if len(text_) < 3:
+                    raise Denied("query_unsafe")
                 self._screen_web(conn, ctx, text_)
                 used, budget = self._web_quota(conn, ctx)
                 approval = uuid.uuid4()
@@ -993,7 +995,7 @@ class IntegrationService:
                 "u": ctx.user_id,
                 "d": WEB_DESTINATION,
                 "p": request.purpose,
-                "h": query_digest(" ".join(request.query.split())),
+                "h": query_digest(request.query),
                 "now": self.clock(),
             },
         ).first()
