@@ -70,6 +70,14 @@ export interface Evidence {
   untrusted: true;
 }
 
+export interface DocsCheck {
+  budget: string | null;
+  calculations: { label: string; inputs: { ref: string }[] }[];
+  evidence: Evidence[];
+  fake: boolean;
+  checked_at: string;
+}
+
 export interface ReadResult {
   provider: Provider;
   operation: Operation;
@@ -98,16 +106,20 @@ export const integrations = {
   test: (token: string, provider: Provider) =>
     post<{ ok: boolean; code: string; account: string | null; fake: boolean }>(`${base}/${provider}/test`, token),
   start: (token: string, provider: "google_docs" | "jira") =>
-    post<{ state: string; fake: boolean }>(`${base}/${provider}/start`, token),
+    post<{ state?: string; fake?: boolean; authorization_url?: string }>(`${base}/${provider}/start`, token),
   disconnect: (token: string, provider: Provider) =>
     post<{ state: string; remote_revocation: string }>(`${base}/${provider}/disconnect`, token),
   preview: (token: string, provider: Provider, body: Record<string, unknown>) =>
     post<ReadResult>(`${base}/${provider}/preview`, token, body),
   recheck: (token: string, evidenceId: string) =>
-    request<{ state: "valid" | "revoked" | "expired"; reason?: string; url?: string | null }>(
+    request<{ state: "valid" | "changed" | "revoked" | "expired"; reason?: string; url?: string | null }>(
       `${base}/evidence/${encodeURIComponent(evidenceId)}`, {}, token),
+  removeDocument: (token:string, id:string) =>
+    request(`${base}/sources/${encodeURIComponent(id)}`,{method:"DELETE"},token),
   documents: (token: string) =>
     request<{ source_id: string; document: string; label: string }[]>(`${base}/google_docs/documents`, {}, token),
+  compareDocument: (token: string, run: string, source_id: string) =>
+    post<DocsCheck>(`/api/v1/consultant/runs/${encodeURIComponent(run)}/google-docs`, token, { source_id }),
   selectDocument: (token: string, document: string, label: string) =>
     post<{ source_id: string }>(`${base}/google_docs/documents`, token, { document, label }),
 };
@@ -129,6 +141,7 @@ export function cardView(status: ProviderStatus | undefined): CardView {
   const account = status.connection?.account ? ` · ${status.connection.account}` : "";
   const canRead = Object.values(status.operations).some(Boolean);
   const personal = status.scope === "user";
+  const connectable = personal && canRead && (status.fake || status.provider === "google_docs");
   const actions: CardView["actions"] = [];
   switch (status.state) {
     case "disabled":
@@ -136,7 +149,7 @@ export function cardView(status: ProviderStatus | undefined): CardView {
     case "denied":
       return { label: "No access", tone: "muted", detail: "Ask an administrator for access.", actions };
     case "setup_needed":
-      if (personal && canRead && status.fake) actions.push("connect");
+      if (connectable) actions.push("connect");
       if (!personal && status.can_manage) actions.push("test");
       return {
         label: "Setup needed",
@@ -150,11 +163,11 @@ export function cardView(status: ProviderStatus | undefined): CardView {
       if (status.can_disconnect) actions.push("disconnect");
       return { label: "Connected" + fake, tone: "ok", detail: freshness(status) + account, actions };
     case "expired":
-      if (personal && status.fake) actions.push("connect");
+      if (connectable) actions.push("connect");
       if (status.can_disconnect) actions.push("disconnect");
       return { label: "Expired", tone: "warn", detail: "Reauthorize to keep reading.", actions };
     case "disconnected":
-      if (personal && canRead && status.fake) actions.push("connect");
+      if (connectable) actions.push("connect");
       if (!personal && status.can_manage) actions.push("test");
       return { label: "Disconnected", tone: "muted", detail: revocationText(status), actions };
     default:

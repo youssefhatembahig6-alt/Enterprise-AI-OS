@@ -58,9 +58,10 @@ test("every state has a card and a missing status breaks only its own card", () 
   assert.equal(cardView(status({ state: "error" })).tone, "crit");
 });
 
-test("personal connectors offer Connect only in fake mode until live consent ships", () => {
+test("personal Docs supports live consent, while Jira is still offline", () => {
   const docs = { provider: "google_docs" as const, scope: "user" as const, operations: { "docs.read_document": true }, connection: null };
-  assert.deepEqual(cardView(status({ ...docs, state: "setup_needed" })).actions, []);
+  assert.deepEqual(cardView(status({ ...docs, state: "setup_needed" })).actions, ["connect"]);
+  assert.deepEqual(cardView(status({ ...docs, provider:"jira", state:"setup_needed" })).actions, []);
   assert.deepEqual(cardView(status({ ...docs, state: "setup_needed", fake: true })).actions, ["connect"]);
   assert.match(cardView(status({ ...docs, state: "connected", fake: true, can_disconnect: true })).label, /Fake/);
 });

@@ -83,6 +83,7 @@ def report(settings: Settings) -> dict[str, list[tuple[str, bool, str]]]:
     s = settings
     out: dict[str, list[tuple[str, bool, str]]] = {
         Provider.GOOGLE_DOCS.value: [
+            ("GOOGLE_SIGNIN_CLIENT_FILE (personal mapping)", *_file(s.google_signin_client_file)),
             ("GOOGLE_OAUTH_CLIENT_FILE (Google client)", *_file(s.google_oauth_client_file)),
             ("GOOGLE_TOKEN_KEY_FILE (existing Google key)", *_key(s.google_token_key_file)),
         ],

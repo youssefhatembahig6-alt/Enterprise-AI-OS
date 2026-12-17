@@ -38,6 +38,7 @@ SERVICE_SCOPES = {
     "drive": DRIVE_SCOPE,
     "gmail": GMAIL_SCOPE,
     "sheets": SHEETS_SCOPE,
+    "google_docs": "https://www.googleapis.com/auth/documents.readonly",
     "calendar": BUSY_SCOPE,
 }
 

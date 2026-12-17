@@ -166,7 +166,8 @@ def allowed_sources(
         text(
             "SELECT id, external_ref, classification FROM integration_sources"
             " WHERE provider = :p AND active"
-            " AND (owner_user_id = :u OR (owner_user_id IS NULL AND allowed_groups && :g))"
+            " AND (owner_user_id = :u OR (owner_user_id IS NULL AND provider <> 'google_docs'"
+            " AND allowed_groups && :g))"
             " ORDER BY external_ref, owner_user_id NULLS LAST"
         ),
         {"p": provider.value, "u": principal.user_id, "g": sorted(principal.group_keys)},

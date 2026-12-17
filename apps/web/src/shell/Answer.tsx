@@ -26,6 +26,7 @@ import { citationMeta, citationName } from "./citations";
 import { isArabic } from "./text";
 import { Icon, Modal } from "./ui";
 import { PROGRESS_AR } from "../consultant";
+import { DocsComparison } from "./DocsComparison";
 import { DecisionBrief } from "./DecisionBrief";
 
 /** The answer as plain text (Copy): the sentences, or the report title and its table. */
@@ -574,6 +575,7 @@ export function Answer({
               ar={ar || Boolean(view.brief.arabic)}
               onRecalculate={published && view.brief.assumptions.length ? onRecalculate : undefined}
             />
+            {published && view.runId && <DocsComparison key={view.runId} token={token} runId={view.runId} />}
           </div>
         ) : null}
         {view.table ? (

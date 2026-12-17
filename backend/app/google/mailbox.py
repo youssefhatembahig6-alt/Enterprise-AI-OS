@@ -11,7 +11,7 @@ from app.security.google_accounts import load_google_emails_by_local
 
 def mailbox_owner(settings: Settings | None, user_id: UUID, service: str = "gmail") -> UUID | None:
     if (
-        service in ("gmail", "sheets", "calendar")
+        service in ("gmail", "sheets", "calendar", "google_docs")
         and settings
         and settings.google_signin_client_file
     ):

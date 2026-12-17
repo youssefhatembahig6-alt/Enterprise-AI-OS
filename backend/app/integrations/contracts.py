@@ -140,7 +140,9 @@ class Completeness(StrEnum):
 # -- typed requests ------------------------------------------------------------------------
 
 _DOC_ID = r"^[A-Za-z0-9_-]{20,128}$"
-_DOC_LINK = re.compile(r"^https://docs\.google\.com/document/d/([A-Za-z0-9_-]{20,128})(?:/[^?#]*)?")
+_DOC_LINK = re.compile(
+    r"^https://docs\.google\.com/document/d/([A-Za-z0-9_-]{20,128})(?:/(?:edit|view|preview)?)?(?:[?#][^\s]*)?$"
+)
 DocId = Annotated[str, StringConstraints(pattern=_DOC_ID)]
 ProjectKey = Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9]{1,9}$")]
 IssueKey = Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]{0,6}$")]
@@ -164,7 +166,7 @@ class DocsReadRequest(_Request):
         value = value.strip()
         if re.fullmatch(_DOC_ID, value):
             return value
-        match = _DOC_LINK.match(value)
+        match = _DOC_LINK.fullmatch(value)
         if match is None:
             raise ValueError("Enter a Google Docs link (docs.google.com/document/d/…) or ID.")
         return match.group(1)
@@ -269,6 +271,8 @@ class Evidence:
             [self.locator.object_ref, self.title, self.text or "", repr(sorted(self.facts.items()))]
             + [f"{m.amount}:{m.currency}" for m in self.money]
         )
+        if self.source is Provider.GOOGLE_DOCS:
+            body = repr((body, self.revision, sorted(self.locator.detail.items())))
         return hashlib.sha256(body.encode()).hexdigest()
 
 

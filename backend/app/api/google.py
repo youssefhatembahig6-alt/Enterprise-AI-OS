@@ -35,12 +35,12 @@ callback_router = APIRouter(tags=["google"])
 
 class StartIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    service: Literal["drive", "gmail", "sheets", "calendar"]
+    service: Literal["drive", "gmail", "sheets", "calendar", "google_docs"]
 
 
 class DisconnectIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    service: Literal["drive", "gmail", "sheets", "calendar", "all"]
+    service: Literal["drive", "gmail", "sheets", "calendar", "google_docs", "all"]
 
 
 def get_google(request: Request) -> GoogleService:

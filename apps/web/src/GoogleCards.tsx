@@ -52,12 +52,12 @@ function GmailLogo() {
 /** On the web, open the consent window during the click itself (a window opened after the
  * server answers would be blocked as a pop-up); it is pointed at Google once the address
  * is known. The desktop app opens the system browser instead. */
-function preopen(): Window | null {
+export function preopen(): Window | null {
   if (desktop()?.openGoogleConsent) return null;
   return window.open("about:blank", "eaios-google-consent", "popup,width=520,height=680");
 }
 
-async function openConsent(url: string, fake: boolean, win: Window | null) {
+export async function openConsent(url: string, fake: boolean, win: Window | null) {
   if (!consentUrlAllowed(url, fake)) {
     win?.close();
     return "refused";
