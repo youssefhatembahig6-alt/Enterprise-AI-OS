@@ -595,11 +595,12 @@ function OrganizationTab({ token, canEdit, onSaved }: { token: string; canEdit: 
     if (current.has(key)) current.delete(key);
     else current.add(key);
     try {
-      onSaved(await admin.saveTenantSettings(token, { [field]: [...current] }));
+      onSaved(await admin.saveTenantSettings(token, { [field]: [...current], expected_version: settings.version }));
       setNotice("Saved. The change applies to the next request.");
       await refresh();
     } catch (err) {
       setNotice(message(err));
+      await refresh(); // another operator changed it: show the current state
     }
   };
   const section = (title: string, field: "enabled_packs" | "enabled_connectors", options: Record<string, string>) => (
@@ -625,7 +626,11 @@ function OrganizationTab({ token, canEdit, onSaved }: { token: string; canEdit: 
           className="h-9 rounded-md border border-border bg-bg px-2"
           value={settings.sync_mode}
           onChange={async (e) => {
-            onSaved(await admin.saveTenantSettings(token, { sync_mode: e.target.value as "demo" | "nightly" }));
+            try {
+              onSaved(await admin.saveTenantSettings(token, { sync_mode: e.target.value as "demo" | "nightly", expected_version: settings.version }));
+            } catch (err) {
+              setNotice(message(err));
+            }
             await refresh();
           }}
         >

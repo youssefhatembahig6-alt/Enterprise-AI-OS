@@ -52,6 +52,8 @@ test("every state has a card and a missing status breaks only its own card", () 
   assert.equal(cardView(undefined).label, "Unavailable");
   assert.deepEqual(cardView(status({ state: "disabled" })).actions, []);
   assert.equal(cardView(status({ state: "denied" })).detail, "Ask an administrator for access.");
+  assert.equal(cardView(status({ state: "disabled", can_manage: true })).detail, "Turn it on to let allowed staff use it.");
+  assert.equal(cardView(status({ state: "disabled" })).detail, "Not enabled for this workspace.");
   assert.deepEqual(cardView(status()).actions, ["preview"]);
   assert.deepEqual(cardView(status({ can_manage: true, can_disconnect: true })).actions, ["test", "preview", "disconnect"]);
   assert.deepEqual(cardView(status({ state: "setup_needed", can_manage: true, connection: null })).actions, ["test"]);

@@ -193,6 +193,8 @@ class AdminService:
         packs: list[str] | None,
         connectors: list[str] | None,
         sync_mode: str | None,
+        *,
+        expected_version: int | None = None,
     ) -> dict[str, Any]:
         _require_tenant_wide(ctx, Capability.TENANT_CONFIG)
         with self._tx(ctx) as conn:
@@ -204,6 +206,7 @@ class AdminService:
                     connectors=connectors,
                     sync_mode=sync_mode,
                     updated_by=ctx.user_id,
+                    expected_version=expected_version,
                 )
             except ValueError as exc:
                 raise AdminInvalid("invalid_settings", str(exc)) from exc
