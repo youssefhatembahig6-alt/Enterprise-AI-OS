@@ -552,6 +552,7 @@ dialog.mbox .workspace-tools { margin-block: 16px; overflow-wrap: anywhere; font
 /* Consultant integrations (ADR 1001) */
 .eaios-shell .integrations h2 { display: flex; align-items: center; gap: 8px; }
 .eaios-shell .integration-row { align-items: flex-start; }
+.eaios-shell .integration-row > .glogo { margin-top: 2px; }
 .eaios-shell .integration-row small.ok { color: var(--ok); }
 .eaios-shell .integration-row small.warn { color: var(--warn); }
 .eaios-shell .integration-row small.crit { color: var(--crit); }

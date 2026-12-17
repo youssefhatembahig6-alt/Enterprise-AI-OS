@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useId, useState } from "react";
 import { openConsent, preopen } from "./GoogleCards";
 import { ApiError } from "./api";
+import { BusinessLogo } from "./BusinessLogos";
 import {
   approvedQueryDigest,
   cardView,
@@ -134,6 +135,7 @@ export function IntegrationCards({ token }: { token: string }) {
       const view = status ? cardView(s) : { label: "Checking…", tone: "muted" as const, detail: "", actions: [] };
       const result = results[provider];
       return <div key={provider} className="connector-row integration-row" data-provider={provider}>
+        <BusinessLogo provider={provider} />
         <div className="grow">
           <strong>{NAMES[provider]}</strong>
           <small className={view.tone}>{view.label}{view.detail ? ` · ${view.detail}` : ""}</small>
