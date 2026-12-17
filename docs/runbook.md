@@ -377,6 +377,10 @@ PLAYWRIGHT_BROWSERS_PATH=<browsers> <venv>/bin/python scripts/m8_chat_ui_check.p
 - **Host the gateway elsewhere:** an approved GPU host, Colab Enterprise, a GCP VM, or a local runtime you control. Then run `connect --url https://<that host>` (the gateway code in `ml/model-gateway/` is the same).
 - **Colab's own port window:** implemented as the **private chat preview** below. It needs no tunnel and no decision about remote proxies, but it is reachable only from the notebook owner's Colab session.
 
+## Business Consultant and business sources (ADR 1001, 1002)
+
+Off by default. Consultant mode (decision briefs from the documents and verified reports an employee can already read) needs migration `0033` and the tenant's `consultant` pack; business sources (Google Docs, Odoo, Jira, Slack, web search) are added in PRs 2–6. Setup, demonstrations, evaluation, external infrastructure status and rollback: [runbooks/consultant-integrations.md](runbooks/consultant-integrations.md).
+
 ## Restart
 
 ```bash

@@ -1,0 +1,57 @@
+# Consultant mode contract (PR 1)
+
+Decisions: [ADR 1002](../adr/1002-consultant-internal-evidence.md). Shared run, event and replay rules: [reports.md](reports.md). Schema: [openapi.json](../openapi.json).
+
+## Requests
+
+`POST /api/v1/chat` with `mode: "consultant"`. Everything else in the body works as for other modes (`client_request_id`, `conversation_id`, `quote`). `sources` must be `company` (the default). Optional structured input:
+
+```json
+{
+  "question": "Should NileTech continue with the Riyadh expansion, phase recruitment or postpone the project? Full expansion: USD 1,950,000. Phased expansion: USD 1,720,000.",
+  "mode": "consultant",
+  "consultant": {
+    "alternatives": ["continue", "phase recruitment", "postpone"],
+    "constraints": ["stay within the approved budget"],
+    "horizon": "18 months",
+    "sources": ["documents", "policies", "sales_reports"],
+    "assumptions": [{"label": "Full expansion", "value": "1950000", "unit": "money", "currency": "USD"}]
+  }
+}
+```
+
+Limits: ≤5 alternatives, ≤6 constraints, ≤8 assumptions, labels ≤120 characters, `currency` three capital letters, `value` a decimal (sent as a string; floats are converted through their text). `consultant` with another mode, or consultant mode with `sources: "drive"`, is `422 invalid_request`. The tenant's `consultant` pack must be on (`403 capability_disabled` otherwise). An Arabic or Egyptian Arabic question is read into English first by the existing translator; an unreadable one gets the usual clarifying reply.
+
+`POST /api/v1/consultant/runs/{run_id}/recalculate` `{"changes": [{"id": "a2", "value": "1850000"}], "client_request_id"?: "…"}` → `202 {"run_id", "conversation_id"}`. Creates a new consultant run with the same question and input and the changed assumption values; stream it with `GET /api/v1/runs/{id}/events`. `404 not_found` when the parent is not the caller's, not a published consultant brief or no longer readable; `422` for an assumption id the brief does not have. Idempotent on `client_request_id`.
+
+## Events
+
+Status labels, in order (each `completed` once): `consult_understand` "Understanding your business decision", `consult_policies` "Checking company policies" (policy questions), `consult_evidence` "Retrieving authorized evidence", `consult_compare` "Comparing alternatives", `consult_calculate` "Calculating financial impact", `consult_review` "Reviewing risks", `consult_brief` "Preparing your recommendation", then `publication`. Arabic questions add `translation` and, when the translation passed, `answer_translation`.
+
+After validation and the access recheck, in this order: one `token` `{"part": "brief", "message_id", "brief": Brief}`; one `citation` per cited document passage (the document citation shape plus `evidence_id`); `done` with `verification.label = "consultant_brief_facts_verified_judgment_unverified"` and `verification.authored_by`. Replay re-authorizes the token, citations and done exactly as for document answers.
+
+## Brief
+
+| Field | Meaning |
+|---|---|
+| `status` | `recommend`, `conditional`, `insufficient_evidence`, `clarify` |
+| `objective`, `decision_type`, `as_of`, `language` | `decision_type` ∈ policy, historical, financial, strategic, operational |
+| `recommendation` | `{text, kind: rule_judgment \| model_judgment, basis[], preferred_option}`; null when `clarify` |
+| `clarification` | the one question, when `clarify` |
+| `facts[]`, `risks[]`, `counterarguments[]`, `next_steps[]`, `reconsider_if[]` | statements `{text, kind, evidence_ids[], calculation_ids[]}` |
+| `options[]` | `{name, feasible (true, false or null = unknown), reason, cost, cost_ref, tradeoffs[], preferred}` |
+| `calculations[]` | `{id k1…, kind, label, formula, inputs[{label, value, unit, currency, ref, shown}], result, shown, unit, currency, rounding, notes[], refs[]}` |
+| `financial_impact[]` | ids of money calculations |
+| `assumptions[]` | `{id a1…, label, value, unit, currency, origin, change, kind: "user_assumption"}` |
+| `missing[]` | what management must provide |
+| `conflicts[]` | `{kind: currency \| period \| value \| status \| duplicate \| tax \| stale, text, evidence_ids[]}` |
+| `coverage[]` | `{source: documents \| policies \| sales_reports \| connectors, state: complete \| partial \| none \| not_requested \| unavailable}`; never distinguishes forbidden from absent |
+| `evidence[]` | `{id e1…, source_type: document \| policy \| sql_report \| user_assumption, title, citation_id, quote, facts{}, effective_date, retrieved_at, authorization, completeness, freshness, verification: exact_quote \| verified_query \| user_supplied, status}` |
+| `authored_by` | `rules`, or `model` when the model's wording passed validation |
+| `arabic` | `{"recommendation/text": "…", "missing/0": "…", …}` when the question was Arabic and the translation passed; quotes are never translated |
+
+Statement kinds: `verified_fact`, `calculated`, `user_assumption`, `rule_judgment`, `model_judgment`, `missing`. A recommendation can never be `verified_fact`.
+
+## Access
+
+Owner only. Replay, citations, `GET /runs/{id}` result and recalculation need, at the time of the request: the `consultant` pack on; every cited document readable and not deleted; the sales dataset authorized when the brief used sales figures. Otherwise the brief is hidden as a whole, with the same `404`/`access_revoked` answers as other kinds. Read-only: no emails, tasks, approvals or record changes; a consultant run cannot be an email source.

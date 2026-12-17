@@ -55,6 +55,7 @@ HANDLER_LABELS: dict[str, str] = {
     "report": "Sales report (SQL)",
     "legal": "Contracts",
     "code": "Code repositories",
+    "consultant": "Business Consultant",
     "clarify": "Clarifying question",
 }
 

@@ -30,6 +30,7 @@
     "src/sideWidth.ts",
     "src/scheduledTasks.ts",
     "src/integrations.ts",
+    "src/consultant.ts",
     "test"
   ]
 }

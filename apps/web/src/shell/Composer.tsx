@@ -10,6 +10,7 @@ import { limitNote } from "../questionLimit";
 import { composerKey, type Queued } from "../quoteQueue";
 import type { VoiceInput } from "../useVoiceInput";
 import type { SourceScope } from "../reports";
+import { CONSULTANT_SOURCES, type ConsultantSource } from "../consultant";
 import { MAX_VOICE_SECONDS } from "../voice";
 import { isArabic } from "./text";
 import { Icon } from "./ui";
@@ -99,6 +100,72 @@ export function SourcesPicker({
               <small>{driveNote}</small>
             </span>
           </label>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** PR 1: the explicit Consultant mode switch, with the company sources it may use. */
+export function ConsultantToggle({
+  on,
+  onChange,
+  sources,
+  onSources,
+}: {
+  on: boolean;
+  onChange: (on: boolean) => void;
+  sources: ConsultantSource[];
+  onSources: (s: ConsultantSource[]) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const wrap = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: MouseEvent) => {
+      if (!wrap.current?.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", away);
+    return () => document.removeEventListener("mousedown", away);
+  }, [open]);
+  const toggle = (key: ConsultantSource) =>
+    onSources(sources.includes(key) ? sources.filter((s) => s !== key) : [...sources, key]);
+  return (
+    <div
+      className="scope-pick consult-pick"
+      ref={wrap}
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && open) {
+          e.stopPropagation();
+          setOpen(false);
+        }
+      }}
+    >
+      <button
+        type="button"
+        className={on ? "drive" : undefined}
+        aria-pressed={on}
+        title="Business Consultant: a decision brief from company evidence"
+        onClick={() => {
+          onChange(!on);
+          setOpen(!on);
+        }}
+      >
+        <Icon k="db" />
+        <span className="lbl">{on ? "Consultant on" : "Consultant"}</span>
+      </button>
+      {open && on ? (
+        <div className="scope-menu" role="group" aria-label="Consultant sources">
+          {CONSULTANT_SOURCES.map((s) => (
+            <label key={s.key}>
+              <input type="checkbox" checked={sources.includes(s.key)} onChange={() => toggle(s.key)} />
+              <span>
+                {s.label}
+                <small>{s.labelAr}</small>
+              </span>
+            </label>
+          ))}
+          <small className="muted">Read-only advice. External connectors are not used yet.</small>
         </div>
       ) : null}
     </div>

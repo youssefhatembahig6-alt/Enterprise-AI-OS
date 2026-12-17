@@ -8,6 +8,7 @@
 import { ApiError } from "./api.js";
 import { resumeReport, startReport, type AskMode, type ChatStart, type ReportEvent, type SourceScope } from "./reports.js";
 import { applyEvent, EMPTY_RUN, newRequestId, type RunView } from "./runView.js";
+import type { ConsultantInput } from "./consultant.js";
 
 const MAX_RECONNECTS = 5;
 
@@ -40,6 +41,7 @@ export async function executeRun(
   onStart?: (start: ChatStart) => void,
   quote: string | null = null,
   sources: SourceScope = "company",
+  consultant: ConsultantInput | null = null,
 ): Promise<string | null> {
   let view: RunView = EMPTY_RUN;
   const onEvent = (event: ReportEvent) => {
@@ -59,6 +61,7 @@ export async function executeRun(
       onStart,
       quote,
       sources,
+      consultant,
     );
     if (runId && !view.runId) {
       view = { ...view, runId };
@@ -107,12 +110,14 @@ export async function executeChatTurn(
   onStart?: (start: ChatStart) => void,
   quote: string | null = null,
   sources: SourceScope = "company",
+  consultant: ConsultantInput | null = null,
 ): Promise<string | null> {
   let last: RunView | null = null;
+  // Consultant mode is explicit; everything else keeps the server's automatic routing.
   const failure = await executeRun(
     token,
     question,
-    "auto",
+    consultant ? "consultant" : "auto",
     signal,
     (view) => {
       last = view;
@@ -121,7 +126,8 @@ export async function executeChatTurn(
     conversationId,
     onStart,
     quote,
-    sources,
+    consultant ? "company" : sources,
+    consultant,
   );
   const final = last as RunView | null;
   if (!signal.aborted && final?.table && final.done?.outcome === "published" && final.runId) {

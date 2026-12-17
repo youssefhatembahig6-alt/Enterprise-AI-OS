@@ -1,6 +1,6 @@
 # Runbook — Consultant integrations (Google Docs, Odoo, Jira, Slack, web search)
 
-Design: [ADR 1001](../adr/1001-consultant-integrations-foundation.md). Status: PR 0 foundation. Live provider reads are added per provider in PRs 2–6; until then each provider works against the offline fakes only.
+Design: [ADR 1001](../adr/1001-consultant-integrations-foundation.md) (integrations) and [ADR 1002](../adr/1002-consultant-internal-evidence.md) (consultant). Status: PR 0 foundation merged; PR 1 adds the consultant on internal evidence (section 7). Live provider reads are added per provider in PRs 2–6; until then each provider works against the offline fakes only, and the consultant never uses them.
 
 ## 1. What is off by default
 
@@ -12,7 +12,7 @@ Nothing changes for a tenant until an operator does all of these, per provider:
 4. Connect: tenant connections (Odoo, Slack, web search) are connected by the operator's successful **Test**; personal connections (Docs, Jira) by each user.
 5. Slack only: map each reader to their Slack member ID: `PUT /api/v1/admin/integrations/slack-mappings`.
 
-The `consultant` pack switch is also off; it is used from PR 1.
+The `consultant` pack switch is also off; it turns on Consultant mode (section 7).
 
 ## 2. Server configuration
 
@@ -63,3 +63,58 @@ Audit events `integration.read`, `integration.test`, `integration.connect`, `int
 | `rate_limited` | provider asked to wait | retry after `retry_after_seconds` |
 | `unavailable` | timeout, provider error, bad response | retry; other providers unaffected |
 | `not_configured` (503) | server files or values missing | run `integrations-status` |
+
+## 7. Business Consultant (PR 1)
+
+### Turn it on
+
+1. Migrate: `0033_consultant_runs` (adds the `consultant` run kind and `consultant_requests`). On the live stack this needs a coordinated restart; do not migrate it without the owner.
+2. Admin → Tenant settings → switch on the **consultant** pack (or add `consultant` to `enabled_packs` with `PUT /api/v1/admin/tenant/settings`). Nothing else is needed: it reads documents and the verified sales report through the employee's existing permissions.
+3. In the chat, **Consultant** appears beside the sources picker. Switch it on, choose sources (documents, policies, verified sales reports) and ask.
+
+Turn it off by removing the pack: new requests get `403 capability_disabled`, a running brief is withheld at publication, and saved briefs stop replaying.
+
+### Demonstrations (development or disposable stack)
+
+| Who | Ask (Consultant on) | Expect |
+|---|---|---|
+| `executive.reader` | Should NileTech continue with the Riyadh expansion, phase recruitment or postpone the project? Full expansion: USD 1,950,000. Phased expansion: USD 1,720,000. | Conditional; full expansion over the approved USD 1.8 million by 150,000; phased leaves 80,000 and saves 230,000; phased preferred; the deferral's cost and the benefits listed as missing; citations to EXEC-2026-09 |
+| same, then edit *Phased expansion* to 1,850,000 → **Recalculate** | | A new turn: phased over by 50,000, no preferred option |
+| `sales.reader` | Should we offer a customer a 25% discount on a standard one-year contract? | VP Sales and the CFO must approve; profitability unknown (cost and margin missing) |
+| `finance.reader` (sources: verified sales reports) | How did net sales change from Q1 2026 to Q2 2026? | Verified figures and an 11.0% change; causes listed as missing; nothing about 2027 |
+| any | Should NileTech invest USD 500,000 in a new product? | Insufficient evidence; expected revenue, total costs, market demand, available budget |
+| `sales.reader` | the Riyadh question | No executive figures, titles or citations; only the employee's own figures |
+| `executive.reader` | إحنا المفروض نفتح فرع الرياض دلوقتي ولا نأجل الموضوع؟ … | Arabic sentences beside English quotes when the translation passes its checks |
+
+The documents are the department fixtures (`python3 scripts/department_documents.py apply`).
+
+### Evaluation
+
+- CI (deterministic model double): `backend/tests/unit/test_consultant_rules.py` (rules, calculations, validation) and `backend/tests/integration/test_consultant.py` (scenarios A–F and security through the real API, PostgreSQL and Qdrant). Run them with the disposable services in `TEST_DATABASE_ADMIN_URL`, `TEST_REDIS_URL`, `TEST_QDRANT_URL`.
+- Live model (reported separately): with the Colab gateway serving and a stack where the consultant pack is on, ask the table above and record per question: status, preferred option, `authored_by` (did the model's wording pass validation), `stats.rejections` of the run, the calculation results and whether every citation opens. The run's `stats` hold the frame, plan, evidence counts and model errors; they never hold evidence text.
+- Frozen evaluation families and the canonical NileTech dataset are not changed by PR 1.
+
+### Failure meanings
+
+| What the employee sees | Meaning |
+|---|---|
+| "Needs one detail" | the clarification rule fired (no discount size, no decision named, money without currency, mixed currencies) |
+| Insufficient evidence | no usable evidence, an investment without revenue/costs/demand, or no matching policy tier |
+| `authored_by: rules` | the model was unavailable or its wording failed validation twice; the rule text stands |
+| Brief hidden on reopen | a cited document or the dataset is no longer readable, or the pack was switched off |
+
+### External infrastructure status (17 December 2026)
+
+Values are never written here. Check presence with `python3 scripts/dev.py integrations-status`.
+
+| Provider | Prepared by the owner | Used from |
+|---|---|---|
+| Google Docs | demo folder with the synthetic Riyadh Expansion Forecast | PR 2 |
+| Odoo 19 | sandbox database `niletech_demo`, company 1, its own compose project `../niletech-odoo`, reachable from the app network through `COMPOSE_FILE=compose.yaml:../niletech-odoo/link.yaml` (keep this); read-only reporting user and API key file (expires 7 March 2027). Do not reinstall Odoo, merge its database with the app's or count the same financial record from both systems | PR 3 |
+| Jira Cloud | test site and project NT; resource-level 3LO app with `read:jira-work`, `read:me` (`offline_access` to be added for refresh); callback `/connectors/jira/callback` on localhost | PR 4 |
+| Slack | internal app (`channels:read`, `channels:history`, `users:read`), bot token file present; do not request another token | PR 5 |
+| Web search | **Tavily** (replaces Brave). Key file prepared; `WEB_SEARCH_API_KEY_FILE` stays unset until PR 6, and the settings refuse a Tavily key file for the current Brave adapter | PR 6 |
+
+### Roll back PR 1
+
+Switch the `consultant` pack off first. Reverting the code leaves the data harmless. Downgrading `0033` deletes every consultant run, its chat turns and `consultant_requests`, then restores the earlier checks; take a reviewed backup before downgrading a shared database.

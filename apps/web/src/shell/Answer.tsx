@@ -25,6 +25,8 @@ import { answerChecks, isChecked, verificationText } from "../verification";
 import { citationMeta, citationName } from "./citations";
 import { isArabic } from "./text";
 import { Icon, Modal } from "./ui";
+import { PROGRESS_AR } from "../consultant";
+import { DecisionBrief } from "./DecisionBrief";
 
 /** The answer as plain text (Copy): the sentences, or the report title and its table. */
 function answerText(view: RunView): string {
@@ -336,6 +338,7 @@ export function Answer({
   onCopied,
   onSchedule,
   gmail = null,
+  onRecalculate,
 }: {
   turn: Turn;
   focused: string | null;
@@ -349,6 +352,8 @@ export function Answer({
   onCopied: (ok: boolean) => void;
   onSchedule: (fields: TaskFields) => void;
   gmail?: GmailStatus | null;
+  /** PR 1: re-run this decision brief with changed assumptions (a new turn). */
+  onRecalculate?: (changes: { id: string; value: string }[]) => Promise<string | null>;
 }) {
   const [modal, setModal] = useState<"pdf" | "mail" | null>(null);
   const { view, failure } = turn;
@@ -409,7 +414,7 @@ export function Answer({
         <div key={s.step} className={s.state === "retrying" ? "w" : "d"}>
           {s.state === "retrying" ? "↻" : "✓"}{" "}
           <span>
-            {s.label}
+            {ar && PROGRESS_AR[s.label] ? PROGRESS_AR[s.label] : s.label}
             {s.state === "retrying" && s.attempt ? ` (repair ${s.attempt - 1} of ${(s.maxAttempts ?? 3) - 1})` : ""}
           </span>
         </div>
@@ -584,6 +589,16 @@ export function Answer({
           ) : null}
         </div>
 
+        {kind === "brief" && view.brief ? (
+          <div className="block">
+            <DecisionBrief
+              brief={view.brief}
+              cite={cite}
+              ar={ar || Boolean(view.brief.arabic)}
+              onRecalculate={published && view.brief.assumptions.length ? onRecalculate : undefined}
+            />
+          </div>
+        ) : null}
         {view.table ? (
           <div className="block tw" dir="ltr">
             <table>

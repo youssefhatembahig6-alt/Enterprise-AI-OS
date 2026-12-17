@@ -23,6 +23,7 @@ from app.connectors.github import http_client_factory as github_http_factory
 from app.connectors.github_sync import GitHubSyncService
 from app.connectors.router import ConnectorSyncRouter
 from app.connectors.sync import DriveSyncService
+from app.consultant.workflow import ConsultantWorkflow
 from app.documents.answers import DocumentAnswerWorkflow
 from app.documents.ingest import IngestionRunner, collection_name
 from app.documents.qdrant import QdrantClient
@@ -104,6 +105,9 @@ def build_components(
         "legal": LegalAnswerWorkflow(doc_deps, qdrant, collection),
         "code": CodeAnswerWorkflow(doc_deps, qdrant, collection),
         "general": GeneralAnswerWorkflow(doc_deps),
+        # PR 1: reuses the document retrieval above and the sales analysis (``deps`` has
+        # the report executor).
+        "consultant": ConsultantWorkflow(deps, documents),
     }
     runner = ReportRunner(app_engine, ReportWorkflow(deps), settings, documents, extra)
     ingestion = IngestionRunner(app_engine, settings, objects, qdrant, model)

@@ -242,6 +242,7 @@ export function App() {
         canEmail={actionsOn}
         showActivity={showActivity}
         enabledConnectors={settings?.enabled_connectors}
+        consultantOn={Boolean(settings?.enabled_packs.includes("consultant"))}
         view={view}
         onNavigate={setView}
         onDraftPrepared={(draftId) => {

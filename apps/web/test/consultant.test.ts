@@ -1,0 +1,145 @@
+// PR 1: the consultant brief in the chat state, its Arabic lookup, badges, amounts and
+// the recalculation request, against mocked fetch.
+import assert from "node:assert/strict";
+import { afterEach, test } from "node:test";
+import {
+  citationFor,
+  kindLabel,
+  localized,
+  parseAmount,
+  statusLabel,
+  type DecisionBrief,
+} from "../src/consultant.js";
+import { recalculateBrief, startReport } from "../src/reports.js";
+import { applyEvent, EMPTY_RUN, HANDLER_LABELS, runKind } from "../src/runView.js";
+
+const realFetch = globalThis.fetch;
+afterEach(() => {
+  globalThis.fetch = realFetch;
+});
+
+function brief(over: Partial<DecisionBrief> = {}): DecisionBrief {
+  return {
+    status: "conditional",
+    objective: "Decide whether to continue with the Riyadh expansion",
+    decision_type: "strategic",
+    as_of: "2026-12-17",
+    language: "en",
+    recommendation: {
+      text: "Phase recruitment is the only costed option within the approved budget.",
+      kind: "rule_judgment",
+      basis: ["k2", "e2"],
+      preferred_option: "Phase recruitment",
+    },
+    clarification: null,
+    facts: [{ text: "Budget: USD 1.8 million", kind: "verified_fact", evidence_ids: ["e2"], calculation_ids: [] }],
+    options: [],
+    calculations: [],
+    financial_impact: [],
+    risks: [],
+    counterarguments: [],
+    assumptions: [
+      { id: "a2", label: "Phased expansion", value: "1720000", unit: "money", currency: "USD", origin: "question", change: null, kind: "user_assumption" },
+    ],
+    missing: ["the expected revenue or benefit of each option"],
+    next_steps: [],
+    reconsider_if: [],
+    conflicts: [],
+    coverage: [{ source: "documents", state: "complete" }],
+    evidence: [
+      {
+        id: "e2", source_type: "document", title: "Executive Decision Brief", citation_id: "c2",
+        quote: "Budget: USD 1.8 million", facts: {}, effective_date: "2026-11-18",
+        retrieved_at: "2026-12-17T09:00:00+00:00", authorization: "resource.read",
+        completeness: "complete", freshness: "current", verification: "exact_quote", status: "approved",
+      },
+    ],
+    authored_by: "rules",
+    arabic: null,
+    ...over,
+  };
+}
+
+test("a published brief token becomes a brief run, distinct from answers and reports", () => {
+  let view = applyEvent(EMPTY_RUN, { id: 1, event: "status", data: { step: "consult_understand", label: "Understanding your business decision", state: "completed", handler: "consultant", handler_label: "Business Consultant" } });
+  assert.equal(runKind(view, null), "running");
+  view = applyEvent(view, { id: 2, event: "token", data: { part: "brief", brief: brief() } });
+  view = applyEvent(view, { id: 3, event: "done", data: { outcome: "published", message_id: "m", verification: null, abstention: null, inference: "fake" } });
+  assert.equal(runKind(view, null), "brief");
+  assert.equal(view.brief?.recommendation?.preferred_option, "Phase recruitment");
+  assert.equal(view.handlerLabel, "Business Consultant");
+  assert.equal(HANDLER_LABELS.consultant, "Business Consultant");
+});
+
+test("a recommendation is judgment, never a verified fact", () => {
+  assert.equal(kindLabel("rule_judgment"), "Rule-based judgment");
+  assert.equal(kindLabel("model_judgment"), "AI judgment");
+  assert.equal(kindLabel("verified_fact"), "Verified fact");
+  assert.equal(statusLabel("insufficient_evidence").tone, "crit");
+  assert.equal(statusLabel("conditional", true).text, "توصية مشروطة");
+});
+
+test("Arabic sentences replace only the paths the server translated", () => {
+  const b = brief({ arabic: { "recommendation/text": "التوظيف على مراحل هو الخيار الوحيد." } });
+  assert.equal(localized(b, ["recommendation", "text"], "x"), "التوظيف على مراحل هو الخيار الوحيد.");
+  assert.equal(localized(b, ["missing", 0], "english"), "english");
+  assert.equal(localized(brief(), ["recommendation", "text"], "english"), "english");
+  assert.equal(citationFor(b, "e2"), "c2");
+  assert.equal(citationFor(b, "a2"), null);
+});
+
+test("amounts are parsed exactly, without floating point", () => {
+  assert.equal(parseAmount("1,850,000"), "1850000");
+  assert.equal(parseAmount("USD 1.85M"), "1850000");
+  assert.equal(parseAmount("250k"), "250000");
+  assert.equal(parseAmount("0.1"), "0.1");
+  assert.equal(parseAmount("12.345678m"), "12345678");
+  assert.equal(parseAmount("abc"), null);
+  assert.equal(parseAmount(""), null);
+});
+
+test("consultant mode sends its structured input; other modes never do", async () => {
+  const bodies: Record<string, unknown>[] = [];
+  globalThis.fetch = (async (_url: string, init: RequestInit) => {
+    bodies.push(JSON.parse(String(init.body)));
+    return new Response("", { status: 200, headers: { "X-Run-ID": "r1" } });
+  }) as typeof fetch;
+  const signal = new AbortController().signal;
+  await startReport("t", "q", "id-1", () => {}, signal, "consultant", null, undefined, null, "company", { sources: ["documents"] });
+  await startReport("t", "q", "id-2", () => {}, signal, "auto", null, undefined, null, "company", { sources: ["documents"] });
+  assert.deepEqual(bodies[0]?.consultant, { sources: ["documents"] });
+  assert.equal(bodies[0]?.mode, "consultant");
+  assert.equal("consultant" in (bodies[1] ?? {}), false);
+});
+
+test("recalculation posts only assumption ids and values", async () => {
+  let seen: { url: string; body: unknown } | null = null;
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    seen = { url, body: JSON.parse(String(init.body)) };
+    return new Response(JSON.stringify({ run_id: "r2", conversation_id: "c1" }), { status: 202 });
+  }) as typeof fetch;
+  const out = await recalculateBrief("t", "r1", [{ id: "a2", value: "1850000" }], "req-12345678");
+  assert.deepEqual(out, { runId: "r2", conversationId: "c1" });
+  const got = seen as unknown as { url: string; body: unknown };
+  assert.match(got.url, /\/api\/v1\/consultant\/runs\/r1\/recalculate$/);
+  assert.deepEqual(got.body, { changes: [{ id: "a2", value: "1850000" }], client_request_id: "req-12345678" });
+});
+
+test("a refused recalculation surfaces the server's error", async () => {
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ error: { code: "not_found", message: "Not found.", request_id: null } }), { status: 404 })) as typeof fetch;
+  await assert.rejects(() => recalculateBrief("t", "r1", [{ id: "a1", value: "1" }], "req-12345678"), /Not found/);
+});
+
+test("a decision brief never gets the Checked chip, and says its recommendation is judgment", async () => {
+  const { answerChecks, isChecked, verificationText } = await import("../src/verification.js");
+  const done = {
+    outcome: "published", message_id: "m", abstention: null, inference: "gateway",
+    verification: { label: "consultant_brief_facts_verified_judgment_unverified" },
+  } as never;
+  const view = { ...EMPTY_RUN, done, brief: brief() };
+  assert.equal(isChecked(view), false);
+  assert.equal(verificationText(done)?.tone, "ok");
+  assert.match(verificationText(done)?.text ?? "", /recommendation is judgment/);
+  assert.ok(answerChecks(view).some((p) => p.text === "Recommendation is judgment" && p.warn));
+});

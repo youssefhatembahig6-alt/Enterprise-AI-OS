@@ -49,6 +49,7 @@ RUN_KIND_PACK: dict[str, str] = {
     "legal": "legal",
     "code": "code",
     "general": "general",
+    "consultant": "consultant",
 }
 # Run kinds whose published content is document citations (re-authorized per document).
 DOCUMENT_RUN_KINDS: frozenset[str] = frozenset({"documents", "legal", "code"})

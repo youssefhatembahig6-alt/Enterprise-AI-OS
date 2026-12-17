@@ -34,7 +34,8 @@ import {
 } from "./chatState";
 import { actions, type Schedule } from "./actions";
 import { history } from "./history";
-import { cancelReport, type ChatStart, type SourceScope } from "./reports";
+import { cancelReport, recalculateBrief, type ChatStart, type SourceScope } from "./reports";
+import type { ConsultantInput, ConsultantSource } from "./consultant";
 import { ConnectorMenu, ConnectorPage } from "./Connectors";
 import { GoogleCards } from "./GoogleCards";
 import { useGoogleStatus } from "./useGoogleStatus";
@@ -52,7 +53,7 @@ import type { TaskFields } from "./actions";
 import { ruleText } from "./scheduledTasks";
 import { dragTarget, keyWidth, maxWidth, readWidth, SIDE_DEFAULT, SIDE_MIN, writeWidth } from "./sideWidth";
 import { Answer } from "./shell/Answer";
-import { Composer, COMPOSER_ID, SourcesPicker } from "./shell/Composer";
+import { Composer, COMPOSER_ID, ConsultantToggle, SourcesPicker } from "./shell/Composer";
 import { SourcesPanel } from "./shell/SourcesPanel";
 import { TurnNavigator } from "./shell/TurnNavigator";
 import { formatDateHeading, sameLocalDay } from "./chatTime";
@@ -136,6 +137,7 @@ export function ChatPage({
   canEmail,
   showActivity,
   enabledConnectors,
+  consultantOn = false,
   view,
   onNavigate,
   pages,
@@ -151,6 +153,8 @@ export function ChatPage({
   canEmail: boolean;
   showActivity: boolean;
   enabledConnectors?: string[];
+  /** PR 1: the organization has the AI Business Consultant on. */
+  consultantOn?: boolean;
   view: ShellView;
   onNavigate: (view: ShellView) => void;
   pages: Record<Exclude<ShellView, "chat" | "connectors">, ReactNode>;
@@ -174,6 +178,12 @@ export function ChatPage({
   const { status: googleStatus, refresh: refreshGoogle, failed: googleFailed } = useGoogleStatus(token);
   const driveReady = driveScopeReady(googleStatus);
   const [sources, setSources] = useState<SourceScope>("company");
+  // PR 1: explicit Consultant mode; automatic routing never chooses it.
+  const [consult, setConsult] = useState(false);
+  const [consultSources, setConsultSources] = useState<ConsultantSource[]>(["documents", "policies", "sales_reports"]);
+  useEffect(() => {
+    if (!consultantOn && consult) setConsult(false);
+  }, [consultantOn, consult]);
   useEffect(() => {
     if (!driveReady && sources === "drive") setSources("company"); // never a silent wider scope later
   }, [driveReady, sources]);
@@ -376,6 +386,8 @@ export function ChatPage({
       const conversationId = current?.id ?? `local-${newRequestId()}`;
       let serverId = current?.serverId ?? null;
       const scope: SourceScope = sources === "drive" && driveReady ? "drive" : "company";
+      const consultInput: ConsultantInput | null =
+        consult && consultantOn ? { sources: consultSources.length ? consultSources : ["documents"] } : null;
       // One message may hold several questions: the server answers the first and names the
       // others, which are asked here one after another in the same chat.
       const turn = async (asked: string, quiet: boolean, cited: string | null = null): Promise<string[]> => {
@@ -414,6 +426,7 @@ export function ChatPage({
           },
           cited,
           scope,
+          consultInput,
         );
         if (controllers.current.get(turnId) === controller) controllers.current.delete(turnId);
         if (controller.signal.aborted) return [];
@@ -441,13 +454,52 @@ export function ChatPage({
         }
       })();
     },
-    [state, token, sendable, sources, driveReady],
+    [state, token, sendable, sources, driveReady, consult, consultantOn, consultSources],
   );
 
   // Reopen a chat (every time, not only the first): hide its saved answers at once, fetch
   // its turns again, then replay each answer from its run. The server re-checks current
   // access while replaying, so an answer the employee may no longer see stays hidden.
   // A clarifying question has no run.
+  /** PR 1: a brief recalculated with the employee's changed assumptions becomes a new
+   * turn of the same chat; its stream is read like any run (access re-checked). */
+  const recalculateTurn = useCallback(
+    async (turn: Turn, changes: { id: string; value: string }[]): Promise<string | null> => {
+      const runId = turn.view.runId;
+      const current = activeConversation(stateRef.current);
+      if (!runId || !current) return "This brief cannot be recalculated.";
+      let started: { runId: string; conversationId: string | null };
+      try {
+        started = await recalculateBrief(token, runId, changes, newRequestId());
+      } catch (err) {
+        return err instanceof ApiError ? err.message : "Could not reach the API.";
+      }
+      const labels = turn.view.brief?.assumptions ?? [];
+      const asked = `Recalculate with ${changes
+        .map((c) => `${labels.find((a) => a.id === c.id)?.label ?? c.id} = ${c.value}`)
+        .join("; ")}`;
+      const turnId = `t-${newRequestId()}`;
+      const startedAtMs = performance.now();
+      dispatch({
+        type: "ask", conversationId: current.id, turnId, question: asked,
+        view: { ...EMPTY_RUN, runId: started.runId }, at: new Date().toISOString(),
+        startedAtMs, quiet: false, quote: null,
+      });
+      const controller = new AbortController();
+      controllers.current.set(turnId, controller);
+      const failure = await replayRun(token, started.runId, controller.signal, (next) =>
+        dispatch({ type: "view", conversationId: current.id, turnId, view: next }),
+      );
+      if (controllers.current.get(turnId) === controller) controllers.current.delete(turnId);
+      dispatch({
+        type: "finish", conversationId: current.id, turnId, failure,
+        finishedAt: new Date().toISOString(), durationMs: Math.max(0, performance.now() - startedAtMs),
+      });
+      return null;
+    },
+    [token],
+  );
+
   const reopen = useCallback(
     (conversation: Conversation) => {
       if (!canRevalidate(conversation) || !conversation.serverId) return;
@@ -1093,6 +1145,7 @@ export function ChatPage({
                           onCopied={(ok) => toast(ok ? "Answer copied" : "Could not copy: the clipboard is not available here")}
                           onSchedule={onScheduleTask}
                           gmail={googleStatus?.gmail ?? null}
+                          onRecalculate={(changes) => recalculateTurn(turn, changes)}
                         />
                       </Fragment>
                     );
@@ -1119,6 +1172,14 @@ export function ChatPage({
             notes={<ModelNote check={check} sendable={sendable} />}
             picker={<>
               {view === "chat" && <ConnectorMenu {...connectorProps} />}
+              {consultantOn ? (
+                <ConsultantToggle
+                  on={consult}
+                  onChange={setConsult}
+                  sources={consultSources}
+                  onSources={setConsultSources}
+                />
+              ) : null}
               {googleStatus?.available ? (
                 <SourcesPicker
                   value={sources}

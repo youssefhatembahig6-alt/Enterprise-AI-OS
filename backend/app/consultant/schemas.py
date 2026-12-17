@@ -1,0 +1,226 @@
+"""Typed contracts of the AI Business Consultant (PR 1).
+
+``ConsultantInput`` is what the client may send with a consultant question; everything in it
+is optional, so a plain question works. Tenant, user, role and credentials never come from
+here or from the model. ``Brief`` is what a run publishes; every item says which kind of
+statement it is, so a recommendation can never look like a verified fact.
+"""
+
+from __future__ import annotations
+
+import re
+from decimal import Decimal
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+SourceKey = Literal["documents", "policies", "sales_reports"]
+SOURCE_KEYS: tuple[SourceKey, ...] = ("documents", "policies", "sales_reports")
+Status = Literal["recommend", "conditional", "insufficient_evidence", "clarify"]
+StatementKind = Literal[
+    "verified_fact", "calculated", "user_assumption", "model_judgment", "rule_judgment", "missing"
+]
+EvidenceType = Literal["document", "policy", "sql_report", "user_assumption"]
+MAX_TEXT = 300
+
+
+class AssumptionIn(BaseModel):
+    """A figure the employee supplies (``Full expansion: USD 1,950,000``)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    label: str = Field(min_length=1, max_length=120)
+    value: Decimal = Field(ge=Decimal("-1e15"), le=Decimal("1e15"))
+    unit: Literal["money", "percent", "months", "count"] = "money"
+    currency: str | None = Field(default=None, pattern=r"^[A-Z]{3}$")
+
+    @field_validator("value", mode="before")
+    @classmethod
+    def _no_float(cls, value: object) -> object:
+        # JSON numbers arrive as floats; read them through their text, never binary floats.
+        return str(value) if isinstance(value, float) else value
+
+    @field_validator("label")
+    @classmethod
+    def _plain(cls, value: str) -> str:
+        return " ".join(value.split())
+
+
+class ConsultantInput(BaseModel):
+    """Optional structure for a consultant question. Sources can only narrow what the
+    server would use; web search is never a consultant source in PR 1."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    alternatives: list[str] = Field(default_factory=list, max_length=5)
+    constraints: list[str] = Field(default_factory=list, max_length=6)
+    horizon: str | None = Field(default=None, max_length=60)
+    sources: list[SourceKey] | None = Field(default=None, max_length=3)
+    assumptions: list[AssumptionIn] = Field(default_factory=list, max_length=8)
+    overrides: dict[str, Decimal] = Field(
+        default_factory=dict,
+        max_length=8,
+        description="New values for the run's assumptions by id (a1, a2, ...): a "
+        "recalculation. They are the employee's own figures, like any assumption.",
+    )
+
+    @field_validator("overrides", mode="before")
+    @classmethod
+    def _override_keys(cls, value: object) -> object:
+        if isinstance(value, dict):
+            for key in value:
+                if not isinstance(key, str) or not re.fullmatch(r"a\d{1,2}", key):
+                    raise ValueError("override keys are assumption ids such as a1")
+            return {k: str(v) if isinstance(v, float) else v for k, v in value.items()}
+        return value
+
+    @field_validator("alternatives", "constraints")
+    @classmethod
+    def _items(cls, value: list[str]) -> list[str]:
+        out = [" ".join(v.split()) for v in value]
+        if any(not v or len(v) > 160 for v in out):
+            raise ValueError("each item must have 1 to 160 characters")
+        return out
+
+
+class AssumptionChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(pattern=r"^a\d{1,2}$")
+    value: Decimal = Field(ge=Decimal("-1e15"), le=Decimal("1e15"))
+
+    @field_validator("value", mode="before")
+    @classmethod
+    def _no_float(cls, value: object) -> object:
+        return str(value) if isinstance(value, float) else value
+
+
+class RecalculateIn(BaseModel):
+    """Change one or more assumptions of a published consultant run and run it again."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    changes: list[AssumptionChange] = Field(min_length=1, max_length=8)
+    client_request_id: str | None = Field(default=None, min_length=8, max_length=64)
+
+
+class RecalculateOut(BaseModel):
+    run_id: str
+    conversation_id: str | None
+
+
+# -- published brief -------------------------------------------------------------------
+
+
+class Evidence(BaseModel):
+    """One normalised piece of evidence. ``ref`` is opaque; a document citation opens
+    through the run's citation (``citation_id``), which re-checks access."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    source_type: EvidenceType
+    title: str
+    citation_id: str | None = None
+    quote: str | None = None
+    facts: dict[str, str] = Field(default_factory=dict)
+    effective_date: str | None = None
+    retrieved_at: str
+    currency: str | None = None
+    unit: str | None = None
+    authorization: str
+    completeness: Literal["complete", "partial", "unknown"] = "complete"
+    freshness: Literal["current", "stale", "unknown"] = "unknown"
+    verification: Literal["exact_quote", "verified_query", "user_supplied"]
+    status: Literal["approved", "proposed", "draft", "unknown"] = "unknown"
+
+
+class Statement(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(max_length=600)
+    kind: StatementKind
+    evidence_ids: list[str] = Field(default_factory=list)
+    calculation_ids: list[str] = Field(default_factory=list)
+
+
+class Option(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    feasible: bool | None  # None: not known from the evidence
+    reason: str | None = None
+    cost: str | None = None
+    cost_ref: str | None = None
+    tradeoffs: list[Statement] = Field(default_factory=list)
+    preferred: bool = False
+
+
+class Conflict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["currency", "period", "value", "status", "duplicate", "tax", "stale"]
+    text: str
+    evidence_ids: list[str]
+
+
+class Coverage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source: str
+    state: Literal["complete", "partial", "none", "not_requested", "unavailable"]
+
+
+class Recommendation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    text: str
+    kind: Literal["model_judgment", "rule_judgment"]
+    basis: list[str] = Field(default_factory=list)
+    preferred_option: str | None = None
+
+
+class Brief(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: Status
+    objective: str
+    decision_type: str
+    as_of: str
+    language: Literal["en", "ar"] = "en"
+    recommendation: Recommendation | None
+    clarification: str | None = None
+    facts: list[Statement]
+    options: list[Option]
+    calculations: list[dict[str, object]]
+    financial_impact: list[str]
+    risks: list[Statement]
+    counterarguments: list[Statement]
+    assumptions: list[dict[str, object]]
+    missing: list[str]
+    next_steps: list[Statement]
+    reconsider_if: list[Statement]
+    conflicts: list[Conflict]
+    coverage: list[Coverage]
+    evidence: list[Evidence]
+    authored_by: Literal["model", "rules"]
+    arabic: dict[str, object] | None = None
+
+
+__all__ = [
+    "MAX_TEXT",
+    "SOURCE_KEYS",
+    "AssumptionChange",
+    "AssumptionIn",
+    "Brief",
+    "Conflict",
+    "ConsultantInput",
+    "Coverage",
+    "Evidence",
+    "Option",
+    "RecalculateIn",
+    "RecalculateOut",
+    "Recommendation",
+    "Statement",
+    "Status",
+]

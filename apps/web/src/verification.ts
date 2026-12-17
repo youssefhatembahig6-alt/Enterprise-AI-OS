@@ -16,6 +16,8 @@ export type VerificationLine = { tone: "ok" | "warn"; text: string };
 export const LEGAL_LABEL = "legal_facts_extracted_and_rechecked";
 export const GENERAL_LABEL = "general_model_reply_unverified";
 const DOCUMENT_LABEL = "answer_quotes_verified_dev_checked";
+/** PR 1: facts and calculations are checked; the recommendation is judgment. */
+export const CONSULTANT_LABEL = "consultant_brief_facts_verified_judgment_unverified";
 const REPORT_LABEL_PREFIX = "figures_verified_";
 
 export function verificationText(done: DonePayload): VerificationLine | null {
@@ -34,6 +36,12 @@ export function verificationText(done: DonePayload): VerificationLine | null {
     };
   }
   if (v.label === GENERAL_LABEL) return null;
+  if (v.label === CONSULTANT_LABEL) {
+    return {
+      tone: "ok",
+      text: "Facts are exact quotes of documents you can open or verified query results (re-checked at publication); calculations use fixed rules. The recommendation is judgment and is not verified.",
+    };
+  }
   if (v.label === LEGAL_LABEL) {
     return {
       tone: "ok",
@@ -84,6 +92,10 @@ export function answerChecks(view: RunView): AnswerCheck[] {
   if (v) {
     if (v.label === GENERAL_LABEL) {
       // Only the General badge, unless the reply is not from the real model (below).
+    } else if (v.label === CONSULTANT_LABEL) {
+      pills.push({ text: "Facts quoted or query-verified", warn: false });
+      pills.push({ text: "Calculations by fixed rules", warn: false });
+      pills.push({ text: "Recommendation is judgment", warn: true });
     } else if (v.label === LEGAL_LABEL) {
       pills.push({ text: "Exact contract passages", warn: false });
       pills.push({ text: "Dates re-derived by fixed rules · no model", warn: false });
@@ -120,5 +132,11 @@ export function answerChecks(view: RunView): AnswerCheck[] {
 /** The small Checked chip: only for a published answer whose own workflow's checks passed.
  * A General reply, an unknown label, a withheld summary or a fake-model reply never gets it. */
 export function isChecked(view: RunView): boolean {
-  return view.done?.outcome === "published" && verificationText(view.done)?.tone === "ok" && !view.fakeLabel;
+  // A decision brief never gets it: its recommendation is judgment, not a checked claim.
+  return (
+    view.done?.outcome === "published" &&
+    view.done.verification?.label !== CONSULTANT_LABEL &&
+    verificationText(view.done)?.tone === "ok" &&
+    !view.fakeLabel
+  );
 }

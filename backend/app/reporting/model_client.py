@@ -45,6 +45,9 @@ Purpose = Literal[
     "plan",
     "plan_check",
     "summary",
+    "consult_frame",
+    "consult_judge",
+    "consult_review",
 ]
 
 RETRY_PAUSE_SECONDS = 0.5
@@ -833,6 +836,10 @@ def _default_fake(purpose: Purpose, messages: list[dict[str, str]]) -> str:
         return _fake_answer(prompt)
     if purpose == "translate":
         return "{}"  # the double cannot translate: the chat asks the employee to rephrase
+    if purpose in ("consult_frame", "consult_judge", "consult_review"):
+        # The double cannot judge business decisions: the consultant's fixed rules decide
+        # and write instead, and the brief says so (authored_by "rules").
+        return "{}"
     if purpose in ("understand", "plan", "summary"):
         # The double cannot read questions, plan analyses or summarise them: the fixed rules
         # decide and write instead.

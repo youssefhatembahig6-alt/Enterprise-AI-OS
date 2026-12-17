@@ -11,8 +11,9 @@ import json
 import os
 import stat
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from app.config import Settings
+from app.config import Settings, _local_host
 from app.google import crypto
 from app.integrations.contracts import Provider
 
@@ -60,6 +61,20 @@ def _jira_client(path: str | None) -> tuple[bool, str]:
     return True, "present (client_id and client_secret)"
 
 
+def _secure_origin(url: str | None) -> tuple[bool, str]:
+    """HTTPS, or plain HTTP to a loopback or private address (the Odoo sandbox on the
+    Docker network, the localhost OAuth callback). The same rule the settings enforce."""
+
+    if not url:
+        return False, "not set"
+    parsed = urlsplit(url)
+    if parsed.scheme == "https":
+        return True, "https"
+    if parsed.scheme == "http" and _local_host(parsed.hostname or ""):
+        return True, "http to a local or private origin"
+    return False, "required outside a local network"
+
+
 def flag(value: object) -> tuple[bool, str]:
     return bool(value), "set" if value else "not set"
 
@@ -73,11 +88,7 @@ def report(settings: Settings) -> dict[str, list[tuple[str, bool, str]]]:
         ],
         Provider.ODOO.value: [
             ("ODOO_BASE_URL", *flag(s.odoo_base_url)),
-            (
-                "ODOO_BASE_URL uses HTTPS",
-                (s.odoo_base_url or "").startswith("https://"),
-                "required outside a local network",
-            ),
+            ("ODOO_BASE_URL uses HTTPS or a local origin", *_secure_origin(s.odoo_base_url)),
             ("ODOO_DATABASE", *flag(s.odoo_database)),
             ("ODOO_COMPANY_ID", *flag(s.odoo_company_id)),
             ("ODOO_API_KEY_FILE", *_file(s.odoo_api_key_file)),
@@ -91,9 +102,8 @@ def report(settings: Settings) -> dict[str, list[tuple[str, bool, str]]]:
                 "exact callback path",
             ),
             (
-                "JIRA_REDIRECT_URI uses HTTPS",
-                s.jira_redirect_uri.startswith("https://"),
-                "required for a non-local test origin",
+                "JIRA_REDIRECT_URI uses HTTPS or a local origin",
+                *_secure_origin(s.jira_redirect_uri),
             ),
         ],
         Provider.SLACK.value: [

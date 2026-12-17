@@ -8,6 +8,7 @@ from __future__ import annotations
 from enum import StrEnum
 from functools import lru_cache
 from ipaddress import ip_address
+from pathlib import Path
 from typing import Annotated
 from urllib.parse import urlsplit
 
@@ -280,7 +281,8 @@ class Settings(BaseSettings):
     # Slack: one internal workspace per deployment, a bot token in a mounted file.
     slack_bot_token_file: str | None = Field(default=None, alias="SLACK_BOT_TOKEN_FILE")
     slack_workspace_id: str | None = Field(default=None, alias="SLACK_WORKSPACE_ID")
-    # Public web search (Brave Search API): key file, tenant budget, per-user limit.
+    # Public web search: key file, tenant budget, per-user limit. The PR 0 adapter calls
+    # the Brave Search API; PR 6 replaces it with Tavily (decision recorded in PR 1).
     web_search_api_key_file: str | None = Field(default=None, alias="WEB_SEARCH_API_KEY_FILE")
     web_search_daily_tenant_budget: int = Field(
         default=10, alias="WEB_SEARCH_DAILY_TENANT_BUDGET", ge=0, le=1000
@@ -305,6 +307,18 @@ class Settings(BaseSettings):
     def _optional_integration_value(cls, value: object) -> object:
         # Compose passes unset optional values as empty strings.
         return None if value == "" else value
+
+    @field_validator("web_search_api_key_file")
+    @classmethod
+    def _no_tavily_key_for_brave(cls, value: str | None) -> str | None:
+        # Until PR 6 ships the Tavily adapter, the only web search adapter sends its key to
+        # Brave. A Tavily key file must never be configured for it.
+        if value and "tavily" in Path(value).name.lower():
+            raise ValueError(
+                "WEB_SEARCH_API_KEY_FILE names a Tavily key, but the current web search "
+                "adapter is Brave; leave it unset until the Tavily adapter (PR 6) is installed"
+            )
+        return value
 
     @field_validator("odoo_base_url")
     @classmethod
