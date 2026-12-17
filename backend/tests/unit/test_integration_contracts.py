@@ -780,6 +780,12 @@ def test_screen_allows_plain_public_questions_in_any_script(query: str) -> None:
     assert not unsafe_query(query, SCREEN_NAMES), query
 
 
+def test_private_names_include_single_letters_and_underscore_delimited_words() -> None:
+    assert unsafe_query("X office", ["X"])
+    assert unsafe_query("ACM_riyadh office", ["ACM"])
+    assert not unsafe_query("expansion", ["X"])
+
+
 def test_normalize_folds_scripts_and_controls() -> None:
     assert normalize("\uff2e\uff49\uff4c\uff45 \u200b Tech") == "nile tech"
     assert normalize("\u0661\u0662\u06f3") == "123"

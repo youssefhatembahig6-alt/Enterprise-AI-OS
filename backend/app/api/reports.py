@@ -550,6 +550,7 @@ def recalculate(
 
     _require_available(service)
     key = body.client_request_id or secrets.token_urlsafe(16)
+    service.reverify_connectors(ctx, run_id)
     try:
         with service.submission(ctx, key) as submission:
             conn = submission.conn

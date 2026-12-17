@@ -598,6 +598,10 @@ def test_web_search_needs_exact_approval_safe_query_and_budget(h: H) -> None:
     assert shown["credits"] == 1 and shown["query"] == query and shown["expires_at"]
     # The approval covers exactly the approved text: an edit is not approved.
     assert code(h.web(FINANCE, query + " now", approval)) == "query_not_approved"
+    # The server returns normalized approval text. Only those exact bytes may
+    # leave the adapter, even when the edit only changes internal whitespace.
+    assert code(h.web(FINANCE, query.replace(" ", "  ", 1), approval)) == "query_not_approved"
+    assert code(h.approve(FINANCE, "   ")) == "query_unsafe"
     # A client-made SHA-256 is no longer an approval.
     digest = hashlib.sha256(query.encode()).hexdigest()
     legacy = h.preview(FINANCE, "web_search", {"query": query, "approved_query_sha256": digest})

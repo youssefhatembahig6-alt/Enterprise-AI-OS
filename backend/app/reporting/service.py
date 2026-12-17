@@ -521,6 +521,7 @@ class ReportService:
     def get_run(self, ctx: AccessContext, run_id: UUID) -> tuple[store.RunRow, bool]:
         """Return the owner's run and whether its published content may be shown now."""
 
+        self.reverify_connectors(ctx, run_id)
         with tenant_transaction(self._engine, ctx.tenant_id, ctx.user_id) as conn:
             run = store.load_run(conn, run_id, ctx.user_id)
             if run is None:
@@ -604,11 +605,9 @@ class ReportService:
     def open_stream(self, token: str, run_id: UUID) -> AccessContext:
         """Authorize before any byte is streamed (raises RunNotFound for foreign runs)."""
 
-        ctx = self._check_access(token, run_id, content=False)
-        self._reverify_connectors(ctx, run_id)
-        return ctx
+        return self._check_access(token, run_id, content=False)
 
-    def _reverify_connectors(self, ctx: AccessContext, run_id: UUID) -> None:
+    def reverify_connectors(self, ctx: AccessContext, run_id: UUID) -> None:
         """Before a stored consultant brief is shown: the providers that decide access
         themselves confirm it now (outside any database transaction). A refusal or an
         unreachable provider leaves the evidence unconfirmed, so the content is withheld
@@ -653,6 +652,8 @@ class ReportService:
         """
 
         s = self._settings
+        # Both GET replay and an idempotent POST can stream an existing run.
+        self.reverify_connectors(ctx, run_id)
         cursor = after
         started = last_beat = last_auth = time.monotonic()
         yield "retry: 3000\n\n"
@@ -795,7 +796,7 @@ class ReportService:
         with tenant_transaction(self._engine, ctx.tenant_id, ctx.user_id) as conn:
             found = store.load_evidence(conn, evidence_id, ctx.user_id)
         if found is not None:
-            self._reverify_connectors(ctx, found.run_id)
+            self.reverify_connectors(ctx, found.run_id)
         with tenant_transaction(self._engine, ctx.tenant_id, ctx.user_id) as conn:
             row = store.load_evidence(conn, evidence_id, ctx.user_id)
             run = store.load_run(conn, row.run_id, ctx.user_id) if row else None
