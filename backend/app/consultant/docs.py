@@ -29,6 +29,12 @@ class CompareDocument(BaseModel):
 
 def _brief(service: IntegrationService, ctx: AccessContext, run_id: UUID) -> dict[str, Any]:
     with service._tx(ctx) as conn:
+        prior = store.load_run(conn, run_id, ctx.user_id)
+    if prior and prior.kind == "consultant" and prior.owner_user_id == ctx.user_id:
+        ids = list((prior.result or {}).get("connector_evidence") or [])
+        if ids and service.reverify(ctx, ids) is not None:
+            raise IntegrationError(404, "not_found", "Brief unavailable.")
+    with service._tx(ctx) as conn:
         run = store.load_run(conn, run_id, ctx.user_id)
         if (
             not run
