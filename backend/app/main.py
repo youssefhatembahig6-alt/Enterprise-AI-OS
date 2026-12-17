@@ -168,6 +168,7 @@ def create_app(  # noqa: PLR0915
         settings,
         dispatcher,
         reauthenticate=lambda token: identity.authenticate(token, request_id_var.get()),
+        connector_verifier=lambda ctx, ids: app.state.integrations.reverify(ctx, ids),
     )
     app.state.report_runner = runner
     app.state.chat_history = ChatHistory(engine)  # M8: private chat history

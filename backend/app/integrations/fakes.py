@@ -387,10 +387,12 @@ class FakeProviders:
             wanted = json.loads(request.content or b"{}").get("allfields") or []
             known = set(rows[0]) | {"invoice_origin"}
             return httpx.Response(200, json={f: {"type": "char"} for f in wanted if f in known})
-        if method != "search_read":
+        if method not in ("search_read", "search_count"):
             return httpx.Response(403, json={"name": "odoo.exceptions.AccessError"})
         body = json.loads(request.content or b"{}")
         rows = [r for r in rows if _matches(r, body.get("domain", []))]
+        if method == "search_count":
+            return httpx.Response(200, json=len(rows))
         rows.sort(key=lambda r: r["id"])
         offset = int(body.get("offset", 0))
         limit = int(body.get("limit", 80))
