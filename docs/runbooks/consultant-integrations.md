@@ -210,7 +210,7 @@ Overdue = open issue whose due date is before the run's as-of date (whole calend
 ### Configure (operator)
 
 - `.env`: `JIRA_CLIENT_FILE=/run/secrets/eaios-integrations/jira-client.json` (`client_id`, `client_secret`), `INTEGRATION_TOKEN_KEY_FILE=/run/secrets/eaios-integrations/token.key`, `JIRA_REDIRECT_URI=http://localhost:8000/connectors/jira/callback` (must equal the Atlassian app's callback URL).
-- Migration `0035_jira_oauth` (requests table, lookup function, `jira` identity mappings). Roll back: `alembic downgrade 0034_personal_docs` removes Jira approvals and pending requests; connections and evidence stay and stop reading (no approval).
+- Migration `0036_jira_oauth` (requests table, lookup function, `jira` identity mappings), on top of `0035_evidence_verification`. Roll back: `alembic downgrade 0035_evidence_verification` removes Jira approvals and pending requests. Connections and evidence stay but stop reading, because there is no approval. Disconnect first and revoke the app at Atlassian by hand.
 - Allowlist the project: `POST /api/v1/admin/integrations/sources` `{"provider":"jira","external_ref":"NT","label":"Riyadh expansion","allowed_groups":["all-staff"]}`.
 
 ### Live check

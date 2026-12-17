@@ -977,6 +977,41 @@ def test_migration_0034_round_trip_and_shared_connection_cannot_enable_docs() ->
         assert owner_exec(db, column).scalar_one() == 2
 
 
+def test_migration_0035_evidence_verification_round_trip() -> None:
+    """0035 adds ``verified_at`` (existing rows take their observation time), lets the app
+    role update only that column, and downgrades then re-upgrades cleanly."""
+
+    from alembic import command
+    from alembic.config import Config
+
+    from tests.integration.conftest import migrate
+
+    column = (
+        "SELECT count(*) FROM information_schema.columns"
+        " WHERE table_name = 'integration_evidence' AND column_name = 'verified_at'"
+    )
+    grant = (
+        "SELECT count(*) FROM information_schema.column_privileges WHERE table_name ="
+        " 'integration_evidence' AND privilege_type = 'UPDATE' AND grantee = :r"
+    )
+    with disposable_database(seed=True, revision="0034_personal_docs") as db:
+        assert owner_exec(db, column).scalar_one() == 0
+        migrate(db, "0035_evidence_verification")
+        assert owner_exec(db, column).scalar_one() == 1
+        # The app role may update verified_at and nothing else of a stored evidence row.
+        assert owner_exec(db, grant, {"r": db.app_role}).scalar_one() == 1
+        config = Config("alembic.ini")
+        config.attributes["url"] = db.owner_url
+        with pytest.MonkeyPatch.context() as env:
+            env.setenv("EAIOS_APP_DB_ROLE", db.app_role)
+            env.setenv("EAIOS_REPORT_DB_ROLE", db.report_role)
+            command.downgrade(config, "0034_personal_docs")
+            assert owner_exec(db, column).scalar_one() == 0
+            assert owner_exec(db, grant, {"r": db.app_role}).scalar_one() == 0
+            command.upgrade(config, "0035_evidence_verification")
+        assert owner_exec(db, column).scalar_one() == 1
+
+
 # -- PR 3: live business sources (Odoo; Docs costs) through the consultant -----------------
 
 
@@ -1239,3 +1274,151 @@ def test_jira_restricted_issue_is_absent_for_an_employee_who_cannot_see_it(
     raw = json.dumps(brief)
     assert "NT-3" not in raw and "board compensation" not in raw
     assert "Jira NT-5 is explicitly blocked by NT-1, which is not done." in raw
+
+
+# -- Codex review (PR 3): stored evidence after remote or local revocation ---------------
+
+
+def _docs_brief(env: Env, live: Callable[..., None]) -> tuple[Stream, dict[str, Any]]:
+    from app.integrations import fakes
+
+    live("google_docs", {"docs.read_document": ["all-staff"]})
+    token = env.token(EXEC)
+    base = "/api/v1/connectors/google_docs"
+    assert env.client.post(base + "/start", headers=auth(token)).status_code == 200
+    r = env.client.post(
+        base + "/documents",
+        json={"document": fakes.DOC_FORECAST, "label": "Riyadh forecast"},
+        headers=auth(token),
+    )
+    assert r.status_code == 200, r.text
+    stream = env.consult(
+        EXEC,
+        "Should NileTech continue with the Riyadh expansion, phase recruitment or postpone "
+        "the project?",
+        consultant={"sources": ["documents", "google_docs"]},
+    )
+    return stream, brief_of(stream)
+
+
+def test_unsharing_at_google_after_publication_hides_the_stored_brief(
+    env: Env, live: Callable[..., None]
+) -> None:
+    from app.integrations import fakes
+
+    stream, brief = _docs_brief(env, live)
+    token = env.token(EXEC)
+    fake = env.client.app.state.integrations.fake_providers  # type: ignore[attr-defined]
+    calls = len(fake.requests)
+    shown = replay(env.client, token, str(stream.run_id))
+    assert brief_of(shown) == brief
+    assert len(fake.requests) > calls  # replay asked Google, it did not trust the database
+    # The document owner removes the reader at Google; the local link is untouched.
+    fake.doc_readers[fakes.DOC_FORECAST] = set()
+    try:
+        hidden = replay(env.client, token, str(stream.run_id))
+    finally:
+        fake.doc_readers[fakes.DOC_FORECAST] = {"*"}
+    assert not hidden.of("token") and "1,720,000" not in hidden.raw
+    # Access restored at Google: the next replay confirms it again.
+    assert brief_of(replay(env.client, token, str(stream.run_id))) == brief
+
+
+def test_unreachable_provider_or_stale_confirmation_hides_the_stored_brief(
+    env: Env, live: Callable[..., None]
+) -> None:
+    from datetime import UTC, datetime
+
+    from app.integrations.policy import evidence_still_allowed
+
+    stream, brief = _docs_brief(env, live)
+    token = env.token(EXEC)
+    fake = env.client.app.state.integrations.fake_providers  # type: ignore[attr-defined]
+    fake.fail["google_docs"] = "unavailable"
+    try:
+        hidden = replay(env.client, token, str(stream.run_id))
+    finally:
+        fake.fail.pop("google_docs")
+    assert not hidden.of("token") and "1,720,000" not in hidden.raw  # fail closed
+    # A database-only path (no provider confirmation for over five minutes) refuses too.
+    ids = [e["id"] for e in brief["evidence"] if e["source_type"] == "google_docs"]
+    owner_exec(
+        env.db,
+        "UPDATE integration_evidence SET verified_at = now() - interval '6 minutes'"
+        " WHERE provider = 'google_docs'",
+    )
+    run = owner_exec(
+        env.db, "SELECT result FROM report_runs WHERE id = :r", {"r": stream.run_id}
+    ).scalar_one()
+    stored = run["connector_evidence"]
+    assert stored and ids
+    with env.db.owner_engine.connect() as conn:
+        reason = evidence_still_allowed(
+            conn,
+            env.db.foundation.tenants["niletech"].users["executive-reader"].id,
+            stored,
+            datetime.now(UTC),
+        )
+    assert reason == "needs_reverification"
+
+
+def test_switching_a_connector_off_after_publication_hides_the_stored_brief(
+    env: Env, live: Callable[..., None]
+) -> None:
+    live("odoo", ODOO_POLICIES, "1")
+    stream = env.consult(
+        FINANCE,
+        "Should NileTech go ahead with the Riyadh office plan?",
+        consultant={**PLAN, "sources": ["odoo"]},
+    )
+    brief = brief_of(stream)
+    token = env.token(FINANCE)
+    assert brief_of(replay(env.client, token, str(stream.run_id))) == brief
+    owner_exec(
+        env.db,
+        "UPDATE tenant_settings SET enabled_connectors = array_remove(enabled_connectors,"
+        " 'odoo') WHERE tenant_id = :t",
+        {"t": env.db.foundation.tenants["niletech"].id},
+    )
+    hidden = replay(env.client, token, str(stream.run_id))
+    assert not hidden.of("token") and "750" not in hidden.raw
+
+
+def test_connector_text_never_reaches_the_model(
+    env: Env, live: Callable[..., None], model: Callable[[FakeModelClient], None]
+) -> None:
+    """Odoo record names and partners are evidence only: no model prompt contains them."""
+
+    fake_model = FakeModelClient({})
+    model(fake_model)
+    live("odoo", ODOO_POLICIES, "1")
+    stream = env.consult(
+        FINANCE,
+        "Should NileTech go ahead with the Riyadh office plan?",
+        consultant={**PLAN, "sources": ["odoo"]},
+    )
+    brief = brief_of(stream)
+    assert by_source(brief, "odoo")
+    prompts = json.dumps([m for _, m in fake_model.calls], ensure_ascii=False)
+    for record in ("INV/2027/00001", "RINV/2027/00001", "S00011"):
+        assert record not in prompts
+
+
+def test_incomplete_odoo_read_never_gives_a_total(
+    env: Env, live: Callable[..., None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    live("odoo", ODOO_POLICIES, "1")
+    service = env.client.app.state.integrations  # type: ignore[attr-defined]
+    monkeypatch.setattr(service.fake_providers, "page_size", 1)
+    monkeypatch.setattr(
+        service, "settings", service.settings.model_copy(update={"integration_max_pages": 1})
+    )
+    brief = brief_of(
+        env.consult(
+            FINANCE,
+            "Should NileTech go ahead with the Riyadh office plan?",
+            consultant={**PLAN, "sources": ["odoo"]},
+        )
+    )
+    assert {c["source"]: c["state"] for c in brief["coverage"]}["odoo"] == "partial"
+    assert not [c for c in brief["calculations"] if c["kind"] == "total"]

@@ -9,8 +9,8 @@
   Atlassian account (the ``account_id`` that ``/me`` verified) belongs to which employee.
   Reads need the approved account to equal the connected one.
 
-Revision ID: 0035_jira_oauth
-Revises: 0034_personal_docs
+Revision ID: 0036_jira_oauth
+Revises: 0035_evidence_verification
 Create Date: 2026-12-17
 """
 
@@ -18,8 +18,8 @@ from alembic import op
 
 from app.db.roles import app_role_name
 
-revision = "0035_jira_oauth"
-down_revision = "0034_personal_docs"
+revision = "0036_jira_oauth"
+down_revision = "0035_evidence_verification"
 branch_labels = None
 depends_on = None
 

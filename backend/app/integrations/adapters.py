@@ -399,6 +399,20 @@ class OdooAdapter(_Base):
                 more = len(rows) == want and len(rows) > 0
                 if more and len(seen) >= request.limit:
                     break  # the limit is reached and more rows may exist: truncated
+            if not more and seen:
+                # A short page can also be a server-side page cap: only a matching count
+                # proves the read complete (Codex review: never total a partial read).
+                ctx.checkpoint()
+                count = self.http.request(
+                    "POST",
+                    f"/json/2/{model}/search_count",
+                    deadline=deadline,
+                    headers=self._headers(ctx),
+                    json_body={"domain": domain, "context": {"allowed_company_ids": [company]}},
+                )
+                if not isinstance(count, int) or isinstance(count, bool):
+                    raise ProviderError("invalid_response")
+                more = count > len(seen)
             items = [self._record(ctx, model, row, company) for row in seen.values()]
         except ProviderError as exc:
             return _failure(exc, self.http.calls)

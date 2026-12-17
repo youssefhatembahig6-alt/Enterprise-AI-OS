@@ -52,6 +52,7 @@ from app.integrations.contracts import (
 )
 from app.integrations.jira_oauth import JiraConnect, JiraUnavailable
 from app.integrations.policy import (
+    REMOTE_ACCESS,
     Denied,
     Grant,
     authorize,
@@ -75,6 +76,10 @@ logger = logging.getLogger("eaios.integrations")
 EVIDENCE_TTL = timedelta(hours=12)
 # v1: sensitive external results are session-only (never in history, exports or tasks).
 SESSION_ONLY = frozenset(Provider)
+# Providers that decide access themselves (sharing, issue security, channel membership):
+# local state cannot see a remote removal, so their stored evidence is shown again only
+# after the provider confirms it (``reverify``); see ``policy.REMOTE_ACCESS``.
+EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 MAX_CONCURRENT_PER_TENANT = 2
 
 
@@ -906,9 +911,10 @@ class IntegrationService:
                 text(
                     "INSERT INTO integration_evidence (id, tenant_id, user_id, provider, operation,"
                     " connection_id, generation, source_id, object_ref, locator, content_hash,"
-                    " classification, evidence_kind, observed_at, session_only, expires_at)"
+                    " classification, evidence_kind, observed_at, session_only, expires_at,"
+                    " verified_at)"
                     " VALUES (:id, :t, :u, :p, :o, :c, :g, :s, :r, CAST(:l AS jsonb), :h, :cl,"
-                    " :k, :at, :so, :exp)"
+                    " :k, :at, :so, :exp, :now)"
                 ),
                 {
                     "id": evidence_id,
@@ -927,6 +933,7 @@ class IntegrationService:
                     "at": item.observed_at,
                     "so": provider in SESSION_ONLY,
                     "exp": now + EVIDENCE_TTL,
+                    "now": now,
                 },
             )
             out.append(_evidence_view(evidence_id, item, classification))
@@ -941,6 +948,92 @@ class IntegrationService:
             Provider.ODOO: item.locator.detail.get("company_id", ""),
         }.get(provider)
         return grant.sources.get(ref) if ref else None
+
+    # -- remote re-verification (Codex review) ------------------------------------------
+
+    def reverify(self, ctx: Caller, evidence_ids: list[str]) -> str | None:
+        """Ask each remote-access provider whether the owner may still see the objects
+        behind stored evidence, before a stored brief is replayed or opened.
+
+        Confirmed evidence gets ``verified_at = now``; anything refused, unreachable or
+        failing gets the epoch, so ``evidence_still_allowed`` hides it at once (also on a
+        timeout). Returns None when everything was confirmed, else the first reason."""
+
+        wanted = sorted({str(i) for i in evidence_ids})
+        if not wanted:
+            return None
+        with self._tx(ctx) as conn:
+            rows = conn.execute(
+                text(
+                    "SELECT id, provider, operation, object_ref, source_id, locator"
+                    " FROM integration_evidence WHERE id = ANY(CAST(:ids AS uuid[]))"
+                    " AND user_id = :u AND provider = ANY(:p)"
+                ),
+                {"ids": wanted, "u": ctx.user_id, "p": sorted(p.value for p in REMOTE_ACCESS)},
+            ).all()
+        by_provider: dict[Provider, list[Any]] = {}
+        for row in rows:
+            by_provider.setdefault(Provider(row.provider), []).append(row)
+        first: str | None = None
+        for provider, group in by_provider.items():
+            try:
+                verdicts = self._remote_check(ctx, provider, group)
+            except Exception:
+                logger.warning("evidence_reverify_failed", extra={"provider": provider.value})
+                verdicts = {row.id: "unavailable" for row in group}
+            self._mark_verified(ctx, verdicts)
+            for row in group:
+                reason = verdicts.get(row.id, "unverified")
+                if reason is not None and first is None:
+                    first = reason
+        return first
+
+    def _mark_verified(self, ctx: Caller, verdicts: dict[Any, str | None]) -> None:
+        ok = [str(i) for i, reason in verdicts.items() if reason is None]
+        bad = [str(i) for i, reason in verdicts.items() if reason is not None]
+        with self._tx(ctx) as conn:
+            for ids, at in ((ok, self.clock()), (bad, EPOCH)):
+                if ids:
+                    conn.execute(
+                        text(
+                            "UPDATE integration_evidence SET verified_at = :at"
+                            " WHERE id = ANY(CAST(:ids AS uuid[])) AND user_id = :u"
+                        ),
+                        {"at": at, "ids": ids, "u": ctx.user_id},
+                    )
+
+    def _remote_check(
+        self, ctx: Caller, provider: Provider, rows: list[Any]
+    ) -> dict[Any, str | None]:
+        """Per evidence row: None when the provider confirms access now, else a reason.
+        A provider without a remote check here fails closed."""
+
+        check = {Provider.GOOGLE_DOCS: self._docs_still_shared}.get(provider)
+        if check is None:
+            return {row.id: "no_remote_check" for row in rows}
+        return check(ctx, rows)
+
+    def _docs_still_shared(self, ctx: Caller, rows: list[Any]) -> dict[Any, str | None]:
+        out: dict[Any, str | None] = {}
+        for document in sorted({row.object_ref for row in rows}):
+            mine = [row for row in rows if row.object_ref == document]
+            source = next((row.source_id for row in mine if row.source_id), None)
+            try:
+                result = self.read(
+                    ctx,
+                    Operation.DOCS_READ,
+                    DocsReadRequest(document=document, source_ids=(source,) if source else ()),
+                    verify_only=True,
+                )
+                reason = (
+                    None
+                    if result["outcome"] in ("ok", "empty", "truncated")
+                    else str(result["outcome"])
+                )
+            except IntegrationError as exc:
+                reason = exc.code
+            out.update({row.id: reason for row in mine})
+        return out
 
     def recheck_evidence(self, ctx: Caller, evidence_id: UUID) -> dict[str, Any]:
         """Before a citation opens: is this evidence still the caller's to see?"""
@@ -986,15 +1079,19 @@ class IntegrationService:
                     verify_only=True,
                 )
             except IntegrationError:
+                self._mark_verified(ctx, {evidence_id: "revoked"})
                 return {"state": "revoked"}
+            readable = current["outcome"] in ("ok", "empty", "truncated")
+            self._mark_verified(ctx, {evidence_id: None if readable else "revoked"})
             for candidate in current["evidence"]:
                 if candidate["hash"] == row.content_hash:
                     return {"state": "valid", "url": candidate["url"]}
-            return {
-                "state": "changed"
-                if current["outcome"] in ("ok", "empty", "truncated")
-                else "revoked"
-            }
+            return {"state": "changed" if readable else "revoked"}
+        if Provider(row.provider) in REMOTE_ACCESS:
+            # Never hand out a stored link before the provider confirms access now.
+            reason = self.reverify(ctx, [str(evidence_id)])
+            if reason is not None:
+                return {"state": "revoked", "reason": reason}
         return {"state": "valid", "url": (row.locator or {}).get("url")}
 
 

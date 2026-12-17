@@ -466,13 +466,13 @@ def test_disconnect_erases_tokens_and_reports_remote_removal_pending(j: J) -> No
         )
 
 
-def test_migration_0035_round_trip_and_mapping_formats() -> None:
+def test_migration_0036_round_trip_and_mapping_formats() -> None:
     from alembic import command
     from alembic.config import Config
 
     count = "SELECT count(*) FROM pg_proc WHERE proname = 'jira_oauth_request_lookup'"
-    with disposable_database(seed=True, revision="0034_personal_docs") as db:
-        migrate(db, "0035_jira_oauth")
+    with disposable_database(seed=True, revision="0035_evidence_verification") as db:
+        migrate(db, "0036_jira_oauth")
         assert owner_exec(db, count).scalar_one() == 1
         tenant = db.foundation.tenants["niletech"]
         user = tenant.users["finance-reader"].id
@@ -490,7 +490,7 @@ def test_migration_0035_round_trip_and_mapping_formats() -> None:
         with pytest.MonkeyPatch.context() as env:
             env.setenv("EAIOS_APP_DB_ROLE", db.app_role)
             env.setenv("EAIOS_REPORT_DB_ROLE", db.report_role)
-            command.downgrade(config, "0034_personal_docs")
+            command.downgrade(config, "0035_evidence_verification")
             assert owner_exec(db, count).scalar_one() == 0
-            command.upgrade(config, "0035_jira_oauth")
+            command.upgrade(config, "0036_jira_oauth")
         assert owner_exec(db, count).scalar_one() == 1
