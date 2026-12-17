@@ -9,6 +9,7 @@ transaction). Any change in between discards the result as ``denied``.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -26,6 +27,8 @@ from sqlalchemy import Connection, Engine, text
 
 from app.config import Settings
 from app.db.engine import tenant_transaction
+from app.google.service import GoogleError, GoogleService, GoogleUnavailable
+from app.google.wiring import build_google
 from app.integrations import fakes
 from app.integrations.adapters import build_adapters
 from app.integrations.contracts import (
@@ -36,6 +39,7 @@ from app.integrations.contracts import (
     Budget,
     Cancelled,
     ConnectionState,
+    DocsReadRequest,
     Evidence,
     Operation,
     Outcome,
@@ -129,7 +133,9 @@ class IntegrationService:
         transport: httpx.BaseTransport | None = None,
         *,
         clock: Callable[[], datetime] | None = None,
+        google: GoogleService | None = None,
     ) -> None:
+        self.google = google or build_google(engine, settings)
         self.engine = engine
         self.settings = settings
         self.fake = settings.integrations_fake
@@ -170,7 +176,11 @@ class IntegrationService:
         if self.fake:
             return True
         return {
-            Provider.GOOGLE_DOCS: bool(s.google_oauth_client_file and s.google_token_key_file),
+            Provider.GOOGLE_DOCS: bool(
+                s.google_oauth_client_file
+                and s.google_token_key_file
+                and s.google_signin_client_file
+            ),
             Provider.ODOO: bool(
                 s.odoo_base_url and s.odoo_database and s.odoo_company_id and s.odoo_api_key_file
             ),
@@ -191,13 +201,36 @@ class IntegrationService:
             return {k: grant_metadata.get(k) for k in ("cloud_id", "site_url")}
         return {}
 
+    def _google_call(self, ctx: AccessContext, *, disconnect: bool = False) -> dict[str, Any]:
+        try:
+            if disconnect:
+                self.google.disconnect(ctx, "google_docs")
+                return {"state": "disconnected", "remote_revocation": "see_google_status"}
+            return self.google.start(ctx, "google_docs")
+        except GoogleError as exc:
+            raise IntegrationError(exc.status, exc.code, exc.message) from exc
+
+    def _docs_token(self, ctx: AccessContext, connection: Any) -> str:
+        if connection.fake or self.fake or self.google.unavailable_reason(ctx.tenant_slug):
+            raise denied("setup_needed")
+        try:
+            token = self.google.access_token(ctx.tenant_id, "google_docs", ctx.user_id)
+        except GoogleUnavailable as exc:
+            raise IntegrationError(
+                409, "google_unavailable", "Reconnect Google Docs or retry later."
+            ) from exc
+        if token.email != connection.external_account:
+            raise denied("identity_not_mapped")
+        return token.token
+
     def _credential(self, conn: Connection, provider: Provider, connection: Any) -> str:
         if provider in (Provider.ODOO, Provider.SLACK, Provider.WEB_SEARCH):
             return static_credential(self.settings, provider)
         if provider is Provider.GOOGLE_DOCS:
-            if connection.fake:
-                return f"fake-google:{connection.owner_user_id}"
-            raise SecretMissing("google docs reads arrive in PR 2")
+            if self.fake != connection.fake:
+                raise denied("setup_needed")
+            # Resolve the real Google token only outside the integration transaction.
+            return f"fake-google:{connection.owner_user_id}" if self.fake else ""
         row = conn.execute(
             text(
                 "SELECT sealed, generation FROM integration_secrets"
@@ -361,7 +394,7 @@ class IntegrationService:
 
     def start(self, ctx: AccessContext, provider: Provider) -> dict[str, Any]:
         """Personal bindings (Google Docs, Jira). Fake mode binds a synthetic account at
-        once; live consent arrives in PR 2 (Docs, through the Google routes) and PR 4."""
+        once. Live Docs consent uses the personal Google grant."""
 
         if PROVIDER_SCOPE[provider] is not Scope.USER:
             raise IntegrationError(422, "not_personal", "This connector is set up by an operator.")
@@ -373,6 +406,8 @@ class IntegrationService:
                 operation_allowed(conn, principal, op) for op in PROVIDER_OPERATIONS[provider]
             ):
                 raise denied("operation_not_allowed")
+        if not self.fake and provider is Provider.GOOGLE_DOCS:
+            return self._google_call(ctx)
         if not self.fake:
             raise IntegrationError(
                 501,
@@ -499,6 +534,10 @@ class IntegrationService:
             if not principal.active or (not personal and not principal.tenant_config):
                 raise denied("forbidden")
             connection = load_connection(conn, provider, ctx.user_id)
+            if provider is Provider.GOOGLE_DOCS and not operation_allowed(
+                conn, principal, Operation.DOCS_READ
+            ):
+                raise denied("operation_not_allowed")
             if personal and (connection is None or connection.state == "disconnected"):
                 raise denied("setup_needed")
             try:
@@ -509,6 +548,8 @@ class IntegrationService:
                     "not_configured",
                     "The server configuration for this connector is incomplete.",
                 ) from exc
+        if provider is Provider.GOOGLE_DOCS and not self.fake:
+            credential = self._docs_token(ctx, connection)
         adapter = self._adapter(provider)
         pctx = ProviderContext(
             ctx.tenant_id,
@@ -565,6 +606,8 @@ class IntegrationService:
         """Local unlink: a new generation, sealed tokens erased, every evidence reference
         from the old generation invalid. Remote revocation is reported separately."""
 
+        if provider is Provider.GOOGLE_DOCS and not self.fake:
+            return self._google_call(ctx, disconnect=True)
         personal = PROVIDER_SCOPE[provider] is Scope.USER
         with self._tx(ctx) as conn:
             principal = load_principal(conn, ctx.user_id)
@@ -618,7 +661,9 @@ class IntegrationService:
         operation = Operation(request.operation)  # type: ignore[attr-defined]
         return self.read(ctx, operation, request)
 
-    def read(self, ctx: AccessContext, operation: Operation, request: Any) -> dict[str, Any]:
+    def read(
+        self, ctx: AccessContext, operation: Operation, request: Any, *, verify_only: bool = False
+    ) -> dict[str, Any]:
         provider = OPERATION_PROVIDER_LOOKUP[operation]
         started = time.monotonic()
         try:
@@ -639,6 +684,8 @@ class IntegrationService:
         if not slot.acquire(timeout=5):
             raise denied("busy")
         try:
+            if provider is Provider.GOOGLE_DOCS and not self.fake:
+                credential = self._docs_token(ctx, grant.connection)
             pctx = ProviderContext(
                 ctx.tenant_id,
                 ctx.user_id,
@@ -672,7 +719,11 @@ class IntegrationService:
                     provider_calls=result.provider_calls,
                     detail_code="changed_during_read",
                 )
-            items = self._store_evidence(conn, ctx, provider, operation, grant, result.evidence)
+            items = (
+                [{"hash": item.content_hash(), "url": item.locator.url} for item in result.evidence]
+                if verify_only
+                else self._store_evidence(conn, ctx, provider, operation, grant, result.evidence)
+            )
             self._audit(
                 conn,
                 ctx,
@@ -767,6 +818,12 @@ class IntegrationService:
             source = self._source_for(provider, item, grant)
             evidence_id = uuid.uuid4()
             classification = source[1] if source else item.classification
+            locator = {"detail": item.locator.detail, "url": item.locator.url}
+            if provider is Provider.GOOGLE_DOCS:
+                locator["session"] = hashlib.sha256(ctx.session_id.bytes).hexdigest()
+            encoded = json.dumps(locator, ensure_ascii=False)
+            if len(encoded.encode()) > 1800:
+                encoded = json.dumps({k: v for k, v in locator.items() if k != "detail"})
             conn.execute(
                 text(
                     "INSERT INTO integration_evidence (id, tenant_id, user_id, provider, operation,"
@@ -785,9 +842,7 @@ class IntegrationService:
                     "g": grant.connection.generation,
                     "s": source[0] if source else None,
                     "r": item.locator.object_ref[:300],
-                    "l": json.dumps({"detail": item.locator.detail, "url": item.locator.url})[
-                        :2000
-                    ],
+                    "l": encoded,
                     "h": item.content_hash(),
                     "cl": classification,
                     "k": item.kind.value,
@@ -816,12 +871,19 @@ class IntegrationService:
             row = conn.execute(
                 text(
                     "SELECT provider, operation, connection_id, generation, source_id,"
-                    " expires_at, locator FROM integration_evidence WHERE id = :id"
+                    " expires_at, locator, object_ref,content_hash"
+                    " FROM integration_evidence WHERE id = :id"
                 ),
                 {"id": evidence_id},
             ).one_or_none()
             if row is None:  # another user's or tenant's evidence is simply absent
                 raise IntegrationError(404, "not_found", "Not found.")
+            if (
+                row.provider == Provider.GOOGLE_DOCS.value
+                and (row.locator or {}).get("session")
+                != hashlib.sha256(ctx.session_id.bytes).hexdigest()
+            ):
+                return {"state": "expired"}
             if row.expires_at <= self.clock():
                 return {"state": "expired"}
             try:
@@ -837,6 +899,24 @@ class IntegrationService:
                 v[0] for v in grant.sources.values()
             }:
                 return {"state": "revoked", "reason": "source_removed"}
+        if row.provider == Provider.GOOGLE_DOCS.value:
+            try:
+                current = self.read(
+                    ctx,
+                    Operation.DOCS_READ,
+                    DocsReadRequest(document=row.object_ref, source_ids=(row.source_id,)),
+                    verify_only=True,
+                )
+            except IntegrationError:
+                return {"state": "revoked"}
+            for candidate in current["evidence"]:
+                if candidate["hash"] == row.content_hash:
+                    return {"state": "valid", "url": candidate["url"]}
+            return {
+                "state": "changed"
+                if current["outcome"] in ("ok", "empty", "truncated")
+                else "revoked"
+            }
         return {"state": "valid", "url": (row.locator or {}).get("url")}
 
 

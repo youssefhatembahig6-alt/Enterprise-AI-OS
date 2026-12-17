@@ -48,6 +48,8 @@ from app.google.oauth import (
     unexpected_scopes,
 )
 from app.google.transfer import retire_verified_source
+from app.integrations.contracts import Operation
+from app.integrations.policy import load_principal, operation_allowed
 from app.repositories.audit import record_audit_event
 from app.security.context import AccessContext
 from app.security.policy import Capability
@@ -55,12 +57,13 @@ from app.tenancy.config import load_settings
 
 logger = logging.getLogger("eaios.google")
 REQUEST_TTL = timedelta(minutes=10)
-WORKSPACE = ("sheets", "calendar")
+WORKSPACE = ("sheets", "calendar", "google_docs")
 SERVICES = ("drive", "gmail", *WORKSPACE)
 CONNECTOR_OF = {
     "drive": "google_drive",
     "gmail": "gmail",
     "sheets": "sheets",
+    "google_docs": "google_docs",
     "calendar": "calendar",
 }
 
@@ -90,6 +93,7 @@ class GoogleConnection:
     granted_scopes: tuple[str, ...]
     drive_enabled: bool
     gmail_enabled: bool
+    google_docs_enabled: bool
     sheets_enabled: bool
     calendar_enabled: bool
     generation: int
@@ -107,6 +111,7 @@ class GoogleConnection:
         return {
             "drive": self.drive_enabled,
             "gmail": self.gmail_enabled,
+            "google_docs": self.google_docs_enabled,
             "sheets": self.sheets_enabled,
             "calendar": self.calendar_enabled,
         }[service]
@@ -117,7 +122,8 @@ class GoogleConnection:
 
 _COLS = (
     "id, tenant_id, status, google_subject, google_email, authorized_by, granted_scopes,"
-    " drive_enabled, gmail_enabled, sheets_enabled, calendar_enabled, generation,"
+    " drive_enabled, gmail_enabled, google_docs_enabled,"
+    " sheets_enabled, calendar_enabled, generation,"
     " refresh_token_sealed, access_token_sealed,"
     " access_token_expires_at, key_fingerprint, last_error_code, revocation_status,"
     " connected_at, last_refreshed_at, disconnected_at"
@@ -276,6 +282,7 @@ class GoogleService:
             mapped = addresses(self.settings)
             mine = mapped.get(ctx.email.lower())
             personal = load_connection(conn, owner=owner) if owner and mine and not reason else None
+            docs_allowed = bool(owner and mine and self._docs_allowed(conn, ctx.user_id))
             sender = not reason and self.is_sender(conn, ctx.user_id, ctx.email)
             pending = conn.execute(
                 text(
@@ -314,6 +321,8 @@ class GoogleService:
             }
             if name in WORKSPACE:
                 out["can_manage"] = bool((mine if owner else operator) and connector and not reason)
+                if name == "google_docs" and not docs_allowed:
+                    out["can_manage"] = False
                 if not out["can_manage"]:
                     out.update(state="unavailable", scope_granted=False)
                 else:
@@ -385,6 +394,11 @@ class GoogleService:
 
     # -- start / callback ----------------------------------------------------------------
 
+    @staticmethod
+    def _docs_allowed(conn: Connection, actor: UUID) -> bool:
+        principal = load_principal(conn, actor)
+        return principal.active and operation_allowed(conn, principal, Operation.DOCS_READ)
+
     def start(self, ctx: AccessContext, service: str) -> dict[str, Any]:
         if service not in SERVICES:
             raise GoogleError(422, "unknown_service", "Choose a Google service.")
@@ -417,6 +431,12 @@ class GoogleService:
             login_hint=account,
         )
         with tenant_transaction(self.engine, ctx.tenant_id, ctx.user_id) as conn:
+            if service == "google_docs" and (
+                not owner or not self._docs_allowed(conn, ctx.user_id)
+            ):
+                raise GoogleError(
+                    403, "operation_not_allowed", "Personal Docs access is unavailable."
+                )
             # The request completes only while the connection keeps this generation: a full
             # disconnect after it started bumps the generation, so a late callback cannot
             # restore the connection.
@@ -591,7 +611,7 @@ class GoogleService:
             return "scope_not_granted"
         return None
 
-    def _complete(
+    def _complete(  # noqa: PLR0915 - ordered consent checks and atomic grant update
         self, conn: Connection, tenant_id: UUID, req: Any, code: str | None, error: str | None
     ) -> str:
         if req.expires_at <= datetime.now(UTC):
@@ -623,6 +643,10 @@ class GoogleService:
         # uses too). A disconnect since the request started means it is stale: the code is
         # never exchanged and nothing is stored.
         owner = mailbox_owner(self.settings, req.actor_user_id, req.service)
+        if req.service == "google_docs" and (
+            not owner or not self._docs_allowed(conn, req.actor_user_id)
+        ):
+            return "connector_disabled"
         connection = load_connection(conn, owner=owner, lock=True)
         started = secrets_.get("generation")
         if not isinstance(started, int) or started != (connection.generation if connection else 0):
@@ -720,10 +744,11 @@ class GoogleService:
                 """
                 INSERT INTO google_connections (id, tenant_id, status, google_subject,
                     google_email, authorized_by, granted_scopes, drive_enabled, gmail_enabled,
-                    sheets_enabled, calendar_enabled, generation,
+                    google_docs_enabled, sheets_enabled, calendar_enabled, generation,
                     refresh_token_sealed, access_token_sealed,
                     access_token_expires_at, key_fingerprint, connected_at, last_refreshed_at)
-                VALUES (:id, :t, 'active', :sub, :email, :by, :scopes, :drive, :gmail, :sheets,
+                VALUES (:id, :t, 'active', :sub, :email, :by, :scopes, :drive, :gmail,
+                        :google_docs, :sheets,
                         :calendar, :gen,
                         :refresh, :access, :exp, :fp, clock_timestamp(), clock_timestamp())
                 ON CONFLICT (tenant_id) DO UPDATE SET
@@ -731,6 +756,7 @@ class GoogleService:
                     google_email = EXCLUDED.google_email, authorized_by = EXCLUDED.authorized_by,
                     granted_scopes = EXCLUDED.granted_scopes,
                     drive_enabled = EXCLUDED.drive_enabled,
+                    google_docs_enabled=EXCLUDED.google_docs_enabled,
                     sheets_enabled=EXCLUDED.sheets_enabled,
                     calendar_enabled=EXCLUDED.calendar_enabled,
                     gmail_enabled = EXCLUDED.gmail_enabled, generation = EXCLUDED.generation,
@@ -749,7 +775,7 @@ class GoogleService:
 
     # -- tokens ---------------------------------------------------------------------------
 
-    def access_token(
+    def access_token(  # noqa: PLR0915 - one serialized refresh lifecycle
         self, tenant_id: UUID, service: str, user_id: UUID | None = None
     ) -> AccessToken:
         """A current access token for ``service``, refreshed under the row lock."""
@@ -765,6 +791,8 @@ class GoogleService:
                 "gmail_sender_not_authorized" if service == "gmail" else "missing_workspace_actor"
             )
         owner = mailbox_owner(self.settings, user_id, service) if user_id else None
+        if service == "google_docs" and not owner:
+            raise GoogleUnavailable("missing_workspace_actor")
         failure: str | None = None
         with tenant_transaction(self.engine, tenant_id) as conn:
             c = load_connection(conn, owner=owner, lock=True)
@@ -774,6 +802,13 @@ class GoogleService:
                 or (service == "drive" and self._replacing_drive(c))
             ):
                 raise GoogleUnavailable("google_not_connected")
+            if service == "google_docs" and (
+                not owner
+                or not self._matches_login(
+                    conn, owner, c.google_subject or "", c.google_email or "", service
+                )
+            ):
+                raise GoogleUnavailable("account_mismatch")
             if not c.enabled(service) or not c.granted(service):
                 raise GoogleUnavailable(f"google_{service}_disabled")
             assert c.google_email is not None and c.refresh_token_sealed is not None  # noqa: S101
@@ -836,7 +871,7 @@ class GoogleService:
                         " access_token_sealed = NULL, access_token_expires_at = NULL,"
                         " refresh_token_sealed = NULL, granted_scopes = '{}',"
                         " drive_enabled = false, gmail_enabled = false,"
-                        " sheets_enabled=false, calendar_enabled=false,"
+                        " google_docs_enabled=false, sheets_enabled=false, calendar_enabled=false,"
                         " last_error_code = :e, updated_at = clock_timestamp()",
                     ),
                     {"e": failure},
@@ -861,6 +896,7 @@ class GoogleService:
                         " access_token_expires_at = :exp, granted_scopes = :scopes,"
                         " drive_enabled = drive_enabled AND :drive,"
                         " gmail_enabled = gmail_enabled AND :gmail,"
+                        " google_docs_enabled = google_docs_enabled AND :google_docs,"
                         " sheets_enabled = sheets_enabled AND :sheets,"
                         " calendar_enabled = calendar_enabled AND :calendar,"
                         " last_refreshed_at = clock_timestamp(),"
@@ -910,7 +946,7 @@ class GoogleService:
         if service not in (*SERVICES, "all"):
             raise GoogleError(422, "unknown_service", "Choose a Google service or all.")
         owner = mailbox_owner(self.settings, ctx.user_id, service)
-        if not owner and not self.is_operator(ctx):
+        if not owner and (service == "google_docs" or not self.is_operator(ctx)):
             raise GoogleError(
                 403, "not_google_operator", "Only the designated Google operator can disconnect."
             )
@@ -953,7 +989,7 @@ class GoogleService:
                         owner,
                         "UPDATE google_connections SET status = 'disconnected',"
                         " drive_enabled = false, gmail_enabled = false,"
-                        " sheets_enabled=false, calendar_enabled=false,"
+                        " google_docs_enabled=false, sheets_enabled=false, calendar_enabled=false,"
                         " refresh_token_sealed = NULL, access_token_sealed = NULL,"
                         " access_token_expires_at = NULL, generation = generation + 1,"
                         " granted_scopes = '{}', revocation_status = :r,"

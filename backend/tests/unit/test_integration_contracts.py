@@ -22,6 +22,7 @@ from pydantic import ValidationError
 from app.config import Settings
 from app.integrations import fakes
 from app.integrations.adapters import (
+    MAX_ITEMS,
     GoogleDocsAdapter,
     JiraAdapter,
     OdooAdapter,
@@ -43,6 +44,7 @@ from app.integrations.contracts import (
     Outcome,
     Provider,
     ProviderContext,
+    ReadResult,
     SlackHistoryRequest,
     WebSearchRequest,
     query_digest,
@@ -583,3 +585,55 @@ def test_tavily_key_is_never_configured_for_the_brave_adapter() -> None:
     with pytest.raises(ValidationError):
         Settings(**base, WEB_SEARCH_API_KEY_FILE="/run/secrets/eaios-integrations/tavily.key")
     assert Settings(**base).web_search_api_key_file is None
+
+
+def _docs_response(doc: dict[str, Any]) -> ReadResult:
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, json=doc))
+    adapter = GoogleDocsAdapter(
+        ProviderHttp(
+            fakes.DOCS_ORIGIN, transport=transport, allow_local_http=False, max_bytes=2_000_000
+        )
+    )
+    return adapter.read(
+        ctx(Provider.GOOGLE_DOCS, {fakes.DOC_FORECAST}, "fake-google:u1"),
+        DocsReadRequest(document=fakes.DOC_FORECAST),
+        BUDGET,
+    )
+
+
+def test_docs_revision_without_id_covers_every_tab_before_clipping() -> None:
+    doc = fakes.forecast_document(suggestions=False)
+    del doc["revisionId"]
+    before = _docs_response(doc)
+    assert len({e.revision for e in before.evidence}) == 1
+    doc["tabs"][0]["documentTab"]["body"]["content"][2]["table"]["tableRows"].pop()
+    after = _docs_response(doc)
+    assert before.evidence[-1].text == after.evidence[-1].text
+    assert before.evidence[-1].revision != after.evidence[-1].revision
+    assert after.evidence[-1].locator.detail["start_index"] == "14"
+    assert int(after.evidence[-1].locator.detail["end_index"]) > 14
+
+
+def test_docs_one_large_table_cannot_exceed_item_limit() -> None:
+    doc = fakes.forecast_document(suggestions=False)
+    table = doc["tabs"][0]["documentTab"]["body"]["content"][2]["table"]
+    table["tableRows"] *= 100
+    result = _docs_response(doc)
+    assert result.outcome is Outcome.TRUNCATED
+    assert result.completeness is Completeness.PARTIAL
+    assert len(result.evidence) == MAX_ITEMS
+    assert result.evidence[-1].locator.detail["table_row"] == str(MAX_ITEMS - 3)
+
+
+def test_docs_clipped_text_and_unsupported_runs_are_visible() -> None:
+    doc = fakes.forecast_document(suggestions=False)
+    tab = doc["tabs"][0]
+    tab["tabProperties"]["tabId"] = "t.costs&other=1"
+    runs = tab["documentTab"]["body"]["content"][1]["paragraph"]["elements"]
+    runs.append({"textRun": {"content": "x" * 1500}})
+    runs.append({"inlineObjectElement": {"inlineObjectId": "chart"}})
+    result = _docs_response(doc)
+    assert result.outcome is Outcome.TRUNCATED
+    assert result.evidence[1].completeness is Completeness.PARTIAL
+    assert result.evidence[2].locator.detail["unsupported"] == "inline"
+    assert (result.evidence[1].locator.url or "").endswith("?tab=t.costs%26other%3D1")

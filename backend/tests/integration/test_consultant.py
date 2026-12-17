@@ -139,6 +139,7 @@ def env(
             str(tmp_path_factory.mktemp("consult")),
             "co" + uuid.uuid4().hex[:8],
             REPORT_DATABASE_URL=db.report_url,
+            INTEGRATIONS_FAKE="true",
         )
         with TestClient(create_app(settings)) as client:
             ids = {key: upload(client, db, f, t, d, c) for key, f, t, d, c in DOCS}
@@ -792,7 +793,7 @@ def test_migration_0033_downgrade_keeps_everything_but_consultant_records() -> N
 
     exists = "SELECT to_regclass('public.consultant_requests') IS NOT NULL"
     with disposable_database(seed=True, revision="0032_consultant_integrations") as db:
-        migrate(db, "head")
+        migrate(db, "0033_consultant_runs")
         assert owner_exec(db, exists).scalar_one() is True
         tenant = db.foundation.tenants["niletech"]
         user = tenant.users["executive-reader"].id
@@ -888,8 +889,89 @@ def test_migration_0033_downgrade_keeps_everything_but_consultant_records() -> N
                     " VALUES (:r, :t, :u, 'q', 'queued', 'consultant', 'mig-again-1', 'fake', 1)",
                     {"r": uuid.uuid4(), "t": tenant.id, "u": user},
                 )
-            command.upgrade(config, "head")
+            command.upgrade(config, "0033_consultant_runs")
         assert owner_exec(db, exists).scalar_one() is True
         assert _fingerprint(db, tables) == before
         assert owner_exec(db, policies).scalar_one() == ["personal", "tenant_isolation"]
         assert owner_exec(db, "SELECT count(*) FROM consultant_requests").scalar_one() == 0
+
+
+def test_docs_check_is_transient_and_revalidates(env: Env) -> None:
+    from app.integrations import fakes
+
+    params = {"t": env.db.foundation.tenants["niletech"].id}
+    owner_exec(
+        env.db,
+        "UPDATE tenant_settings SET enabled_connectors=array_append(enabled_connectors,'google_docs') WHERE tenant_id=:t",
+        params,
+    )
+    owner_exec(
+        env.db,
+        "INSERT INTO integration_policies(tenant_id,provider,operation,enabled,allowed_groups) VALUES (:t,'google_docs','docs.read_document',true,ARRAY['all-staff'])",
+        params,
+    )
+    token = env.token(EXEC)
+    headers = auth(token)
+    stream = ask(env.client, token, RIYADH, mode="consultant")
+    brief_of(stream)
+    base = "/api/v1/connectors/google_docs"
+    assert env.client.post(base + "/start", headers=headers).status_code == 200
+    body = env.client.post(
+        base + "/documents",
+        json={"document": fakes.DOC_FORECAST, "label": "Forecast"},
+        headers=headers,
+    ).json()
+    url = f"/api/v1/consultant/runs/{stream.run_id}/google-docs"
+    selection = {"source_id": body["source_id"]}
+    r = env.client.post(url, json=selection, headers=headers)
+    assert r.status_code == 200, r.text
+    result = r.json()
+    assert result["budget"] == "USD 1,800,000", result
+    assert [c["result"] for c in result["calculations"]] == ["150000.00", "80000.00"], result
+    assert "Phased plan" not in str(brief_of(replay(env.client, token, str(stream.run_id))))
+    citation = "/api/v1/connectors/evidence/" + result["evidence"][0]["id"]
+    assert env.client.get(citation, headers=auth(env.token(EXEC))).json()["state"] == "expired"
+    env.client.app.state.integrations.fake_providers.phased_cost = "1,850,000"  # type: ignore[attr-defined]
+    assert env.client.get(citation, headers=headers).json()["state"] == "changed"
+    assert (
+        env.client.post(
+            url, json=selection, headers=auth(env.token("niletech/sales-reader"))
+        ).status_code
+        == 404
+    )
+    assert env.client.post(base + "/disconnect", headers=headers).status_code == 200
+    assert env.client.post(url, json=selection, headers=headers).status_code >= 400
+
+
+def test_migration_0034_round_trip_and_shared_connection_cannot_enable_docs() -> None:
+    """0034 adds personal Docs consent only. The shared Google connection can never
+    enable Docs, and a downgrade then re-upgrade restores the same schema."""
+
+    from alembic import command
+    from alembic.config import Config
+
+    from tests.integration.conftest import migrate
+
+    column = (
+        "SELECT count(*) FROM information_schema.columns WHERE column_name='google_docs_enabled'"
+        " AND table_name IN ('google_connections','gmail_connections')"
+    )
+    with disposable_database(seed=True, revision="0033_consultant_runs") as db:
+        migrate(db, "0034_personal_docs")
+        assert owner_exec(db, column).scalar_one() == 2
+        owner_exec(
+            db,
+            "INSERT INTO google_connections (id, tenant_id, status) VALUES (:i, :t, 'disconnected')",
+            {"i": uuid.uuid4(), "t": db.foundation.tenants["niletech"].id},
+        )
+        with pytest.raises(Exception, match="check"):
+            owner_exec(db, "UPDATE google_connections SET google_docs_enabled = true")
+        config = Config("alembic.ini")
+        config.attributes["url"] = db.owner_url
+        with pytest.MonkeyPatch.context() as env:
+            env.setenv("EAIOS_APP_DB_ROLE", db.app_role)
+            env.setenv("EAIOS_REPORT_DB_ROLE", db.report_role)
+            command.downgrade(config, "0033_consultant_runs")
+            assert owner_exec(db, column).scalar_one() == 0
+            command.upgrade(config, "0034_personal_docs")
+        assert owner_exec(db, column).scalar_one() == 2

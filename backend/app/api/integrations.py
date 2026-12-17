@@ -21,11 +21,12 @@ from collections.abc import Callable
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, Request
+from fastapi import APIRouter, Body, Depends, Request, Response
 from pydantic import ValidationError
 
 from app.api.deps import CurrentContext
 from app.api.errors import ApiError
+from app.consultant.docs import CompareDocument, compare
 from app.integrations.admin import (
     DocumentSelectionIn,
     IntegrationAdmin,
@@ -65,6 +66,15 @@ def all_status(ctx: CurrentContext, service: Service) -> dict[str, Any]:
 @router.get("/connectors/evidence/{evidence_id}")
 def evidence(evidence_id: UUID, ctx: CurrentContext, service: Service) -> dict[str, Any]:
     return _call(lambda: service.recheck_evidence(ctx, evidence_id))
+
+
+@router.post("/consultant/runs/{run_id}/google-docs")
+def compare_document(
+    run_id: UUID, body: CompareDocument, ctx: CurrentContext, service: Service, response: Response
+) -> dict[str, Any]:
+    """Check a published decision against one personal forecast without saving a new turn."""
+    response.headers["Cache-Control"] = "private, no-store"
+    return _call(lambda: compare(service, ctx, run_id, body))
 
 
 @router.get("/connectors/google_docs/documents")

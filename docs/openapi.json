@@ -516,6 +516,21 @@
         "title": "CitationOut",
         "type": "object"
       },
+      "CompareDocument": {
+        "additionalProperties": false,
+        "properties": {
+          "source_id": {
+            "format": "uuid",
+            "title": "Source Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_id"
+        ],
+        "title": "CompareDocument",
+        "type": "object"
+      },
       "ConsultantInput": {
         "additionalProperties": false,
         "description": "Optional structure for a consultant question. Sources can only narrow what the\nserver would use; web search is never a consultant source in PR 1.",
@@ -802,6 +817,7 @@
               "gmail",
               "sheets",
               "calendar",
+              "google_docs",
               "all"
             ],
             "title": "Service",
@@ -3026,7 +3042,8 @@
               "drive",
               "gmail",
               "sheets",
-              "calendar"
+              "calendar",
+              "google_docs"
             ],
             "title": "Service",
             "type": "string"
@@ -7795,6 +7812,67 @@
           }
         ],
         "summary": "Test",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
+    "/api/v1/consultant/runs/{run_id}/google-docs": {
+      "post": {
+        "description": "Check a published decision against one personal forecast without saving a new turn.",
+        "operationId": "compare_document_api_v1_consultant_runs__run_id__google_docs_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompareDocument"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Compare Document Api V1 Consultant Runs  Run Id  Google Docs Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Compare Document",
         "tags": [
           "integrations"
         ]

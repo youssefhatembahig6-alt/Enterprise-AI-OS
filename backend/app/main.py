@@ -175,7 +175,9 @@ def create_app(  # noqa: PLR0915
     # ADR 0604: the tenant's Google connection (OAuth, OAuth-backed Drive, Gmail).
     google = build_google(engine, settings, google_transport)
     app.state.google = google
-    app.state.integrations = IntegrationService(engine, settings, integrations_transport)
+    app.state.integrations = IntegrationService(
+        engine, settings, integrations_transport, google=google
+    )
     delivery = EmailDelivery(
         engine,
         settings,

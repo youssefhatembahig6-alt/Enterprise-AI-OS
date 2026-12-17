@@ -11,11 +11,14 @@ mapping, membership rechecks) land in PRs 2-6; each adapter marks what is still 
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
+import json
+from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import httpx
 
@@ -129,122 +132,94 @@ class GoogleDocsAdapter(_Base):
                 Outcome.UNAVAILABLE, provider_calls=self.http.calls, detail_code="invalid_response"
             )
         title = _clip(str(doc.get("title") or "Untitled document"), 200)
+        # Compute once, before clipping. A budget change on another tab must
+        # invalidate the revision even when the quoted paragraph hasn't changed.
+        revision = (
+            str(doc.get("revisionId") or "")
+            or hashlib.sha256(
+                json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+            ).hexdigest()
+        )
         items: list[Evidence] = []
-        truncated = False
         url = f"https://docs.google.com/document/d/{request.document}/edit"
-
-        def walk(tabs: Any) -> None:
-            nonlocal truncated
-            for tab in tabs if isinstance(tabs, list) else []:
-                props = tab.get("tabProperties") or {}
-                tab_id, tab_title = str(props.get("tabId", "")), str(props.get("title", ""))
-                heading = ""
-                content = ((tab.get("documentTab") or {}).get("body") or {}).get("content") or []
-                for element in content:
+        truncated = False
+        # Iterative depth-first traversal avoids relying on Python's recursion limit.
+        pending = list(reversed(doc.get("tabs") or []))
+        while pending:
+            tab = pending.pop()
+            props = tab.get("tabProperties") or {}
+            tab_id = str(props.get("tabId") or "")
+            tab_url = f"{url}?tab={quote(tab_id, safe='')}" if tab_id else url
+            tab_title = _clip(str(props.get("title") or ""), 100)
+            heading = ""
+            content = ((tab.get("documentTab") or {}).get("body") or {}).get("content") or []
+            for element in content:
+                for excerpt, style, metadata in _doc_excerpts(element):
                     if len(items) >= MAX_ITEMS:
-                        truncated = True
-                        return
-                    start = str(element.get("startIndex", ""))
-                    if "paragraph" in element:
-                        text, style = _paragraph(element["paragraph"])
-                        if not text:
-                            continue
-                        if style.startswith("HEADING") or style == "TITLE":
-                            heading = text
-                        detail = {
-                            "tab_id": tab_id,
-                            "tab": tab_title,
-                            "heading": heading,
-                            "start_index": start,
-                        }
-                    elif "table" in element:
-                        for r, row in enumerate(element["table"].get("tableRows") or []):
-                            cells = [
-                                " ".join(
-                                    _paragraph(p.get("paragraph", {}))[0]
-                                    for p in cell.get("content") or []
-                                )
-                                for cell in row.get("tableCells") or []
-                            ]
-                            items.append(
-                                self._doc_item(
-                                    ctx,
-                                    request.document,
-                                    url,
-                                    title,
-                                    {
-                                        "tab_id": tab_id,
-                                        "tab": tab_title,
-                                        "heading": heading,
-                                        "start_index": start,
-                                        "table_row": str(r),
-                                    },
-                                    " | ".join(cells),
-                                    doc,
-                                )
-                            )
-                        continue
-                    else:
-                        items.append(
-                            self._doc_item(
-                                ctx,
-                                request.document,
-                                url,
-                                title,
-                                {
-                                    "tab_id": tab_id,
-                                    "tab": tab_title,
-                                    "unsupported": "element",
-                                    "start_index": start,
-                                },
-                                "[unsupported content]",
-                                doc,
-                            )
+                        return ReadResult(
+                            Outcome.TRUNCATED,
+                            tuple(items),
+                            Completeness.PARTIAL,
+                            provider_calls=self.http.calls,
                         )
-                        continue
+                    if style.startswith("HEADING") or style == "TITLE":
+                        heading = _clip(excerpt, 160)
+                    detail = {
+                        "tab_id": tab_id,
+                        "tab": tab_title,
+                        "heading": heading,
+                        "start_index": str(element.get("startIndex", "")),
+                        "end_index": str(element.get("endIndex", "")),
+                        **metadata,
+                    }
+                    clipped = len(" ".join(excerpt.split())) > MAX_TEXT
+                    truncated |= clipped
                     items.append(
-                        self._doc_item(ctx, request.document, url, title, detail, text, doc)
+                        self._evidence(
+                            ctx,
+                            locator=Locator(request.document, detail, tab_url),
+                            classification="internal",
+                            title=title,
+                            text=_clip(excerpt),
+                            revision=revision,
+                            completeness=Completeness.PARTIAL if clipped else Completeness.COMPLETE,
+                        )
                     )
-                walk(tab.get("childTabs"))
-
-        walk(doc.get("tabs"))
+            pending.extend(reversed(tab.get("childTabs") or []))
         if not items:
             return ReadResult(Outcome.EMPTY, provider_calls=self.http.calls)
-        completeness = Completeness.PARTIAL if truncated else Completeness.COMPLETE
         return ReadResult(
             Outcome.TRUNCATED if truncated else Outcome.OK,
             tuple(items),
-            completeness,
+            Completeness.PARTIAL if truncated else Completeness.COMPLETE,
             provider_calls=self.http.calls,
         )
 
-    def _doc_item(
-        self,
-        ctx: ProviderContext,
-        doc_id: str,
-        url: str,
-        title: str,
-        detail: dict[str, str],
-        text: str,
-        doc: dict[str, Any],
-    ) -> Evidence:
-        tab = detail.get("tab_id", "")
-        revision = doc.get("revisionId")
-        evidence = self._evidence(
-            ctx,
-            locator=Locator(doc_id, detail, f"{url}?tab={tab}" if tab else url),
-            classification="internal",
-            title=title,
-            text=_clip(text),
-            revision=str(revision) if revision else None,
-        )
-        if evidence.revision is None:  # no revisionId: the content hash stands in
-            return Evidence(**{**_fields(evidence), "revision": evidence.content_hash()})
-        return evidence
 
-
-def _fields(evidence: Evidence) -> dict[str, Any]:
-    return {name: getattr(evidence, name) for name in evidence.__dataclass_fields__}
+def _doc_excerpts(element: dict[str, Any]) -> Iterator[tuple[str, str, dict[str, str]]]:
+    """Yield one paragraph or table row at a time, preserving source order."""
+    if "paragraph" in element:
+        text, style = _paragraph(element["paragraph"])
+        if text:
+            yield text, style, {}
+        if any("textRun" not in run for run in element["paragraph"].get("elements") or []):
+            yield "[unsupported content]", "", {"unsupported": "inline"}
+    elif "table" in element:
+        for index, row in enumerate(element["table"].get("tableRows") or []):
+            cells = []
+            metadata = {"table_row": str(index)}
+            for cell in row.get("tableCells") or []:
+                parts = []
+                for part in cell.get("content") or []:
+                    if "paragraph" in part:
+                        parts.append(_paragraph(part["paragraph"])[0])
+                    else:
+                        parts.append("[unsupported content]")
+                        metadata["unsupported"] = "cell"
+                cells.append(" ".join(parts))
+            yield " | ".join(cells), "", metadata
+    else:
+        yield "[unsupported content]", "", {"unsupported": "element"}
 
 
 def _paragraph(paragraph: dict[str, Any]) -> tuple[str, str]:

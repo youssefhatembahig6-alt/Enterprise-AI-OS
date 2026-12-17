@@ -269,6 +269,7 @@ def g(stub_http_url: str, qdrant_url: str, tmp_path_factory: pytest.TempPathFact
         prefix = "gt" + uuid.uuid4().hex[:8]
 
         def build(**overrides: Any) -> TestClient:
+            overrides_transport = overrides.pop("docs_transport", None)
             values: dict[str, Any] = {
                 "REPORT_DATABASE_URL": db.report_url,
                 "EMAIL_DISPATCH_LEASE_SECONDS": 1,
@@ -285,7 +286,13 @@ def g(stub_http_url: str, qdrant_url: str, tmp_path_factory: pytest.TempPathFact
             settings = document_settings(
                 db, stub_http_url, qdrant_url, str(tmp / "objects"), prefix, **values
             )
-            client = TestClient(create_app(settings, google_transport=fake.transport()))
+            client = TestClient(
+                create_app(
+                    settings,
+                    google_transport=fake.transport(),
+                    integrations_transport=overrides_transport,
+                )
+            )
             client.__enter__()
             clients.append(client)
             return client
@@ -1713,3 +1720,92 @@ def test_workspace_connectors(g: G) -> None:
     g.disconnect("calendar")
     assert g.status(t)["gmail"]["state"] == "connected"
     g.reset()
+
+
+def test_personal_docs_live_flow(g: G, tmp_path: Path) -> None:
+    """Real grant and HTTP adapter, with Google endpoints replaced at transport only."""
+    import httpx
+
+    from app.google.oauth import SERVICE_SCOPES
+    from app.integrations import fakes
+    from app.security.google_accounts import ACCOUNT_KEYS
+
+    g.reset()
+    mapping = {key: f"docs-{key}@example.test" for key in ACCOUNT_KEYS}
+    (tmp_path / "accounts.json").write_text(json.dumps(mapping))
+    email = mapping["finance.reader"]
+    account = g.fake.add_account(email)
+    g.fake.add_account(mapping["access.admin"])
+    params = {
+        "t": g.db.foundation.tenants["niletech"].id,
+        "u": g.uid(FINANCE),
+        "s": account.subject,
+    }
+    owner_exec(g.db, "DELETE FROM google_signin_identities WHERE user_id=:u", params)
+    owner_exec(g.db, "DELETE FROM gmail_connections WHERE authorized_by=:u", params)
+    owner_exec(g.db, "INSERT INTO google_signin_identities VALUES (:t,:u,:s)", params)
+    owner_exec(
+        g.db,
+        "UPDATE tenant_settings SET enabled_connectors=enabled_connectors || ARRAY['google_docs','sheets'] WHERE tenant_id=:t",
+        params,
+    )
+    owner_exec(
+        g.db,
+        "INSERT INTO integration_policies(tenant_id,provider,operation,enabled,allowed_groups) VALUES (:t,'google_docs','docs.read_document',true,ARRAY['all-staff'])",
+        params,
+    )
+    doc = fakes.forecast_document(suggestions=False)
+    shared = True
+
+    def read(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "docs.googleapis.com"
+        assert request.url.path == "/v1/documents/" + fakes.DOC_FORECAST
+        assert request.url.params["includeTabsContent"] == "true"
+        assert request.url.params["suggestionsViewMode"] == "PREVIEW_WITHOUT_SUGGESTIONS"
+        bearer = request.headers["authorization"].split()[1]
+        assert g.fake.access_tokens[bearer]["email"] == email
+        return httpx.Response(200, json=doc) if shared else httpx.Response(403, json={})
+
+    client = g.build(
+        GOOGLE_SIGNIN_CLIENT_FILE=str(tmp_path / "client.json"),
+        GOOGLE_DEMO_ACCOUNT=mapping["access.admin"],
+        docs_transport=httpx.MockTransport(read),
+    )
+    h = G(client, g.db, g.fake, g.build)
+    token = h.token(FINANCE)
+    headers = auth(token)
+    base = "/api/v1/connectors/google_docs"
+
+    def connect(which: str, who: str) -> str:
+        r = client.post(PREFIX + "/start", json={"service": which}, headers=headers)
+        assert r.status_code == 200, r.text
+        url = r.json()["authorization_url"]
+        result = h.finish(h.fake.authorize(url, account=who, decision="allow"))
+        return result
+
+    assert connect("google_docs", mapping["access.admin"]) == "account_mismatch"
+    assert connect("sheets", email) == "connected"
+    assert SERVICE_SCOPES["google_docs"] not in account.granted
+    assert connect("google_docs", email) == "connected"
+    assert SERVICE_SCOPES["google_docs"] in account.granted
+    document = {"document": fakes.DOC_FORECAST}
+    assert client.post(base + "/preview", json=document, headers=headers).status_code == 403
+    selected = client.post(
+        base + "/documents", json={**document, "label": "Riyadh"}, headers=headers
+    )
+    assert selected.status_code == 200, selected.text
+    result = client.post(base + "/preview", json=document, headers=headers)
+    assert result.status_code == 200, result.text
+    evidence = result.json()["evidence"]
+    assert evidence[-1]["locator"]["detail"]["tab"] == "Assumptions"
+    path = "/api/v1/connectors/evidence/" + evidence[0]["id"]
+    assert client.get(path, headers=headers).json()["state"] == "valid"
+    doc["revisionId"] = "rev-c"
+    assert client.get(path, headers=headers).json()["state"] == "changed"
+    shared = False
+    assert client.get(path, headers=headers).json()["state"] == "revoked"
+    shared = True
+    assert client.post(base + "/disconnect", headers=headers).status_code == 200
+    assert h.status(token)["sheets"]["state"] == "connected"
+    assert client.get(path, headers=headers).json()["state"] == "revoked"
+    assert client.post(base + "/preview", json=document, headers=headers).status_code == 403

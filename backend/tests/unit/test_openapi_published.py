@@ -38,6 +38,8 @@ def test_published_openapi_matches_app() -> None:
         "/api/v1/chat",
         # PR 1: re-run a decision brief with changed assumptions
         "/api/v1/consultant/runs/{run_id}/recalculate",
+        # PR 2: check a published brief against one selected Google document
+        "/api/v1/consultant/runs/{run_id}/google-docs",
         "/api/v1/runs/{run_id}",
         "/api/v1/runs/{run_id}/events",
         "/api/v1/runs/{run_id}/cancel",
