@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 from sqlalchemy import text
 
-from app.integrations import fakes, jira_reporting
+from app.integrations import fakes, jira_oauth, jira_reporting
 from app.integrations.http import Reply
 from app.integrations.jira_reporting import (
     InvalidReport,
@@ -499,7 +499,7 @@ def test_erasure_failure_at_the_evidence_step_rolls_back(
     assert r.preview(FINANCE, OPEN).status_code == 200
     count = owner_exec(r.db, EVIDENCE, {"u": r.uid(FINANCE)}).scalar_one()
     r.fake.jira_account_status[ACCOUNT] = "closed"
-    real = jira_reporting.delete_jira_evidence
+    real = jira_oauth.delete_jira_evidence
 
     def fail_after_delete(conn: Any, owner: Any, ids: list[Any]) -> int:
         real(conn, owner, ids)
