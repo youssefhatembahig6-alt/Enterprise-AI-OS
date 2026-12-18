@@ -227,11 +227,36 @@ Overdue = open issue whose due date is before the run's as-of date (whole calend
 
 The app stores Atlassian account IDs for longer than 24 hours: the account `/me` verified on each connection, its label, and each administrator-approved mapping. Before the Atlassian app's distribution can be set to sharing, so that employees other than the app's owner can consent, Atlassian requires the Personal Data Reporting API.
 
-- **What runs:** the beat task `report-jira-accounts` (`app.tasks.integrations.report_jira_accounts`) runs hourly. It sends `POST https://api.atlassian.com/app/report-accounts/` with `{"accounts":[{"accountId","updatedAt"}]}`, with at most 90 accounts per request. `updatedAt` is the oldest time the app retrieved that account (`connected_at` or the mapping's `verified_at`). Each account is reported at most once per 7-day cycle (`jira_account_reports`, migration `0039_jira_account_reports`), so most runs send nothing. The call uses the access token of one connected Jira employee in the tenant, refreshed like a read. A 3LO app has no app-level token. Atlassian recommends the app owner's token, so connect the owner's account if you can.
-- **`closed`:** the account's sealed tokens, account ID, label, site list, approved mapping, report row and Jira evidence are erased. The connection becomes `disconnected` (`last_error_code = account_closed`, new generation), so saved briefs that cited it stop opening. An audit event `integration.jira_account_closed` is written per affected employee. **`updated`:** the stored label is dropped. The next connect stores a fresh one.
-- **`429` or an error:** nothing is marked reported. The next hourly run retries. No tokens or account IDs are logged.
-- **Not handled yet:** a `Cycle-Period` response header (Atlassian's documented override of the 7-day cycle) is not read. The default cycle is used.
-- **Roll back:** `alembic downgrade 0038_web_approvals` drops `jira_account_reports` and the tenant lookup function. With the code reverted, reporting stops. Set the Atlassian app back to "Not sharing" first, because a shared app must report.
+- **What runs:** the beat task `report-jira-accounts` (`app.tasks.integrations.report_jira_accounts`) runs hourly.
+  - It sends `POST https://api.atlassian.com/app/report-accounts/` with `{"accounts":[{"accountId","updatedAt"}]}`, with at most 90 accounts per request. `updatedAt` is the oldest time the app retrieved that account (`connected_at` or the mapping's `verified_at`).
+  - Each account is reported at most once per cycle (`jira_account_reports`, migration `0039_jira_account_reports`), so most runs send nothing.
+  - The call uses the access token of one connected Jira employee in the tenant, refreshed like a read. A 3LO app has no app-level token. Atlassian recommends the app owner's token, so connect the owner's account if you can.
+  - Only one run reports at a time: a PostgreSQL advisory lock is held for the run and released if the worker dies.
+  - An account stored in two tenants is sent once per run, and the answer is applied in both.
+- **Cycle:** 7 days by default. Atlassian may return a `Cycle-Period` header that the app must follow instead. The current guide (updated 17 Dec 2026) does not document the header's format.
+  - The app reads it as whole seconds (like `Retry-After`) or an ISO-8601 duration (`P14D`, `PT36H`), on 200 and 204 answers.
+  - Accepted values run from 1 hour to 365 days. The value is stored app-wide in `jira_report_state.cycle_seconds` (`cycle_from_header = true`) and survives restarts.
+  - A missing header keeps the last stored period. An unreadable or out-of-range header is logged (`jira_report_cycle_period_invalid`) and also keeps it.
+- **Answers are validated strictly.** Only `204` (nothing to do) and `200` with `{"accounts":[{"accountId","status"}]}` are accepted. A `200` is refused whole if any of these holds:
+  - the body is not that object
+  - the list is empty
+  - an entry lacks a field
+  - an entry names an account that was not sent
+  - a status is other than `closed`/`updated`
+  - the same account has two different statuses
+
+  Any other success status is refused too. A refused answer marks nothing reported and acts on nothing; the run stops (`jira_report_invalid_answer`) and a later run sends the batch again.
+- **`closed`:** erasure happens in two steps.
+  1. One committed transaction records the request (`jira_account_reports.status = closed`, with the connections holding the account) and cuts access at once: tokens are deleted, and the connection becomes `disconnected` (`last_error_code = account_closed`, new generation). Saved briefs that cited it stop opening from this point.
+  2. One erasure transaction removes the account ID and label, the site list, the approved mapping, the Jira evidence (deleted as each evidence owner, for the per-user row-level policy) and the `closed` row itself, and writes an audit event `integration.jira_account_closed` per affected employee.
+
+  If step 2 fails, all of it rolls back and the `closed` row stays. Every later run finishes pending erasures first, without calling Atlassian and even while a `Retry-After` holds. Repeating an erasure changes nothing.
+- **`updated`:** the stored label is dropped. The next connect stores a fresh one.
+- **Reconnecting with a different Atlassian account** on the same connection deletes the previous account's Jira evidence in the same transaction. The old account ID is no longer stored or reported, so its evidence could not be erased later.
+- **`429`:** nothing is marked reported. `Retry-After` (seconds, or an HTTP date) is stored app-wide in `jira_report_state.not_before`, capped at 7 days, or 1 hour when the header is missing or unreadable. No report is sent before then, across tenants and worker restarts. The first hourly run after it resumes. A `5xx` that sends `Retry-After` is honoured the same way; any `5xx` stops the run. A `401`/`403` skips only that tenant.
+- **No token:** a tenant that stores accounts but has no connected employee is skipped and logged (`jira_report_no_token`, with a count but no IDs). Its accounts are not reported until someone in that tenant connects. This is a compliance gap that the operator must close by connecting an account.
+- No tokens or account IDs are logged.
+- **Roll back:** `alembic downgrade 0038_web_approvals` drops `jira_account_reports`, `jira_report_state` and the tenant lookup function. With the code reverted, reporting stops. Set the Atlassian app back to "Not sharing" first, because a shared app must report. Finish any pending erasure first: check that `SELECT count(*) FROM jira_account_reports WHERE status = 'closed'` returns 0.
 
 ### Live check
 

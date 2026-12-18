@@ -450,6 +450,11 @@ class JiraConnect:
                 {"id": uuid.uuid4(), "t": tenant_id, "u": user_id, "i": account_id, "a": label},
             )
         else:
+            if current.external_identity not in (None, account_id):
+                # Another Atlassian account on the same connection: the previous account's
+                # evidence would outlive its ID (which is no longer stored or reported),
+                # so it cannot be erased if Atlassian later closes that account.
+                delete_jira_evidence(conn, user_id, [current.id])
             conn.execute(
                 text(
                     "UPDATE integration_connections SET state = 'connected',"
@@ -701,3 +706,24 @@ class JiraConnect:
 
 
 __all__ = ["SCOPES", "AtlassianOAuth", "JiraConnect", "JiraUnavailable", "OAuthFailed"]
+
+
+def delete_jira_evidence(conn: Connection, owner_user_id: UUID, connection_ids: list[UUID]) -> int:
+    """Delete the Jira evidence of these connections inside the caller's transaction.
+
+    Evidence rows are personal (a restrictive row-level policy by ``app.user_id``), so
+    the transaction acts as their owner for the delete and then returns to no user."""
+
+    if not connection_ids:
+        return 0
+    conn.execute(text("SELECT set_config('app.user_id', :u, true)"), {"u": str(owner_user_id)})
+    deleted = conn.execute(
+        text(
+            "DELETE FROM integration_evidence WHERE provider = 'jira'"
+            " AND user_id = :u AND connection_id = ANY(CAST(:ids AS uuid[]))"
+        ),
+        {"u": owner_user_id, "ids": [str(i) for i in connection_ids]},
+    ).rowcount
+    # A failed delete aborts the whole transaction, so there is nothing to reset then.
+    conn.execute(text("SELECT set_config('app.user_id', '', true)"))
+    return int(deleted or 0)

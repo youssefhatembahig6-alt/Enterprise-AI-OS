@@ -1462,6 +1462,52 @@ def test_jira_restriction_after_publication_hides_the_stored_brief(
     assert opened["state"] == "revoked" and "url" not in opened
 
 
+def test_closed_atlassian_account_keeps_the_stored_brief_hidden(
+    env: Env, live: Callable[..., None]
+) -> None:
+    """PR #110 review: after Atlassian closes the account (first the committed mark that
+    cuts access, then the erasure), a brief that cited its Jira evidence never opens
+    again, and its evidence links are gone."""
+
+    from app.integrations.jira_reporting import JiraAccountReporter
+
+    live("jira", {"jira.search_issues": ["all-staff"]}, "NT")
+    connect_jira(env, EXEC)
+    stream = env.consult(
+        EXEC,
+        "Should we proceed with Riyadh as planned, phase hiring, or delay?",
+        consultant={**PLAN, "sources": ["jira"]},
+    )
+    brief = brief_of(stream)
+    nt1 = next(e for e in brief["evidence"] if "NT-1" in json.dumps(e))
+    evidence_id = nt1["facts"]["integration_evidence"]
+    token = env.token(EXEC)
+    assert brief_of(replay(env.client, token, str(stream.run_id))) == brief
+    service = env.client.app.state.integrations  # type: ignore[attr-defined]
+    account = owner_exec(
+        env.db,
+        "SELECT external_identity FROM integration_connections WHERE provider = 'jira'",
+    ).scalar_one()
+    tenant = env.db.foundation.tenants["niletech"].id
+    reporter = JiraAccountReporter(service)
+
+    reporter._mark_closed(tenant, account)  # access is cut; the erasure is still pending
+    pending = replay(env.client, token, str(stream.run_id))
+    assert not pending.of("token") and "NT-1" not in pending.raw
+    opened = env.client.get(f"/api/v1/connectors/evidence/{evidence_id}", headers=auth(token))
+    assert opened.json()["state"] == "revoked"
+
+    reporter._erase(tenant, account)
+    erased = replay(env.client, token, str(stream.run_id))
+    assert not erased.of("token") and "NT-1" not in erased.raw
+    gone = env.client.get(f"/api/v1/connectors/evidence/{evidence_id}", headers=auth(token))
+    assert gone.status_code == 404
+    left = owner_exec(
+        env.db, "SELECT count(*) FROM integration_evidence WHERE provider = 'jira'"
+    ).scalar_one()
+    assert left == 0
+
+
 # -- PR 6: public web search (Tavily) ------------------------------------------------------
 
 

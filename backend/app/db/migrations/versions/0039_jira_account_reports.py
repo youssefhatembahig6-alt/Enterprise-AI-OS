@@ -6,9 +6,16 @@ for longer than 24 hours, so Atlassian requires it to report those accounts ever
 (7 days by default) and to erase an account's data when Atlassian says it is closed.
 
 * ``jira_account_reports``: when each stored account was last reported and Atlassian's
-  answer. One row per tenant and account. Tenant row-level security.
+  answer. One row per tenant and account. Tenant row-level security. ``closed`` marks an
+  erasure Atlassian asked for that has not completed yet: the erasure transaction deletes
+  the row with everything else, so a failed erasure is retried by the next run.
+* ``jira_report_state``: one app-wide row (no tenant data): the earliest time the next
+  report may be sent (``Retry-After``) and the cycle period Atlassian last gave in its
+  ``Cycle-Period`` header (7 days until it gives one). App-wide because both apply to
+  the app's client, not to one tenant.
 * ``jira_account_report_tenants()``: the tenants that store at least one Jira account ID
-  (ids only, never content), for the beat task that has no tenant of its own.
+  or have an erasure pending (ids only, never content), for the beat task that has no
+  tenant of its own.
 
 Revision ID: 0039_jira_account_reports
 Revises: 0038_web_approvals
@@ -38,12 +45,25 @@ CREATE TABLE jira_account_reports (
         + """'),
     reported_at     timestamptz NOT NULL,
     status          text NOT NULL CHECK (status IN ('ok', 'updated', 'closed')),
+    -- for 'closed' (erasure pending): the connections that held the account when
+    -- Atlassian answered, so the erasure finds them even after a later change
+    connection_ids  uuid[] NOT NULL DEFAULT '{}',
     PRIMARY KEY (tenant_id, account_id)
 );
 ALTER TABLE jira_account_reports ENABLE ROW LEVEL SECURITY;
 CREATE POLICY tenant_isolation ON jira_account_reports
     USING (tenant_id = app_current_tenant_id())
     WITH CHECK (tenant_id = app_current_tenant_id());
+
+CREATE TABLE jira_report_state (
+    id              boolean PRIMARY KEY DEFAULT true CHECK (id),
+    not_before      timestamptz,
+    cycle_seconds   integer NOT NULL DEFAULT 604800
+                    CHECK (cycle_seconds BETWEEN 3600 AND 31536000),
+    cycle_from_header boolean NOT NULL DEFAULT false,
+    updated_at      timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO jira_report_state (id) VALUES (true);
 
 CREATE FUNCTION jira_account_report_tenants()
     RETURNS TABLE(tenant_id uuid)
@@ -53,14 +73,19 @@ CREATE FUNCTION jira_account_report_tenants()
     UNION
     SELECT m.tenant_id FROM public.integration_identity_mappings m
      WHERE m.provider = 'jira'
+    UNION
+    SELECT r.tenant_id FROM public.jira_account_reports r
+     WHERE r.status = 'closed'
 $$;
 REVOKE ALL ON FUNCTION jira_account_report_tenants() FROM PUBLIC;
 """
     )
     op.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON jira_account_reports TO {app}")
+    op.execute(f"GRANT SELECT, UPDATE ON jira_report_state TO {app}")
     op.execute(f"GRANT EXECUTE ON FUNCTION jira_account_report_tenants() TO {app}")
 
 
 def downgrade() -> None:
     op.execute("DROP FUNCTION jira_account_report_tenants()")
+    op.execute("DROP TABLE jira_report_state")
     op.execute("DROP TABLE jira_account_reports")

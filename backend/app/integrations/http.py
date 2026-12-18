@@ -29,11 +29,30 @@ _SAFE_RETRY = frozenset({502, 503, 504})
 class ProviderError(Exception):
     """A provider call failed. ``code`` is safe to store and show."""
 
-    def __init__(self, code: str, *, status: int | None = None, retry_after: int | None = None):
+    def __init__(
+        self,
+        code: str,
+        *,
+        status: int | None = None,
+        retry_after: int | None = None,
+        retry_after_raw: str | None = None,
+    ):
         super().__init__(code)
         self.code = code
         self.status = status
         self.retry_after = retry_after
+        # The header exactly as sent (429 and 5xx), for callers that must honour a delay
+        # longer than the clamped ``retry_after`` (Atlassian account reporting).
+        self.retry_after_raw = retry_after_raw
+
+
+@dataclass(frozen=True)
+class Reply:
+    """A successful answer with its status and headers (``ProviderHttp.exchange``)."""
+
+    status: int
+    headers: dict[str, str]
+    payload: Any
 
 
 def _local(host: str) -> bool:
@@ -103,6 +122,31 @@ class ProviderHttp:
     ) -> Any:
         if not path.startswith("/") or "//" in path or ".." in path or "?" in path:
             raise ProviderError("bad_path")
+        return self.exchange(
+            method,
+            path,
+            deadline=deadline,
+            headers=headers,
+            params=params,
+            json_body=json_body,
+            retry=retry,
+        ).payload
+
+    def exchange(
+        self,
+        method: str,
+        path: str,
+        *,
+        deadline: Deadline,
+        headers: dict[str, str] | None = None,
+        params: dict[str, Any] | None = None,
+        json_body: Any = None,
+        retry: bool = True,
+    ) -> Reply:
+        """Like ``request``, but also returns the status and the response headers."""
+
+        if not path.startswith("/") or "//" in path or ".." in path or "?" in path:
+            raise ProviderError("bad_path")
         attempts = 1 + (deadline.budget.retries if retry else 0)
         last: ProviderError | None = None
         for attempt in range(attempts):
@@ -123,7 +167,7 @@ class ProviderHttp:
         headers: dict[str, str] | None,
         params: dict[str, Any] | None,
         json_body: Any,
-    ) -> Any:
+    ) -> Reply:
         timeout = deadline.timeout()
         self.calls += 1
         try:
@@ -145,9 +189,13 @@ class ProviderHttp:
                 status = response.status_code
                 if 300 <= status < 400:
                     raise ProviderError("redirect_refused", status=status)
+                raw_retry = response.headers.get("retry-after")
                 if status == 429:
                     raise ProviderError(
-                        "rate_limited", status=status, retry_after=_retry_after(response)
+                        "rate_limited",
+                        status=status,
+                        retry_after=_retry_after(response),
+                        retry_after_raw=raw_retry,
                     )
                 if status in (401, 403):
                     raise ProviderError(
@@ -156,7 +204,12 @@ class ProviderHttp:
                 if status == 404:
                     raise ProviderError("not_found", status=status)
                 if status >= 400:
-                    raise ProviderError("provider_error", status=status)
+                    raise ProviderError(
+                        "provider_error",
+                        status=status,
+                        retry_after_raw=raw_retry if status >= 500 else None,
+                    )
+                reply_headers = {k.lower(): v for k, v in response.headers.items()}
                 body = bytearray()
                 for chunk in response.iter_bytes():
                     body.extend(chunk)
@@ -167,9 +220,10 @@ class ProviderHttp:
         except httpx.HTTPError as exc:
             raise ProviderError("unreachable") from exc
         if status == 204:
-            return None  # No Content (Atlassian account reporting: nothing to do)
+            # No Content (Atlassian account reporting: nothing to do)
+            return Reply(status, reply_headers, None)
         try:
-            return json.loads(bytes(body))
+            return Reply(status, reply_headers, json.loads(bytes(body)))
         except (ValueError, UnicodeDecodeError) as exc:
             raise ProviderError("invalid_response", status=status) from exc
 
