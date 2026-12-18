@@ -20,12 +20,17 @@ from app.tasks.worker import celery_app
 
 logger = logging.getLogger("eaios.tasks.integrations")
 
+# One connection holds the run's advisory lock for the whole run (so two workers never
+# report at once); the run's own transactions need a second one. With one connection
+# every run timed out waiting for the pool (found live on 18 Dec 2026, after deploy).
+POOL_SIZE = 2
+
 
 @celery_app.task(name="app.tasks.integrations.report_jira_accounts")  # type: ignore[misc]
 def report_jira_accounts() -> dict[str, int | bool]:
     configure_logging()
     settings = get_settings()
-    engine = create_app_engine(os.environ["DATABASE_URL"], pool_size=1)
+    engine = create_app_engine(os.environ["DATABASE_URL"], pool_size=POOL_SIZE)
     try:
         outcome = JiraAccountReporter(IntegrationService(engine, settings)).run()
     finally:

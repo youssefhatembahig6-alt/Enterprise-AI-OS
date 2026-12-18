@@ -591,3 +591,23 @@ def test_migration_0039_round_trip() -> None:
             assert owner_exec(harness, table).scalar_one() is False
         migrate(harness, "0039_jira_account_reports")
         assert owner_exec(harness, table).scalar_one() is True
+
+
+def test_the_beat_task_reports_with_its_own_engine(r: J, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The task's own engine and pool (not the app's): the run's lock connection and its
+    work must fit, or every hourly run times out (found live after the first deploy)."""
+
+    from app.integrations.service import IntegrationService
+    from app.tasks import integrations as task
+
+    r.ready(FINANCE)
+    monkeypatch.setenv("DATABASE_URL", r.db.app_url)
+    monkeypatch.setattr(task, "get_settings", lambda: r.service.settings)
+    monkeypatch.setattr(
+        task,
+        "IntegrationService",
+        lambda engine, settings: IntegrationService(engine, settings, transport=r.fake.transport()),
+    )
+    result = task.report_jira_accounts.run()
+    assert result["reported"] == 1 and not result["overlapping"]
+    assert reported(r) == [ACCOUNT]
