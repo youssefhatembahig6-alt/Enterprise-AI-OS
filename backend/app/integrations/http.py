@@ -166,6 +166,8 @@ class ProviderHttp:
             raise ProviderError("timeout") from exc
         except httpx.HTTPError as exc:
             raise ProviderError("unreachable") from exc
+        if status == 204:
+            return None  # No Content (Atlassian account reporting: nothing to do)
         try:
             return json.loads(bytes(body))
         except (ValueError, UnicodeDecodeError) as exc:

@@ -223,6 +223,16 @@ Overdue = open issue whose due date is before the run's as-of date (whole calend
 - Migration `0036_jira_oauth` (requests table, lookup function, `jira` identity mappings), on top of `0035_evidence_verification`. Roll back: `alembic downgrade 0035_evidence_verification` removes Jira approvals and pending requests. Connections and evidence stay but stop reading, because there is no approval. Disconnect first and revoke the app at Atlassian by hand.
 - Allowlist the project: `POST /api/v1/admin/integrations/sources` `{"provider":"jira","external_ref":"NT","label":"Riyadh expansion","allowed_groups":["all-staff"]}`.
 
+### Personal data reporting (Atlassian requirement for sharing the app)
+
+The app stores Atlassian account IDs for longer than 24 hours: the account `/me` verified on each connection, its label, and each administrator-approved mapping. Before the Atlassian app's distribution can be set to sharing, so that employees other than the app's owner can consent, Atlassian requires the Personal Data Reporting API.
+
+- **What runs:** the beat task `report-jira-accounts` (`app.tasks.integrations.report_jira_accounts`) runs hourly. It sends `POST https://api.atlassian.com/app/report-accounts/` with `{"accounts":[{"accountId","updatedAt"}]}`, with at most 90 accounts per request. `updatedAt` is the oldest time the app retrieved that account (`connected_at` or the mapping's `verified_at`). Each account is reported at most once per 7-day cycle (`jira_account_reports`, migration `0039_jira_account_reports`), so most runs send nothing. The call uses the access token of one connected Jira employee in the tenant, refreshed like a read. A 3LO app has no app-level token. Atlassian recommends the app owner's token, so connect the owner's account if you can.
+- **`closed`:** the account's sealed tokens, account ID, label, site list, approved mapping, report row and Jira evidence are erased. The connection becomes `disconnected` (`last_error_code = account_closed`, new generation), so saved briefs that cited it stop opening. An audit event `integration.jira_account_closed` is written per affected employee. **`updated`:** the stored label is dropped. The next connect stores a fresh one.
+- **`429` or an error:** nothing is marked reported. The next hourly run retries. No tokens or account IDs are logged.
+- **Not handled yet:** a `Cycle-Period` response header (Atlassian's documented override of the 7-day cycle) is not read. The default cycle is used.
+- **Roll back:** `alembic downgrade 0038_web_approvals` drops `jira_account_reports` and the tenant lookup function. With the code reverted, reporting stops. Set the Atlassian app back to "Not sharing" first, because a shared app must report.
+
 ### Live check
 
 Pending: it needs a person to approve the consent page in a browser with the test Atlassian account. Offline, the live code path is tested against Atlassian doubles (`tests/integration/test_jira_oauth.py`).

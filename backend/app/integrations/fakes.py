@@ -377,6 +377,10 @@ class FakeProviders:
     jira_scope: str = JIRA_SCOPES
     jira_me: dict[str, str] = field(default_factory=dict)
     jira_token_calls: int = 0
+    # Personal Data Reporting double: account ID -> "closed" / "updated" (others: no
+    # action), and every batch of account entries the app reported.
+    jira_account_status: dict[str, str] = field(default_factory=dict)
+    jira_reports: list[list[dict[str, Any]]] = field(default_factory=list)
     slack_members: dict[str, set[str]] = field(
         default_factory=lambda: {
             SLACK_CHANNEL: {SLACK_MEMBER, SLACK_OTHER_MEMBER, SLACK_BOT_USER},
@@ -534,6 +538,17 @@ class FakeProviders:
         if not account:
             return httpx.Response(401)
         path = request.url.path
+        if path == "/app/report-accounts/" and request.method == "POST":
+            sent = json.loads(request.content or b"{}").get("accounts") or []
+            if not isinstance(sent, list) or not 1 <= len(sent) <= 90:
+                return httpx.Response(400, json={"errorType": "x", "errorMessage": "bad"})
+            self.jira_reports.append(sent)
+            act = [
+                {"accountId": e["accountId"], "status": self.jira_account_status[e["accountId"]]}
+                for e in sent
+                if e.get("accountId") in self.jira_account_status
+            ]
+            return httpx.Response(200, json={"accounts": act}) if act else httpx.Response(204)
         if path == "/me":
             who = self.jira_me.get(account, account)
             return httpx.Response(200, json={"account_id": who, "name": "Synthetic user"})
