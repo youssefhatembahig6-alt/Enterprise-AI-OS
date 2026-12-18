@@ -787,6 +787,103 @@ def test_screen_allows_plain_public_questions_in_any_script(query: str) -> None:
     assert not unsafe_query(query, SCREEN_NAMES), query
 
 
+# D1: the tenant name written in Arabic letters, with spacing, punctuation, diacritics,
+# tatweel, invisible characters, prefixes, Persian letters and common spelling variants.
+@pytest.mark.parametrize(
+    "query",
+    [
+        "\u0646\u0627\u064a\u0644\u062a\u0643",  # نايلتك
+        "\u0646\u0627\u064a\u0644 \u062a\u0643 \u0633\u0648\u0644\u064a\u0648\u0634\u0646\u0632",  # نايل تك سوليوشنز
+        "\u0646\u0627\u064a\u0644 \u062a\u0643 \u0633\u0648\u0644\u0648\u0634\u0646",  # نايل تك سولوشن
+        "\u0646\u0627\u064a\u0644 \u062a\u0643",  # نايل تك
+        "\u0646\u064a\u0644\u062a\u0643",  # نيلتك
+        "\u0646\u0627\u064a\u0644\u062a\u064a\u0643",  # نايلتيك
+        "\u0646\u0627\u064a\u0644 \u062a\u064a\u0643",  # نايل تيك
+        "\u0646\u0627\u064a\u0644\u062a\u0634",  # نايلتش ("ch" as sh)
+        "\u0646\u0627 \u064a\u0644 \u062a\u0643",  # split letters
+        "\u0646\u0627\u064a\u0644-\u062a\u0643",  # hyphen
+        "\u0646\u0627\u064a\u0644.\u062a\u0643",  # dot
+        "\u0646\u0627\u064a\u0644\u060c\u062a\u0643",  # Arabic comma
+        "\u0646\u064e\u0627\u064a\u0652\u0644\u0652\u062a\u0650\u0643",  # diacritics
+        "\u0646\u0627\u064a\u0640\u0640\u0640\u0644\u062a\u0643",  # tatweel
+        "\u0646\u0627\u064a\u200b\u0644\u062a\u0643",  # zero-width space
+        "\u0646\u0627\u064a\u0644\u062a\u06a9",  # Persian kaf
+        "\u0627\u0644\u0646\u0627\u064a\u0644\u062a\u0643",  # article
+        "\u0648\u0646\u0627\u064a\u0644\u062a\u0643",  # "and"
+        "\u0628\u0646\u0627\u064a\u0644 \u062a\u0643",  # "with"
+        "\u0646\u0627\u064a\u0644 tech",  # mixed scripts
+        "Nile \u062a\u0643",
+        "\u0634\u0631\u0643\u0629 \u0646\u0627\u064a\u0644 \u062a\u0643 \u0641\u064a \u0627\u0644\u0631\u064a\u0627\u0636",  # شركة نايل تك في الرياض
+        "\u0641\u0627\u064a\u0646\u0627\u0646\u0633 \u0631\u064a\u062f\u0631",  # فاينانس ريدر (staff name)
+    ],
+)
+def test_screen_blocks_arabic_renderings_of_latin_private_names(query: str) -> None:
+    assert unsafe_query(query, SCREEN_NAMES), query
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "\u0645\u062a\u0637\u0644\u0628\u0627\u062a \u0627\u0644\u0633\u062c\u0644 \u0627\u0644\u062a\u062c\u0627\u0631\u064a \u0644\u0644\u0634\u0631\u0643\u0627\u062a \u0627\u0644\u0623\u062c\u0646\u0628\u064a\u0629",
+        "\u0646\u0644\u062a\u0642\u064a \u0641\u064a \u0627\u0644\u0631\u064a\u0627\u0636",  # نلتقي: n-l-t-q, not k
+        "\u0646\u0647\u0631 \u0627\u0644\u0646\u064a\u0644 \u0648\u0627\u0644\u062a\u0643\u0646\u0648\u0644\u0648\u062c\u064a\u0627",  # نهر النيل والتكنولوجيا
+        "\u0627\u0644\u0646\u064a\u0644",  # النيل (the river) alone
+        "\u062a\u0642\u0646\u064a\u0629 \u0627\u0644\u0645\u0639\u0644\u0648\u0645\u0627\u062a \u0641\u064a \u0627\u0644\u0631\u064a\u0627\u0636",
+        "\u062d\u0644\u0648\u0644 \u062a\u0642\u0646\u064a\u0629 \u0644\u0644\u0634\u0631\u0643\u0627\u062a",
+        "\u0634\u0631\u0643\u0627\u062a \u0627\u0644\u062a\u0642\u0646\u064a\u0629 \u0627\u0644\u0646\u0627\u0634\u0626\u0629",
+        "\u062a\u0623\u0634\u064a\u0631\u0629 \u0627\u0644\u0639\u0645\u0644 \u0641\u064a \u0627\u0644\u0633\u0639\u0648\u062f\u064a\u0629",
+        "\u0627\u0644\u062a\u062d\u0648\u0644 \u0625\u0644\u0649 \u0627\u0644\u0633\u062d\u0627\u0628\u0629 \u0644\u0644\u0634\u0631\u0643\u0627\u062a",
+        "nelly tech blog",  # Latin-only text keeps the exact-match screen
+    ],
+)
+def test_screen_allows_plain_arabic_questions(query: str) -> None:
+    assert not unsafe_query(query, SCREEN_NAMES), query
+
+
+# Codex review of PR #111: stacked proclitics (conjunction + preposition + article).
+@pytest.mark.parametrize(
+    "query",
+    [
+        "\u0648\u0628\u0646\u0627\u064a\u0644\u062a\u0643",  # وبنايلتك
+        "\u0648\u0628\u0627\u0644\u0646\u0627\u064a\u0644\u062a\u0643",  # وبالنايلتك
+        "\u0648\u0644\u0644\u0646\u0627\u064a\u0644\u062a\u0643",  # وللنايلتك
+        "\u0641\u0628\u0646\u0627\u064a\u0644\u062a\u0643",  # فبنايلتك
+        "\u0641\u0627\u0644\u0646\u0627\u064a\u0644\u062a\u0643",  # فالنايلتك
+        "\u0643\u0627\u0644\u0646\u0627\u064a\u0644\u062a\u0643",  # كالنايلتك
+        "\u0648\u0643\u0627\u0644\u0646\u0627\u064a\u0644\u062a\u0643",  # وكالنايلتك
+        "\u0641\u0644\u0644\u0646\u0627\u064a\u0644\u062a\u0643",  # فللنايلتك
+        "\u0644\u0644\u0646\u0627\u064a\u0644\u062a\u0643",  # للنايلتك
+        "\u0628\u0627\u0644\u0646\u0627\u064a\u0644\u062a\u0643",  # بالنايلتك
+        "\u0648\u0628\u0646\u0627\u064a\u0644 \u062a\u0643",  # وبنايل تك
+        "\u0648\u0627\u0644\u0646\u0627\u064a\u0644 \u062a\u0643 \u0633\u0648\u0644\u064a\u0648\u0634\u0646\u0632",  # والنايل تك سوليوشنز
+    ],
+)
+def test_screen_blocks_stacked_arabic_prefixes(query: str) -> None:
+    assert unsafe_query(query, SCREEN_NAMES), query
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "\u0648\u0628\u0627\u0644\u062a\u0643\u0646\u0648\u0644\u0648\u062c\u064a\u0627",  # وبالتكنولوجيا
+        "\u0648\u0644\u0644\u062a\u0642\u0646\u064a\u0629",  # وللتقنية
+        "\u0628\u0627\u0644\u0646\u064a\u0644",  # بالنيل
+        "\u0648\u0628\u0627\u0644\u0646\u064a\u0644\u064a\u0646",  # وبالنيلين
+        "\u0641\u0627\u0644\u062a\u0643\u0627\u0644\u064a\u0641",  # فالتكاليف
+        "\u0648\u0627\u0644\u0645\u0643\u062a\u0628 \u0641\u064a \u0627\u0644\u0631\u064a\u0627\u0636",  # والمكتب في الرياض
+        "\u0648\u0644\u0644\u0634\u0631\u0643\u0627\u062a \u0627\u0644\u0623\u062c\u0646\u0628\u064a\u0629 \u0641\u064a \u0627\u0644\u0633\u0639\u0648\u062f\u064a\u0629",  # وللشركات الأجنبية في السعودية
+        "\u0641\u0628\u0627\u0644\u062a\u0627\u0644\u064a \u0646\u062d\u062a\u0627\u062c \u062a\u0631\u062e\u064a\u0635\u0627",  # فبالتالي نحتاج ترخيصا
+    ],
+)
+def test_stacked_prefixes_do_not_refuse_ordinary_words(query: str) -> None:
+    assert not unsafe_query(query, SCREEN_NAMES), query
+
+
+def test_short_latin_names_are_not_matched_in_arabic() -> None:
+    # "ACM" has a three-letter skeleton: too short to refuse Arabic words like "أكم".
+    assert not unsafe_query("\u0623\u0643\u0645 \u0627\u0644\u0631\u064a\u0627\u0636", ["ACM"])
+
+
 def test_private_names_include_single_letters_and_underscore_delimited_words() -> None:
     assert unsafe_query("X office", ["X"])
     assert unsafe_query("ACM_riyadh office", ["ACM"])
@@ -980,3 +1077,12 @@ def test_odoo_server_page_cap_is_never_mistaken_for_a_complete_read() -> None:
     result = odoo_read(fake, "odoo.read_invoices", page=80, limit=80)
     assert result.outcome is Outcome.TRUNCATED
     assert result.completeness is Completeness.PARTIAL
+
+
+def test_windows_with_arabic_function_words_are_not_compared() -> None:
+    # A synthetic customer whose skeleton (b-l-d-f-l) equals that of the ordinary phrase
+    # "wa-bil-idafa ila" ("in addition to"): the phrase stays allowed, the name does not.
+    names = ["Bold Fil"]
+    phrase = "وبالإضافة إلى ذلك"
+    assert not unsafe_query(phrase, names)
+    assert unsafe_query("بولد فيل", names)  # بولد فيل

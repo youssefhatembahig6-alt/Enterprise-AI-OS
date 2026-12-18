@@ -722,6 +722,36 @@ def test_web_search_canaries_never_leave_the_server(h: H) -> None:
         owner_exec(h.db, "DELETE FROM sales_customers WHERE name = 'Canary Trading Company'")
 
 
+# D1 (18 Dec 2026, live): «نايلتك» was approved while "NileTech" was refused.
+ARABIC_TENANT_NAMES = (
+    "\u0646\u0627\u064a\u0644\u062a\u0643",  # نايلتك
+    "\u0646\u0627\u064a\u0644 \u062a\u0643 \u0633\u0648\u0644\u064a\u0648\u0634\u0646\u0632",  # نايل تك سوليوشنز
+    "\u062e\u0637\u0648\u0627\u062a \u062a\u0633\u062c\u064a\u0644 \u0646\u064a\u0644 \u062a\u0643",  # خطوات تسجيل نيل تك
+    "\u0627\u0644\u0646\u0627\u064a\u0644\u062a\u064a\u0643 \u0641\u064a \u0627\u0644\u0631\u064a\u0627\u0636",  # النايلتيك في الرياض
+    "\u0648\u0628\u0646\u0627\u064a\u0644\u062a\u0643",  # وبنايلتك (Codex review: stacked prefixes)
+    "\u0648\u0628\u0627\u0644\u0646\u0627\u064a\u0644\u062a\u0643",  # وبالنايلتك (Codex review: stacked prefixes)
+    "\u0648\u0644\u0644\u0646\u0627\u064a\u0644\u062a\u0643",  # وللنايلتك (Codex review: stacked prefixes)
+)
+
+
+def test_arabic_spellings_of_the_tenant_name_never_reach_tavily(h: H) -> None:
+    """Refused at approval and at the search itself; Tavily (the double) sees nothing.
+    A plain Arabic public question is still approved and sent exactly once."""
+
+    h.enable("web_search")
+    assert h.post(OPERATOR, "/web_search/test").json()["ok"] is True
+    h.policy("web.search", ["all-staff"])
+    public = "\u062e\u0637\u0648\u0627\u062a \u062a\u0633\u062c\u064a\u0644 \u0634\u0631\u0643\u0629 \u0623\u062c\u0646\u0628\u064a\u0629 \u0641\u064a \u0627\u0644\u0633\u0639\u0648\u062f\u064a\u0629"
+    approval = h.approval(FINANCE, public)
+    for q in ARABIC_TENANT_NAMES:
+        assert code(h.approve(FINANCE, q)) == "query_unsafe", q
+        assert code(h.web(FINANCE, q, approval)) == "query_unsafe", q
+    assert not h.fake.requests and not h.fake.web_queries
+    ok = h.web(FINANCE, public, approval)
+    assert ok.status_code == 200 and ok.json()["outcome"] == "ok"
+    assert h.fake.web_queries == [public]
+
+
 def test_web_search_tenant_daily_quota(h: H, monkeypatch: pytest.MonkeyPatch) -> None:
     h.enable("web_search")
     assert h.post(OPERATOR, "/web_search/test").json()["ok"] is True
