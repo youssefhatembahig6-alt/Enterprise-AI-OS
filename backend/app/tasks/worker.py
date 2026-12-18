@@ -35,6 +35,7 @@ celery_app = Celery(
         "app.tasks.documents",
         "app.tasks.connectors",
         "app.tasks.actions",
+        "app.tasks.integrations",
     ],
 )
 celery_app.conf.update(
@@ -81,6 +82,12 @@ celery_app.conf.update(
         "process-due-actions": {
             "task": "app.tasks.actions.process_due_actions",
             "schedule": 30.0,
+        },
+        # Atlassian Personal Data Reporting: hourly check; each stored Jira account ID is
+        # reported at most once per 7-day cycle (app.integrations.jira_reporting).
+        "report-jira-accounts": {
+            "task": "app.tasks.integrations.report_jira_accounts",
+            "schedule": 3600.0,
         },
     },
 )
