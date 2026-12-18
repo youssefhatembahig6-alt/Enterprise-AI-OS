@@ -23,11 +23,12 @@ Arabic letters (D1, 18 Dec 2026: the Arabic spelling of "NileTech" passed while 
 Latin one was refused). Both sides are reduced to a consonant skeleton: vowels and the
 long-vowel letters (alef, waw, yaa) dropped; sound-alike letters merged (seen, sad,
 thaa, zay, thal and zaa with s/z; taa and tah with t; kaf with k, Latin "ch" read as k
-or sheen); Arabic prefixes (wa-, fa-, bi-, li-, ka-, the article) removed; doubled
-letters collapsed. A window of adjacent query words that contains Arabic script and
-whose joined skeleton equals a name's skeleton is refused. Only names with a skeleton
-of at least four consonants are matched this way, so short names do not refuse
-ordinary Arabic words.
+or sheen); Arabic proclitics removed in their fixed order (at most one conjunction
+wa-/fa-, one preposition bi-/ka-/li-, and the article al-, also stacked: wa-bi-al-,
+wa-lil-); doubled letters collapsed. A window of adjacent query words that contains
+Arabic script and whose joined skeleton equals a name's skeleton is refused. Only
+names with a skeleton of at least four consonants are matched this way, so short
+names do not refuse ordinary Arabic words.
 """
 
 from __future__ import annotations
@@ -228,15 +229,80 @@ _AR_KEYS = {
 }  # fmt: skip
 _AR_LETTER = re.compile(r"[\u0600-\u06ff]")
 _SCRIPT_RUN = re.compile(r"[\u0600-\u06ff]+|[a-z]+")
-# Proclitics written joined to the next word: wa-, fa-, bi-, li-, ka- and the article.
-_AR_PREFIXES = tuple(
-    sorted(
-        ("\u0648\u0627\u0644", "\u0628\u0627\u0644", "\u0641\u0627\u0644", "\u0643\u0627\u0644",
-         "\u0644\u0644", "\u0627\u0644", "\u0648", "\u0641", "\u0628", "\u0644", "\u0643"),
-        key=len,
-        reverse=True,
-    )
-)  # fmt: skip
+# Proclitics written joined to the next word, in their fixed order: at most one
+# conjunction (wa-, fa-), then at most one preposition (bi-, ka-, li-), then at most the
+# article (al-). li- followed by al- is written lam-lam ("lil-"). Every combination of
+# that order is a prefix (wa-bi-al-, fa-lil-, ka-al-, ...); nothing longer is stripped.
+_AR_CONJUNCTIONS = ("", "\u0648", "\u0641")
+_AR_PREPOSITIONS = ("", "\u0628", "\u0643", "\u0644")
+_AR_ARTICLE = "\u0627\u0644"
+
+
+def _arabic_prefixes() -> tuple[str, ...]:
+    found: set[str] = set()
+    for conj in _AR_CONJUNCTIONS:
+        for prep in _AR_PREPOSITIONS:
+            for art in ("", _AR_ARTICLE):
+                if prep == "\u0644" and art:
+                    found.add(conj + "\u0644\u0644")  # li- + al- = lil-
+                else:
+                    found.add(conj + prep + art)
+    found.discard("")
+    return tuple(sorted(found, key=len, reverse=True))
+
+
+_AR_PREFIXES = _arabic_prefixes()
+_AR_STEM_MIN = 2
+# Arabic function words (normalized: alef/yaa unified). A Latin name rendered in Arabic
+# never contains one as a separate word, so a window that does is not compared: this
+# keeps "wa-bil-idafa ila" and similar phrases from matching a name by chance.
+_AR_FUNCTION_WORDS = frozenset(
+    {
+        "\u0627\u0644\u064a",  # الي
+        "\u0627\u0644\u0649",  # الى
+        "\u0641\u064a",  # في
+        "\u0645\u0646",  # من
+        "\u0639\u0644\u064a",  # علي
+        "\u0639\u0646",  # عن
+        "\u0645\u0639",  # مع
+        "\u0627\u0648",  # او
+        "\u062b\u0645",  # ثم
+        "\u0627\u0646",  # ان
+        "\u0647\u0644",  # هل
+        "\u0645\u0627",  # ما
+        "\u0644\u0627",  # لا
+        "\u0644\u0645",  # لم
+        "\u0644\u0646",  # لن
+        "\u0642\u062f",  # قد
+        "\u0647\u0630\u0627",  # هذا
+        "\u0647\u0630\u0647",  # هذه
+        "\u0630\u0644\u0643",  # ذلك
+        "\u062a\u0644\u0643",  # تلك
+        "\u0627\u0644\u062a\u064a",  # التي
+        "\u0627\u0644\u0630\u064a",  # الذي
+        "\u0627\u0644\u0630\u064a\u0646",  # الذين
+        "\u0643\u0644",  # كل
+        "\u0628\u0639\u062f",  # بعد
+        "\u0642\u0628\u0644",  # قبل
+        "\u062d\u062a\u064a",  # حتي
+        "\u0639\u0646\u062f",  # عند
+        "\u0628\u064a\u0646",  # بين
+        "\u062d\u0648\u0644",  # حول
+        "\u0644\u062f\u064a",  # لدي
+        "\u0644\u0643\u0646",  # لكن
+        "\u0627\u0630\u0627",  # اذا
+        "\u0643\u0645\u0627",  # كما
+        "\u063a\u064a\u0631",  # غير
+        "\u0645\u0646\u0630",  # منذ
+        "\u062e\u0644\u0627\u0644",  # خلال
+        "\u0646\u062d\u0648",  # نحو
+        "\u0647\u0648",  # هو
+        "\u0647\u064a",  # هي
+        "\u0647\u0645",  # هم
+        "\u0646\u062d\u0646",  # نحن
+        "\u0627\u0646\u0627",  # انا
+    }
+)
 # Latin spellings to the same keys, longest first; several keys where Arabic writers
 # differ ("ch" as k or sh, "g" as g or j, "th" as t or s).
 _LATIN_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -315,7 +381,7 @@ def _latin_name_skeletons(names: list[str]) -> set[str]:
 def _first_word_forms(token: str) -> set[str]:
     forms = {token}
     for prefix in _AR_PREFIXES:
-        if token.startswith(prefix) and len(token) - len(prefix) >= 2:
+        if token.startswith(prefix) and len(token) - len(prefix) >= _AR_STEM_MIN:
             forms.add(token[len(prefix) :])
     return forms
 
@@ -330,6 +396,8 @@ def _arabic_rendering(tokens: tuple[str, ...], skeletons: set[str]) -> bool:
                 break
             if not any(_AR_LETTER.search(t) for t in window):
                 continue  # Latin-only windows: the exact screen above applies
+            if any(t in _AR_FUNCTION_WORDS for t in window):
+                continue  # a rendered name never contains a separate function word
             rest = [_token_keys(t) for t in window[1:]]
             for first in _first_word_forms(window[0]):
                 found = _collapse(_product([_token_keys(first), *rest]))
