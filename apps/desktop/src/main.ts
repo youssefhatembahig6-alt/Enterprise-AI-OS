@@ -15,6 +15,7 @@
  */
 
 import { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, session, shell, type MessageBoxOptions } from "electron";
+import { evidenceLink } from "./evidenceLink";
 import { consentUrlAllowed } from "./googleConsent";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -129,6 +130,13 @@ function broadcast(status: unknown): void {
 const ALLOW_FAKE_GOOGLE = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(API_BASE);
 
 function registerGoogleConsent(): void {
+  ipcMain.handle("eaios:open-evidence", async (event, raw: unknown) => {
+    if (!window || event.senderFrame !== window.webContents.mainFrame) return false;
+    const url = evidenceLink(raw);
+    if (!url) return false;
+    await shell.openExternal(url);
+    return true;
+  });
   ipcMain.handle("eaios:open-google-consent", async (_e, raw: unknown) => {
     const url = consentUrlAllowed(raw, ALLOW_FAKE_GOOGLE);
     if (!url) return false;

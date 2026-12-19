@@ -539,7 +539,8 @@ def test_reconnect_with_another_account_drops_the_old_accounts_evidence(r: J) ->
     assert connection_of(r, FINANCE).external_identity == OTHER_ACCOUNT
 
 
-def test_same_account_in_two_tenants_is_reported_once_per_run(r: J) -> None:
+@pytest.mark.parametrize("already_reported", [False, True])
+def test_same_account_in_two_tenants_is_reported_once_per_run(r: J, already_reported: bool) -> None:
     r.ready(FINANCE)
     assert r.preview(FINANCE, OPEN).status_code == 200
     other_conn, _ = _clone_into_other_tenant(r)
@@ -549,6 +550,13 @@ def test_same_account_in_two_tenants_is_reported_once_per_run(r: J) -> None:
         " WHERE id = :c",
         {"a": ACCOUNT, "c": other_conn},
     )
+    if already_reported:
+        owner_exec(
+            r.db,
+            "INSERT INTO jira_account_reports(tenant_id,account_id,status,reported_at)"
+            " SELECT tenant_id,external_identity,'ok',:dt FROM integration_connections WHERE id=:c",
+            {"c": other_conn, "dt": r.service.clock()},
+        )
     r.fake.jira_account_status[ACCOUNT] = "closed"
     outcome = run(r)
     assert reported(r) == [ACCOUNT]  # sent once, by the tenant with a token

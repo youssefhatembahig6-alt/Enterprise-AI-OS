@@ -315,7 +315,11 @@ def total(cid: str, parts: tuple[Input, ...], label: str, label_ar: str) -> Calc
 def days_past(cid: str, due: date, as_of: date, what: str, what_ar: str, ref: str) -> Calculation:
     """Whole calendar days from a due date to the as-of date (positive: overdue)."""
 
-    days = Decimal((as_of - due).days)
+    count = (as_of - due).days
+    days = Decimal(count)
+    duration = {1: "يومًا واحدًا", 2: "يومين"}.get(
+        count, f"{count} أيام" if 3 <= count % 100 <= 10 else f"{count} يومًا"
+    )
     return Calculation(
         cid,
         "days_past_due",
@@ -327,5 +331,5 @@ def days_past(cid: str, due: date, as_of: date, what: str, what_ar: str, ref: st
         ),
         days,
         "count",
-        label_ar=f"{what_ar} متأخرة {days} يومًا عن تاريخ الاستحقاق ({due.isoformat()})",
+        label_ar=f"{what_ar} متأخرة {duration} عن تاريخ الاستحقاق ({due.isoformat()})",
     )

@@ -800,6 +800,41 @@ def table_neighbours(conn: Connection, tables: list[ChunkRow]) -> list[ChunkRow]
     return out
 
 
+def budget_passages(conn: Connection, passages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Recover budget lines missed by top-k search, only in the exact authorized versions."""
+    result: list[dict[str, Any]] = []
+    seen = {str(p["point_id"]) for p in passages}
+    documents = {p["document_id"]: p for p in passages}
+    for doc, passage in documents.items():
+        rows = conn.execute(
+            text(
+                "SELECT point_id, char_start, char_end, page, heading_path,"
+                " substr(text, char_length(coalesce(prefix, '')) + 1) AS body"
+                " FROM document_chunks WHERE document_id = :doc AND version = :version"
+                " AND generation = :generation AND text ILIKE '%budget%' ORDER BY ordinal LIMIT 16"
+            ),
+            {
+                "doc": UUID(str(doc)),
+                "version": passage["version"],
+                "generation": passage["generation"],
+            },
+        ).all()
+        for row in rows:
+            if str(row.point_id) not in seen:
+                result.append(
+                    {
+                        **passage,
+                        "point_id": str(row.point_id),
+                        "char_start": row.char_start,
+                        "char_end": row.char_end,
+                        "page": row.page,
+                        "heading_path": list(row.heading_path or []),
+                        "span_text": row.body,
+                    }
+                )
+    return result
+
+
 def document_heads(
     conn: Connection, generations: list[tuple[UUID, int]], chunks: int = 2
 ) -> dict[UUID, str]:

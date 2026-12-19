@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from collections import Counter
 from collections.abc import Callable, Sequence
 from datetime import date
@@ -190,6 +191,10 @@ def check_arabic(english: str, arabic: str) -> str | None:
 
     kept = {w.lower() for w in re.findall(r"[^\W\d_]+", english)}  # copied names are fine
     rest = re.sub(r"[^\W\d_]+", lambda m: " " if m.group(0).lower() in kept else m.group(0), arabic)
+    if any(
+        c.isalpha() and not unicodedata.name(c, "").startswith(("ARABIC", "LATIN")) for c in rest
+    ):
+        return "unexpected_script"
     letters, latin = _letters(rest)
     if letters == 0 or latin > letters:
         return "not_arabic"

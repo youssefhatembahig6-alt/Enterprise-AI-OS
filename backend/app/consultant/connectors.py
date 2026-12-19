@@ -484,6 +484,8 @@ def _jira(
         JiraSearchRequest(projects=tuple(projects[:MAX_JIRA_PROJECTS]), limit=50),
     )
     outcome = str(result["outcome"])
+    if len(projects) > MAX_JIRA_PROJECTS and outcome in ("ok", "empty"):
+        outcome = "truncated"
     if outcome not in ("ok", "truncated"):
         return _state([outcome])
     by_key: dict[str, Item] = {}
@@ -504,9 +506,9 @@ def _jira(
     if outcome == "truncated":
         out.signals.append(
             Signal(
-                "Jira returned only part of the matching issues; issues not shown may change "
+                "Only part of the Jira scope was checked; issues not shown may change "
                 "this picture.",
-                "أعاد Jira جزءًا فقط من المهام المطابقة، وقد تغيّر المهام غير المعروضة هذه الصورة.",
+                "تم فحص جزء فقط من نطاق Jira، وقد تغيّر المهام غير المعروضة هذه الصورة.",
                 "rule_judgment",
                 [],
                 where="risks",

@@ -286,6 +286,16 @@ def topics(text: str) -> list[str]:
 
 
 def _type(text: str) -> str:
+    # Describing approved evidence or weighing a project is not discount approval.
+    text = re.sub(
+        r"\bapproved\s+(?:documents?|records?|sources?|plans?|evidence)\b", "", text, flags=re.I
+    )
+    if not re.search(
+        r"\b(?:policy|policies|discount|free months?|permitted|allowed)\b", text, re.I
+    ):
+        text = re.sub(
+            r"\bapprove\s+(?=.{0,60}\b(?:expansion|project|rollout|launch)\b)", "", text, flags=re.I
+        )
     for name, pattern in TYPES:
         if pattern.search(text):
             return name
@@ -296,7 +306,10 @@ def _needs(kind: str, text: str, alternatives: list[str], has_costs: bool) -> li
     """What the decision needs before an option can be preferred."""
 
     if kind == "policy":
-        return ["applicable company policy", "cost and margin of the deal"]
+        required = ["applicable company policy"]
+        if re.search(r"\b(?:discounts?|free months?)\b", text, re.I):
+            required.append("cost and margin of the deal")
+        return required
     if kind == "historical":
         return ["verified sales figures for the periods compared"]
     needs = []

@@ -49,7 +49,7 @@ from app.consultant import judge as jd
 from app.consultant import store as requests_store
 from app.consultant.calc import Input, percent_change
 from app.consultant.decide import Draft, SalesFact, decide
-from app.consultant.evidence import Conflict, Item, from_passages, reconcile
+from app.consultant.evidence import Conflict, Item, from_passages, reconcile, title_subject
 from app.consultant.schemas import ConsultantInput
 from app.consultant.understand import (
     FRAME_SCHEMA,
@@ -59,7 +59,7 @@ from app.consultant.understand import (
     merge_model_frame,
     read_frame,
 )
-from app.documents.store import document_heads
+from app.documents.store import budget_passages, document_heads
 from app.integrations.policy import evidence_still_allowed
 from app.reporting import analysis as an
 from app.reporting import store as runs
@@ -87,7 +87,7 @@ logger = logging.getLogger("eaios.consultant")
 
 FRAME_MAX_TOKENS = 250
 PUBLISHED_LABEL = "Published the decision brief"
-_POLICY_WORDS = ("policy", "approval", "approve", "discount", "allowed", "permitted", "rule")
+_POLICY_WORDS = ("policy", "approval", "discount", "allowed", "permitted", "rule")
 
 
 class ConsultState(TypedDict, total=False):
@@ -347,6 +347,15 @@ class ConsultantWorkflow(ReportWorkflow):
                 step = Step.CONSULT_POLICIES if kind == "policies" else Step.CONSULT_EVIDENCE
                 started = time.monotonic()
                 passages = self._documents(state, query)
+                if kind == "documents" and frame.decision_type in ("financial", "strategic"):
+                    related = [
+                        p
+                        for p in passages
+                        if title_subject(str(p["title"]), list(frame.topics), ignore)
+                    ]
+                    if related:
+                        with self._tx(state) as conn:
+                            passages = [*passages, *budget_passages(conn, related)]
                 heads = self._heads(state, passages)
                 found = from_passages(
                     passages,
@@ -678,7 +687,7 @@ class ConsultantWorkflow(ReportWorkflow):
             return {}
         templates = state.get("templates") or {}
         names_en = briefs.translatable_names(state["draft"], state["frame"], templates)
-        model_paths = state.get("model_paths") or {}
+        model_paths = {"objective": brief["objective"], **(state.get("model_paths") or {})}
         texts = [*names_en, *model_paths.values()]
         if not texts:
             return {}
@@ -692,7 +701,11 @@ class ConsultantWorkflow(ReportWorkflow):
             self._stats_for(state)["arabic"] = "rules_only"
             return {}
         names: dict[str, str] = {}
-        for english, ar in zip(names_en, arabic[: len(names_en)], strict=True):
+        for english, translated in zip(names_en, arabic[: len(names_en)], strict=True):
+            ar = translated
+            # A hiring phase and hiring in phases are different decisions.
+            if english.casefold() in {"phase hiring", "phased hiring", "phase recruitment"}:
+                ar = "التوظيف على مراحل"
             if guard.translation_problems(english, ar) or guard.figures(ar) or "«" in ar:
                 self._stat(state, "rejections", {"stage": "translate_name"})
                 continue

@@ -277,6 +277,7 @@ def test_b2_riyadh_in_egyptian_arabic_reaches_the_same_decision(
     model(translator(Q_EN))
     brief = riyadh(Q_AR)
     arabic(brief)
+    assert "التوظيف على مراحل" in brief["arabic"]["recommendation/text"]
     assert decision(brief) == decision(english)
     assert brief["conflicts"] == english["conflicts"]
     no_unsafe_claims(brief)

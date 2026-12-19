@@ -534,3 +534,67 @@ def test_days_past_due_shows_dates_not_day_numbers() -> None:
     ]
     assert c.result == 5
     assert not any("740" in str(i["shown"]) for i in inputs)  # day numbers never shown
+
+
+def test_phased_estimate_never_attaches_to_a_negation() -> None:
+    from app.consultant.decide import _estimate_costs
+
+    estimates = [calc.Input("Phased plan", Decimal("1720000"), "money", "USD", "e1")]
+    for name in ("Without setting stages", "Do not phase hiring", "Non-phased hiring"):
+        assert _estimate_costs([name, "Delay"], estimates) == ({}, [])
+
+
+def test_shared_title_subject_keeps_the_budget() -> None:
+    docs = [{**RIYADH[0], "title": "Riyadh sales office"}]
+    for i in range(2):
+        docs.append(
+            {
+                **docs[0],
+                "document_id": str(i),
+                "title": f"Riyadh update {i}",
+                "span_text": "Riyadh office progress report.",
+            }
+        )
+    question = "Should we proceed with Riyadh as planned, phase hiring, or delay?"
+    _, items, draft = run(question, docs)
+    assert any(i.is_budget for i in items)
+    assert draft.budget and draft.budget.value == Decimal("1800000")
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Should we approve the Riyadh expansion or delay it?",
+        "Should we proceed with the Riyadh expansion as planned, phase hiring, or delay? Use the available approved documents, financial records, Jira issues and Slack discussions.",
+    ],
+)
+def test_expansion_needs_a_budget_not_a_discount(question: str) -> None:
+    frame = read_frame(question, None)
+    assert frame.decision_type == "strategic"
+    assert "cost and margin of the deal" not in frame.needs
+    assert "approved budget or constraint" in frame.needs
+
+
+@pytest.mark.parametrize(
+    ("n", "expected"),
+    [(1, "يومًا واحدًا"), (2, "يومين"), (3, "3 أيام"), (10, "10 أيام"), (11, "11 يومًا")],
+)
+def test_arabic_overdue_days(n: int, expected: str) -> None:
+    c = calc.days_past("c1", date(2027, 3, 1), date(2027, 3, 1 + n), "NT-1", "NT-1", "e8")
+    assert c.label_ar and expected in c.label_ar
+
+
+def test_omitted_jira_projects_are_partial_even_when_empty() -> None:
+    from unittest.mock import MagicMock, patch
+
+    from app.consultant import connectors as c
+
+    read = MagicMock(return_value={"outcome": "empty", "evidence": []})
+    gathered = c.Gathered()
+    with (
+        patch.object(c, "load_principal"),
+        patch.object(c, "allowed_sources", return_value=["AA", "BB", "CC", "NT"]),
+    ):
+        result = c._jira(MagicMock(), MagicMock(), read, gathered, c._Ids(0, 0), TODAY)
+    assert result == "partial"
+    assert gathered.signals[0].where == "risks"

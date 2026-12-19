@@ -59,7 +59,7 @@ from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from sqlalchemy import text
+from sqlalchemy import Connection, text
 
 from app.db.engine import contextless_transaction, tenant_transaction
 from app.integrations.http import Deadline, ProviderError, ProviderHttp, Reply
@@ -316,11 +316,17 @@ class JiraAccountReporter:
                     extra={"code": exc.code, "status": reply.status, "tenant_id": str(tenant_id)},
                 )
                 return False  # nothing marked or acted on; a later run sends it again
+            # A closure is app-wide, independent of the next report date or token
+            # in each tenant. Persist all access cuts before any cleanup or later POST.
+            closed = [a for a in batch if statuses.get(a) == "closed"]
+            if closed:
+                self._close_everywhere(closed, outcome)
             self._take_cycle(reply.headers)
             for account in batch:
                 status = statuses.get(account, "ok")
                 answered[account] = status
-                self._apply(tenant_id, account, status, outcome)
+                if status != "closed":
+                    self._apply(tenant_id, account, status, outcome)
                 outcome.reported += 1
         return True
 
@@ -388,18 +394,21 @@ class JiraAccountReporter:
     def _apply(self, tenant_id: UUID, account: str, status: str, outcome: ReportOutcome) -> None:
         if status == "closed":
             self._mark_closed(tenant_id, account)
-            outcome.closed += 1
-            try:
-                self._erase(tenant_id, account)
-            except Exception:
-                # The mark stays: the next run finishes the erasure before anything else.
-                outcome.erase_failed += 1
-                logger.exception("jira_account_erase_failed", extra={"tenant_id": str(tenant_id)})
+            self._finish_closed(tenant_id, account, outcome)
             return
         if status == "updated":
             self._refresh_label(tenant_id, account)
             outcome.updated += 1
         self._mark(tenant_id, account, status)
+
+    def _finish_closed(self, tenant_id: UUID, account: str, outcome: ReportOutcome) -> None:
+        outcome.closed += 1
+        try:
+            self._erase(tenant_id, account)
+        except Exception:
+            # The mark stays: the next run finishes the erasure before anything else.
+            outcome.erase_failed += 1
+            logger.exception("jira_account_erase_failed", extra={"tenant_id": str(tenant_id)})
 
     def _finish_pending(self, tenant_id: UUID, outcome: ReportOutcome) -> None:
         with tenant_transaction(self.service.engine, tenant_id) as conn:
@@ -441,37 +450,74 @@ class JiraAccountReporter:
         account ID stays until the erasure has removed everything else."""
 
         with tenant_transaction(self.service.engine, tenant_id) as conn:
-            cut = conn.execute(
-                text(
-                    "UPDATE integration_connections SET state = 'disconnected',"
-                    " generation = generation + 1, last_error_code = 'account_closed',"
-                    " disconnected_at = COALESCE(disconnected_at, now()), updated_at = now()"
-                    " WHERE provider = 'jira' AND external_identity = :a"
-                    " AND state <> 'disconnected' RETURNING id"
-                ),
-                {"a": account},
-            ).all()
-            if cut:
+            self._cut_access(conn, tenant_id, account)
+
+    def _close_everywhere(self, accounts: list[str], outcome: ReportOutcome) -> None:
+        pending: list[tuple[UUID, str]] = []
+        with contextless_transaction(self.service.engine) as conn:
+            tenants = (
                 conn.execute(
-                    text(
-                        "DELETE FROM integration_secrets"
-                        " WHERE connection_id = ANY(CAST(:ids AS uuid[]))"
-                    ),
-                    {"ids": [str(r.id) for r in cut]},
+                    text("SELECT tenant_id FROM jira_account_report_tenants() ORDER BY tenant_id")
                 )
+                .scalars()
+                .all()
+            )
+            for tenant in tenants:
+                # Tenant IDs come exclusively from the restricted reporting lookup.
+                conn.execute(
+                    text("SELECT set_config('app.tenant_id', :t, true)"), {"t": str(tenant)}
+                )
+                stored = (
+                    conn.execute(
+                        text(
+                            "SELECT external_identity FROM integration_connections"
+                            " WHERE provider = 'jira' AND external_identity = ANY(:ids)"
+                            " UNION SELECT external_user_id FROM integration_identity_mappings"
+                            " WHERE provider = 'jira' AND external_user_id = ANY(:ids)"
+                        ),
+                        {"ids": accounts},
+                    )
+                    .scalars()
+                    .all()
+                )
+                for account in stored:
+                    self._cut_access(conn, tenant, account)
+                    pending.append((tenant, account))
+        for tenant, account in pending:
+            self._finish_closed(tenant, account, outcome)
+
+    def _cut_access(self, conn: Connection, tenant_id: UUID, account: str) -> None:
+        cut = conn.execute(
+            text(
+                "UPDATE integration_connections SET state = 'disconnected',"
+                " generation = generation + 1, last_error_code = 'account_closed',"
+                " disconnected_at = COALESCE(disconnected_at, now()), updated_at = now()"
+                " WHERE provider = 'jira' AND external_identity = :a"
+                " AND state <> 'disconnected' RETURNING id"
+            ),
+            {"a": account},
+        ).all()
+        if cut:
             conn.execute(
                 text(
-                    "INSERT INTO jira_account_reports (tenant_id, account_id, reported_at,"
-                    " status, connection_ids) SELECT :t, :a, :now, 'closed',"
-                    " COALESCE(array_agg(c.id), '{}') FROM integration_connections c"
-                    " WHERE c.provider = 'jira' AND c.external_identity = :a"
-                    " ON CONFLICT (tenant_id, account_id) DO UPDATE SET status = 'closed',"
-                    " reported_at = EXCLUDED.reported_at, connection_ids = ARRAY("
-                    "  SELECT DISTINCT unnest(jira_account_reports.connection_ids"
-                    "   || EXCLUDED.connection_ids))"
+                    "DELETE FROM integration_secrets"
+                    " WHERE connection_id = ANY(CAST(:ids AS uuid[]))"
                 ),
-                {"t": tenant_id, "a": account, "now": self._now()},
+                {"ids": [str(r.id) for r in cut]},
             )
+        conn.execute(
+            text(
+                "INSERT INTO jira_account_reports (tenant_id, account_id, reported_at,"
+                " status, connection_ids) SELECT :t, :a, :now, 'closed',"
+                " COALESCE(array_agg(c.id), '{}') FROM integration_connections c"
+                " WHERE c.provider = 'jira' AND c.external_identity = :a"
+                " ON CONFLICT (tenant_id, account_id) DO UPDATE SET status = 'closed',"
+                " reported_at = EXCLUDED.reported_at, connection_ids = ARRAY("
+                "  SELECT DISTINCT unnest(jira_account_reports.connection_ids"
+                "   || EXCLUDED.connection_ids))"
+            ),
+            {"t": tenant_id, "a": account, "now": self._now()},
+        )
 
     def _erase(self, tenant_id: UUID, account: str) -> None:
         """Atlassian closed the account: remove everything stored about it, in one

@@ -479,6 +479,11 @@ _CONCEPTS = {
 }  # fmt: skip
 
 
+_NEGATED_OPTION = re.compile(
+    r"\b(?:without|not|no|never|avoid\w*|instead of|rather than|non|بدون|دون|لا|غير)\b", re.I
+)
+
+
 def _concepts(text: str) -> set[str]:
     lowered = text.lower()
     return {k for k, words in _CONCEPTS.items() if any(w in lowered for w in words)}
@@ -496,7 +501,9 @@ def _estimate_costs(
     extra: list[str] = []
     for est in estimates:
         concepts = _concepts(est.label)
-        free = [n for n in names if n not in out]
+        if _NEGATED_OPTION.search(est.label):
+            continue
+        free = [n for n in names if n not in out and not _NEGATED_OPTION.search(n)]
         scored = [
             (len(concepts & _concepts(n)) - len(_concepts(n) - concepts) / 2, n)
             for n in free
@@ -509,7 +516,11 @@ def _estimate_costs(
             hits = [n for n in free if _words(est.label) & _words(n)]
         if len(hits) == 1:
             out[hits[0]] = est
-        elif not hits and est.label not in names:
+        elif (
+            not hits
+            and est.label not in names
+            and not any(_NEGATED_OPTION.search(n) and concepts & _concepts(n) for n in names)
+        ):
             extra.append(est.label)
             out[est.label] = est
     return out, extra
