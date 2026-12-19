@@ -59,7 +59,13 @@ from app.integrations.contracts import (
     SlackHistoryRequest,
     WebSearchRequest,
 )
-from app.integrations.policy import Denied, allowed_sources, load_principal
+from app.integrations.policy import (
+    Denied,
+    allowed_sources,
+    load_principal,
+    operation_allowed,
+    tenant_enabled,
+)
 from app.integrations.service import IntegrationError, IntegrationService
 
 logger = logging.getLogger(__name__)
@@ -140,6 +146,7 @@ class Signal:
 class Gathered:
     items: list[Item] = field(default_factory=list)  # connector evidence (never to the model)
     coverage: dict[str, str] = field(default_factory=dict)
+    odoo_scope: str | None = None
     evidence_ids: list[str] = field(default_factory=list)  # stored integration evidence
     costs: list[calc.Input] = field(default_factory=list)  # Docs option estimates
     calculations: list[calc.Calculation] = field(default_factory=list)
@@ -321,10 +328,29 @@ def _odoo(
     ids: _Ids,
     today: date,
 ) -> str:
-    del service, caller
+    # Plan only the operations granted to the run owner. Each actual read still
+    # authorizes independently, so a later denial counts as a failed read.
+    with service._tx(caller) as conn:
+        try:
+            principal = load_principal(conn, caller.user_id)
+            if not principal.active or not tenant_enabled(conn, Provider.ODOO):
+                return "unavailable"
+            operations = [
+                op
+                for op in (Operation.ODOO_INVOICES, Operation.ODOO_SALES)
+                if operation_allowed(conn, principal, op)
+            ]
+        except Denied:
+            return "unavailable"
+    if not operations:
+        return "unavailable"
+    if len(operations) == 2:
+        out.odoo_scope = "orders_and_invoices"
+    else:
+        out.odoo_scope = "orders" if Operation.ODOO_SALES in operations else "invoices"
     start = today - timedelta(days=ODOO_WINDOW_DAYS)
     outcomes = []
-    for operation in (Operation.ODOO_INVOICES, Operation.ODOO_SALES):
+    for operation in operations:
         result = read(
             operation,
             OdooReadRequest(operation=operation.value, date_from=start, date_to=today, limit=80),

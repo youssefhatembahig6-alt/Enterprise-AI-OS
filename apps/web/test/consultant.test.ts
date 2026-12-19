@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import {
   citationFor,
+  coverageLabel,
   inputSourceText,
   LIVE_SOURCES,
   sourceLabel,
@@ -192,4 +193,13 @@ test("a calculation input without a reference (a fixed as-of date) is shown, nev
   assert.equal(inputSourceText("a1"), "your assumption a1");
   assert.equal(inputSourceText("e3"), "evidence e3");
   assert.equal(citationFor(brief(), null), null);
+});
+
+test("Odoo coverage names the original scope and keeps partial and historical states", () => {
+  const entry = { source: "odoo", state: "complete" };
+  assert.equal(coverageLabel({ ...entry, odoo_scope: "orders" }, false), "Odoo (sales orders only): complete");
+  assert.equal(coverageLabel({ ...entry, odoo_scope: "orders" }, true), "Odoo (أوامر البيع فقط): مكتملة");
+  assert.equal(coverageLabel({ ...entry, odoo_scope: "invoices" }, false), "Odoo (invoices and refunds only): complete");
+  assert.match(coverageLabel({ ...entry, state: "partial", odoo_scope: "orders_and_invoices" }, false), /refunds\): partial$/);
+  assert.equal(coverageLabel({ source: "odoo", state: "partial" }, false), "odoo: partial");
 });

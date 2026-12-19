@@ -17,6 +17,7 @@ import {
   aspectLabel,
   authorityNote,
   citationFor,
+  coverageLabel,
   inputSourceText,
   constraintRole,
   feasibilityLabel,
@@ -255,7 +256,7 @@ export function DecisionBrief({
             {" · "}
             {brief.coverage
               .filter((c) => c.state !== "not_requested")
-              .map((c) => `${c.source.replace("_", " ")}: ${c.state}`)
+              .map((c) => coverageLabel(c, ar))
               .join(", ")}
           </summary>
           <ul className="db-list db-evidence" dir="ltr">

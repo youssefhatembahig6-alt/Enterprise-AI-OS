@@ -211,6 +211,7 @@ def compose(
     now: str,
     language: str,
     external: list[Item] | None = None,
+    odoo_scope: str | None = None,
 ) -> Composed:
     del sales  # the sales facts are already the draft's verified facts
     cited = citations(items)
@@ -299,7 +300,10 @@ def compose(
             {"kind": c.kind, "text": c.text, "evidence_ids": list(c.evidence_ids)}
             for c in every_conflict
         ],
-        "coverage": [{"source": k, "state": v} for k, v in coverage.items()],
+        "coverage": [
+            {"source": k, "state": v, "odoo_scope": odoo_scope if k == "odoo" else None}
+            for k, v in coverage.items()
+        ],
         "evidence": _evidence(items, cited, sql, frame, now, external),
         "authored_by": "model" if lists.model else "rules",
     }

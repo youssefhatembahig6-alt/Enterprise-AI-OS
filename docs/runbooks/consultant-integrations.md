@@ -173,7 +173,7 @@ The connection **Test** checks the key, the database, every field of both models
 
 ### In the Consultant
 
-Select **Odoo** under *Live business sources* in the Consultant menu. The brief lists each record as a live record with its retrieval time; per-currency open totals cite their invoices; overdue invoices get a days-past-due calculation; open amounts are stated as receivables and excluded from option costs. When verified sales and Odoo orders cover the same quarter and differ by more than 0.5%, the brief shows a value conflict and the verified report governs; the two are never added. A non-finance employee's run reads orders only (coverage `partial`); nothing about invoices appears.
+Select **Odoo** under *Live business sources* in the Consultant menu. The brief lists each record as a live record with its retrieval time; per-currency open totals cite their invoices; overdue invoices get a days-past-due calculation; open amounts are stated as receivables and excluded from option costs. When verified sales and Odoo orders cover the same quarter and differ by more than 0.5%, the brief shows a value conflict and the verified report governs; the two are never added. Coverage applies to the operations granted to the employee when the Consultant plans the read. For example, an executive with only the sales order grant sees **Odoo (sales orders only): complete** when the order read succeeds in full. The Consultant skips the invoice request. Each planned read still goes through all authorization checks. Saved briefs retain their original coverage, including older briefs without a scope label.
 
 ### Troubleshooting
 
@@ -183,7 +183,7 @@ Select **Odoo** under *Live business sources* in the Consultant menu. The brief 
 | Test: `forbidden` | key revoked, user lost its read group | check the reporting user in Odoo |
 | Test: `unreachable` | containers not on `niletech_erp_link`, or Odoo stopped | `docker compose ps` in `../niletech-odoo`; recreate the app containers |
 | Preview `unavailable` / `invalid_response` | amounts did not add up or a residual outside the total | inspect the record in Odoo; nothing is shown until it is consistent |
-| Consultant coverage `partial` | one of the two reads was denied or cut | expected for non-finance employees |
+| Consultant coverage `partial` | a planned read was truncated, or one succeeded and another failed | check read limits and the integration audit for failures or access changes |
 
 ### Roll back PR 3
 
