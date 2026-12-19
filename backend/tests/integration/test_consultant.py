@@ -1121,6 +1121,10 @@ def test_odoo_open_invoices_are_finance_only_per_currency_and_not_option_costs(
     brief = brief_of(stream)
     coverage = {c["source"]: c["state"] for c in brief["coverage"]}
     assert coverage["odoo"] == "complete" and coverage["documents"] == "not_requested"
+    assert (
+        next(c for c in brief["coverage"] if c["source"] == "odoo")["odoo_scope"]
+        == "orders_and_invoices"
+    )
     odoo = by_source(brief, "odoo")
     records = {e["facts"]["record"] for e in odoo}
     # Posted invoices, the refund and the confirmed order; never the draft or the cancelled.
@@ -1165,7 +1169,68 @@ def test_odoo_invoices_are_never_read_for_a_non_finance_employee(
     assert {e["facts"]["document"] for e in odoo} == {"sales_order"}
     assert not [c for c in brief["calculations"] if c["kind"] == "total"]
     assert "INV/" not in json.dumps(brief) and "750" not in json.dumps(brief["facts"])
-    assert {c["source"]: c["state"] for c in brief["coverage"]}["odoo"] == "partial"
+    assert next(c for c in brief["coverage"] if c["source"] == "odoo") == {
+        "source": "odoo",
+        "state": "complete",
+        "odoo_scope": "orders",
+    }
+
+
+def test_invoice_only_scope_does_not_request_orders(
+    env: Env, live: Callable[..., None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    live("odoo", {"odoo.read_invoices": ["finance-team"]}, "1")
+    service = env.client.app.state.integrations  # type: ignore[attr-defined]
+    read = service.read
+    calls: list[str] = []
+
+    def track(caller: Any, operation: Any, request: Any) -> Any:
+        calls.append(operation.value)
+        return read(caller, operation, request)
+
+    monkeypatch.setattr(service, "read", track)
+    brief = brief_of(
+        env.consult(
+            FINANCE, "Should we expand in Riyadh?", consultant={**PLAN, "sources": ["odoo"]}
+        )
+    )
+    assert calls == ["odoo.read_invoices"]
+    assert next(c for c in brief["coverage"] if c["source"] == "odoo") == {
+        "source": "odoo",
+        "state": "complete",
+        "odoo_scope": "invoices",
+    }
+    assert all(e["facts"]["document"] != "sales_order" for e in by_source(brief, "odoo"))
+
+
+def test_odoo_denial_after_planning_stays_partial(
+    env: Env, live: Callable[..., None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    live("odoo", ODOO_POLICIES, "1")
+    service = env.client.app.state.integrations  # type: ignore[attr-defined]
+    read = service.read
+
+    def revoke_before_read(caller: Any, operation: Any, request: Any) -> Any:
+        if operation.value == "odoo.read_invoices":
+            owner_exec(
+                env.db,
+                "UPDATE integration_policies SET enabled = false WHERE operation = 'odoo.read_invoices'",
+            )
+        return read(caller, operation, request)
+
+    monkeypatch.setattr(service, "read", revoke_before_read)
+    brief = brief_of(
+        env.consult(
+            FINANCE, "Should we expand in Riyadh?", consultant={**PLAN, "sources": ["odoo"]}
+        )
+    )
+    assert next(c for c in brief["coverage"] if c["source"] == "odoo") == {
+        "source": "odoo",
+        "state": "partial",
+        "odoo_scope": "orders_and_invoices",
+    }
+    assert {e["facts"]["document"] for e in by_source(brief, "odoo")} == {"sales_order"}
+    assert not [c for c in brief["calculations"] if c["kind"] == "total"]
 
 
 def test_selected_forecast_document_supplies_option_costs_against_the_approved_budget(

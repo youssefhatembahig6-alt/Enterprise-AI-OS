@@ -638,6 +638,7 @@ class ConsultantWorkflow(ReportWorkflow):
             brief = briefs.clarify_brief(frame, str(state["clarify"]), as_of, language)
             self._status(state, Step.CONSULT_BRIEF, "completed")
             return {"brief": brief, "cited": {}, "templates": {}, "model_paths": {}}
+        external = state.get("external") or live.Gathered()
         args: dict[str, Any] = {
             "frame": frame,
             "items": state["items"],
@@ -649,7 +650,8 @@ class ConsultantWorkflow(ReportWorkflow):
             "as_of": as_of,
             "now": now.isoformat(timespec="seconds"),
             "language": language,
-            "external": (state.get("external") or live.Gathered()).items,
+            "external": external.items,
+            "odoo_scope": external.odoo_scope,
         }
         started = time.monotonic()
         try:

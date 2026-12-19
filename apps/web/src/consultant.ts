@@ -17,7 +17,7 @@ export const CONSULTANT_SOURCES: { key: InternalSource; label: string; labelAr: 
 
 export const LIVE_SOURCES: { key: LiveSource; label: string; labelAr: string; hint: string }[] = [
   { key: "google_docs", label: "Google Docs", labelAr: "مستندات Google", hint: "Your selected documents" },
-  { key: "odoo", label: "Odoo", labelAr: "Odoo", hint: "Orders and posted invoices" },
+  { key: "odoo", label: "Odoo", labelAr: "Odoo", hint: "Records you can access" },
   { key: "jira", label: "Jira Cloud", labelAr: "Jira", hint: "Project issues" },
   { key: "slack", label: "Slack", labelAr: "Slack", hint: "One channel, last 7 days" },
   { key: "web_search", label: "Web search", labelAr: "البحث على الويب", hint: "Only an approved query" },
@@ -248,7 +248,7 @@ export interface DecisionBrief {
   next_steps: Statement[];
   reconsider_if: Statement[];
   conflicts: { kind: string; text: string; evidence_ids: string[] }[];
-  coverage: { source: string; state: string }[];
+  coverage: SourceCoverage[];
   evidence: Evidence[];
   authored_by: "model" | "rules";
   arabic: Record<string, string> | null;
@@ -376,3 +376,23 @@ export const PROGRESS_AR: Record<string, string> = {
   "Reviewing risks": "مراجعة المخاطر",
   "Preparing your recommendation": "إعداد توصيتك",
 };
+
+interface SourceCoverage {
+  source: string;
+  state: string;
+  odoo_scope?: "orders" | "invoices" | "orders_and_invoices" | null;
+}
+
+export function coverageLabel(c: SourceCoverage, ar: boolean): string {
+  // Historical briefs have no scope. Never infer it from the current user's grants.
+  if (c.source !== "odoo" || !c.odoo_scope) return `${c.source.replace("_", " ")}: ${c.state}`;
+  const scope = {
+    orders: ar ? "أوامر البيع فقط" : "sales orders only",
+    invoices: ar ? "الفواتير والإشعارات الدائنة فقط" : "invoices and refunds only",
+    orders_and_invoices: ar ? "أوامر البيع والفواتير والإشعارات الدائنة" : "sales orders, invoices and refunds",
+  }[c.odoo_scope];
+  const states: Record<string, string> = {
+    complete: "مكتملة", partial: "جزئية", none: "لا توجد سجلات", unavailable: "غير متاحة",
+  };
+  return `Odoo (${scope}): ${ar ? states[c.state] ?? c.state : c.state}`;
+}

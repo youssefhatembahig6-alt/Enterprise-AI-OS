@@ -221,6 +221,7 @@ class Coverage(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     source: str
+    odoo_scope: Literal["orders", "invoices", "orders_and_invoices"] | None = None
     state: Literal["complete", "partial", "none", "not_requested", "unavailable"]
 
 
