@@ -211,3 +211,12 @@ def test_translated_invoice_question_keeps_the_record_route() -> None:
     english = "Has invoice INV-12345 been paid?"
     translated = to_english(answering(english), "هل تم دفع الفاتورة INV-١٢٣٤٥؟")
     assert route_chat(translated, None).route == "documents"
+
+
+def test_egyptian_hiring_choice_cannot_be_negated_or_dropped() -> None:
+    question = "نكمّل خطة الرياض زي ما هي، ولا نعيّن على مراحل، ولا نأجّل؟"
+    for middle in ("without setting stages", "not phase hiring", "drop recruitment"):
+        with pytest.raises(TranslationFailed, match="hiring_choice_changed"):
+            to_english(answering(f"Should we continue, {middle}, or delay?"), question)
+    translated = "Should we continue with Riyadh as planned, phase hiring, or delay?"
+    assert to_english(answering(translated), question) == translated

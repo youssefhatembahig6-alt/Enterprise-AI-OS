@@ -28,6 +28,7 @@ const bridge = {
   listFolders: (): Promise<DesktopFolder[]> => ipcRenderer.invoke("eaios:list-folders"),
   syncNow: (folderId: string): Promise<void> => ipcRenderer.invoke("eaios:sync-now", folderId),
   /** Google's consent page in the system browser; the main process checks the address. */
+  openEvidence: (url: string): Promise<boolean> => ipcRenderer.invoke("eaios:open-evidence", url),
   openGoogleConsent: (url: string): Promise<boolean> => ipcRenderer.invoke("eaios:open-google-consent", url),
   onStatus: (listener: (status: unknown) => void): (() => void) => {
     const handler = (_: IpcRendererEvent, status: unknown) => listener(status);

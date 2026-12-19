@@ -199,6 +199,8 @@ class GoogleDocsAdapter(_Base):
 
 def _doc_excerpts(element: dict[str, Any]) -> Iterator[tuple[str, str, dict[str, str]]]:
     """Yield one paragraph or table row at a time, preserving source order."""
+    if "sectionBreak" in element:
+        return  # Layout marker, not an unreadable piece of document content.
     if "paragraph" in element:
         text, style = _paragraph(element["paragraph"])
         if text:

@@ -142,3 +142,11 @@ def test_changed_units_or_codes_are_rejected(english: str, arabic: str) -> None:
 def test_translation_keeps_currency_across_numeric_formats() -> None:
     assert check_arabic("Total USD 1,500.00.", "الإجمالي ١٬٥٠٠ دولار.") is None  # noqa: RUF001
     assert check_arabic("Discount of 15 percent.", "الخصم ١٥ بالمائة.") is None  # noqa: RUF001
+
+
+def test_unexpected_script_is_rejected_but_source_names_are_preserved() -> None:
+    assert (
+        check_arabic("Start hiring in Riyadh.", "ابدأ التوظيف 阶段性 في الرياض.")
+        == "unexpected_script"
+    )
+    assert check_arabic("Contact 東京 today.", "اتصل بشركة 東京 اليوم.") is None

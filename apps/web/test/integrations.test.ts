@@ -209,3 +209,25 @@ test("web search approval names Tavily, the exact text and the cost, and any edi
   // An expired approval covers nothing: the employee approves again.
   assert.equal(approvalCovers(approval, "Saudi commercial registration steps", now + 11 * 60000), false);
 });
+
+test("evidence opening rechecks access before desktop handoff and reports blocked launches", async () => {
+  const { checkLink } = await import("../src/evidenceLink.js");
+  const url = "https://team.atlassian.net/browse/NT-5";
+  const launched: string[] = [];
+  const bridge = { openEvidence: async (link: string) => { launched.push(link); return true; } };
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { eaiosDesktop: bridge } });
+  try {
+    globalThis.fetch = async () => Response.json({ state: "revoked", url });
+    assert.equal(await checkLink("test", "id", "jira"), "changed");
+    globalThis.fetch = async () => Response.json({ state: "valid", url: null });
+    assert.equal(await checkLink("test", "id", "odoo"), "valid");
+    assert.equal(launched.length, 0);
+    globalThis.fetch = async () => Response.json({ state: "valid", url });
+    assert.equal(await checkLink("test", "id", "jira"), "opened");
+    assert.deepEqual(launched, [url]);
+    bridge.openEvidence = async () => false;
+    assert.equal(await checkLink("test", "id", "jira"), "blocked");
+  } finally {
+    Reflect.deleteProperty(globalThis, "window");
+  }
+});

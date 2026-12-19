@@ -231,6 +231,37 @@ def distinguishing(passages: list[dict[str, Any]], topics: list[str], ignore: se
     return {w for w in wanted if sum(w in words for words in docs.values()) < len(docs)}
 
 
+def title_subject(title: str, topics: list[str], ignore: set[str]) -> bool:
+    """A named subject in the title stays relevant even in a focused result set."""
+    generic = {
+        "expan",
+        "plans",
+        "plan",
+        "proje",
+        "sales",
+        "offic",
+        "finan",
+        "costs",
+        "cost",
+        "issue",
+        "risks",
+        "repor",
+        "docum",
+        "polic",
+        "hiring",
+        "hirin",
+        "phase",
+        "delay",
+        "strat",
+        "regis",
+        "proce",
+        "rollo",
+        "marke",
+    }
+    named = auth.scope_words(" ".join(topics)) - generic - {w.lower()[:5] for w in ignore}
+    return bool(_stems(title) & named)
+
+
 def _about(title: str, body: str, subject: set[str]) -> bool:
     """The document is about the subject: its title or first heading names it, or the
     body names it again and again."""
@@ -279,7 +310,7 @@ def from_passages(
         whole_effective = _effective(body)
         head = (heads or {}).get(str(passage["document_id"]), "")
         context = auth.doc_context(f"{head}\n{body}" if head and head not in body else body)
-        about = _about(title, body, subject)
+        about = _about(title, body, subject) or title_subject(title, topics, ignore or set())
         candidates: list[tuple[int, Item]] = []
         for position, (a, b) in enumerate(_lines(body)):
             quote = body[a:b]
@@ -296,6 +327,8 @@ def from_passages(
             if not (names_subject or rule_row or (about and _key_line(clean))):
                 continue
             score = _score(clean, wanted) + (6 if tier or ext else 0)
+            if about and re.search(r"\bbudget\b", clean, re.I) and MONEY.search(clean):
+                score += 12  # Preserve a binding constraint ahead of incidental dated lines.
             if score < 3:
                 continue
             item = Item(

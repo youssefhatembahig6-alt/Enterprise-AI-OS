@@ -12,6 +12,11 @@ server {
     add_header X-Frame-Options "DENY" always;
     add_header Content-Security-Policy "default-src 'self'; connect-src 'self' @API_CONNECT_SRC@; img-src 'self' data:; font-src 'self' data:; frame-src blob:; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'" always;
 
+    # Revalidate the entry point so a new deployment selects its new hashed bundle.
+    location = /index.html {
+        expires -1;
+    }
+
     location / {
         try_files $uri /index.html;
     }

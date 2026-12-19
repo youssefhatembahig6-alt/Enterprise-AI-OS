@@ -43,3 +43,16 @@ test("Atlassian's own consent page for Jira, nothing like it", () => {
     assert.equal(consentUrlAllowed(bad, true), null, bad);
   }
 });
+
+test("desktop evidence links are limited to specific record pages", async () => {
+  const { evidenceLink } = await import("../src/evidenceLink");
+  for (const url of ["https://docs.google.com/document/d/abc-123/edit?tab=t.1",
+    "https://demo.atlassian.net/browse/NT-5", "https://demo.slack.com/archives/C123/p12345"]) {
+    assert.equal(evidenceLink(url), url);
+  }
+  for (const url of ["file:///etc/passwd", "https://demo.slack.com.evil.org/archives/C123/p12345",
+    "https://demo.atlassian.net/browse/NT-5?redirect=bad", "https://docs.google.com/document/d/abc/edit?next=x",
+    "https://someone@docs.google.com/document/d/abc/edit", "https://example.com", null]) {
+    assert.equal(evidenceLink(url), null);
+  }
+});

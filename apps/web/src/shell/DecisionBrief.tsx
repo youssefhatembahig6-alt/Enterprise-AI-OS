@@ -9,6 +9,8 @@
  * a recommendation is always labelled as judgment.
  */
 
+import { desktop } from "../desktop";
+import { linkMessage, type LinkResult } from "../evidenceLink";
 import { useState, type ReactNode } from "react";
 
 import {
@@ -31,20 +33,23 @@ import {
 
 export function DecisionBrief({
   brief,
+  originalQuestion,
   cite,
   ar,
   onRecalculate,
   openEvidence,
 }: {
   brief: Brief;
+  originalQuestion?: string;
   /** Re-check one live connector record with the server before its link opens. */
-  openEvidence?: (integrationEvidenceId: string) => void;
+  openEvidence?: (id: string, provider: string) => Promise<LinkResult>;
   /** A citation button for a citation id (opens the exact passage in the sources panel). */
   cite: (citationId: string) => ReactNode;
   ar: boolean;
   /** Re-run with changed assumptions; absent on a replayed or unpublished brief. */
   onRecalculate?: (changes: { id: string; value: string }[]) => Promise<string | null>;
 }) {
+  const [feedback, setFeedback] = useState<Record<string, string>>({});
   const arabic = Boolean(brief.arabic);
   const t = (path: (string | number)[], english: string) => localized(brief, path, english);
   const status = statusLabel(brief.status, ar);
@@ -101,7 +106,7 @@ export function DecisionBrief({
       ) : null}
       <p className="muted small" dir="auto">
         <b>{ar ? "الهدف: " : "Objective: "}</b>
-        {brief.objective}
+        {t(["objective"], originalQuestion ?? brief.objective)}
       </p>
 
       {section("Supporting facts", "الحقائق الداعمة",
@@ -259,9 +264,17 @@ export function DecisionBrief({
                 <b>{e.id}</b> {e.title}
                 {e.citation_id ? <> {cite(e.citation_id)}</> : null}
                 {e.facts?.integration_evidence && openEvidence ? (
-                  <button type="button" className="btn sm" onClick={() => openEvidence(e.facts.integration_evidence ?? "")}>
-                    {ar ? "تحقق وافتح" : "Check and open"}
-                  </button>
+                  <>
+                    <button type="button" className="btn sm" onClick={async () => {
+                      const result = await openEvidence(e.facts.integration_evidence ?? "", e.source_type);
+                      setFeedback(prev => ({ ...prev, [e.id]: linkMessage(result, ar) }));
+                    }}>
+                      {e.source_type === "odoo" ? (ar ? "تحقق من السجل" : "Check record")
+                        : e.source_type === "web_search" && desktop() ? (ar ? "نسخ الرابط" : "Copy public link")
+                        : (ar ? "تحقق وافتح" : "Check and open")}
+                    </button>
+                    <span role="status">{feedback[e.id]}</span>
+                  </>
                 ) : null}
                 <span className="muted small">
                   {" "}

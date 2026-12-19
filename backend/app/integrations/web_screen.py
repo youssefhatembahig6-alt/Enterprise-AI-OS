@@ -262,7 +262,7 @@ _AR_FUNCTION_WORDS = frozenset(
         "\u0627\u0644\u0649",  # الى
         "\u0641\u064a",  # في
         "\u0645\u0646",  # من
-        "\u0639\u0644\u064a",  # علي
+        # علي is also the personal name Ali. Keep it in full-name comparisons.
         "\u0639\u0646",  # عن
         "\u0645\u0639",  # مع
         "\u0627\u0648",  # او
@@ -397,7 +397,7 @@ def _arabic_rendering(tokens: tuple[str, ...], skeletons: set[str]) -> bool:
             if not any(_AR_LETTER.search(t) for t in window):
                 continue  # Latin-only windows: the exact screen above applies
             if any(t in _AR_FUNCTION_WORDS for t in window):
-                continue  # a rendered name never contains a separate function word
+                continue  # skip unambiguous function words
             rest = [_token_keys(t) for t in window[1:]]
             for first in _first_word_forms(window[0]):
                 found = _collapse(_product([_token_keys(first), *rest]))

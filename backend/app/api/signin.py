@@ -125,8 +125,10 @@ def start(body: Start, request: Request) -> Challenge:
 
 def _return(origin: str, ticket: str | None = None) -> Response:
     if origin in WEB:
+        # Use a separate, revalidated entry point even if the browser cached the old root.
+        # Only the fragment contains the single-use ticket.
         return RedirectResponse(
-            f"{origin}/#google={ticket or 'denied'}", status_code=303, headers=HEADERS
+            f"{origin}/?signin=google#google={ticket or 'denied'}", status_code=303, headers=HEADERS
         )
     message = (
         f"<p>Paste this one-time code into NileTech Assistant within two minutes.</p>"

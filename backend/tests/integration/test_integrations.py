@@ -752,6 +752,18 @@ def test_arabic_spellings_of_the_tenant_name_never_reach_tavily(h: H) -> None:
     assert h.fake.web_queries == [public]
 
 
+def test_arabic_full_name_ending_in_ali_stays_private(h: H) -> None:
+    h.enable("web_search")
+    assert h.post(OPERATOR, "/web_search/test").json()["ok"]
+    h.policy("web.search", ["all-staff"])
+    owner_exec(h.db, "UPDATE users SET display_name='Ahmed Ali' WHERE id=:u", {"u": h.uid(FINANCE)})
+    approval = h.approval(FINANCE, "public registration requirements")
+    for query in ("Ahmed Ali", "أحمد علي", "معلومات عن أحمد علي"):
+        assert code(h.approve(FINANCE, query)) == "query_unsafe"
+        assert code(h.web(FINANCE, query, approval)) == "query_unsafe"
+    assert not h.fake.web_queries
+
+
 def test_web_search_tenant_daily_quota(h: H, monkeypatch: pytest.MonkeyPatch) -> None:
     h.enable("web_search")
     assert h.post(OPERATOR, "/web_search/test").json()["ok"] is True

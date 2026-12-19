@@ -226,16 +226,29 @@ def check_translation(original: str, english: str) -> str | None:
     return None
 
 
+_PHASE_HIRING = re.compile(
+    r"(?<!\w)(?:ولا|[أا]م|[أا]و)\s+(?:نعين|نوظف|التوظيف|التعيين)\s+عل[يى] مراحل\b"
+)
+_NEGATED_STAGES = re.compile(
+    r"\b(?:without|not|no|never|avoid\w*)\s+(?:\w+\s+){0,3}(?:stag|phas|gradual)\w*", re.I
+)
+
+
 def to_english(model: ModelClient, question: str, cancel: CancelToken | None = None) -> str:
     """The question in English, or ``TranslationFailed``. One model call, no company data."""
 
+    # Render this known choice before translation. Egyptian ولا between choices
+    # is disjunctive, but the model can turn it into a negation even with a glossary.
+    plain = re.sub(r"[\u064b-\u0652\u0670]", "", question)
+    phase_choice = bool(_PHASE_HIRING.search(plain))
+    source = _PHASE_HIRING.sub("or phase hiring", plain) if phase_choice else question
     try:
         if model.mode is ModelMode.GATEWAY:
             model.served_models(cancel)  # only the pinned model, as for every run
         result = model.chat(
             [
                 {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": question},
+                {"role": "user", "content": source},
             ],
             purpose="translate",
             max_tokens=TRANSLATION_MAX_TOKENS,
@@ -251,6 +264,12 @@ def to_english(model: ModelClient, question: str, cancel: CancelToken | None = N
     english = " ".join(english.split())
     if len(english) > MAX_QUESTION:
         raise TranslationFailed("too_long")
+    if phase_choice and (
+        _NEGATED_STAGES.search(english)
+        or not re.search(r"\b(?:phas\w*|stag\w*|gradual\w*)\b", english, re.I)
+        or not re.search(r"\b(?:hir\w+|recruit\w*|staffing)\b", english, re.I)
+    ):
+        raise TranslationFailed("hiring_choice_changed")
     problem = check_translation(question, english)
     if problem is not None:
         raise TranslationFailed(problem)

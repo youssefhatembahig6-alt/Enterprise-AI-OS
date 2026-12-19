@@ -123,8 +123,8 @@ def authorize(
         ticket = match[1] if match else "denied"
     else:
         assert callback.status_code == 303
-        assert callback.headers["location"].startswith(WEB + "/#google=")
-        ticket = callback.headers["location"].split("=")[1]
+        assert callback.headers["location"].startswith(WEB + "/?signin=google#google=")
+        ticket = callback.headers["location"].split("#google=", 1)[1]
     return {"proof": challenge["proof"], "ticket": ticket}
 
 

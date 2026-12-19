@@ -6,6 +6,8 @@
  * untrusted evidence, never as instructions; web search sends only an approved query.
  */
 import { useCallback, useEffect, useId, useState } from "react";
+import { checkLink, linkMessage } from "./evidenceLink";
+import { desktop } from "./desktop";
 import { openConsent, preopen } from "./GoogleCards";
 import { ApiError } from "./api";
 import { admin, type AdminUser } from "./admin";
@@ -32,7 +34,14 @@ function message(e: unknown): string {
 }
 
 export function Preview({ result, token, invalidate }: { result: Pick<ReadResult, "fake" | "provider" | "outcome" | "retry_after_seconds" | "evidence" | "summary">; token:string; invalidate:()=>void }) {
+  const [notice, setNotice] = useState("");
+  const open = async (id: string, source: string) => {
+    const checked = await checkLink(token, id, source);
+    if (checked === "changed" && source === "google_docs") invalidate();
+    setNotice(linkMessage(checked));
+  };
   return <div className="integration-preview" role="region" aria-label={`${NAMES[result.provider]} preview`}>
+    <span role="status">{notice}</span>
     <p className="muted">{result.fake ? "Fake data · " : ""}{outcomeText(result)}{result.evidence[0] ? ` · Retrieved ${new Date(result.evidence[0].observed_at).toLocaleString()}` : ""}</p>
     {result.provider === "odoo" && result.summary?.length ? <ul className="integration-totals" aria-label="Totals by currency">
       {result.summary.map(t => <li key={t.document + t.currency}><strong>{odooTotalText(t)}</strong></li>)}
@@ -42,33 +51,13 @@ export function Preview({ result, token, invalidate }: { result: Pick<ReadResult
     <ul>
       {result.evidence.slice(0, result.provider === "google_docs" ? undefined : 12).map(item => <li key={item.id}>
         <strong>{item.title}</strong>
-        {item.source === "google_docs" && <button className="btn sm" type="button" onClick={async () => {
-          const win = window.open("about:blank", "_blank");
-          if (win) win.opener=null;
-          try {
-            const check=await integrations.recheck(token,item.id);
-            if (check.state==="valid" && check.url?.startsWith("https://docs.google.com/document/d/")) {
-              if (win) win.location.replace(check.url);
-              else window.alert("Allow pop-ups to open the Google document.");
-              return;
-            }
-          } catch { /* hide stale evidence */ }
-          win?.close();
-          invalidate();
-        }}>{[item.locator.detail.tab,item.locator.detail.heading,"Open in Docs"].filter(Boolean).join(" · ")}</button>}
+        {item.source === "google_docs" && <button className="btn sm" type="button" onClick={() => void open(item.id, item.source)}>{[item.locator.detail.tab,item.locator.detail.heading,"Open in Docs"].filter(Boolean).join(" · ")}</button>}
         {item.kind === "public_lead" ? <small> · Public lead, not verified (page not read) · {String(item.facts.domain ?? "")} · {item.facts.published ? `published ${String(item.facts.published)}` : "publication date not stated"} · retrieved {new Date(item.observed_at).toLocaleString()}</small> : null}
-        {item.kind === "public_lead" && item.locator.url?.startsWith("https://") ? <a href={item.locator.url} target="_blank" rel="noopener noreferrer nofollow" referrerPolicy="no-referrer">{item.locator.url}</a> : null}
+        {item.kind === "public_lead" && item.locator.url?.startsWith("https://") ? desktop()
+          ? <button type="button" className="btn sm" onClick={() => void open(item.id, item.source)}>Copy public link</button>
+          : <a href={item.locator.url} target="_blank" rel="noopener noreferrer nofollow" referrerPolicy="no-referrer">{item.locator.url}</a> : null}
         {item.kind === "conversation" ? <small> · Conversation, not approval{item.facts.edited ? " · edited" : ""}</small> : null}
-        {item.source === "slack" && item.locator.url?.startsWith("https://") && /^https:\/\/[a-z0-9-]+\.slack\.com\/archives\//.test(item.locator.url) ? <button className="btn sm" type="button" onClick={async()=>{
-          const win = window.open("about:blank", "_blank");
-          if (win) win.opener = null;
-          try {
-            const check = await integrations.recheck(token, item.id);
-            if (check.state === "valid" && check.url && /^https:\/\/[a-z0-9-]+\.slack\.com\/archives\//.test(check.url)) { win?.location.replace(check.url); return; }
-          } catch { /* closed below */ }
-          win?.close();
-          window.alert("This message can no longer be opened from here.");
-        }}>Open in Slack</button> : null}
+        {item.source === "slack" && item.locator.url?.startsWith("https://") && /^https:\/\/[a-z0-9-]+\.slack\.com\/archives\//.test(item.locator.url) ? <button className="btn sm" type="button" onClick={() => void open(item.id, item.source)}>Open in Slack</button> : null}
         {item.text ? <q dir="auto">{item.text}</q> : null}
         {Object.keys(item.facts).length ? <small dir="auto">{Object.entries(item.facts)
           .filter(([, v]) => v !== null && v !== "")
