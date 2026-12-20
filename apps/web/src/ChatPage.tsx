@@ -44,7 +44,7 @@ import { DashboardPanel } from "./dashboard/DashboardPanel";
 import { desktop } from "./desktop";
 import { chooseOne, pickerRows, toggleMany, type PickerMode } from "./sourcePicker";
 import { useIntegrationsStatus } from "./useIntegrationsStatus";
-import { changeViewChat, dropViewChat, moveViewChat, openViewChat, type ViewChats } from "./viewChats";
+import { changeViewChat, dropViewChat, moveViewChat, openViewChat, restoreViewChat, type ViewChats } from "./viewChats";
 import { ViewChips } from "./shell/ViewChips";
 import { GoogleCards } from "./GoogleCards";
 import { useGoogleStatus } from "./useGoogleStatus";
@@ -207,6 +207,10 @@ export function ChatPage({
     if (!chats[key]) return setSharedQuote(next);
     setViewChats((all) => changeViewChat(all, key, { quote: next }) ?? all);
   }, []);
+  const latestView = activeConversation(state)?.turns.at(-1)?.view.dashboard;
+  useEffect(() => {
+    if (state.activeId && latestView) setViewChats((all) => restoreViewChat(all, state.activeId as string, latestView));
+  }, [state.activeId, latestView]);
   // The dashboard's filters and its unsent question, kept while other pages are open.
   const [dashFilters, setDashFilters] = useState<Filters>({});
   const [dashDraft, setDashDraft] = useState("");

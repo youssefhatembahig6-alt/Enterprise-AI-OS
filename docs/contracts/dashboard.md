@@ -67,7 +67,7 @@ Nothing is cached on the server. The browser keeps the view in memory only, canc
 
 With no model, the rules plan questions about sales, orders, products, regions or days, and refuse anything else. It cannot be combined with `sources: "drive"` or consultant mode.
 
-In the app, "Investigate with AI" opens a new chat with an editable question; nothing is sent until the employee sends it. The view is shown as chips that can be removed, belongs to that chat only, and leaves any other unsent question as it was.
+In the app, "Investigate with AI" opens a new chat with an editable question; nothing is sent until the employee sends it. The view is shown as chips that can be removed, belongs to that chat only, and leaves any other unsent question as it was. Opening the saved chat later brings the view back.
 
 ## Connector menu
 

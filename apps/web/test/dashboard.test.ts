@@ -8,7 +8,7 @@ import {
   viewRequest, viewText, type DashboardView, type Scope,
 } from "../src/dashboard.js";
 import { startReport } from "../src/reports.js";
-import { changeViewChat, dropViewChat, moveViewChat, openViewChat } from "../src/viewChats.js";
+import { changeViewChat, dropViewChat, moveViewChat, openViewChat, restoreViewChat } from "../src/viewChats.js";
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
@@ -133,4 +133,11 @@ test("a dashboard chat keeps its own draft and view, and neither reaches another
   chats = changeViewChat(chats, "saved-id", { view: null }) ?? chats;
   assert.equal(chats["saved-id"]?.view, null);
   assert.deepEqual(dropViewChat(chats, "saved-id"), {});
+});
+
+test("a reopened dashboard chat goes on inside its view, unless the view was removed", () => {
+  assert.deepEqual(restoreViewChat({}, "a", view)["a"]?.view, view);
+  const removed = changeViewChat(openViewChat({}, "a", view), "a", { view: null }) ?? {};
+  assert.equal(restoreViewChat(removed, "a", view), removed);
+  assert.deepEqual(restoreViewChat({}, "a", null), {});
 });

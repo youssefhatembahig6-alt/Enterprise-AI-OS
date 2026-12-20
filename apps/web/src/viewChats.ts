@@ -36,3 +36,9 @@ export function moveViewChat(chats: ViewChats, from: string, to: string): ViewCh
 export function dropViewChat(chats: ViewChats, key: string): ViewChats {
   return Object.fromEntries(Object.entries(chats).filter(([k]) => k !== key));
 }
+
+/** A saved dashboard chat opened again: it goes on inside the view of its latest answer. A
+ * chat whose view was removed in this session is left as it is. */
+export function restoreViewChat(chats: ViewChats, key: string, latest: DashboardView | null | undefined): ViewChats {
+  return latest && !chats[key] ? openViewChat(chats, key, latest) : chats;
+}
