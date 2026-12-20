@@ -838,3 +838,5 @@ dialog.mbox .workspace-tools { margin-block: 16px; overflow-wrap: anywhere; font
 .eaios-shell .board-nav select { max-width: 100%; margin-inline-start: auto; color: var(--fg); }
 .eaios-shell .board-nav button:focus-visible { outline: 2px solid var(--accent); }
 .eaios-shell .board-page .dash-bars button > span:first-child { overflow-wrap: anywhere; }
+.eaios-shell .board-snapshot { font-weight: 600; color: var(--fg); }
+.eaios-shell .board-detail details ul { max-block-size: 16rem; overflow-y: auto; }

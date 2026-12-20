@@ -383,6 +383,38 @@ def cmd_google_demo_pdfs(args: argparse.Namespace) -> None:
         print(f"google-demo-pdfs: wrote {out / pdf.filename}")
 
 
+def cmd_publish_dashboard(args: argparse.Namespace) -> None:
+    from uuid import UUID
+
+    from app.db.engine import create_app_engine
+    from app.reporting.board_access import LEDGER
+    from app.reporting.board_publish import Refused, publish, revoke
+    from app.reporting.executor import ReportExecutor, create_report_engine
+
+    owner = create_engine(_owner_url(), poolclass=pool.NullPool)
+    tenant, recipient = UUID(args.tenant), UUID(args.recipient)
+    if args.revoke:
+        print("publish-dashboard: removed", revoke(owner, tenant, recipient, args.topic))
+        return
+    if not args.source:
+        sys.exit("--source is required to preview or publish")
+    app = create_app_engine(os.environ["DATABASE_URL"])
+    executor = (
+        ReportExecutor(app, create_report_engine(os.environ["REPORT_DATABASE_URL"]))
+        if args.topic in LEDGER
+        else None
+    )
+    try:
+        sections = publish(
+            owner, app, executor, tenant, UUID(args.source), recipient, args.topic,
+            apply=args.apply,
+        )  # fmt: skip
+    except Refused as exc:
+        sys.exit(f"refused: {exc}")
+    shown = [(s.title, s.period, len(s.rows)) for s in sections]
+    print("publish-dashboard:", "published" if args.apply else "preview only", shown)
+
+
 def cmd_export_openapi(args: argparse.Namespace) -> None:
     from app.config import Settings
     from app.main import create_app
@@ -489,6 +521,20 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser(
         "integrations-status", help="consultant integrations: redacted readiness"
     ).set_defaults(func=cmd_integrations_status)
+    from app.reporting.board_access import TOPICS
+
+    publication = sub.add_parser(
+        "publish-dashboard",
+        help="owner: preview, publish or revoke one account's dashboard summary",
+    )
+    publication.add_argument("--tenant", required=True)
+    publication.add_argument("--recipient", required=True)
+    publication.add_argument("--source", help="the account whose access computes the summary")
+    publication.add_argument("--topic", required=True, choices=sorted(TOPICS))
+    action = publication.add_mutually_exclusive_group()
+    action.add_argument("--apply", action="store_true", help="write it (default: preview)")
+    action.add_argument("--revoke", action="store_true")
+    publication.set_defaults(func=cmd_publish_dashboard)
     export = sub.add_parser("export-openapi", help="write the OpenAPI schema")
     export.add_argument("--output", default=str(BACKEND_ROOT.parent / "docs/openapi.json"))
     export.set_defaults(func=cmd_export_openapi)

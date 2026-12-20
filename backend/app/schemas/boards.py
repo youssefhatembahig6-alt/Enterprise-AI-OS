@@ -7,7 +7,17 @@ from pydantic import Field
 
 from app.schemas.auth import StrictModel
 
-BoardName = Literal["executive", "sales", "finance", "hr", "operations"]
+BoardName = Literal[
+    "executive",
+    "sales",
+    "finance",
+    "hr",
+    "operations",
+    "engineering",
+    "legal",
+    "support",
+    "administration",
+]
 
 
 class BoardSection(StrictModel):
@@ -20,6 +30,7 @@ class BoardSection(StrictModel):
     rows: list[list[str]]
     sources: list[str]
     currency: str | None = None
+    published_at: datetime | None = None
     # Numeric columns that can be plotted. The first column always labels the row.
     chart: list[int] = Field(default_factory=list)
 

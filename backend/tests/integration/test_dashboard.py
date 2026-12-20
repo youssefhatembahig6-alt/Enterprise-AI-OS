@@ -443,6 +443,102 @@ def test_filters_are_checked(
     assert _get(client, sales_db, "/details", kind="products", sort="c.net").status_code == 422
 
 
+def _sections(client: TestClient, db: DbHarness, who: str) -> dict[str, list[dict[str, Any]]]:
+    response = client.get("/api/v1/dashboard/views", headers=auth(login(client, db, who)))
+    assert response.status_code == 200
+    found: dict[str, list[dict[str, Any]]] = {}
+    for section in response.json()["sections"]:
+        found.setdefault(section["title"], []).append(section)
+    return found
+
+
+def test_department_admins_see_counts_of_the_accounts_they_administer(
+    client: TestClient, sales_db: DbHarness
+) -> None:
+    (sales,) = _sections(client, sales_db, "niletech/sales-admin")["Account status"]
+    assert sales["board"] == "administration"
+    expected = _one(
+        sales_db,
+        "SELECT count(*) AS n, count(*) FILTER (WHERE status = 'active') AS active FROM users"
+        " WHERE department = 'sales' AND tenant_id = (SELECT id FROM tenants WHERE slug = 'niletech')",
+    )
+    assert sales["rows"] == [
+        ["sales", str(expected.n), str(expected.active), str(expected.n - expected.active)]
+    ]
+    everyone = _sections(client, sales_db, "niletech/access-admin")["Account status"][0]
+    departments = {row[0] for row in everyone["rows"]}
+    assert {"sales", "finance", "hr"} <= departments  # unscoped administration
+    for who in ("niletech/sales-reader", READER, "isolation-test/finance-reader"):
+        assert "Account status" not in _sections(client, sales_db, who)
+
+
+def test_a_published_summary_reaches_only_its_recipient_until_policy_changes(
+    client: TestClient, sales_db: DbHarness
+) -> None:
+    from app.db.engine import tenant_transaction
+    from app.reporting.board_publish import Refused, publish, revoke
+
+    service = client.app.state.dashboard  # type: ignore[attr-defined]
+    users = sales_db.foundation.tenants["niletech"].users
+    tenant = sales_db.foundation.tenants["niletech"].id
+
+    def share(source: str, recipient: str, topic: str, apply: bool = True) -> list[Any]:
+        return publish(
+            sales_db.owner_engine, service._app, service._executor, tenant,
+            users[source].id, users[recipient].id, topic, apply=apply,
+        )  # fmt: skip
+
+    for source, recipient, topic in (
+        ("finance-reader", "hr-admin", "sales"),  # not the recipient's department
+        ("finance-reader", "finance-reader", "executive"),  # to oneself
+        ("finance-reader", "denied-reader", "executive"),  # explicitly denied
+        ("sales-reader", "sales-admin", "sales"),  # the publisher cannot query sales
+    ):
+        with pytest.raises(Refused):
+            share(source, recipient, topic)
+    preview = share("finance-reader", "sales-admin", "sales", apply=False)
+    assert [s.title for s in preview] == ["Monthly sales"]
+    assert "Monthly sales" not in _sections(client, sales_db, "niletech/sales-admin")
+
+    (published,) = share("finance-reader", "sales-admin", "sales")
+    finance = _sections(client, sales_db, READER)["Business performance"][0]
+    (shown,) = _sections(client, sales_db, "niletech/sales-admin")["Monthly sales"]
+    assert shown["published_at"] and shown["metrics"] == finance["metrics"]
+    assert shown["sources"] == ["Sales orders"]
+    # A summary, not access: the figures behind it stay closed.
+    token = login(client, sales_db, "niletech/sales-admin")
+    for path in PATHS:
+        got = client.get(f"/api/v1/dashboard/sales{path}", headers=auth(token))
+        assert got.status_code == 403
+    # Row security: no other account reads the row, not even through the table.
+    for who, rows in (("sales-admin", 1), ("sales-reader", 0), ("access-admin", 0)):
+        with tenant_transaction(service._app, tenant, users[who].id) as conn:
+            count = conn.execute(text("SELECT count(*) FROM dashboard_publications")).scalar_one()
+        assert count == rows, who
+    for who in ("niletech/sales-reader", "isolation-test/finance-reader"):
+        assert "Monthly sales" not in _sections(client, sales_db, who)
+
+    # Any access policy change hides it until it is published again.
+    other = users["hr-reader"].id
+    _run(sales_db, "UPDATE users SET clearance = clearance WHERE id = :u", u=other)
+    _run(sales_db, "UPDATE users SET country = 'AE' WHERE id = :u", u=other)
+    _run(sales_db, "UPDATE users SET country = 'EG' WHERE id = :u", u=other)
+    assert "Monthly sales" not in _sections(client, sales_db, "niletech/sales-admin")
+    share("finance-reader", "sales-admin", "sales")
+    assert "Monthly sales" in _sections(client, sales_db, "niletech/sales-admin")
+
+    assert revoke(sales_db.owner_engine, tenant, users["sales-admin"].id, "sales") == 1
+    assert "Monthly sales" not in _sections(client, sales_db, "niletech/sales-admin")
+    audit = _one(
+        sales_db,
+        "SELECT count(*) FILTER (WHERE action = 'dashboard.publish') AS published,"
+        " count(*) FILTER (WHERE action = 'dashboard.revoke') AS revoked"
+        " FROM audit_events WHERE event_type = 'dashboard.publish'",
+    )
+    assert (audit.published, audit.revoked) == (2, 1)
+    assert published.title == "Monthly sales"
+
+
 # -- questions from the dashboard ------------------------------------------------------------
 
 
@@ -695,3 +791,36 @@ def test_targets_require_current_permission_and_reviewed_content(
     assert section["rows"] == [["GULF", "30.00", "2", "20.00"]]
     _run(sales_db, "DELETE FROM resource_grants WHERE resource_id = :d", d=doc)
     assert not client.get(path, headers=headers).json()["sections"]
+
+
+def test_migration_0040_publishes_nothing_and_round_trips() -> None:
+    from alembic import command
+    from alembic.config import Config
+
+    from tests.integration.conftest import migrate
+
+    def exists(db: DbHarness) -> Any:
+        return _one(db, "SELECT to_regclass('dashboard_publications') IS NOT NULL AS found").found
+
+    with disposable_database(seed=True, revision="0039_jira_account_reports") as harness:
+        assert exists(harness) is False
+        migrate(harness, "0040_dashboard_publications")
+        assert exists(harness) is True
+        assert _one(harness, "SELECT count(*) AS n FROM dashboard_publications").n == 0
+        grants = _one(
+            harness,
+            "SELECT string_agg(privilege_type, ',' ORDER BY privilege_type) AS p"
+            " FROM information_schema.role_table_grants"
+            " WHERE table_name = 'dashboard_publications' AND grantee = :r",
+            r=harness.app_role,
+        )
+        assert grants.p == "SELECT"  # the application can never write a publication
+        config = Config("alembic.ini")
+        config.attributes["url"] = harness.owner_url
+        with pytest.MonkeyPatch.context() as env:
+            env.setenv("EAIOS_APP_DB_ROLE", harness.app_role)
+            env.setenv("EAIOS_REPORT_DB_ROLE", harness.report_role)
+            command.downgrade(config, "0039_jira_account_reports")
+        assert exists(harness) is False
+        migrate(harness, "0040_dashboard_publications")
+        assert exists(harness) is True

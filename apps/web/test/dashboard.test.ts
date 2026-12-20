@@ -1,4 +1,4 @@
-import { available, initialBoard, sectionsFor, type Catalog } from "../src/dashboard/boards.js";
+import { available, initialBoard, sectionsFor, type Catalog, type Section } from "../src/dashboard/boards.js";
 import { salesArabic } from "../src/salesLocale.js";
 // The Sales overview page: formatting, chart geometry, filters and the scoped chat question.
 import assert from "node:assert/strict";
@@ -163,4 +163,17 @@ test("only granted dashboards are selectable, including targets without sales ac
   assert.equal(initialBoard(data, "hr", "finance"), "hr");
   assert.equal(initialBoard(data, "hr", "sales"), "sales");
   assert.equal(sectionsFor(data, "sales")[0]?.period, "2026-Q1");
+});
+
+test("new department boards, administration and published summaries", () => {
+  const section = (board: Section["board"], title: string, extra: Partial<Section> = {}): Section =>
+    ({ board, title, period: "Current", note: "", currency: null, metrics: {}, columns: [], rows: [], chart: [], sources: [], ...extra });
+  const data: Catalog = { sales: false, fetched_at: "", sections: [
+    section("support", "Account coverage"), section("administration", "Account status"),
+    section("sales", "Regional targets", { period: "2025-Q3" }), section("sales", "Monthly sales", { published_at: "2026-12-21T00:00:00Z" }),
+  ] };
+  assert.deepEqual(available(data), ["sales", "support", "administration"]);
+  assert.equal(initialBoard(data, "customer-support"), "support");
+  assert.equal(initialBoard(data, "legal"), "sales");
+  assert.equal(sectionsFor(data, "sales")[0]?.title, "Monthly sales");
 });

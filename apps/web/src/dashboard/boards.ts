@@ -4,6 +4,10 @@ export const boards = {
   finance: "Finance",
   hr: "HR",
   operations: "Operations",
+  engineering: "Engineering",
+  legal: "Legal",
+  support: "Customer Support",
+  administration: "Administration",
 };
 export type Board = keyof typeof boards;
 export interface Section {
@@ -12,6 +16,7 @@ export interface Section {
   period: string;
   note: string;
   currency: string | null;
+  published_at?: string | null;
   metrics: Record<string, string>;
   columns: string[];
   rows: string[][];
@@ -33,14 +38,16 @@ export function available(data: Catalog): Board[] {
 // Department sets the initial selection only. The server controls the list.
 export function initialBoard(data: Catalog, department: string | null, chosen?: Board) {
   const options = available(data);
-  const home = department === "executive-management" ? "executive" : department;
+  const home = department === "executive-management" ? "executive" : department === "customer-support" ? "support" : department;
   if (chosen && options.includes(chosen)) return chosen;
   return options.find(k => k === home) ?? (data.sales ? "sales" : options[0]);
 }
 
 export function sectionsFor(data: Catalog, board: Board) {
   const items = data.sections.filter(s => s.board === board);
-  if (board === "sales") items.sort((a,b) => b.period.localeCompare(a.period));
-  if (board === "executive") items.sort((a,b) => Number(a.title === "Riyadh expansion") - Number(b.title === "Riyadh expansion"));
+  if (board === "sales") items.sort((a,b) =>
+    Number(b.title === "Monthly sales") - Number(a.title === "Monthly sales") || b.period.localeCompare(a.period));
+  const priority = ["Business performance", "Strategic priorities", "Riyadh expansion", "Order fulfillment", "Office staffing"];
+  if (board === "executive" || board === "operations") items.sort((a,b) => priority.indexOf(a.title) - priority.indexOf(b.title));
   return items;
 }

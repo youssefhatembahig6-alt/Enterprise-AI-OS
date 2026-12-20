@@ -35,6 +35,7 @@ from app.reporting import dashboard_scope as ds
 from app.reporting import store
 from app.reporting.access import authorize_dataset
 from app.reporting.analysis import show_value
+from app.reporting.board_access import account_sections
 from app.reporting.board_documents import department_sections, readable
 from app.reporting.board_ledger import ledger_sections
 from app.reporting.contracts import ReportProfile
@@ -379,6 +380,7 @@ class SalesDashboardService:
         with tenant_transaction(self._app, ctx.tenant_id, ctx.user_id) as conn:
             docs = readable(conn, ctx.user_id, ctx.subject.department)
             result = department_sections(docs)
+            result.extend(account_sections(conn, ctx.user_id))
             record_audit_event(
                 conn,
                 request_id=ctx.request_id,

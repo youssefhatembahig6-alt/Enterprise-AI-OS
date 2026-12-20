@@ -230,7 +230,11 @@
               "sales",
               "finance",
               "hr",
-              "operations"
+              "operations",
+              "engineering",
+              "legal",
+              "support",
+              "administration"
             ],
             "title": "Board",
             "type": "string"
@@ -274,6 +278,18 @@
           "period": {
             "title": "Period",
             "type": "string"
+          },
+          "published_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Published At"
           },
           "rows": {
             "items": {
