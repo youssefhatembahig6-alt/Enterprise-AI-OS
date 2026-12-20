@@ -381,6 +381,19 @@ def asked_in_arabic(conn: Connection, run_id: UUID) -> bool:
     )
 
 
+def dashboard_view(conn: Connection, run_id: UUID) -> dict[str, Any] | None:
+    """The dashboard view a question is limited to, as saved by the server with the run."""
+
+    found: dict[str, Any] | None = conn.execute(
+        text(
+            "SELECT payload->'dashboard' FROM report_run_events WHERE run_id = :r"
+            " AND event_type = 'status' AND payload->>'step' = 'accepted' ORDER BY seq LIMIT 1"
+        ),
+        {"r": run_id},
+    ).scalar_one_or_none()
+    return found
+
+
 def update_run(conn: Connection, run_id: UUID, **fields: Any) -> None:
     allowed = {
         "status",

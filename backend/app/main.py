@@ -21,6 +21,7 @@ from app.api import (
     admin,
     auth,
     conversations,
+    dashboard,
     documents,
     health,
     local_folders,
@@ -50,6 +51,8 @@ from app.google.wiring import allowed_roots, build_google, gmail_delivery
 from app.google.wiring import drive_clients as drive_clients_for_google
 from app.integrations.service import IntegrationService
 from app.logging_setup import configure_logging, request_id_var
+from app.reporting.dashboard import SalesDashboardService
+from app.reporting.executor import ReportExecutor, create_report_engine
 from app.reporting.factory import build_components, build_object_store
 from app.reporting.model_client import ModelClient, build_model_client
 from app.reporting.service import InlineDispatcher, ReportService, build_dispatcher
@@ -116,6 +119,24 @@ def create_app(  # noqa: PLR0915
         mark=doc_store.mark_job_dispatched,
     )
 
+    # The dashboard reads fixed aggregates in the request, also when the worker runs reports,
+    # so the API holds its own small pool of the restricted reporting role.
+    dashboard_engine = (
+        create_report_engine(
+            settings.report_database_url.get_secret_value(), settings.report_pool_size
+        )
+        if settings.report_database_url is not None
+        else None
+    )
+    dashboard_service = SalesDashboardService(
+        engine,
+        ReportExecutor(
+            engine, dashboard_engine, statement_timeout_ms=settings.report_statement_timeout_ms
+        )
+        if dashboard_engine is not None
+        else None,
+    )
+
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         yield
@@ -128,6 +149,8 @@ def create_app(  # noqa: PLR0915
             components.close()
         else:
             qdrant.close()
+        if dashboard_engine is not None:
+            dashboard_engine.dispose()
         engine.dispose()
         redis.close()  # type: ignore[no-untyped-call]
 
@@ -171,6 +194,7 @@ def create_app(  # noqa: PLR0915
         connector_verifier=lambda ctx, ids: app.state.integrations.reverify(ctx, ids),
     )
     app.state.report_runner = runner
+    app.state.dashboard = dashboard_service
     app.state.chat_history = ChatHistory(engine)  # M8: private chat history
     # M6: email actions. With inline dispatch the API delivers on its own thread pool;
     # with Celery the worker does and beat runs recovery, reconciliation and briefings.
@@ -347,6 +371,7 @@ def create_app(  # noqa: PLR0915
     app.state.signin_redis = redis
     app.include_router(signin.router)
     app.include_router(reports.router)
+    app.include_router(dashboard.router)
     app.include_router(conversations.router)
     app.include_router(model_api.router)
     app.include_router(voice_api.router)

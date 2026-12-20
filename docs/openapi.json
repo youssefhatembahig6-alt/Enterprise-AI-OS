@@ -278,6 +278,17 @@
             "description": "Append this exchange to one of the caller's own conversations; omit to start a new one. The conversation id is returned in X-Conversation-ID. A conversation that is not the caller's returns 404 and creates no run.",
             "title": "Conversation Id"
           },
+          "dashboard": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DashboardContext"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Ask within a view of the sales dashboard (mode auto or report, company sources). The report handler answers and the server holds the answer to the view's period, comparison, region and currency, read again under the caller's current permissions; a question that needs anything else is refused, never widened."
+          },
           "mode": {
             "default": "auto",
             "description": "auto (the chat, M8): the server's orchestrator picks one handler: general for greetings and ordinary questions, documents for company policies and records, report for sales figures, legal for contract clauses and expiry, code for company repositories, among the tenant's enabled packs; a question too vague to route gets one short clarifying question and no run. Each handler keeps its own permission checks, verification and citations. An explicit mode (API clients and tests) runs that handler directly. consultant (PR 1): the AI Business Consultant, explicit only (auto never routes there); it publishes a structured decision brief from authorized documents, policies and verified sales reports.",
@@ -744,6 +755,1045 @@
           "query"
         ],
         "title": "ConversationSearch",
+        "type": "object"
+      },
+      "DashboardBreakdown": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/DashboardPart"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "kind": {
+            "enum": [
+              "region",
+              "week",
+              "month"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "title",
+          "items",
+          "note"
+        ],
+        "title": "DashboardBreakdown",
+        "type": "object"
+      },
+      "DashboardChange": {
+        "additionalProperties": false,
+        "properties": {
+          "difference": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Difference"
+          },
+          "percent": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Change in percent, one decimal, signed.",
+            "title": "Percent"
+          },
+          "previous": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why no percentage is shown.",
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "percent",
+          "previous",
+          "difference",
+          "reason"
+        ],
+        "title": "DashboardChange",
+        "type": "object"
+      },
+      "DashboardCheck": {
+        "additionalProperties": false,
+        "properties": {
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "passed": {
+            "title": "Passed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "passed",
+          "detail"
+        ],
+        "title": "DashboardCheck",
+        "type": "object"
+      },
+      "DashboardContext": {
+        "additionalProperties": false,
+        "description": "The dashboard view a chat question is limited to. Filters only: every figure is\nread again by the server under the caller's current permissions.",
+        "properties": {
+          "compare": {
+            "default": true,
+            "description": "Keep the dashboard's comparison period in the scope.",
+            "title": "Compare",
+            "type": "boolean"
+          },
+          "currency": {
+            "pattern": "^[A-Z]{3}$",
+            "title": "Currency",
+            "type": "string"
+          },
+          "end": {
+            "format": "date",
+            "title": "End",
+            "type": "string"
+          },
+          "region": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Region"
+          },
+          "start": {
+            "format": "date",
+            "title": "Start",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "currency"
+        ],
+        "title": "DashboardContext",
+        "type": "object"
+      },
+      "DashboardCoverage": {
+        "additionalProperties": false,
+        "properties": {
+          "first": {
+            "format": "date",
+            "title": "First",
+            "type": "string"
+          },
+          "last": {
+            "format": "date",
+            "title": "Last",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "first",
+          "last",
+          "message"
+        ],
+        "title": "DashboardCoverage",
+        "type": "object"
+      },
+      "DashboardDay": {
+        "additionalProperties": false,
+        "properties": {
+          "average": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Average"
+          },
+          "day": {
+            "format": "date",
+            "title": "Day",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "net_sales": {
+            "title": "Net Sales",
+            "type": "string"
+          },
+          "orders": {
+            "title": "Orders",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "day",
+          "label",
+          "orders",
+          "net_sales",
+          "average"
+        ],
+        "title": "DashboardDay",
+        "type": "object"
+      },
+      "DashboardDetails": {
+        "additionalProperties": false,
+        "properties": {
+          "days": {
+            "items": {
+              "$ref": "#/components/schemas/DashboardDay"
+            },
+            "title": "Days",
+            "type": "array"
+          },
+          "kind": {
+            "enum": [
+              "products",
+              "days"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "order": {
+            "enum": [
+              "asc",
+              "desc"
+            ],
+            "title": "Order",
+            "type": "string"
+          },
+          "page": {
+            "title": "Page",
+            "type": "integer"
+          },
+          "page_size": {
+            "title": "Page Size",
+            "type": "integer"
+          },
+          "products": {
+            "items": {
+              "$ref": "#/components/schemas/DashboardProduct"
+            },
+            "title": "Products",
+            "type": "array"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/DashboardScope"
+          },
+          "sort": {
+            "title": "Sort",
+            "type": "string"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "scope",
+          "kind",
+          "sort",
+          "order",
+          "page",
+          "page_size",
+          "total",
+          "products",
+          "days"
+        ],
+        "title": "DashboardDetails",
+        "type": "object"
+      },
+      "DashboardEvidence": {
+        "additionalProperties": false,
+        "properties": {
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/DashboardCheck"
+            },
+            "title": "Checks",
+            "type": "array"
+          },
+          "coverage": {
+            "$ref": "#/components/schemas/DashboardCoverage"
+          },
+          "dataset_fingerprint": {
+            "title": "Dataset Fingerprint",
+            "type": "string"
+          },
+          "definitions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Definitions",
+            "type": "array"
+          },
+          "fetched_at": {
+            "format": "date-time",
+            "title": "Fetched At",
+            "type": "string"
+          },
+          "figures": {
+            "items": {
+              "$ref": "#/components/schemas/DashboardMetric"
+            },
+            "title": "Figures",
+            "type": "array"
+          },
+          "insight": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DashboardInsight"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "policy_epoch": {
+            "title": "Policy Epoch",
+            "type": "integer"
+          },
+          "queries": {
+            "items": {
+              "$ref": "#/components/schemas/DashboardQuery"
+            },
+            "title": "Queries",
+            "type": "array"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/DashboardScope"
+          },
+          "source": {
+            "$ref": "#/components/schemas/DashboardSource"
+          }
+        },
+        "required": [
+          "scope",
+          "coverage",
+          "source",
+          "fetched_at",
+          "dataset_fingerprint",
+          "policy_epoch",
+          "definitions",
+          "figures",
+          "insight",
+          "checks",
+          "queries"
+        ],
+        "title": "DashboardEvidence",
+        "type": "object"
+      },
+      "DashboardFigure": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "value"
+        ],
+        "title": "DashboardFigure",
+        "type": "object"
+      },
+      "DashboardInsight": {
+        "additionalProperties": false,
+        "properties": {
+          "figures": {
+            "items": {
+              "$ref": "#/components/schemas/DashboardFigure"
+            },
+            "title": "Figures",
+            "type": "array"
+          },
+          "headline": {
+            "title": "Headline",
+            "type": "string"
+          },
+          "label": {
+            "const": "Data insight",
+            "title": "Label",
+            "type": "string"
+          },
+          "method": {
+            "title": "Method",
+            "type": "string"
+          },
+          "question": {
+            "description": "An editable question for Investigate with AI.",
+            "title": "Question",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "headline",
+          "text",
+          "figures",
+          "method",
+          "question"
+        ],
+        "title": "DashboardInsight",
+        "type": "object"
+      },
+      "DashboardMetric": {
+        "additionalProperties": false,
+        "properties": {
+          "change": {
+            "$ref": "#/components/schemas/DashboardChange"
+          },
+          "key": {
+            "enum": [
+              "net_sales",
+              "orders",
+              "average_order",
+              "active_customers",
+              "known_customers",
+              "tax"
+            ],
+            "title": "Key",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "money",
+              "count"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null when the figure is not defined (no orders).",
+            "title": "Value"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "kind",
+          "value",
+          "note",
+          "change"
+        ],
+        "title": "DashboardMetric",
+        "type": "object"
+      },
+      "DashboardOptions": {
+        "additionalProperties": false,
+        "properties": {
+          "currencies": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Currencies",
+            "type": "array"
+          },
+          "months": {
+            "description": "Fully covered months, latest first.",
+            "items": {
+              "$ref": "#/components/schemas/DashboardPeriod"
+            },
+            "title": "Months",
+            "type": "array"
+          },
+          "regions": {
+            "items": {
+              "$ref": "#/components/schemas/DashboardRegion"
+            },
+            "title": "Regions",
+            "type": "array"
+          },
+          "regions_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why there is no region filter.",
+            "title": "Regions Reason"
+          }
+        },
+        "required": [
+          "currencies",
+          "regions",
+          "regions_reason",
+          "months"
+        ],
+        "title": "DashboardOptions",
+        "type": "object"
+      },
+      "DashboardPart": {
+        "additionalProperties": false,
+        "properties": {
+          "filter": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The region value that selects this row, if any.",
+            "title": "Filter"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "orders": {
+            "title": "Orders",
+            "type": "integer"
+          },
+          "share": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Share"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "value",
+          "orders",
+          "share",
+          "filter"
+        ],
+        "title": "DashboardPart",
+        "type": "object"
+      },
+      "DashboardPeriod": {
+        "additionalProperties": false,
+        "properties": {
+          "end": {
+            "format": "date",
+            "title": "End",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "start": {
+            "format": "date",
+            "title": "Start",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "label"
+        ],
+        "title": "DashboardPeriod",
+        "type": "object"
+      },
+      "DashboardPoint": {
+        "additionalProperties": false,
+        "properties": {
+          "end": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "orders": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Orders"
+          },
+          "previous": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous"
+          },
+          "previous_end": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous End"
+          },
+          "previous_start": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Start"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null: the period has no such day. 0.00: no sales.",
+            "title": "Value"
+          }
+        },
+        "required": [
+          "label",
+          "start",
+          "end",
+          "value",
+          "orders",
+          "previous_start",
+          "previous_end",
+          "previous"
+        ],
+        "title": "DashboardPoint",
+        "type": "object"
+      },
+      "DashboardProduct": {
+        "additionalProperties": false,
+        "properties": {
+          "change": {
+            "$ref": "#/components/schemas/DashboardChange"
+          },
+          "net_sales": {
+            "title": "Net Sales",
+            "type": "string"
+          },
+          "orders": {
+            "title": "Orders",
+            "type": "integer"
+          },
+          "product": {
+            "title": "Product",
+            "type": "string"
+          },
+          "skus": {
+            "description": "Every SKU sold under this name in the view.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Skus",
+            "type": "array"
+          },
+          "units": {
+            "title": "Units",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "product",
+          "skus",
+          "units",
+          "orders",
+          "net_sales",
+          "change"
+        ],
+        "title": "DashboardProduct",
+        "type": "object"
+      },
+      "DashboardQuery": {
+        "additionalProperties": false,
+        "properties": {
+          "executed_at": {
+            "format": "date-time",
+            "title": "Executed At",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "parameters": {
+            "additionalProperties": true,
+            "title": "Parameters",
+            "type": "object"
+          },
+          "row_count": {
+            "title": "Row Count",
+            "type": "integer"
+          },
+          "sql": {
+            "title": "Sql",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "sql",
+          "parameters",
+          "row_count",
+          "executed_at"
+        ],
+        "title": "DashboardQuery",
+        "type": "object"
+      },
+      "DashboardRegion": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value",
+          "label"
+        ],
+        "title": "DashboardRegion",
+        "type": "object"
+      },
+      "DashboardScope": {
+        "additionalProperties": false,
+        "properties": {
+          "asked": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DashboardPeriod"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The asked days, when partial."
+          },
+          "comparison": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DashboardPeriod"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "comparison_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why there is no comparison period.",
+            "title": "Comparison Reason"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "partial": {
+            "description": "Only the covered part of the asked days is reported.",
+            "title": "Partial",
+            "type": "boolean"
+          },
+          "period": {
+            "$ref": "#/components/schemas/DashboardPeriod"
+          },
+          "region": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DashboardRegion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "statuses": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Statuses",
+            "type": "array"
+          }
+        },
+        "required": [
+          "period",
+          "partial",
+          "asked",
+          "comparison",
+          "comparison_reason",
+          "currency",
+          "region",
+          "statuses"
+        ],
+        "title": "DashboardScope",
+        "type": "object"
+      },
+      "DashboardSeries": {
+        "additionalProperties": false,
+        "properties": {
+          "grain": {
+            "enum": [
+              "day",
+              "week"
+            ],
+            "title": "Grain",
+            "type": "string"
+          },
+          "points": {
+            "items": {
+              "$ref": "#/components/schemas/DashboardPoint"
+            },
+            "title": "Points",
+            "type": "array"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "grain",
+          "title",
+          "points"
+        ],
+        "title": "DashboardSeries",
+        "type": "object"
+      },
+      "DashboardSource": {
+        "additionalProperties": false,
+        "properties": {
+          "basis": {
+            "title": "Basis",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "uploads": {
+            "description": "Uploaded files the caller may read in this period.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Uploads",
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "basis",
+          "uploads"
+        ],
+        "title": "DashboardSource",
+        "type": "object"
+      },
+      "DashboardTable": {
+        "additionalProperties": false,
+        "properties": {
+          "days": {
+            "items": {
+              "$ref": "#/components/schemas/DashboardDay"
+            },
+            "title": "Days",
+            "type": "array"
+          },
+          "kind": {
+            "enum": [
+              "products",
+              "days"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "products": {
+            "items": {
+              "$ref": "#/components/schemas/DashboardProduct"
+            },
+            "title": "Products",
+            "type": "array"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why products are not shown.",
+            "title": "Reason"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "title",
+          "reason",
+          "products",
+          "days",
+          "total"
+        ],
+        "title": "DashboardTable",
         "type": "object"
       },
       "DeliveryOut": {
@@ -2451,6 +3501,147 @@
           "last_event_id"
         ],
         "title": "RunOut",
+        "type": "object"
+      },
+      "SalesDashboard": {
+        "additionalProperties": false,
+        "properties": {
+          "breakdown": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DashboardBreakdown"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "coverage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DashboardCoverage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "fetched_at": {
+            "format": "date-time",
+            "title": "Fetched At",
+            "type": "string"
+          },
+          "insight": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DashboardInsight"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message"
+          },
+          "metrics": {
+            "items": {
+              "$ref": "#/components/schemas/DashboardMetric"
+            },
+            "title": "Metrics",
+            "type": "array"
+          },
+          "notices": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Notices",
+            "type": "array"
+          },
+          "options": {
+            "$ref": "#/components/schemas/DashboardOptions"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DashboardScope"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "series": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DashboardSeries"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DashboardSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "enum": [
+              "ready",
+              "empty",
+              "period_unavailable",
+              "region_unavailable",
+              "no_data"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "table": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DashboardTable"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tenant": {
+            "title": "Tenant",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "message",
+          "tenant",
+          "fetched_at",
+          "coverage",
+          "source",
+          "options",
+          "scope",
+          "notices",
+          "metrics",
+          "series",
+          "breakdown",
+          "table",
+          "insight"
+        ],
+        "title": "SalesDashboard",
         "type": "object"
       },
       "ScheduleCreate": {
@@ -8558,6 +9749,639 @@
         "summary": "Get Conversation",
         "tags": [
           "chat history"
+        ]
+      }
+    },
+    "/api/v1/dashboard/sales": {
+      "get": {
+        "description": "Headline figures, the net sales series, the breakdown, the top rows and one finding,\nall from one snapshot, with the filters, bounds and source that produced them.",
+        "operationId": "sales_overview_api_v1_dashboard_sales_get",
+        "parameters": [
+          {
+            "description": "First day, with end",
+            "in": "query",
+            "name": "start",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "First day, with end",
+              "title": "Start"
+            }
+          },
+          {
+            "description": "Last day, included",
+            "in": "query",
+            "name": "end",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Last day, included",
+              "title": "End"
+            }
+          },
+          {
+            "in": "query",
+            "name": "region",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 80,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Region"
+            }
+          },
+          {
+            "in": "query",
+            "name": "currency",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[A-Z]{3}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Currency"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SalesDashboard"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Sales Overview",
+        "tags": [
+          "dashboard"
+        ]
+      }
+    },
+    "/api/v1/dashboard/sales/details": {
+      "get": {
+        "description": "Every product or sales day of the same view, sorted and in pages.",
+        "operationId": "sales_details_api_v1_dashboard_sales_details_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "enum": [
+                "products",
+                "days"
+              ],
+              "title": "Kind",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sort",
+            "required": false,
+            "schema": {
+              "default": "net_sales",
+              "enum": [
+                "net_sales",
+                "units",
+                "product",
+                "change",
+                "orders",
+                "day",
+                "average"
+              ],
+              "title": "Sort",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "order",
+            "required": false,
+            "schema": {
+              "default": "desc",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "title": "Order",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "maximum": 1000,
+              "minimum": 1,
+              "title": "Page",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page_size",
+            "required": false,
+            "schema": {
+              "default": 10,
+              "maximum": 50,
+              "minimum": 1,
+              "title": "Page Size",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "First day, with end",
+            "in": "query",
+            "name": "start",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "First day, with end",
+              "title": "Start"
+            }
+          },
+          {
+            "description": "Last day, included",
+            "in": "query",
+            "name": "end",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Last day, included",
+              "title": "End"
+            }
+          },
+          {
+            "in": "query",
+            "name": "region",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 80,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Region"
+            }
+          },
+          {
+            "in": "query",
+            "name": "currency",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[A-Z]{3}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Currency"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardDetails"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Sales Details",
+        "tags": [
+          "dashboard"
+        ]
+      }
+    },
+    "/api/v1/dashboard/sales/evidence": {
+      "get": {
+        "description": "How the figures were made: definitions, checks, source, coverage and the queries.",
+        "operationId": "sales_evidence_api_v1_dashboard_sales_evidence_get",
+        "parameters": [
+          {
+            "description": "First day, with end",
+            "in": "query",
+            "name": "start",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "First day, with end",
+              "title": "Start"
+            }
+          },
+          {
+            "description": "Last day, included",
+            "in": "query",
+            "name": "end",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Last day, included",
+              "title": "End"
+            }
+          },
+          {
+            "in": "query",
+            "name": "region",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 80,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Region"
+            }
+          },
+          {
+            "in": "query",
+            "name": "currency",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[A-Z]{3}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Currency"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardEvidence"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Sales Evidence",
+        "tags": [
+          "dashboard"
+        ]
+      }
+    },
+    "/api/v1/dashboard/sales/export.csv": {
+      "get": {
+        "operationId": "sales_export_api_v1_dashboard_sales_export_csv_get",
+        "parameters": [
+          {
+            "description": "First day, with end",
+            "in": "query",
+            "name": "start",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "First day, with end",
+              "title": "Start"
+            }
+          },
+          {
+            "description": "Last day, included",
+            "in": "query",
+            "name": "end",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Last day, included",
+              "title": "End"
+            }
+          },
+          {
+            "in": "query",
+            "name": "region",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 80,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Region"
+            }
+          },
+          {
+            "in": "query",
+            "name": "currency",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[A-Z]{3}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Currency"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/csv": {}
+            },
+            "description": "The shown view."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Sales Export",
+        "tags": [
+          "dashboard"
         ]
       }
     },

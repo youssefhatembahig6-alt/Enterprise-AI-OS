@@ -349,6 +349,7 @@ class ReportService:
                 route_reason: str | None,
                 reading: Step | None,
                 source_scope: str = "company",
+                dashboard: dict[str, Any] | None = None,
             ) -> tuple[store.RunRow, bool]:
                 nonlocal created_run
                 run, created = self._insert_run(
@@ -363,6 +364,7 @@ class ReportService:
                     route_reason=route_reason,
                     reading=reading,
                     source_scope=source_scope,
+                    dashboard=dashboard,
                 )
                 if created:
                     created_run = run
@@ -449,6 +451,7 @@ class ReportService:
         route_reason: str | None,
         reading: Step | None = None,
         source_scope: str = "company",
+        dashboard: dict[str, Any] | None = None,
     ) -> tuple[store.RunRow, bool]:
         """Insert the run, its job, first event and audit row in the caller's transaction."""
 
@@ -482,6 +485,8 @@ class ReportService:
                 payload["route_reason"] = route_reason
             if source_scope != "company":
                 payload["source_scope"] = source_scope
+            if dashboard is not None:
+                payload["dashboard"] = dashboard
             if self.inference_mode == ModelMode.FAKE.value:
                 payload["inference_label"] = FAKE_LABEL
             store.append_event(conn, run.id, tenant_id, EventType.STATUS, payload)

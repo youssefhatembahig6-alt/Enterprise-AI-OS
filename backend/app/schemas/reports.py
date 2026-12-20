@@ -9,7 +9,9 @@ from uuid import UUID
 from pydantic import Field, field_validator, model_validator
 
 from app.consultant.schemas import ConsultantInput
+from app.reporting.dashboard_scope import MAX_DAYS
 from app.schemas.auth import StrictModel
+from app.schemas.dashboard import DashboardContext
 
 
 class ChatRequest(StrictModel):
@@ -45,6 +47,13 @@ class ChatRequest(StrictModel):
         "eligible Drive document the run abstains (no_sources). Stored on the run, so retries, "
         "queued turns and replays keep it.",
     )
+    dashboard: DashboardContext | None = Field(
+        default=None,
+        description="Ask within a view of the sales dashboard (mode auto or report, company "
+        "sources). The report handler answers and the server holds the answer to the view's "
+        "period, comparison, region and currency, read again under the caller's current "
+        "permissions; a question that needs anything else is refused, never widened.",
+    )
     quote: str | None = Field(
         default=None,
         max_length=2000,
@@ -78,6 +87,13 @@ class ChatRequest(StrictModel):
             raise ValueError("consultant input applies to mode=consultant only")
         if self.mode == "consultant" and self.sources != "company":
             raise ValueError("the consultant uses company sources only")
+        if self.dashboard is not None:
+            if self.mode not in ("auto", "report") or self.sources != "company":
+                raise ValueError("a dashboard view applies to company sales questions only")
+            if self.dashboard.start > self.dashboard.end:
+                raise ValueError("the dashboard period is reversed")
+            if (self.dashboard.end - self.dashboard.start).days >= MAX_DAYS:
+                raise ValueError("the dashboard period is too long")
         return self
 
 
