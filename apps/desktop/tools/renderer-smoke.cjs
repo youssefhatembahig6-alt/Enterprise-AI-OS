@@ -41,6 +41,13 @@ function fixtures() {
       return ok({ access_token: "test" });
     }
     if (new Headers(init?.headers).get("Authorization") !== "Bearer test") return offline();
+    if (endpoint.endsWith("/dashboard/views")) {
+      return ok({ sales: true, fetched_at: new Date().toISOString(), sections: [{
+        board: "finance", title: "Invoice status", period: "2026-06-30", currency: "USD",
+        metrics: { Outstanding: "123.00" }, note: "Fulfilled orders only.", chart: [2, 1],
+        columns: ["Status", "Invoices", "Amount"], rows: [["Open", "3", "123.00"]], sources: ["Test ledger"],
+      }] });
+    }
     if (endpoint.endsWith("/dashboard/sales")) {
       const period = { start: "2026-06-08", end: "2026-06-14", label: "June 8–14, 2026" };
       const region = { value: "EUROPE", label: "Europe" };
@@ -116,7 +123,14 @@ async function run() {
   assert.ok(await evaluate("!location.hash && !window.sessionStorage.getItem('niletech.signin.proof')"));
   await evaluate('document.querySelector(".nav button[title=Dashboard]").click()');
   await expectText("Fulfilled orders");
+  await click("Finance");
+  await expectText("Invoice status");
+  await expectText("Outstanding");
+  await evaluate('document.querySelector(".board-page .dash-bars button").click()');
+  await expectText("Invoices");
   await click("العربية");
+  await expectText("حالة الفواتير");
+  await click("المبيعات");
   await expectText("الطلبات المنفذة");
   assert.equal(await evaluate('document.querySelector(".eaios-dash").dir'), "rtl");
   await expectText("أوروبا");

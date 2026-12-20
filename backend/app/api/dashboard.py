@@ -23,6 +23,7 @@ from app.reporting.dashboard import (
 )
 from app.reporting.dashboard_scope import MAX_DAYS
 from app.schemas.auth import ErrorResponse
+from app.schemas.boards import BoardCatalog
 from app.schemas.dashboard import DashboardDetails, DashboardEvidence, SalesDashboard
 from app.tenancy.config import CapabilityDisabled
 
@@ -146,3 +147,10 @@ def sales_export(ctx: CurrentContext, service: Service, filters: FilterQuery) ->
             "X-Content-Type-Options": "nosniff",
         },
     )
+
+
+@router.get("/views", response_model=BoardCatalog, responses=_ERRORS)
+def dashboard_views(ctx: CurrentContext, service: Service, response: Response) -> BoardCatalog:
+    """Authorized department summaries and ledger snapshots for the signed-in user."""
+    response.headers["Cache-Control"] = "private, no-store"
+    return _answer(lambda: service.boards(ctx))

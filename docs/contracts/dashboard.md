@@ -90,3 +90,35 @@ For dashboard windows shorter than 28 days, common questions such as “What wer
 A question that requires product lines checks line coverage before joining products. The dashboard and the question share the same per-order reconciliation query. If lines are absent or totals disagree, the question explains the missing product detail in English or Arabic and suggests sales by day. This check runs only for authorized dashboard investigations. Normal access refusals are unchanged.
 
 The language control in Sales overview and the connector picker switches those surfaces between English and Arabic. The default follows the browser language. The browser stores the display preference under `niletech.sales.language`. It contains no account or sales data. Filter keys, currency, product names, submitted questions, query evidence and the CSV contract retain their original values. Unrecognized service text falls back to English. Other workspace pages retain their existing language.
+
+## Account dashboards
+
+The single Dashboard entry opens `GET /api/v1/dashboard/views`. The authenticated,
+private, no-store response contains only available reports, their periods, measures,
+rows and source labels. The sales flag separately enables the existing Sales overview.
+An empty catalog is a valid result. Department affects the starting tab. It never
+grants access. Changing accounts, tenant or policy epoch resets the workspace.
+Switching tabs or reports fetches the catalog again. The timestamp is the read
+time. Each report displays its own effective date or period.
+
+| View | Measures | Required access and coverage |
+| --- | --- | --- |
+| Executive | Up to 12 complete months of fulfilled net sales by currency, month-over-month percentage change, fulfilled and pending counts | The Sales dataset grant and reporting pack. A zero or absent previous value gives no percentage. |
+| Executive | Committee priorities, owners and targets, expansion budget, planned roles, milestones and risks | Current readable committee and decision documents independently. These are plans. |
+| Sales | Actual sales via the existing overview or regional targets by quarter | Actuals require dataset access. Readable target summaries only unlock targets. Assignment counts and totals must reconcile. No attainment ratio without a comparable accounting basis. |
+| Finance | Face value of paid, open and overdue invoices for fulfilled orders, by currency. Outstanding equals open plus overdue | Same reporting grant. Uses invoice snapshot date even if later orders were uploaded. No cash receipt dates, partial payment assumptions or recognized revenue. Net sales remain on Sales. |
+| HR | Headcount by employment type, present, remote and leave days, requests by start year, approved annual and sick days and pending counts | Current readable staffing profiles, attendance and leave summaries independently. Only aggregates across visible profiles. |
+| Operations | Employees and open vacancies per office. Monthly order counts by status and fulfilled divided by total orders by order date | Operations department plus readable office profiles for staffing. Order metrics independently require reporting access. No inventory source. |
+
+The SQL uses the existing restricted reporting views in a read-only snapshot,
+with dataset access checked again before publishing. The document pack uses
+current searchable uploads, existing document policy including dependent dataset
+grants and a second read before publication. The reviewed canonical SHA-256 digests
+in `backend/app/reporting/approved_editions.py` select known source formats. No
+raw document text is bundled. Review the source, department, dates, extraction
+rules and totals before registering a replacement digest for the same logical
+key. Unknown editions are omitted. The reports use the original wording for
+source titles and committee text. Controls support English and Arabic.
+
+The additional reports are read-only. CSV export and scoped AI investigations
+remain on Sales overview only. No additional grants, settings or migrations.

@@ -360,12 +360,37 @@ def test_accounts_without_the_dataset_get_the_same_refusal(
     assert client.get(f"/api/v1/dashboard/sales{path}").status_code == 401
 
 
+def test_board_totals_and_access(client: TestClient, sales_db: DbHarness) -> None:
+    path = "/api/v1/dashboard/views"
+    assert client.get(path).status_code == 401
+    for who in ("niletech/denied-reader", "isolation-test/finance-reader", "niletech/sales-reader"):
+        response = client.get(path, headers=auth(login(client, sales_db, who)))
+        assert response.status_code == 200
+        assert not response.json()["sales"] and not response.json()["sections"]
+    result = client.get(path, headers=auth(login(client, sales_db, READER)))
+    assert "no-store" in result.headers["cache-control"]
+    assert result.json()["sales"]
+    boards = {s["board"]: s for s in result.json()["sections"]}
+    assert set(boards) == {"executive", "finance", "operations"}
+    june = _fulfilled(sales_db, JUNE["start"], JUNE["end"])
+    assert Decimal(boards["executive"]["metrics"]["Net sales"]) == june.net
+    assert boards["operations"]["rows"][-1] == ["2026-06", "129", "101", "10", "18"]
+    outstanding = _one(
+        sales_db,
+        "SELECT sum(i.amount) AS unpaid FROM sales_invoices i "
+        "JOIN sales_orders o ON o.id=i.order_id WHERE o.status='FULFILLED' AND i.status IN ('OPEN','OVERDUE')",
+    )
+    assert Decimal(boards["finance"]["metrics"]["Outstanding"]) == outstanding.unpaid
+
+
 def test_revoked_access_ends_at_the_next_request(client: TestClient, sales_db: DbHarness) -> None:
     token = login(client, sales_db, READER)
     assert client.get("/api/v1/dashboard/sales", headers=auth(token)).status_code == 200
     user = sales_db.foundation.tenants["niletech"].users["finance-reader"].id
     _run(sales_db, "UPDATE users SET country = 'AE' WHERE id = :u", u=user)
     try:
+        catalog = client.get("/api/v1/dashboard/views", headers=auth(token)).json()
+        assert not catalog["sales"] and not catalog["sections"]
         for path in PATHS:
             got = client.get(f"/api/v1/dashboard/sales{path}", headers=auth(token))
             assert got.status_code == 403, got.text
@@ -640,3 +665,33 @@ def test_short_dashboard_total_skips_model_planning(
     assert stream.done["outcome"] == "published", stream.raw
     assert "analyse" in visited and "plan" not in visited
     assert f"{expected.net:,.2f}" in stream.raw
+
+
+def test_targets_require_current_permission_and_reviewed_content(
+    client: TestClient, sales_db: DbHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.reporting.approved_editions import EDITIONS
+
+    doc = _upload(
+        client,
+        sales_db,
+        "targets.txt",
+        "2026-Q2 sales targets\n\n2 representative targets for 2026-04-01 to 2026-06-30, "
+        "USD 30.00 in total.\n\nBy region: GULF 2 targets, USD 30.00, largest USD 20.00.",
+        "sales",
+    )
+    path = "/api/v1/dashboard/views"
+    headers = auth(login(client, sales_db, "niletech/sales-reader"))
+    assert not client.get(path, headers=headers).json()["sections"]
+    sha = _one(
+        sales_db,
+        "SELECT text_sha256 FROM document_versions WHERE document_id=:d AND version=1",
+        d=doc,
+    )[0]
+    monkeypatch.setitem(EDITIONS, sha, ("sales", "targets-2026-q2"))
+    catalog = client.get(path, headers=headers).json()
+    assert not catalog["sales"]
+    (section,) = catalog["sections"]
+    assert section["rows"] == [["GULF", "30.00", "2", "20.00"]]
+    _run(sales_db, "DELETE FROM resource_grants WHERE resource_id = :d", d=doc)
+    assert not client.get(path, headers=headers).json()["sections"]

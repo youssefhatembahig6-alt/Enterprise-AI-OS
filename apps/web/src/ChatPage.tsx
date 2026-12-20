@@ -41,7 +41,7 @@ import { integrations, liveAvailability } from "./integrations";
 import { ConnectorMenu } from "./ConnectorMenu";
 import { ConnectorPage } from "./Connectors";
 import { viewRequest, type DashboardView, type Filters } from "./dashboard";
-import { DashboardPanel } from "./dashboard/DashboardPanel";
+import { DashboardWorkspace } from "./dashboard/Workspace";
 import { desktop } from "./desktop";
 import { chooseOne, pickerRows, toggleMany, type PickerMode } from "./sourcePicker";
 import { useIntegrationsStatus } from "./useIntegrationsStatus";
@@ -1371,7 +1371,8 @@ export function ChatPage({
         </section>
 
         {view === "dashboard" && <section className="other-view dash-view" aria-label={salesText("Dashboard")}>
-          <DashboardPanel
+          <DashboardWorkspace
+            identity={identity}
             token={token}
             filters={dashFilters}
             onFilters={setDashFilters}
