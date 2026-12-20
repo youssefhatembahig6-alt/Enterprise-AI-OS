@@ -27,7 +27,16 @@ def readable(conn: Connection, user: UUID, department: str | None) -> Editions:
         d.id
         for d in allowed.values()
         if d.source == "upload"
-        and d.department in ("sales", "hr", "executive-management", "operations")
+        and d.department
+        in (
+            "sales",
+            "hr",
+            "executive-management",
+            "operations",
+            "engineering",
+            "legal",
+            "customer-support",
+        )
         and (d.department != "operations" or department == "operations")
     ]
     if not ids:
@@ -200,6 +209,7 @@ def department_sections(docs: Editions) -> list[BoardSection]:
                     groups[group],
                 )
             )
+    sections.extend(_additional(docs))
     return sections
 
 
@@ -264,3 +274,96 @@ def _targets(source: str, body: str) -> BoardSection | None:
         rows=sorted(amounts, key=lambda r: Decimal(r[1]), reverse=True),
         sources=[source],
     )
+
+
+def _additional(docs: Editions) -> list[BoardSection]:
+    portfolio: list[tuple[str, list[int], str]] = []
+    coverage: list[tuple[str, list[int], str]] = []
+    contracts: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0, 0])
+    agreements: list[str] = []
+    sections = []
+    for key, (source, body) in sorted(docs.items()):
+        if key.startswith("line-"):
+            line = body.partition(" product line register")[0]
+            gen = re.search(r"records (\d+) generations", body)
+            skus = re.findall(r"NIL-\d{4} (\w+)", body)
+            if gen and skus:
+                portfolio.append((line, [len(skus), int(gen[1]), skus.count("Enterprise")], source))
+        elif key.startswith("support-"):
+            m = re.search(
+                r"(\d+) accounts are recorded in sales region ([A-Z_]+)\. "
+                r"Countries: AE (\d+), EG (\d+)\. (\d+) of them",
+                body,
+            )
+            if m:
+                counts = [int(m[i]) for i in (1, 3, 4, 5)]
+                if counts[0] == sum(counts[1:3]) and counts[3] <= counts[0]:
+                    coverage.append((m[2].replace("_", " "), counts, source))
+        elif key.startswith("contract-"):
+            category = body.partition(" — ")[0]
+            category = {"Customer Agreement": "Customer", "Nda": "NDA"}.get(category, category)
+            notice = re.search(r"(\d+) days' written notice", body)
+            terms = re.search(r"NET_(\d+)", body)
+            if notice and terms and ("uncapped" in body or "capped at" in body):
+                row = contracts[category]
+                row[0] += 1
+                row[1] += int("uncapped" in body)
+                row[2] += int(int(notice[1]) <= 30)
+                row[3] += int(int(terms[1]) >= 60)
+                agreements.append(source)
+        elif key == "incident-1014":
+            impact = re.search(r"([0-9,]+) invoices reached .*?up to (\d+) minutes late", body)
+            severity = re.search(r"Severity:\*\* (\d+)", body)
+            timeline = [list(r) for r in re.findall(r"^- (\d\d:\d\d) — (.+)$", body, re.M)]
+            if severity and impact and timeline:
+                sections.append(
+                    BoardSection(
+                        board="engineering",
+                        title="Invoice sync incident",
+                        period="2026-10-14",
+                        note="INC-2026-1014 · Cairo time",
+                        metrics={
+                            "Severity": severity[1],
+                            "Late invoices": impact[1].replace(",", ""),
+                            "Max delay (min)": impact[2],
+                        },
+                        columns=["Time", "Event"],
+                        rows=timeline,
+                        sources=[source],
+                    )
+                )
+    if portfolio:
+        sections.insert(
+            0,
+            _matrix(
+                "engineering",
+                "Product portfolio",
+                "2026-06-30",
+                "Counts by product line. Generations are catalog labels, not releases.",
+                ["Product line", "SKUs", "Generations", "Enterprise SKUs"],
+                portfolio,
+            ),
+        )
+    if coverage:
+        sections.append(
+            _matrix(
+                "support",
+                "Account coverage",
+                "2026-06-30",
+                "Accounts are routed by sales region. Outside region counts country mismatches.",
+                ["Region", "Accounts", "UAE", "Egypt", "Outside region"],
+                coverage,
+            )
+        )
+    if contracts:
+        section = _matrix(
+            "legal",
+            "Agreement review",
+            "Current versions",
+            "Counts by document type across agreements and templates. Flags may overlap.",
+            ["Type", "Documents", "Uncapped liability", "Notice ≤ 30 days", "Payment ≥ 60 days"],
+            [(k, v, "") for k, v in contracts.items()],
+        )
+        section.sources = list(dict.fromkeys(agreements))
+        sections.append(section)
+    return sections

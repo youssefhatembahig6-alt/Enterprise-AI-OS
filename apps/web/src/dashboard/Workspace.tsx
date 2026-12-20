@@ -63,7 +63,7 @@ function Workspace({identity, ...sales}: Props) {
           {dual && <select aria-label={t("Sales report")} className="dash-pill" value={targets ? "targets" : "actuals"}
             onChange={e => { setTargets(e.target.value === "targets"); refresh(); }}>
             <option value="actuals">{t("Sales overview")}</option>
-            <option value="targets">{t("Regional targets")}</option>
+            <option value="targets">{t("Sales reports")}</option>
           </select>}
         </nav>
       )}
@@ -95,7 +95,9 @@ function Department({board, sections, tenant, refresh, updated, report, pick}: {
             <button type="button" className="linklike small" lang={ar ? "en" : "ar"} onClick={toggle}>{ar ? "English" : "العربية"}</button>
           </div>
           <p><bdi>{tenant}</bdi> · <bdi>{t(section.period)}</bdi>{section.currency && <> · {section.currency}</>}
-            {" · "}{t("Updated")} {new Date(updated).toLocaleTimeString(ar ? "ar" : "en", {hour:"numeric",minute:"2-digit"})}</p>
+            {" · "}{section.published_at
+              ? <span className="board-snapshot">{t("Published snapshot")} · {new Date(section.published_at).toLocaleDateString(ar ? "ar" : "en", { dateStyle: "medium" })}</span>
+              : <>{t("Updated")} {new Date(updated).toLocaleTimeString(ar ? "ar" : "en", {hour:"numeric",minute:"2-digit"})}</>}</p>
         </div>
         <div className="dash-controls">
           {sections.length > 1 && (
@@ -161,7 +163,7 @@ function Report({section}: {section: Section}) {
           <p dir="auto">{t(section.note)}</p>
           <details>
             <summary>{t("Source")} ({section.sources.length})</summary>
-            <ul>{section.sources.map(s => <li key={s} dir="auto">{s}</li>)}</ul>
+            <ul>{section.sources.map(s => <li key={s} dir="auto">{t(s)}</li>)}</ul>
           </details>
         </section>
       </div>

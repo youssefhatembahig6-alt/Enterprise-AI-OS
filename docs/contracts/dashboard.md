@@ -1,6 +1,6 @@
 # Sales dashboard contract
 
-Prepared 20 December 2026. The **Dashboard** page ("Sales overview"), its API, and the chat questions asked from it. Schema: [openapi.json](../openapi.json). It reads the same dataset under the same rules as the verified sales reports ([reports.md](reports.md), ADR [0201](../adr/0201-restricted-report-sql.md), [0202](../adr/0202-report-authorization-and-row-scope.md)); there is no second copy of the data, no migration and no new permission.
+Prepared 20 December 2026. The **Dashboard** page ("Sales overview"), its API, and the chat questions asked from it. Schema: [openapi.json](../openapi.json). It reads the same dataset under the same rules as the verified sales reports ([reports.md](reports.md), ADR [0201](../adr/0201-restricted-report-sql.md), [0202](../adr/0202-report-authorization-and-row-scope.md)); there is no second copy of the data and no new permission. Migration 0040 adds only the published summaries (see "Published summaries").
 
 ## Where each figure comes from
 
@@ -109,6 +109,10 @@ time. Each report displays its own effective date or period.
 | Finance | Face value of paid, open and overdue invoices for fulfilled orders, by currency. Outstanding equals open plus overdue | Same reporting grant. Uses invoice snapshot date even if later orders were uploaded. No cash receipt dates, partial payment assumptions or recognized revenue. Net sales remain on Sales. |
 | HR | Headcount by employment type, present, remote and leave days, requests by start year, approved annual and sick days and pending counts | Current readable staffing profiles, attendance and leave summaries independently. Only aggregates across visible profiles. |
 | Operations | Employees and open vacancies per office. Monthly order counts by status and fulfilled divided by total orders by order date | Operations department plus readable office profiles for staffing. Order metrics independently require reporting access. No inventory source. |
+| Engineering | SKUs, catalog generations and Enterprise SKUs per product line; the October 2026 invoice sync incident (severity, late invoices, longest delay, timeline) | Current readable product line registers and the incident review. Generations are catalog labels, not releases. |
+| Customer Support | Accounts per sales region, by country (UAE, Egypt), and how many are recorded in a country outside their region | Current readable regional support summaries. A summary whose countries do not add up to its accounts is left out. |
+| Legal | Agreements and templates by type, with how many have uncapped liability, a notice period of 30 days or less, and payment terms of 60 days or more | Current readable agreements, so country-limited ones count only for accounts in that country. Counts only: no counterparty or document name in the table. Flags can overlap. |
+| Administration | Accounts per department: total, active, inactive | `identity.admin`, counted only in the departments it covers (all of them for an unscoped administrator). The same accounts the admin pages list; no document or sales access. |
 
 The SQL uses the existing restricted reporting views in a read-only snapshot,
 with dataset access checked again before publishing. The document pack uses
@@ -121,4 +125,36 @@ key. Unknown editions are omitted. The reports use the original wording for
 source titles and committee text. Controls support English and Arabic.
 
 The additional reports are read-only. CSV export and scoped AI investigations
-remain on Sales overview only. No additional grants, settings or migrations.
+remain on Sales overview only.
+
+### Published summaries
+
+A department admin manages accounts but reads no documents and no sales data. The tenant
+owner can give one named account one numeric summary without granting either:
+
+```bash
+python -m app.cli publish-dashboard --tenant <tenant-id> --source <user-id> --recipient <user-id> --topic sales          # preview
+python -m app.cli publish-dashboard --tenant <tenant-id> --source <user-id> --recipient <user-id> --topic sales --apply  # publish
+python -m app.cli publish-dashboard --tenant <tenant-id> --recipient <user-id> --topic sales --revoke
+```
+
+It needs `MIGRATION_DATABASE_URL` (owner role), plus `DATABASE_URL` and `REPORT_DATABASE_URL`.
+
+| Topic | Report | Recipient's department |
+| --- | --- | --- |
+| `executive` | Business performance | executive-management, finance |
+| `sales` | Business performance, shown as Monthly sales | sales |
+| `operations` | Order fulfillment | operations |
+| `targets` | Regional targets | sales |
+| `offices` | Office staffing | operations |
+| `engineering` | Product portfolio | engineering |
+| `support` | Account coverage | customer-support |
+| `legal` | Agreement review | legal |
+| `hr` | Workforce, Attendance, Leave requests | hr |
+
+- **Computed with the source account's own access** at that moment. Sales topics need the source's `dataset.query`; document topics need the source in the recipient's department (and the same country for `legal`).
+- **Refused** for an inactive account, oneself, a recipient outside the topic's departments or without read or identity administration there, a recipient with any explicit denial in that department, a disabled pack, or a topic with nothing to publish.
+- **Only the summary:** it is stored in `dashboard_publications` (migration 0040) with source labels replaced by "Sales orders" or "Department summaries"; no document titles, contract names, records, evidence, export or chat context. The recipient still gets 403 from every Sales overview route.
+- **Only the recipient reads it.** The application role has `SELECT` on its own rows (row security on tenant and user) and no write access. The page labels it "Published snapshot" with its date.
+- **It expires** when the tenant's access policy epoch changes (any role, group, grant, country, clearance, department or resource change) and after 30 days. Publish again to renew. `--revoke` deletes it.
+- Every publish and revoke is audited as `dashboard.publish`. The migration publishes nothing.
