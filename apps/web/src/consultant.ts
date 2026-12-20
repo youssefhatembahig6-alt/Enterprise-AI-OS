@@ -396,3 +396,15 @@ export function coverageLabel(c: SourceCoverage, ar: boolean): string {
   };
   return `Odoo (${scope}): ${ar ? states[c.state] ?? c.state : c.state}`;
 }
+
+/** The selected sources this person can really use now: company sources always, a live one
+ * only while it is connected and allowed. An empty list means the question cannot be sent:
+ * another source is never used in its place. */
+export function usableSources(
+  selected: readonly ConsultantSource[],
+  live: Partial<Record<LiveSource, boolean>>,
+): ConsultantSource[] {
+  return selected.filter((k) => !LIVE_SOURCES.some((s) => s.key === k) || live[k as LiveSource]);
+}
+
+export const NO_CONSULTANT_SOURCE = "Choose at least one source for the Consultant. Nothing is used in its place.";

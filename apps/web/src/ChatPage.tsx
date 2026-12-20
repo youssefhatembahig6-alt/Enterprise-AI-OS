@@ -18,7 +18,7 @@
  * by App and kept mounted so their state survives navigation.
  */
 
-import { Fragment, useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { api, ApiError, TEST_ALLOW_FAKE_MODEL, type Identity } from "./api";
 import { canSend, composerNotice, mayBeBrief, statusButton, type CheckOutcome } from "./modelStatusView";
 import { overLimit } from "./questionLimit";
@@ -35,9 +35,17 @@ import {
 import { actions, type Schedule } from "./actions";
 import { history } from "./history";
 import { cancelReport, recalculateBrief, type ChatStart, type SourceScope } from "./reports";
-import { approvalCovers, webRefusal, type ConsultantInput, type ConsultantSource, type LiveSource, type WebApproval } from "./consultant";
-import { integrations, liveAvailability, LIVE_KEYS } from "./integrations";
-import { ConnectorMenu, ConnectorPage } from "./Connectors";
+import { approvalCovers, NO_CONSULTANT_SOURCE, usableSources, webRefusal, type ConsultantInput, type ConsultantSource, type WebApproval } from "./consultant";
+import { integrations, liveAvailability } from "./integrations";
+import { ConnectorMenu } from "./ConnectorMenu";
+import { ConnectorPage } from "./Connectors";
+import { viewRequest, type DashboardView, type Filters } from "./dashboard";
+import { DashboardPanel } from "./dashboard/DashboardPanel";
+import { desktop } from "./desktop";
+import { chooseOne, pickerRows, toggleMany, type PickerMode } from "./sourcePicker";
+import { useIntegrationsStatus } from "./useIntegrationsStatus";
+import { changeViewChat, dropViewChat, moveViewChat, openViewChat, type ViewChats } from "./viewChats";
+import { ViewChips } from "./shell/ViewChips";
 import { GoogleCards } from "./GoogleCards";
 import { useGoogleStatus } from "./useGoogleStatus";
 import { driveScopeReady } from "./google";
@@ -63,7 +71,7 @@ import { isArabic } from "./shell/text";
 import { useToast } from "./shell/toast";
 import { Icon, type IconName } from "./shell/ui";
 
-export type ShellView = "chat" | "connectors" | "files" | "approvals" | "tasks" | "activity" | "settings";
+export type ShellView = "chat" | "dashboard" | "connectors" | "files" | "approvals" | "tasks" | "activity" | "settings";
 
 const EMPTY_TURNS: Turn[] = [];
 const NARROW = "(max-width: 900px)";
@@ -158,7 +166,7 @@ export function ChatPage({
   consultantOn?: boolean;
   view: ShellView;
   onNavigate: (view: ShellView) => void;
-  pages: Record<Exclude<ShellView, "chat" | "connectors">, ReactNode>;
+  pages: Record<Exclude<ShellView, "chat" | "connectors" | "dashboard">, ReactNode>;
   /** "Send email" prepared a draft for that exact report: show it in Approvals. */
   onDraftPrepared: (draftId: string) => void;
   /** A recurring request in the chat ("every day send my manager..."): open the
@@ -174,7 +182,34 @@ export function ChatPage({
   // The latest state for callbacks that resolve later (a chat's history loading).
   const stateRef = useRef(state);
   stateRef.current = state;
-  const [draft, setDraft] = useState("");
+  // The ordinary draft and quote, shared by every chat that was not opened from the dashboard.
+  const [sharedDraft, setSharedDraft] = useState("");
+  const [sharedQuote, setSharedQuote] = useState<string | null>(null);
+  // Chats opened from the dashboard keep their own draft and view (viewChats.ts).
+  const [viewChats, setViewChats] = useState<ViewChats>({});
+  const [newKey, setNewKey] = useState(""); // the unsent one shown on the new chat screen
+  const chatKey = state.activeId ?? newKey;
+  const ownChat = viewChats[chatKey] ?? null;
+  const draft = ownChat ? ownChat.draft : sharedDraft;
+  const quote = ownChat ? ownChat.quote : sharedQuote;
+  const chatRef = useRef({ key: chatKey, chats: viewChats });
+  chatRef.current = { key: chatKey, chats: viewChats };
+  const setDraft = useCallback((next: string | ((d: string) => string)) => {
+    const { key, chats } = chatRef.current;
+    if (!chats[key]) return setSharedDraft(next);
+    setViewChats((all) => {
+      const now = all[key];
+      return now ? { ...all, [key]: { ...now, draft: typeof next === "string" ? next : next(now.draft) } } : all;
+    });
+  }, []);
+  const setQuote = useCallback((next: string | null) => {
+    const { key, chats } = chatRef.current;
+    if (!chats[key]) return setSharedQuote(next);
+    setViewChats((all) => changeViewChat(all, key, { quote: next }) ?? all);
+  }, []);
+  // The dashboard's filters and its unsent question, kept while other pages are open.
+  const [dashFilters, setDashFilters] = useState<Filters>({});
+  const [dashDraft, setDashDraft] = useState("");
   // ADR 0604: the tenant's Google connection, and where the next answer may come from.
   const { status: googleStatus, refresh: refreshGoogle, failed: googleFailed } = useGoogleStatus(token);
   const driveReady = driveScopeReady(googleStatus);
@@ -182,7 +217,10 @@ export function ChatPage({
   // PR 1: explicit Consultant mode; automatic routing never chooses it.
   const [consult, setConsult] = useState(false);
   const [consultSources, setConsultSources] = useState<ConsultantSource[]>(["documents", "policies", "sales_reports"]);
-  const [liveSources, setLiveSources] = useState<Partial<Record<LiveSource, boolean>>>({});
+  const live = useIntegrationsStatus(token);
+  const liveSources = useMemo(() => (live.status ? liveAvailability(live.status) : {}), [live.status]);
+  const { refresh: refreshLive } = live;
+  const usable = useMemo(() => usableSources(consultSources, liveSources), [consultSources, liveSources]);
   const [webQuery, setWebQuery] = useState("");
   const [webApproval, setWebApproval] = useState<WebApproval | null>(null);
   // The server screens the query and issues a single-use approval (purpose "consultant").
@@ -198,19 +236,8 @@ export function ChatPage({
     [token],
   );
   useEffect(() => {
-    if (!consult || !consultantOn) return;
-    let stale = false;
-    integrations
-      .status(token)
-      .then((s) => {
-        if (stale) return;
-        setLiveSources(liveAvailability(s));
-      })
-      .catch(() => setLiveSources({}));
-    return () => {
-      stale = true;
-    };
-  }, [consult, consultantOn, token]);
+    if (consult && consultantOn) refreshLive();
+  }, [consult, consultantOn, refreshLive]);
   useEffect(() => {
     if (!consultantOn && consult) setConsult(false);
   }, [consultantOn, consult]);
@@ -224,7 +251,6 @@ export function ChatPage({
   });
   // Quote: chat text the next question quotes. Queue: questions typed while an answer was
   // still coming (Ctrl+Enter), asked in order when the chat is free.
-  const [quote, setQuote] = useState<string | null>(null);
   const [queue, setQueue] = useState<Queued[]>([]);
   const [chains, setChains] = useState(0); // messages whose questions are still being asked
   // Selected chat text, offered by a button beside it or by the right-click menu (``menu``).
@@ -409,22 +435,32 @@ export function ChatPage({
   };
 
   const ask = useCallback(
-    (question: string, quoted: string | null = null) => {
+    (
+      question: string,
+      quoted: string | null = null,
+      // The dashboard view to ask about (default: the open chat's own), and whether the
+      // question starts a new chat whatever is open.
+      { view: asked, fresh = false }: { view?: DashboardView | null; fresh?: boolean } = {},
+    ) => {
       const text = question.trim();
       if (!text || !sendable || overLimit(text)) return; // never sent shortened
-      const current = activeConversation(state);
+      const current = fresh ? null : activeConversation(state);
       const conversationId = current?.id ?? `local-${newRequestId()}`;
+      const key = current?.id ?? newKey;
+      const dashboardView = asked !== undefined ? asked : (viewChats[key]?.view ?? null);
+      // No source is ever used in place of the ones the employee turned off.
+      if (!dashboardView && consult && consultantOn && usable.length === 0) return;
       let serverId = current?.serverId ?? null;
       const scope: SourceScope = sources === "drive" && driveReady ? "drive" : "company";
       const consultInput: ConsultantInput | null =
-        consult && consultantOn
-          ? { sources: consultSources.filter((k) => !(k in LIVE_KEYS) || liveSources[k as LiveSource]).length
-              ? consultSources.filter((k) => !(k in LIVE_KEYS) || liveSources[k as LiveSource])
-              : ["documents"],
+        consult && consultantOn && !dashboardView
+          ? {
+              sources: usable,
               // One approved query per approval: sent with this question, then voided.
-              ...(consultSources.includes("web_search") && approvalCovers(webApproval, webQuery)
+              ...(usable.includes("web_search") && approvalCovers(webApproval, webQuery)
                 ? { web_query: webApproval.query, web_approval_id: webApproval.approval_id }
-                : {}) }
+                : {}),
+            }
           : null;
       if (consultInput?.web_query) setWebApproval(null);
       // One message may hold several questions: the server answers the first and names the
@@ -442,6 +478,7 @@ export function ChatPage({
           startedAtMs,
           quiet,
           quote: cited,
+          dashboard: dashboardView,
         });
         const controller = new AbortController();
         controllers.current.set(turnId, controller);
@@ -466,6 +503,7 @@ export function ChatPage({
           cited,
           scope,
           consultInput,
+          dashboardView ? viewRequest(dashboardView) : null,
         );
         if (controllers.current.get(turnId) === controller) controllers.current.delete(turnId);
         if (controller.signal.aborted) return [];
@@ -479,8 +517,16 @@ export function ChatPage({
         });
         return quiet ? [] : askNext(started, last, failure);
       };
-      setDraft("");
-      setQuote(null);
+      if (fresh) {
+        if (dashboardView) setViewChats((all) => openViewChat(all, conversationId, dashboardView));
+      } else {
+        setDraft("");
+        setQuote(null);
+        if (!current) {
+          setViewChats((all) => moveViewChat(all, key, conversationId));
+          setNewKey("");
+        }
+      }
       setChains((n) => n + 1);
       void (async () => {
         try {
@@ -493,7 +539,7 @@ export function ChatPage({
         }
       })();
     },
-    [state, token, sendable, sources, driveReady, consult, consultantOn, consultSources, liveSources, webQuery, webApproval],
+    [state, token, sendable, sources, driveReady, consult, consultantOn, usable, webQuery, webApproval, viewChats, newKey, setDraft, setQuote],
   );
 
   // Reopen a chat (every time, not only the first): hide its saved answers at once, fetch
@@ -623,6 +669,7 @@ export function ChatPage({
     conversation.turns.forEach((t) => controllers.current.get(t.id)?.abort());
     dispatch({ type: "removed", conversationId: conversation.id });
     setQueue((q) => withoutChat(q, conversation.id));
+    setViewChats((all) => dropViewChat(all, conversation.id));
     setHistoryNote(null);
     toast("Chat deleted");
   };
@@ -669,6 +716,25 @@ export function ChatPage({
 
   const newChat = () => {
     dispatch({ type: "new" });
+    setNewKey(""); // the ordinary draft is there again
+    setFocus(null);
+    go("chat");
+  };
+
+  // Investigate with AI: a new chat with the question ready to edit, limited to the view.
+  // Nothing is sent yet, and the draft of every other chat stays as it is.
+  const investigate = (question: string, about: DashboardView) => {
+    const key = `view-${newRequestId()}`;
+    setViewChats((all) => openViewChat(all, key, about, question));
+    setNewKey(key);
+    dispatch({ type: "new" });
+    setFocus(null);
+    go("chat");
+    window.setTimeout(() => document.getElementById(COMPOSER_ID)?.focus(), 0);
+  };
+  const askAboutView = (question: string, about: DashboardView) => {
+    ask(question, null, { view: about, fresh: true });
+    setDashDraft("");
     setFocus(null);
     go("chat");
   };
@@ -739,13 +805,13 @@ export function ChatPage({
     const found = nextQueued(queue, activeId, busy || !sendable);
     if (!found) return;
     setQueue(found.rest);
-    ask(found.next.question, found.next.quote);
+    ask(found.next.question, found.next.quote, { view: found.next.dashboard ?? null });
   }, [queue, activeId, busy, sendable, ask]);
 
   const queueDraft = () => {
     const text = draft.trim();
     if (!text || !activeId || overLimit(text)) return;
-    setQueue((q) => [...q, { id: newRequestId(), conversationId: activeId, question: text, quote }]);
+    setQueue((q) => [...q, { id: newRequestId(), conversationId: activeId, question: text, quote, dashboard: ownChat?.view ?? null }]);
     setDraft("");
     setQuote(null);
     toast("Queued — it will be asked next");
@@ -900,14 +966,43 @@ export function ChatPage({
     setQuote(q);
     document.getElementById(COMPOSER_ID)?.focus();
   };
-  const askOrQueue = (question: string, quoted: string | null) => {
+  const askOrQueue = (question: string, quoted: string | null, about: DashboardView | null) => {
     if (!activeId || !busy) {
-      ask(question, quoted);
+      ask(question, quoted, { view: about });
       return;
     }
-    setQueue((q) => [...q, { id: newRequestId(), conversationId: activeId, question, quote: quoted }]);
+    setQueue((q) => [...q, { id: newRequestId(), conversationId: activeId, question, quote: quoted, dashboard: about }]);
     toast("Queued — it will be asked next");
   };
+
+  // Consultant with every source off: nothing is sent, and no source is used in their place.
+  const noSource = consult && consultantOn && !ownChat?.view && usable.length === 0 ? NO_CONSULTANT_SOURCE : null;
+  const connectorMenu = (mode: PickerMode) => (
+    <ConnectorMenu
+      mode={mode}
+      consultantOn={consultantOn}
+      rows={pickerRows({
+        mode,
+        sources,
+        consultSources,
+        consultantOn,
+        google: googleStatus,
+        integrations: live.status,
+        enabled: enabledConnectors,
+        canAdmin: connectorProps.canAdmin,
+        desktop: desktop() !== null,
+      })}
+      onPick={(key) => (mode === "consultant" ? setConsultSources((now) => toggleMany(now, key)) : setSources((now) => chooseOne(now, key)))}
+      loading={live.state === "loading" && !live.status}
+      failed={live.state === "failed" || googleFailed}
+      onOpen={() => {
+        refreshLive();
+        void refreshGoogle();
+      }}
+      onManage={go}
+      warning={mode === "consultant" ? noSource : null}
+    />
+  );
 
   return (
     <div
@@ -950,6 +1045,7 @@ export function ChatPage({
         </div>
         <nav className="nav" aria-label="Main">
           {navButton("chat", "ask", "Ask")}
+          {navButton("dashboard", "grid", "Dashboard")}
           {navButton("files", "files", "Files")}
           {navButton("connectors", "plug", "Connectors")}
           {navButton("approvals", "appr", "Approvals", canEmail ? pending : 0)}
@@ -1180,7 +1276,7 @@ export function ChatPage({
                             onDraftPrepared(id);
                           }}
                           onQuote={quoteText}
-                          onRetry={() => askOrQueue(turn.question, turn.quote ?? null)}
+                          onRetry={() => askOrQueue(turn.question, turn.quote ?? null, turn.dashboard ?? turn.view.dashboard ?? null)}
                           onCopied={(ok) => toast(ok ? "Answer copied" : "Could not copy: the clipboard is not available here")}
                           onSchedule={onScheduleTask}
                           gmail={googleStatus?.gmail ?? null}
@@ -1209,9 +1305,11 @@ export function ChatPage({
             onStop={onStop}
             voice={voice}
             notes={<ModelNote check={check} sendable={sendable} />}
+            blocked={noSource}
+            context={ownChat?.view ? <ViewChips view={ownChat.view} onChange={(v) => setViewChats((all) => changeViewChat(all, chatKey, { view: v }) ?? all)} /> : null}
             picker={<>
-              {view === "chat" && <ConnectorMenu {...connectorProps} />}
-              {consultantOn ? (
+              {view === "chat" && connectorMenu(ownChat?.view ? "view" : consult && consultantOn ? "consultant" : "normal")}
+              {consultantOn && !ownChat?.view ? (
                 <ConsultantToggle
                   on={consult}
                   onChange={setConsult}
@@ -1225,7 +1323,7 @@ export function ChatPage({
                   requestWebApproval={requestWebApproval}
                 />
               ) : null}
-              {googleStatus?.available ? (
+              {googleStatus?.available && !ownChat?.view && !(consult && consultantOn) ? (
                 <SourcesPicker
                   value={sources}
                   onChange={setSources}
@@ -1261,10 +1359,24 @@ export function ChatPage({
           ) : null}
         </section>
 
+        {view === "dashboard" && <section className="other-view dash-view" aria-label="Dashboard">
+          <DashboardPanel
+            token={token}
+            filters={dashFilters}
+            onFilters={setDashFilters}
+            draft={dashDraft}
+            onDraft={setDashDraft}
+            sendable={sendable}
+            onAsk={askAboutView}
+            onInvestigate={investigate}
+            onSessionEnded={onSessionEnded}
+            picker={connectorMenu("view")}
+          />
+        </section>}
         {view === "connectors" && <section className="other-view">
           <ConnectorPage {...connectorProps} />
         </section>}
-        {(Object.keys(pages) as Exclude<ShellView, "chat" | "connectors">[]).map((key) => (
+        {(Object.keys(pages) as Exclude<ShellView, "chat" | "connectors" | "dashboard">[]).map((key) => (
           <section key={key} className="other-view" hidden={view !== key}>
             {pages[key]}
           </section>

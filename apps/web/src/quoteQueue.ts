@@ -9,6 +9,8 @@
  * question, shown in grey in the text box, and asks it when the chat is free again, in order.
  */
 
+import type { DashboardView } from "./dashboard.js";
+
 /** The longest quote the server accepts (ChatRequest.quote). */
 export const MAX_QUOTE = 2000;
 
@@ -24,6 +26,8 @@ export interface Queued {
   conversationId: string;
   question: string;
   quote: string | null;
+  /** The dashboard view of the chat when the question was queued. */
+  dashboard?: DashboardView | null;
 }
 
 /** What a key press in the text box does: Enter asks; Ctrl+Enter asks, or queues while busy. */

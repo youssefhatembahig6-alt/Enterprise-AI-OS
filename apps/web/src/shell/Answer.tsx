@@ -16,6 +16,7 @@ import {
 } from "../chatTime";
 import { copyWhole } from "../clipboard";
 import { gmailRecipientBlocked, prepareEmailDraft, recipientChoice } from "../emailDraft";
+import { viewText } from "../dashboard";
 import type { GmailStatus } from "../google";
 import { fetchRunFigure, fetchRunPdf, type RunFigure, type RunPdf } from "../reports";
 import { citationKind, citationNumber, HANDLER_LABELS, quotedPassages, runKind, type RunView } from "../runView";
@@ -511,8 +512,13 @@ export function Answer({
               {handlerLabel}
             </span>
           ) : null}
+          {view.dashboard ? (
+            <span className="chip" dir="ltr" title={`Limited to this dashboard view · ${view.dashboard.source}`}>
+              {viewText(view.dashboard)}
+            </span>
+          ) : null}
           {checked ? <span className="chip ok">✓ {arabic ? "تم التحقق" : "Checked"}</span> : null}
-          {kind === "refusal" ? <span className="chip warn">limited by your access</span> : null}
+          {kind === "refusal" ? <span className="chip warn">{view.dashboard && view.done?.abstention?.code === "unsupported_request" ? "outside this view" : "limited by your access"}</span> : null}
           {stopped ? <span className="chip warn">Stopped</span> : null}
           {pills
             .filter((p) => p.warn && p.text !== "No sources used")

@@ -1,10 +1,11 @@
 /**
  * Pure state for one run of POST /api/v1/chat (docs/contracts/reports.md): the
- * events of one stream folded into what the chat shows. Type-only imports, so it also
- * runs under node:test.
+ * events of one stream folded into what the chat shows. No browser APIs, so it also runs
+ * under node:test.
  */
 
 import type { DecisionBrief } from "./consultant";
+import { readView, type DashboardView } from "./dashboard.js";
 import type { Citation, DonePayload, ReportEvent, ReportTable } from "./reports";
 
 export interface Step {
@@ -42,6 +43,8 @@ export interface RunView {
   handlerLabel: string | null;
   /** ADR 0604: "drive" when the answer could come only from the connected Drive folder. */
   sourceScope?: "company" | "drive";
+  /** The dashboard view the server limited this answer to (docs/contracts/dashboard.md). */
+  dashboard?: DashboardView | null;
   /** PR 1: the validated decision brief of a consultant run. */
   brief?: DecisionBrief | null;
 }
@@ -78,6 +81,7 @@ export function applyEvent(view: RunView, event: ReportEvent): RunView {
   if (!next.handler && typeof d.handler === "string") next.handler = d.handler;
   if (!next.handlerLabel && typeof d.handler_label === "string") next.handlerLabel = d.handler_label;
   if (d.source_scope === "drive") next.sourceScope = "drive";
+  if (!next.dashboard && d.dashboard) next.dashboard = readView(d.dashboard);
   switch (event.event) {
     case "status": {
       const step: Step = {

@@ -286,6 +286,8 @@ export function Composer({
   voice,
   notes,
   picker,
+  context,
+  blocked = null,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -306,6 +308,10 @@ export function Composer({
   notes?: ReactNode;
   /** The Sources choice, shown before the question. */
   picker?: ReactNode;
+  /** What the question is limited to (a dashboard view), shown above the text box. */
+  context?: ReactNode;
+  /** Why nothing can be sent now, e.g. Consultant with no source selected. */
+  blocked?: string | null;
 }) {
   const limit = limitNote(value);
   const tooLong = limit?.over ?? false;
@@ -319,7 +325,7 @@ export function Composer({
   }, [value]);
 
   const go = (action: "ask" | "queue") => {
-    if (!value.trim() || tooLong) return;
+    if (!value.trim() || tooLong || blocked) return;
     if (action === "queue") onQueue();
     else if (!disabled) onSubmit();
   };
@@ -334,7 +340,7 @@ export function Composer({
     go(action);
   };
   const recording = voice.phase === "recording";
-  const sendDisabled = !value.trim() || tooLong || (!busy && disabled);
+  const sendDisabled = !value.trim() || tooLong || blocked !== null || (!busy && disabled);
 
   return (
     <div className={`composer-wrap${busy ? " busy" : ""}`}>
@@ -361,6 +367,7 @@ export function Composer({
           </div>
         </div>
       ) : null}
+      {context}
       <form className="composer" onSubmit={submit}>
         {picker}
         <textarea
@@ -428,6 +435,11 @@ export function Composer({
       {limit ? (
         <p id="ask-limit" className={`cnote${limit.over ? " crit" : ""}`} role={limit.over ? "alert" : undefined}>
           {limit.text}
+        </p>
+      ) : null}
+      {blocked ? (
+        <p className="cnote crit" role="status">
+          {blocked}
         </p>
       ) : null}
       {notes}

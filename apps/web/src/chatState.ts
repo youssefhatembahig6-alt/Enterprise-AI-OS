@@ -6,6 +6,7 @@
  * backend's orchestrator picks the handler and receives no earlier turns.
  */
 
+import type { DashboardView } from "./dashboard.js";
 import { EMPTY_RUN, type RunView } from "./runView.js";
 
 export interface Turn {
@@ -15,6 +16,8 @@ export interface Turn {
   quote?: string | null;
   /** The quote came from an answer the employee may no longer see (withheld by the server). */
   quoteHidden?: boolean;
+  /** The dashboard view this question was asked about, so Try again keeps it. */
+  dashboard?: DashboardView | null;
   view: RunView;
   failure: string | null;
   running: boolean;
@@ -60,7 +63,7 @@ export interface SavedConversation {
 export type ChatAction =
   | { type: "new" }
   | { type: "select"; id: string }
-  | { type: "ask"; conversationId: string; turnId: string; question: string; view: RunView; at?: string; startedAtMs?: number; quiet?: boolean; quote?: string | null }
+  | { type: "ask"; conversationId: string; turnId: string; question: string; view: RunView; at?: string; startedAtMs?: number; quiet?: boolean; quote?: string | null; dashboard?: DashboardView | null }
   | { type: "view"; conversationId: string; turnId: string; view: RunView }
   | { type: "finish"; conversationId: string; turnId: string; failure: string | null; finishedAt?: string; durationMs?: number }
   | { type: "bind"; conversationId: string; serverId: string }
@@ -126,6 +129,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         id: action.turnId,
         question: action.question,
         quote: action.quote ?? null,
+        dashboard: action.dashboard ?? null,
         view: action.view,
         failure: null,
         running: true,
