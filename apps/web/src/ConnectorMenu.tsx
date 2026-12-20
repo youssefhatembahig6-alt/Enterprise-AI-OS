@@ -11,6 +11,7 @@ import { searchRows, type PickerMode, type PickerRow, type RowKey } from "./sour
 import { moveRows } from "./shell/moveRows";
 import { Popover } from "./shell/Popover";
 import { Icon } from "./shell/ui";
+import { WebApprovalField, type WebApprovalProps } from "./shell/WebApprovalField";
 
 function Logo({ k }: { k: RowKey }) {
   switch (k) {
@@ -67,6 +68,8 @@ export interface ConnectorMenuProps {
   onManage: (to: "connectors" | "activity" | "files") => void;
   /** Consultant: nothing is selected, so questions cannot be sent. */
   warning: string | null;
+  /** Consultant with Web search on: the query to approve, without which nothing is searched. */
+  web: WebApprovalProps | null;
 }
 
 export function ConnectorMenu(props: ConnectorMenuProps) {
@@ -85,7 +88,7 @@ export function ConnectorMenu(props: ConnectorMenuProps) {
   );
 }
 
-function Panel({ mode, consultantOn, rows, onPick, loading, failed, onOpen, onManage, warning }: ConnectorMenuProps) {
+function Panel({ mode, consultantOn, rows, onPick, loading, failed, onOpen, onManage, warning, web }: ConnectorMenuProps) {
   const [query, setQuery] = useState("");
   // The status is read again each time the menu opens.
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -130,6 +133,7 @@ function Panel({ mode, consultantOn, rows, onPick, loading, failed, onOpen, onMa
           </p>
         ) : null}
       </div>
+      {web ? <WebApprovalField {...web} /> : null}
       {warning ? (
         <p className="connector-note warn" role="alert">
           {warning}

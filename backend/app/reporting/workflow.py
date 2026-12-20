@@ -123,6 +123,12 @@ UNNAMED_CUSTOMERS = (
     "بعض طلبات هذه الفترة لا تتضمن أسماء العملاء، لذلك لن يكون رقم العملاء مكتملًا. "
     "اسأل عن صافي المبيعات أو الطلبات أو الأيام.",
 )
+UNPLACED_ORDERS = (
+    "Some orders in this period come from an uploaded file that does not record a region, so a "
+    "figure for one region would be incomplete. Ask about all regions instead.",
+    "بعض طلبات هذه الفترة لا تتضمن المنطقة، لذلك لن يكون رقم منطقة واحدة مكتملًا. "
+    "اسأل عن كل المناطق بدلًا من ذلك.",
+)
 VIEW_MESSAGE_AR = (
     "لا يمكن الإجابة عن هذا السؤال من عرض لوحة المبيعات الحالي. "
     "أزل سياق لوحة المبيعات للسؤال عن بيانات أخرى."
@@ -667,6 +673,22 @@ class ReportWorkflow:
             return False
         sql = validate_sql(an.customer_names_sql(planned))
         return int(self._query(state, sql.deparsed).rows[0][1] or 0) > 0
+
+    def _unplaced_orders(self, state: RunState, planned: an.Plan) -> bool:
+        """Whether a dashboard question about one region meets orders that record none: their
+        region would read as zero sales ("Europe fell by 100%")."""
+
+        if not {"region", "country"} & {dim for dim, _values in planned.filters}:
+            return False
+        everywhere = an.replace_plan(
+            planned,
+            source="orders",
+            measures=("orders",),
+            dims=(),
+            filters=(("region", ("UNSPECIFIED",)),),
+        )
+        sql = validate_sql(an.customer_names_sql(everywhere))
+        return int(self._query(state, sql.deparsed).rows[0][0] or 0) > 0
 
     def _view_plan(self, state: RunState, why: str, reason: str = "") -> dict[str, Any]:
         """A dashboard question without a model plan: the rules plan it, or it is refused.
@@ -1573,10 +1595,14 @@ class ReportWorkflow:
                 terminal = self._abstain(AbstentionCode.UNSUPPORTED_REQUEST, "outside_view")
                 terminal["messages"] = exc.messages
                 return {"terminal": terminal}
-            if self._unnamed_customers(state, planned):
-                terminal = self._abstain(AbstentionCode.UNSUPPORTED_REQUEST, "unnamed_customers")
-                terminal["messages"] = UNNAMED_CUSTOMERS
-                return {"terminal": terminal}
+            for missing, why, messages in (
+                (self._unnamed_customers, "unnamed_customers", UNNAMED_CUSTOMERS),
+                (self._unplaced_orders, "unplaced_orders", UNPLACED_ORDERS),
+            ):
+                if missing(state, planned):
+                    terminal = self._abstain(AbstentionCode.UNSUPPORTED_REQUEST, why)
+                    terminal["messages"] = messages
+                    return {"terminal": terminal}
         try:
             for sql in an.compile_sql(planned):
                 validate_sql(sql)

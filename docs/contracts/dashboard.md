@@ -23,6 +23,8 @@ Orders counted ("eligible"): status in the profile's `included_statuses` (NileTe
 
 **Comparison.** A whole calendar month is compared with the whole month before it (28–31 days, and the page names both); any other range with the same number of days immediately before it. No comparison when the data does not cover that period in full. No percentage when the earlier amount is zero: the reason is shown.
 
+**A region needs every order to record one.** When any order of the chosen period has no region (uploaded files do not record it), a view filtered to one region is `region_unavailable`: those orders may belong to it, so its figure would be too low. When only the comparison period has such orders, the view is shown without a comparison and says why. A question about one region is refused for the same reason.
+
 **Currency.** One currency per view. Others are offered as a selector; amounts are never converted or added. Amounts are exact decimal strings from the database to the browser, which formats them and never sums them.
 
 **Labels.** "Updated" is when the figures were read. "Data to" is the last covered day. The page never says "live".
@@ -61,7 +63,7 @@ Nothing is cached on the server. The browser keeps the view in memory only, canc
 `POST /api/v1/chat` accepts `dashboard: {start, end, region?, currency, compare}`. These are **filters only**: no amount is accepted from the client. The server:
 
 1. validates the filters, saves them with the run, and returns them in the run's first event, so the page shows what the answer was limited to;
-2. adds the period and region to a question that names none, then plans it as any sales question; the saved chat keeps the words that were typed;
+2. adds the period and region to a question that names none (a month named without a year is the month on the page), then plans it as any sales question; the saved chat keeps the words that were typed;
 3. authorizes again, and holds **every** plan, from the model or from the rules, to the view: its currency and region are always applied, and a plan for other days, another region, other order statuses or invoices is refused with the reason. It is never answered for the whole company instead;
 4. computes and verifies the answer again from the database.
 

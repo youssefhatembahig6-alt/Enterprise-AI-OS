@@ -566,6 +566,11 @@ def test_an_uploaded_month_uses_honest_fallbacks(client: TestClient, sales_db: D
     assert mixed["breakdown"]["items"][-1]["label"] == "Region not recorded"
     assert mixed["table"]["kind"] == "days"
 
+    # Some of these orders may be Europe's: a figure for Europe would be too low, unsaid.
+    partly = _view(client, sales_db, start="2026-06-15", end="2026-07-14", region="EUROPE")
+    assert partly["status"] == "region_unavailable" and partly["metrics"] == []
+    assert "do not record a region" in partly["message"] and " of " in partly["message"]
+
     token = login(client, sales_db, READER)
     stream = ask(
         client, token, "How many customers ordered?",
@@ -588,3 +593,20 @@ def test_zero_base_and_switched_off_reports(client: TestClient, sales_db: DbHarn
         assert _get(client, sales_db).json()["error"]["code"] == "capability_disabled"
     finally:
         _run(sales_db, change, p=packs, t=tenant)
+
+
+def test_one_region_is_not_reported_from_orders_that_record_none(
+    client: TestClient, sales_db: DbHarness
+) -> None:
+    """July has sales but no regions: Europe must not read as a fall to zero."""
+
+    view = _view(client, sales_db)
+    period = view["scope"]["period"]
+    assert period["label"] == "July 2026"
+    context = {"start": period["start"], "end": period["end"], "currency": "USD"}
+    token = login(client, sales_db, READER)
+    stream = ask(
+        client, token, "Compare net sales in Europe with the previous month", dashboard=context
+    )
+    assert stream.done["outcome"] == "abstained", stream.raw
+    assert "does not record a region" in stream.done["abstention"]["message"]

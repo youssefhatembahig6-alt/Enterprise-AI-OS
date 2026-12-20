@@ -136,7 +136,6 @@ class Totals:
     tax: Decimal = Decimal("0.00")
     customers: int = 0
     unnamed: int = 0  # orders under the placeholder customer of uploaded files
-    unplaced: int = 0  # orders without a region
 
 
 @dataclass(slots=True)
@@ -235,7 +234,6 @@ _ELIGIBLE = (
     " AND o.order_date BETWEEN %(start)s::date AND %(end)s::date"
 )
 _IN_REGION = " AND o.region = %(region)s"
-_UNPLACED = f"(o.region IS NULL OR o.region IN ('', '{UNSPECIFIED}'))"
 
 _CURRENCIES = (
     "SELECT o.currency AS currency, count(*) AS orders FROM reporting.sales_orders o"
@@ -257,8 +255,7 @@ def _totals_sql(where: str) -> str:
         " count(DISTINCT o.customer_id) FILTER (WHERE o.customer_id <> %(placeholder)s::uuid)"
         " AS customers,"
         " count(*) FILTER (WHERE o.customer_id IS NULL OR o.customer_id = %(placeholder)s::uuid)"
-        " AS unnamed,"
-        f" count(*) FILTER (WHERE {_UNPLACED}) AS unplaced"
+        " AS unnamed"
         f" FROM reporting.sales_orders o WHERE {where}"
     )
 
@@ -474,6 +471,8 @@ class SalesDashboardService:
         self._choose_region(view, filters.region, run)
         if view.status == "region_unavailable":
             return view
+        if view.previous is None:
+            earlier = None
 
         where = _ELIGIBLE + (_IN_REGION if view.region else "")
         place = {"placeholder": placeholder_customer(ctx.tenant_id)}
@@ -567,12 +566,24 @@ class SalesDashboardService:
         if not known:
             raise InvalidFilter("That region is not in the data you can access.")
         view.region = region
-        if not real and view.regions:
+        name = show_value("region", region)
+        missing = view.regions.get("", (0, Decimal(0)))[0]
+        if missing:
+            # One order without a region is enough: it may belong to the chosen one, so a
+            # figure for that region would be too low without saying so.
             view.status = "region_unavailable"
+            every = sum(count for count, _net in view.regions.values())
+            orders = "The orders" if missing == every else f"{missing:,} of {every:,} orders"
             view.message = (
-                f"The orders of {view.window.label} do not record a region, so they cannot be "
-                f"limited to {show_value('region', region)}. Show all regions to see this period."
+                f"{orders} of {view.window.label} do not record a region, so they cannot be "
+                f"limited to {name}. Show all regions to see this period."
             )
+        elif view.previous is not None and "" in view.regions_before:
+            view.previous_reason = (
+                f"Some orders of {view.previous.label} do not record a region, so {name} cannot "
+                "be compared."
+            )
+            view.previous, view.regions_before = None, {}
 
     @staticmethod
     def _has_products(view: View) -> bool:
@@ -795,7 +806,6 @@ def _totals(result: QueryResult) -> Totals:
         tax=Decimal(row["tax"]),
         customers=int(row["customers"]),
         unnamed=int(row["unnamed"]),
-        unplaced=int(row["unplaced"]),
     )
 
 
@@ -863,15 +873,11 @@ def _no_products(view: View) -> str:
 
 def metrics(view: View) -> list[DashboardMetric]:
     now, before = view.now, view.before
-    place = None
-    if view.region and before is not None and "" in view.regions_before:
-        # Orders without a region may belong to this one: the comparison would be unfair.
-        place = "Some orders of the comparison period have no region"
 
     def against(current: Decimal | None, old: Decimal | None, money: bool) -> DashboardChange:
         if before is None:
             return change(None, None, money=money, reason=view.previous_reason or NO_PREVIOUS)
-        return change(current, old, money=money, reason=place)
+        return change(current, old, money=money)
 
     average = ds.average(now.net, now.orders)
     average_before = ds.average(before.net, before.orders) if before is not None else None

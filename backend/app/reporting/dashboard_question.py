@@ -8,9 +8,10 @@ about one region is never answered for the whole company.
 
 from __future__ import annotations
 
+import calendar
 import re
 from dataclasses import dataclass, replace
-from datetime import date
+from datetime import date, timedelta
 from typing import Any
 
 from app.reporting import analysis as an
@@ -35,6 +36,14 @@ _SALES = re.compile(
     r"\b(?:sales|sold|sell\w*|revenue|orders?|customers?|products?|regions?|units|tiers?|aov|"
     r"average\s+order)\b|المبيعات|الطلبات|العملاء|المنتجات|المناطق|الإيرادات",
     re.I,
+)
+_MONTH_NUMBER = {name.lower(): i for i, name in enumerate(calendar.month_abbr) if name}
+# "May" and "March" only as written with a capital: they are also ordinary words.
+_BARE_MONTH = re.compile(
+    r"\b(?P<month>(?i:january|february|april|june|july|august|september|october|november"
+    r"|december)|March|May(?!\s+(?:I|we|you)\b)|Jan|Feb|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec)\b"
+    r"(?:\s+(?P<day>\d{1,2}(?:st|nd|rd|th)?"
+    r"(?:\s*(?:-|\u2013|to|and)\s*\d{1,2}(?:st|nd|rd|th)?)?)(?!\w)|(?!\s*\d))"
 )
 _YEAR = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
 
@@ -110,18 +119,55 @@ class ViewLimit:
         return f"{', '.join(parts)}, {self.currency}"
 
 
+def _year_for(month: int, view: ViewLimit) -> int:
+    """The year a month named without one means on this page: the month of the period, else of
+    the comparison, else of the period's last year (which the view then refuses)."""
+
+    for window in (view.window, view.previous):
+        if window is None:
+            continue
+        day = window.end.replace(day=1)
+        while day >= window.start.replace(day=1):
+            if day.month == month:
+                return day.year
+            day = (day - timedelta(days=1)).replace(day=1)
+    return view.window.end.year
+
+
+def _dated(question: str, view: ViewLimit) -> str:
+    """ "net sales in June" → "net sales in June 2026". Left without a year, the view's period
+    would be added beside the month ("in June in June 2026")."""
+
+    def year(found: re.Match[str]) -> str:
+        month = _MONTH_NUMBER[found["month"][:3].lower()]
+        day = f" {found['day']}," if found["day"] else ""
+        return f"{found['month']}{day} {_year_for(month, view)}"
+
+    return _BARE_MONTH.sub(year, question)
+
+
 def scoped_question(question: str, view: ViewLimit) -> str:
     """The question with the view's region and period where it names none of its own."""
 
     body = " ".join(question.split())
     end = body[-1] if body[-1:] in ("?", ".", "!") else ""
     body = body[: len(body) - len(end)].rstrip()
+    compare_with = None
+    if view.previous is not None and _COMPARES.search(question):
+        compare_with = view.previous.label
+    if extract_periods(body) or _YEAR.search(body):
+        compare_with = None  # the question names its own periods
+    else:
+        body = _dated(body, view)
     if view.region and view.region_label.lower() not in body.lower():
         body += f" in the {view.region_label} region"
-    if not extract_periods(body) and not _YEAR.search(body):
+    named = [(p.start, p.end) for p in extract_periods(body)]
+    if not named and not _YEAR.search(body):
         body += f" in {view.window.label}"
-        if view.previous is not None and _COMPARES.search(question):
-            body += f" compared with {view.previous.label}"
+    elif named != [(view.window.start, view.window.end)]:
+        compare_with = None  # "compare May and June"
+    if compare_with:
+        body += f" compared with {compare_with}"
     return body + (end or "?")
 
 

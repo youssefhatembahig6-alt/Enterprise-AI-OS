@@ -1005,6 +1005,11 @@ export function ChatPage({
       }}
       onManage={go}
       warning={mode === "consultant" ? noSource : null}
+      web={
+        mode === "consultant" && usable.includes("web_search")
+          ? { query: webQuery, onQuery: setWebQuery, approval: webApproval, onApproval: setWebApproval, request: requestWebApproval }
+          : null
+      }
     />
   );
 

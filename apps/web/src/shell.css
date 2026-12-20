@@ -503,9 +503,9 @@ dialog.mbox .cnote.crit { color: var(--crit); font-size: 12.5px; margin-top: 8px
 .eaios-shell .scope-menu label:hover { background: var(--surface2); }
 .eaios-shell .scope-menu label.off { cursor: default; opacity: .55; }
 /* The Consultant web query: label above a full-width field, not a checkbox row. */
-.eaios-shell .scope-menu .web-approval label { flex-direction: column; align-items: stretch; gap: 4px; cursor: text; }
-.eaios-shell .scope-menu .web-approval label:hover { background: none; }
-.eaios-shell .scope-menu .web-approval input { width: 100%; }
+.eaios-shell :is(.scope-menu, .connector-pop) .web-approval label { flex-direction: column; align-items: stretch; gap: 4px; cursor: text; }
+.eaios-shell :is(.scope-menu, .connector-pop) .web-approval label:hover { background: none; }
+.eaios-shell :is(.scope-menu, .connector-pop) .web-approval input { width: 100%; }
 .eaios-shell .scope-menu small { display: block; color: var(--muted); font-size: 12px; }
 @media (max-width: 560px) {
   .eaios-shell .gapps { margin-top: 14px; }
@@ -555,6 +555,10 @@ dialog.mbox .workspace-tools { margin-block: 16px; overflow-wrap: anywhere; font
 .eaios-shell .connector-item[aria-checked=true] .sw::before { inset-inline-start: 15px; }
 .eaios-shell .connector-note { flex: none; padding: 6px 14px 9px; font-size: 12px; line-height: 1.4; color: var(--muted); }
 .eaios-shell .connector-rows .connector-note { padding-inline: 9px; }
+.eaios-shell .connector-pop .web-approval { flex: none; margin: 0; padding: 9px 14px; font-size: 12px; line-height: 1.4; }
+.eaios-shell .connector-pop .web-approval label { display: flex; }
+.eaios-shell .connector-pop .web-approval p { margin: 0; }
+.eaios-shell .connector-pop .web-approval small { font-size: 12px; }
 .eaios-shell .connector-note.warn { color: var(--crit); }
 .eaios-shell .connector-foot { flex: none; border-top: 1px solid var(--line); padding: 5px; }
 .eaios-shell .connector-foot button { display: block; width: 100%; height: 34px; padding: 0 9px; border-radius: 8px; font-size: 13.5px; text-align: start; }

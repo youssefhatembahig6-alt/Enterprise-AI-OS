@@ -3,18 +3,19 @@
 from __future__ import annotations
 
 import json
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
+from typing import Any, cast
 
 import pytest
 from pydantic import ValidationError
 
 from app.reporting import analysis as an
 from app.reporting import dashboard_scope as ds
-from app.reporting.dashboard import change, csv_text
+from app.reporting.dashboard import SalesDashboardService, View, change, csv_text
 from app.reporting.dashboard_question import OutsideView, ViewLimit, limit_plan, scoped_question
 from app.reporting.dashboard_scope import Window
-from app.schemas.dashboard import DashboardContext
+from app.schemas.dashboard import DashboardContext, DashboardOptions
 from app.schemas.reports import ChatRequest
 
 VOCAB = an.Vocab({"region": ("EUROPE", "GULF")})
@@ -125,3 +126,59 @@ def test_dashboard_context_is_for_company_sales_questions() -> None:
         ChatRequest.model_validate(
             {"question": "q", "dashboard": {**JUNE.model_dump(mode="json"), "net_sales": "1"}}
         )
+
+
+@pytest.mark.parametrize(
+    ("asked", "scoped"),
+    [
+        # Live 20 Dec 2026: "in June in June 2026" was refused or took minutes to plan.
+        ("What were our net sales in June?", "What were our net sales in June 2026?"),
+        ("How did June change?", "How did June 2026 change compared with May 2026?"),
+        ("Compare May and June", "Compare May 2026 and June 2026?"),
+        ("Compare May 2026 and June 2026", "Compare May 2026 and June 2026?"),
+        ("Net sales in March", "Net sales in March 2026?"),  # then refused: outside the view
+        ("Sales on June 5?", "Sales on June 5, 2026?"),
+        ("Sales from June 5 to 10", "Sales from June 5 to 10, 2026?"),
+        ("May I see net sales?", "May I see net sales in June 2026?"),
+    ],
+)
+def test_a_month_named_without_a_year_is_the_month_on_the_page(asked: str, scoped: str) -> None:
+    assert scoped_question(asked, ViewLimit.of(JUNE)) == scoped
+
+
+def test_a_month_of_the_comparison_year_keeps_its_own_year() -> None:
+    january = ViewLimit.of(
+        DashboardContext(start=date(2026, 1, 1), end=date(2026, 1, 31), currency="USD")
+    )
+    assert scoped_question("Compare December and January", january) == (
+        "Compare December 2025 and January 2026?"
+    )
+
+
+def _regions(now: dict[str, tuple[int, Decimal]], before: dict[str, tuple[int, Decimal]]) -> View:
+    view = View(
+        access=cast(Any, None),
+        fetched_at=datetime.now(UTC),
+        options=DashboardOptions(currencies=[], regions=[], regions_reason=None, months=[]),
+        window=Window(date(2026, 8, 1), date(2026, 8, 31)),
+        previous=Window(date(2026, 7, 1), date(2026, 7, 31)),
+        regions=now,
+        regions_before=before,
+    )
+    SalesDashboardService._choose_region(view, "EUROPE", cast(Any, None))
+    return view
+
+
+def test_orders_without_a_region_withhold_a_region_figure_or_its_comparison() -> None:
+    europe, nowhere = (3, Decimal("30.00")), (2, Decimal("20.00"))
+    partly = _regions({"EUROPE": europe, "": nowhere}, {"EUROPE": europe})
+    assert partly.status == "region_unavailable"
+    assert partly.message is not None and partly.message.startswith("2 of 5 orders of August 2026")
+
+    uncompared = _regions({"EUROPE": europe}, {"EUROPE": europe, "": nowhere})
+    assert uncompared.status == "ready" and uncompared.region == "EUROPE"
+    assert uncompared.previous is None and uncompared.regions_before == {}
+    assert uncompared.previous_reason is not None and "July 2026" in uncompared.previous_reason
+
+    compared = _regions({"EUROPE": europe}, {"EUROPE": europe})
+    assert compared.previous is not None and compared.previous_reason is None
