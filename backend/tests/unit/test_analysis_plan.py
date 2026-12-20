@@ -346,6 +346,32 @@ def test_every_number_in_a_summary_is_checked(sentence: str, problem: str | None
         assert any(problem in x for x in problems), problems
 
 
+@pytest.mark.parametrize(
+    ("sentence", "right"),
+    [
+        ("A had the highest units sold at 144, followed by B with 152 units.", False),  # live
+        ("B had the highest units sold at 152, followed by A with 144 units.", True),
+        ("A had the highest net sales at USD 400.00, while B had the most units at 152.", True),
+        ("B had the fewest units at 152.", False),
+    ],
+)
+def test_the_leader_of_a_second_figure_is_checked(sentence: str, right: bool) -> None:
+    p = plan(
+        {"measures": ["net_sales", "units"], "group_by": ["product"], "periods": "2025"},
+        "net sales and units by product in 2025",
+    )
+    columns = [
+        {"name": "product", "type": "text"},
+        {"name": "net_sales", "type": "decimal"},
+        {"name": "units", "type": "integer"},
+    ]
+    rows = [["A", "400.00", 144], ["B", "300.00", 152]]
+    groups, totals = an.read_groups(p, columns, rows, columns[1:], [["700.00", 296]])
+    found = an.facts(p, groups, totals, "USD")
+    problems, _cites = an.check_summary([sentence], p, groups, totals, found)
+    assert (problems == []) is right, problems
+
+
 def test_a_checked_summary_cites_the_cells_it_states() -> None:
     p, groups, totals = trend_result()
     found = an.facts(p, groups, totals, "USD")

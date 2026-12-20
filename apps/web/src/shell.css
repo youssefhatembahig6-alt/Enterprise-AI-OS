@@ -361,7 +361,12 @@ dialog.searchbox .snote { margin-top: 10px; }
   /* The controls sit over the top-left gutter: keep page content clear of them. */
   .eaios-shell.app.side-hidden .main { padding-top: 52px; }
 }
-@media (max-width: 1100px) and (min-width: 901px) {
+/* Where a centred dock would cover the sidebar's lower edge, it is centred over the page. */
+@media (max-width: 1440px) and (min-width: 901px) {
+  .eaios-shell.app:not(.side-hidden) .top { left: calc(var(--side-col) + (100vw - var(--side-col)) / 2); }
+  .eaios-shell.app:not(.side-hidden):dir(rtl) .top { left: calc((100vw - var(--side-col)) / 2); }
+}
+@media (max-width: 1180px) and (min-width: 901px) {
   .eaios-shell .nav .lbl { display: none; }
 }
 
@@ -426,7 +431,7 @@ dialog.searchbox .snote { margin-top: 10px; }
   .eaios-shell .brand .bt { display: none; }
   .eaios-shell .brand { margin-right: 4px; }
   .eaios-shell .panel { position: fixed; top: 8px; right: 8px; bottom: 84px; width: calc(100% - 16px); z-index: 46; }
-  .eaios-shell .other-view { padding: 12px 16px 100px; }
+  .eaios-shell .other-view, .eaios-shell .other-view.dash-view { padding: 12px 16px 100px; }
   .eaios-shell .scope { padding: 8px 12px; }
   .eaios-shell .feed { padding: 16px 12px; }
   .eaios-shell .composer-wrap { padding: 0 12px 12px; }
@@ -498,9 +503,9 @@ dialog.mbox .cnote.crit { color: var(--crit); font-size: 12.5px; margin-top: 8px
 .eaios-shell .scope-menu label:hover { background: var(--surface2); }
 .eaios-shell .scope-menu label.off { cursor: default; opacity: .55; }
 /* The Consultant web query: label above a full-width field, not a checkbox row. */
-.eaios-shell .scope-menu .web-approval label { flex-direction: column; align-items: stretch; gap: 4px; cursor: text; }
-.eaios-shell .scope-menu .web-approval label:hover { background: none; }
-.eaios-shell .scope-menu .web-approval input { width: 100%; }
+.eaios-shell :is(.scope-menu, .connector-pop) .web-approval label { flex-direction: column; align-items: stretch; gap: 4px; cursor: text; }
+.eaios-shell :is(.scope-menu, .connector-pop) .web-approval label:hover { background: none; }
+.eaios-shell :is(.scope-menu, .connector-pop) .web-approval input { width: 100%; }
 .eaios-shell .scope-menu small { display: block; color: var(--muted); font-size: 12px; }
 @media (max-width: 560px) {
   .eaios-shell .gapps { margin-top: 14px; }
@@ -523,16 +528,213 @@ dialog.mbox .workspace-tools { margin-block: 16px; overflow-wrap: anywhere; font
 .workspace-tools :is(th, td) { padding: 7px; text-align: start; white-space: nowrap; border-bottom: 1px solid var(--line, #8888); }
 
 .eaios-shell .composer { position: relative; }
-.eaios-shell .connector-pick { flex: none; }
-.eaios-shell .connector-pick > button[aria-expanded=true] { background: var(--surface2); color: var(--accent); }
-.eaios-shell .connector-menu {
-  position: absolute; z-index: 32; bottom: calc(100% + 8px); inset-inline-start: 0;
-  width: min(346px, 100%); max-height: min(65dvh, 510px); overflow: auto;
-  padding: 14px 16px; background: var(--surface); color: var(--fg); border: 1px solid var(--line);
-  border-radius: var(--r); box-shadow: 0 12px 40px -14px #0005; text-align: start;
+/* Popovers (shell/Popover.tsx): fixed to the window, placed by script */
+.eaios-shell .pop { position: fixed; z-index: 70; display: flex; flex-direction: column; overflow: auto; overscroll-behavior: contain; max-width: calc(100vw - 16px); background: var(--surface); color: var(--fg); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 12px 32px -16px #0007; outline: none; text-align: start; }
+
+/* Connector popover (ConnectorMenu.tsx) */
+.eaios-shell .connector-plus[aria-expanded=true] { background: var(--surface2); color: var(--accent); }
+.eaios-shell .pop.connector-pop { width: 278px; border-radius: 15px; overflow: hidden; background: color-mix(in srgb, var(--surface) 88%, var(--surface2)); }
+.eaios-shell .connector-in { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+.eaios-shell .connector-in > input { flex: none; width: 100%; height: 43px; padding: 0 14px; border: 0; border-bottom: 1px solid var(--line); background: none; color: var(--fg); font-size: 14px; outline: none; border-radius: 15px 15px 0 0; }
+.eaios-shell .connector-in > input:focus-visible { border-bottom-color: var(--accent); }
+.eaios-shell .connector-in > input::placeholder { color: var(--muted); opacity: 1; }
+.eaios-shell .connector-in > input::-webkit-search-cancel-button { filter: grayscale(1); }
+.eaios-shell .connector-rows { overflow: auto; overscroll-behavior: contain; padding: 5px; min-height: 34px; }
+.eaios-shell .connector-item { display: flex; align-items: center; gap: 11px; width: 100%; height: 34px; padding: 0 9px; border-radius: 8px; font-size: 14px; color: var(--fg); text-align: start; }
+.eaios-shell button.connector-item:hover { background: var(--surface2); }
+.eaios-shell button.connector-item[aria-disabled=true] { cursor: default; }
+.eaios-shell .connector-item > svg { width: 18px; height: 18px; flex: none; }
+.eaios-shell .connector-item > svg.i { color: var(--muted); }
+.eaios-shell .connector-item .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.eaios-shell .connector-item .st { flex: none; font-size: 12px; color: var(--muted); }
+.eaios-shell .connector-item .act { flex: none; font-size: 12.5px; color: var(--accent); padding: 3px 7px; margin-inline-end: -7px; border-radius: 7px; }
+.eaios-shell .connector-item .act:hover { background: var(--surface2); }
+.eaios-shell .connector-item .sw { flex: none; position: relative; width: 31px; height: 18px; border-radius: 18px; background: color-mix(in srgb, var(--muted) 62%, var(--surface)); transition: background .15s; }
+.eaios-shell .connector-item .sw::before { content: ""; position: absolute; width: 14px; height: 14px; inset-block-start: 2px; inset-inline-start: 2px; border-radius: 50%; background: #fff; transition: inset-inline-start .15s; box-shadow: 0 1px 2px #0004; }
+.eaios-shell .connector-item[aria-checked=true] .sw { background: #2474dd; }
+.eaios-shell .connector-item[aria-checked=true] .sw::before { inset-inline-start: 15px; }
+.eaios-shell .connector-note { flex: none; padding: 6px 14px 9px; font-size: 12px; line-height: 1.4; color: var(--muted); }
+.eaios-shell .connector-rows .connector-note { padding-inline: 9px; }
+.eaios-shell .connector-pop .web-approval { flex: none; margin: 0; padding: 9px 14px; font-size: 12px; line-height: 1.4; }
+.eaios-shell .connector-pop .web-approval label { display: flex; }
+.eaios-shell .connector-pop .web-approval p { margin: 0; }
+.eaios-shell .connector-pop .web-approval small { font-size: 12px; }
+.eaios-shell .connector-note.warn { color: var(--crit); }
+.eaios-shell .connector-foot { flex: none; border-top: 1px solid var(--line); padding: 5px; }
+.eaios-shell .connector-foot button { display: block; width: 100%; height: 34px; padding: 0 9px; border-radius: 8px; font-size: 13.5px; text-align: start; }
+.eaios-shell .connector-foot button:hover { background: var(--surface2); }
+.eaios-shell :is(.connector-item, .connector-item .act, .connector-foot button, .dash-opt, .dash-pill, .linklike, .dash-bars button, .dash-go, .dash-x, .view-chips button):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+@media (forced-colors: active) { .eaios-shell .connector-item .sw { border: 1px solid; } .eaios-shell .connector-item[aria-checked=true] .sw { background: Highlight; } }
+.eaios-shell .linklike { color: var(--muted); font-size: 13px; border-radius: 5px; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: color-mix(in srgb, currentColor 40%, transparent); }
+.eaios-shell .linklike:hover { color: var(--fg); }
+.eaios-shell .linklike.small { font-size: 12px; }
+
+/* The dashboard view beside a question (ViewChips.tsx) */
+.eaios-shell .view-chips { padding-top: 8px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; font-size: 12px; }
+.eaios-shell .view-chips .k { display: inline-flex; align-items: center; gap: 5px; color: var(--accent); font-weight: 500; margin-inline-end: 2px; }
+.eaios-shell .view-chips .k svg.i { width: 14px; height: 14px; }
+.eaios-shell .view-chips .chip button { display: grid; place-items: center; width: 18px; height: 18px; margin-inline-end: -6px; border-radius: 50%; color: var(--muted); }
+.eaios-shell .view-chips .chip button:hover { background: var(--line); color: var(--fg); }
+
+/* ---------- Sales overview (dashboard/) ---------- */
+.eaios-shell .other-view.dash-view { padding: 22px 24px 92px; }
+.eaios-shell .dash-view { container: dash / inline-size; position: relative; }
+.eaios-shell .eaios-dash.page { max-width: 1360px; margin-inline: auto; font-variant-numeric: tabular-nums; }
+.eaios-shell .dash-top { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; margin-bottom: 18px; }
+.eaios-shell .dash-title { flex: 1 1 300px; min-width: 0; }
+.eaios-shell .dash-title h1 { font-family: var(--display); font-size: 33px; line-height: 1.15; font-weight: 600; letter-spacing: -.01em; }
+.eaios-shell .dash-title p { display: flex; flex-wrap: wrap; gap: 2px 9px; margin-top: 4px; font-size: 14px; color: var(--muted); }
+.eaios-shell .dash-title .dot { display: inline; width: auto; height: auto; background: none; border-radius: 0; }
+.eaios-shell .dash-title .dot:not(:last-child)::after { content: "•"; margin-inline-start: 9px; font-size: 10px; vertical-align: 1px; }
+.eaios-shell .dash-controls { display: flex; flex-wrap: wrap; gap: 10px; }
+.eaios-shell .dash-pill { display: inline-flex; align-items: center; gap: 8px; height: 38px; padding: 0 16px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); font-size: 14px; white-space: nowrap; }
+.eaios-shell .dash-pill:hover:not(:disabled), .eaios-shell .dash-pill[aria-expanded=true] { background: var(--surface2); }
+.eaios-shell .dash-pill:disabled { opacity: .5; cursor: default; }
+.eaios-shell .dash-pill.round { width: 38px; padding: 0; justify-content: center; }
+.eaios-shell .dash-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 16px 20px; min-width: 0; }
+.eaios-shell .dash-body { display: flex; flex-direction: column; gap: 16px; transition: opacity .15s; }
+.eaios-shell .dash-body.stale { opacity: .55; pointer-events: none; }
+.eaios-shell .dash-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); padding: 16px 8px; }
+.eaios-shell .dash-kpis > div { padding: 0 20px; border-inline-start: 1px solid var(--line); min-width: 0; }
+.eaios-shell .dash-kpis > div:first-child { border: 0; }
+.eaios-shell .dash-kpis dt { color: var(--muted); font-size: 14px; }
+.eaios-shell .dash-kpis .v { font-family: var(--display); font-size: clamp(22px, 2.25vw, 33px); font-weight: 600; line-height: 1.3; white-space: nowrap; letter-spacing: -.01em; }
+.eaios-shell .dash-kpis .c { font-size: 14px; color: var(--muted); }
+.eaios-shell .dash-kpis .note { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.eaios-shell .dash-change { font-weight: 600; white-space: nowrap; }
+.eaios-shell .dash-change.up { color: var(--ok); }
+.eaios-shell .dash-change.down { color: var(--crit); }
+.eaios-shell .dash-change:is(.flat, .none) { color: var(--muted); font-weight: 400; white-space: normal; }
+.eaios-shell .dash-row { display: grid; gap: 16px; }
+.eaios-shell .dash-row.r1 { grid-template-columns: minmax(0, 62fr) minmax(0, 38fr); }
+.eaios-shell .dash-row.r2 { grid-template-columns: minmax(0, 58fr) minmax(0, 42fr); }
+.eaios-shell .dash-row > :only-child { grid-column: 1 / -1; }
+.eaios-shell .dash-ph { display: flex; align-items: flex-start; gap: 8px 16px; flex-wrap: wrap; }
+.eaios-shell .dash-ph .grow { flex: 1; }
+.eaios-shell .eaios-dash h2, .eaios-shell .dash-state h2 { font-family: var(--display); font-size: 19px; font-weight: 600; line-height: 1.3; margin: 0; }
+.eaios-shell .dash-ph .sub { font-size: 12px; color: var(--muted); }
+.eaios-shell .dash-ph .linklike { margin-top: 4px; }
+.eaios-shell .linklike.accent { color: var(--accent); text-decoration: none; display: inline-flex; align-items: center; gap: 4px; font-size: 13.5px; }
+.eaios-shell .linklike.accent:hover { text-decoration: underline; }
+.eaios-shell .linklike svg.i { width: 14px; height: 14px; display: inline-block; vertical-align: -2px; }
+.eaios-shell .dash-legend { display: flex; gap: 20px; list-style: none; padding: 0; margin-top: 3px; font-size: 13px; }
+.eaios-shell .dash-legend li { display: flex; align-items: center; gap: 8px; }
+.eaios-shell .dash-legend i, .eaios-shell .dash-tip i { width: 22px; height: 0; border-top: 2.5px solid var(--accent); border-radius: 2px; flex: none; }
+.eaios-shell .dash-legend i.then, .eaios-shell .dash-tip i.then { border: 0; height: 2px; border-radius: 0; background: repeating-linear-gradient(90deg, var(--muted) 0 5px, transparent 5px 8.5px); }
+.eaios-shell .dash-plot { position: relative; margin-top: 8px; min-height: 206px; }
+.eaios-shell .dash-plot svg { display: block; touch-action: pan-y; border-radius: 6px; }
+.eaios-shell .dash-plot svg:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.eaios-shell .dash-plot .tick { fill: var(--muted); font-size: 12px; font-family: var(--font); }
+.eaios-shell .dash-plot .grid { display: inline; stroke: var(--line); stroke-width: 1; }
+.eaios-shell .dash-plot .axis { stroke: color-mix(in srgb, var(--muted) 60%, transparent); stroke-width: 1; }
+.eaios-shell .dash-plot path.now { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.eaios-shell .dash-plot path.then { fill: none; stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 4 4; stroke-linejoin: round; }
+.eaios-shell .dash-plot .fill-a { stop-color: var(--accent); stop-opacity: .3; }
+.eaios-shell .dash-plot .fill-b { stop-color: var(--accent); stop-opacity: .06; }
+.eaios-shell .dash-plot .cross { stroke: var(--muted); stroke-width: 1; }
+.eaios-shell .dash-plot .dot { display: inline; fill: var(--accent); stroke: var(--surface); stroke-width: 2; }
+.eaios-shell .dash-plot .dot.then { fill: var(--muted); }
+.eaios-shell .dash-tip { position: absolute; top: 4px; z-index: 2; transform: translateX(14px); pointer-events: none; background: var(--surface2); border: 1px solid var(--line); border-radius: 10px; padding: 8px 11px; font-size: 12px; box-shadow: 0 8px 20px -12px #0007; width: max-content; max-width: min(300px, 78vw); white-space: nowrap; }
+.eaios-shell .dash-tip.left { transform: translateX(calc(-100% - 14px)); }
+.eaios-shell .dash-tip > div { display: grid; grid-template-columns: 22px auto; column-gap: 8px; align-items: center; }
+.eaios-shell .dash-tip > div + div { margin-top: 6px; }
+.eaios-shell .dash-tip span { color: var(--muted); }
+.eaios-shell .dash-tip b { grid-column: 2; font-weight: 600; font-size: 13px; }
+.eaios-shell .dash-tip small { font-weight: 400; color: var(--muted); }
+.eaios-shell .dash-data { max-height: 214px; overflow: auto; margin-top: 8px; }
+.eaios-shell .dash-data th { position: sticky; top: 0; background: var(--surface); }
+.eaios-shell .dash-bars { list-style: none; padding: 0; margin: 22px 0 4px; display: flex; flex-direction: column; gap: 9px; }
+.eaios-shell .dash-bars li > * { display: grid; grid-template-columns: minmax(64px, 27%) minmax(40px, 1fr) minmax(76px, auto); align-items: center; gap: 12px; width: 100%; min-height: 32px; padding: 3px 6px; margin-inline: -6px; width: calc(100% + 12px); border-radius: 8px; font-size: 14px; text-align: start; }
+.eaios-shell .dash-bars button:hover { background: var(--surface2); }
+.eaios-shell .dash-bars .l { overflow: hidden; text-overflow: ellipsis; }
+.eaios-shell .dash-bars .track { height: 16px; background: color-mix(in srgb, var(--fg) 9%, transparent); border-radius: 4px; overflow: hidden; }
+.eaios-shell .dash-bars .track > span { display: block; height: 100%; background: var(--accent); border-start-end-radius: 4px; border-end-end-radius: 4px; }
+.eaios-shell .dash-bars .v { text-align: end; }
+.eaios-shell .dash-bars li.dim { opacity: .62; }
+.eaios-shell .dash-note { font-size: 12.5px; color: var(--muted); margin-top: 8px; }
+.eaios-shell .dash-note.crit { color: var(--crit); }
+.eaios-shell .dash-table { margin-top: 8px; }
+.eaios-shell table.dash-table:not([class*="w-"]) { font-size: 14px; }
+.eaios-shell table.dash-table:not([class*="w-"]) th, .eaios-shell table.dash-table:not([class*="w-"]) td { padding: 8px 10px; text-align: start; white-space: nowrap; }
+.eaios-shell table.dash-table:not([class*="w-"]) td:first-child { white-space: normal; min-width: 130px; }
+.eaios-shell table.dash-table:not([class*="w-"]) :is(th, td).n { text-align: end; }
+.eaios-shell table.dash-table:not([class*="w-"]) tbody tr:last-child td { border-bottom: 0; }
+.eaios-shell table.dash-table th button { color: inherit; font: inherit; white-space: nowrap; border-radius: 4px; }
+.eaios-shell table.dash-table th button:hover { color: var(--fg); }
+.eaios-shell .dash-insight { display: flex; flex-direction: column; align-items: flex-start; height: 100%; }
+.eaios-shell .dash-insight .tag { display: flex; align-items: center; gap: 8px; color: var(--accent); font-weight: 600; font-size: 15px; }
+.eaios-shell .dash-insight .tag svg.i { width: 18px; height: 18px; }
+.eaios-shell .dash-insight h2.head { font-size: 22px; margin-top: 8px; }
+.eaios-shell .dash-insight .body { color: var(--muted); margin-top: 5px; font-size: 14px; line-height: 1.5; }
+.eaios-shell .dash-insight .under { margin-top: 9px; }
+.eaios-shell .dash-go { margin-top: 14px; padding: 8px 18px; border: 1.5px solid var(--accent); border-radius: 999px; color: var(--accent); font-weight: 500; font-size: 14px; }
+.eaios-shell .dash-go:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.eaios-shell [dir=rtl] .dash-go .arrow, [dir=rtl] .eaios-shell .dash-go .arrow { display: inline-block; transform: scaleX(-1); }
+.eaios-shell .dash-ask { margin-top: 16px; }
+.eaios-shell .dash-ask form { display: flex; align-items: center; gap: 6px; background: var(--surface); border: 1px solid var(--line); border-radius: 999px; padding: 6px 8px 6px 10px; }
+.eaios-shell .dash-ask form:focus-within { border-color: var(--accent); }
+.eaios-shell .dash-ask input { flex: 1; min-width: 0; height: 36px; background: none; border: 0; outline: 0; font-size: 15px; color: var(--fg); }
+.eaios-shell .dash-ask input::placeholder { color: var(--muted); opacity: 1; }
+.eaios-shell .dash-ask .send { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: var(--accent); color: var(--on-accent); flex: none; }
+.eaios-shell .dash-ask .send:disabled { opacity: .55; cursor: default; }
+.eaios-shell .dash-ask .dash-note { text-align: center; }
+.eaios-shell .dash-alert { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; font-size: 13.5px; padding: 9px 16px; border-radius: 12px; border: 1px solid color-mix(in srgb, var(--crit) 45%, var(--line)); margin-bottom: 14px; }
+.eaios-shell .dash-alert > span { flex: 1 1 240px; }
+.eaios-shell .dash-alert.quiet { border-color: var(--line); background: var(--surface); margin: 0; }
+.eaios-shell .dash-state { text-align: center; padding: 52px 24px; color: var(--muted); }
+.eaios-shell .dash-state svg.i { width: 22px; height: 22px; margin: 0 auto 10px; }
+.eaios-shell .dash-state h2 { color: var(--fg); margin-bottom: 5px; }
+.eaios-shell .dash-skel { display: flex; flex-direction: column; gap: 16px; }
+.eaios-shell .dash-skel .dash-card { animation: eaios-pulse 1.6s infinite; }
+.eaios-shell .dash-skel .k { height: 118px; } .eaios-shell .dash-skel .c { height: 282px; } .eaios-shell .dash-skel .t { height: 240px; }
+/* filters */
+.eaios-shell .dash-pop { min-width: 190px; padding: 5px; }
+.eaios-shell .dash-opt { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 34px; padding: 0 10px; border-radius: 8px; font-size: 14px; text-align: start; }
+.eaios-shell .dash-opt:hover { background: var(--surface2); }
+.eaios-shell .dash-opt[aria-checked=true] { color: var(--accent); font-weight: 500; }
+.eaios-shell .dash-opt svg.i { width: 15px; height: 15px; }
+.eaios-shell .dash-pop.dates { width: 300px; padding: 8px; }
+.eaios-shell .dash-pop .cap { font-size: 12px; color: var(--muted); padding: 4px 10px; }
+.eaios-shell .dash-pop .months { max-height: 208px; overflow: auto; overscroll-behavior: contain; border-bottom: 1px solid var(--line); padding-bottom: 5px; margin-bottom: 5px; }
+.eaios-shell .dash-pop form { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 2px 6px 6px; }
+.eaios-shell .dash-pop form label { font-size: 12px; color: var(--muted); min-width: 0; }
+.eaios-shell .dash-pop form input { width: 100%; margin-top: 3px; padding: 5px 7px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--fg); font-size: 12.5px; }
+.eaios-shell .dash-pop form .btn { grid-column: 1 / -1; justify-content: center; padding: 7px; border-radius: 9px; }
+.eaios-shell .dash-pop .dash-note { padding: 0 8px 6px; margin: 0; }
+/* dialogs */
+.eaios-shell .dash-dh { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+.eaios-shell .dash-x { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; color: var(--muted); flex: none; }
+.eaios-shell .dash-x:hover { background: var(--surface2); color: var(--fg); }
+.eaios-shell .dash-pages { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+.eaios-shell .dash-pages .grow { flex: 1; }
+.eaios-shell .dash-ev { display: flex; flex-direction: column; gap: 18px; font-size: 13.5px; }
+.eaios-shell .dash-ev section > table { margin-top: 6px; }
+.eaios-shell .dash-ev h3 { font-weight: 600; font-size: 14px; margin-bottom: 4px; }
+.eaios-shell .dash-ev dl > div { display: grid; grid-template-columns: minmax(110px, 190px) minmax(0, 1fr); gap: 10px; padding: 5px 0; border-bottom: 1px solid var(--line); }
+.eaios-shell .dash-ev dt { color: var(--muted); } .eaios-shell .dash-ev dd { overflow-wrap: anywhere; }
+.eaios-shell .dash-ev ul { list-style: none; padding: 0; display: flex; flex-direction: column; gap: 5px; }
+.eaios-shell .dash-ev b.ok { color: var(--ok); } .eaios-shell .dash-ev b.crit { color: var(--crit); }
+.eaios-shell .dash-ev summary { cursor: pointer; font-weight: 600; }
+.eaios-shell .dash-ev pre { background: var(--surface2); border-radius: 8px; padding: 10px 12px; font-family: var(--mono); font-size: 11.5px; white-space: pre-wrap; overflow-wrap: anywhere; margin: 4px 0 12px; max-height: 220px; overflow: auto; }
+:root[data-density=compact] .eaios-shell .dash-body, :root[data-density=compact] .eaios-shell .dash-row { gap: 11px; }
+:root[data-density=compact] .eaios-shell .dash-card { padding: 12px 15px; }
+:root[data-density=compact] .eaios-shell .dash-kpis { padding: 11px 4px; }
+:root[data-density=compact] .eaios-shell table.dash-table:not([class*="w-"]) :is(th, td) { padding-block: 5px; }
+@container dash (max-width: 820px) {
+  .eaios-shell .dash-row.r1, .eaios-shell .dash-row.r2 { grid-template-columns: minmax(0, 1fr); }
+  .eaios-shell .dash-kpis { grid-template-columns: 1fr 1fr; row-gap: 16px; }
+  .eaios-shell .dash-kpis > div:nth-child(odd) { border: 0; }
+  .eaios-shell .dash-kpis .v { font-size: 25px; }
 }
-.eaios-shell .connector-menu .gapps { margin: 0; }
-.eaios-shell .connector-menu > .btn { width: 100%; margin-top: 8px; }
+@container dash (max-width: 480px) {
+  .eaios-shell .dash-title h1 { font-size: 27px; }
+  .eaios-shell .dash-kpis > div { padding: 0 12px; }
+  .eaios-shell .dash-kpis .v { font-size: 21px; }
+  .eaios-shell .dash-kpis .c { font-size: 12.5px; }
+  .eaios-shell .dash-card:not(.dash-kpis) { padding: 14px; }
+  .eaios-shell .dash-pill { padding: 0 12px; font-size: 13px; }
+}
+
 .eaios-shell .connector-page { max-width: 720px; margin-inline: auto; }
 .eaios-shell .connector-page .gapps { margin: 25px 0 0; max-width: none; }
 .eaios-shell .connector-page h2 { font-size: 14px; font-weight: 600; margin: 24px 0 8px; }

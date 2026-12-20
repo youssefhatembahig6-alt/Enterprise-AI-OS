@@ -49,6 +49,7 @@ from app.reporting.contracts import (
     RunStatus,
     Step,
 )
+from app.reporting.dashboard_question import ViewLimit, scoped_question
 from app.reporting.model_client import ModelClient
 from app.reporting.requirements import classify_order, is_order_identity_question
 from app.reporting.router import _TOPIC, _YEAR_ONLY, extract_periods, unsupported_reason
@@ -430,7 +431,11 @@ def chat(  # noqa: PLR0915 - one request: route, consultant or document scope
     arabic = needs_translation(question)
     read = _Read(question)
     # Before the transaction below, which must not stay open during a model call.
-    if body.mode == "auto" and body.sources == "company" and not service.has_run(ctx, key):
+    view = ViewLimit.of(body.dashboard) if body.dashboard is not None else None
+    if view is not None:
+        if arabic and not service.has_run(ctx, key):
+            read = _read_documents(model, question)
+    elif body.mode == "auto" and body.sources == "company" and not service.has_run(ctx, key):
         read = _read(model, question, arabic, earlier, quote)
     elif (
         (body.sources == "drive" or body.mode in ("documents", "consultant"))
@@ -447,7 +452,21 @@ def chat(  # noqa: PLR0915 - one request: route, consultant or document scope
                 route_reason: str | None = None
                 kind: str
                 asked = question
-                if body.mode == "consultant":
+                if view is not None:
+                    # Always the sales report, held to the view by the report workflow.
+                    if read.english is None:
+                        conversation = history.record_clarification(
+                            conn, ctx, body.conversation_id, question, UNREADABLE_MESSAGE, quote
+                        )
+                        return _clarify_response(
+                            ChatRoute("clarify", "translation_failed"),
+                            UNREADABLE_MESSAGE,
+                            conversation,
+                            (),
+                        )
+                    kind, route_reason = "report", "dashboard_view"
+                    asked = scoped_question(read.english, view)
+                elif body.mode == "consultant":
                     # PR 1: explicit only. The structured input is saved with the run.
                     if read.english is None:
                         conversation = history.record_clarification(
@@ -498,6 +517,7 @@ def chat(  # noqa: PLR0915 - one request: route, consultant or document scope
                     route_reason,
                     shown if asked != question else None,
                     "drive" if body.sources == "drive" else "company",
+                    view.record() if view is not None else None,
                 )
                 if created and kind == "consultant":
                     consultant_store.save(

@@ -25,7 +25,7 @@ import {
 import { Icon, Modal } from "./shell/ui";
 import { useToast } from "./shell/toast";
 
-function DriveLogo() {
+export function DriveLogo() {
   return (
     <svg className="glogo" viewBox="0 0 36 32" aria-hidden="true">
       <path fill="#0066da" d="M0 21h12L6 32Z" />
@@ -37,7 +37,7 @@ function DriveLogo() {
   );
 }
 
-function GmailLogo() {
+export function GmailLogo() {
   return (
     <svg className="glogo" viewBox="0 0 36 32" aria-hidden="true">
       <path fill="#4285f4" d="M0 8h8v22H3q-3 0-3-3Z" />
@@ -113,7 +113,7 @@ export function GoogleCards({
   failed,
   layout = "cards",
 }: {
-  layout?: "cards" | "menu" | "page";
+  layout?: "cards" | "page";
   failed: boolean;
   token: string;
   status: GoogleStatus | null;
@@ -195,8 +195,8 @@ export function GoogleCards({
   return (
     <section className={`gapps gapps-${layout}`} aria-labelledby={heading}>
       <div className="gapps-hd">
-        <h3 id={heading}>{layout === "menu" ? "Connectors" : layout === "page" ? "Google Workspace" : n ? "Your apps" : "Connect your apps"}</h3>
-        <span className="muted">{layout === "menu" ? `${n} Google ${n === 1 ? "app" : "apps"} connected` : n ? `${n} of 4 connected` : "Optional"}</span>
+        <h3 id={heading}>{layout === "page" ? "Google Workspace" : n ? "Your apps" : "Connect your apps"}</h3>
+        <span className="muted">{n ? `${n} of 4 connected` : "Optional"}</span>
         {status?.fake_google ? <span className="chip warn">Fake Google · development</span> : null}
       </div>
       {failed ? (
@@ -205,7 +205,7 @@ export function GoogleCards({
           <button type="button" className="btn sm" disabled={busy} onClick={() => void refresh()}>Retry now</button>
         </p>
       ) : null}
-      {layout !== "cards" ? services.map(service => {
+      {layout === "page" ? services.map(service => {
         const view = views[service];
         const connected = status?.[service]?.state === "connected";
         const manage = service === "drive" ? status?.can_manage : status?.[service]?.can_manage ?? status?.can_manage;
@@ -217,7 +217,7 @@ export function GoogleCards({
             <strong>{view.name}</strong>
             <small>{connected && !manage ? "Managed by your organization" : view.line}</small>
           </div>
-          {layout === "page" && connected && <button type="button" className="btn sm" disabled={busy} onClick={() => act(service)}>
+          {connected && <button type="button" className="btn sm" disabled={busy} onClick={() => act(service)}>
             {service === "sheets" || service === "calendar" || view.action?.kind === "setup" ? view.action?.label : "Manage"}
           </button>}
           <button type="button" role="switch" className="connector-toggle" aria-checked={connected}

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ComponentProps } from "react";
+import { useEffect, useState, type ComponentProps } from "react";
 import { GoogleCards } from "./GoogleCards";
 import { IntegrationCards } from "./IntegrationCards";
 import { admin, type AdminSource } from "./admin";
@@ -78,40 +78,5 @@ export function ConnectorPage(props: Props) {
     <h2>Workspace sources</h2>
     <ManagedSources {...props} />
     <IntegrationCards token={props.token} />
-  </div>;
-}
-
-export function ConnectorMenu(props: Props) {
-  const [open, setOpen] = useState(false);
-  const wrap = useRef<HTMLDivElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const outside = (event: Event) => {
-      if (!wrap.current?.contains(event.target as Node)) setOpen(false);
-    };
-    document.addEventListener("pointerdown", outside);
-    document.addEventListener("focusin", outside);
-    return () => {
-      document.removeEventListener("pointerdown", outside);
-      document.removeEventListener("focusin", outside);
-    };
-  }, [open]);
-
-  return <div ref={wrap} className="connector-pick" onKeyDown={event => {
-    if (open && event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      setOpen(false);
-      trigger.current?.focus();
-    }
-  }}>
-    <button ref={trigger} type="button" className="ib" aria-label="Connectors" title="Connectors"
-      aria-expanded={open} onClick={() => setOpen(!open)}><Icon k="plus" size={21} /></button>
-    {open && <div className="connector-menu" role="group" aria-label="Quick connections">
-      <GoogleCards {...props} layout="menu" />
-      <ManagedSources {...props} />
-      <button className="btn sm" type="button" onClick={() => props.navigate("connectors")}>Manage connectors</button>
-    </div>}
   </div>;
 }

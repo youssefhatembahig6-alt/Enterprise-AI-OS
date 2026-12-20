@@ -19,13 +19,13 @@ from __future__ import annotations
 import hashlib
 import json
 import secrets
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import psycopg
 from sqlalchemy import Engine, text
@@ -66,6 +66,19 @@ class QueryResult:
     def row_dicts(self) -> list[dict[str, Any]]:
         names = [c["name"] for c in self.columns]
         return [dict(zip(names, row, strict=True)) for row in self.rows]
+
+
+@dataclass(frozen=True, slots=True)
+class FixedQuery:
+    """One SELECT written in this repository (never by a model or a client) with its values
+    bound by the server. ``max_rows`` bounds the result, like the limit of ``execute``."""
+
+    sql: str
+    values: Mapping[str, Any]
+    max_rows: int
+
+
+Select = Callable[[FixedQuery], QueryResult]
 
 
 def create_report_engine(url: str, pool_size: int = 2) -> Engine:
@@ -160,16 +173,34 @@ class ReportExecutor:
     def execute(self, *, tenant_id: UUID, user_id: UUID, run_id: UUID, sql: str) -> QueryResult:
         """Run one validated, deparsed SELECT and return exact typed rows."""
 
-        limit = self._max_rows + 1
-        # Server-side bound parameter; literal % in the validated SQL is escaped.
-        # ``sql`` is the deparsed tree that passed validate_sql(); only the limit is bound.
-        wrapped = f"SELECT * FROM ({sql.replace('%', '%%')}) AS report_query LIMIT %(row_limit)s"  # noqa: S608
-        parameters = {"row_limit": limit}
+        # ``sql`` is the deparsed tree that passed validate_sql(); a literal % is escaped
+        # and only the limit is bound.
+        query = FixedQuery(sql.replace("%", "%%"), {}, self._max_rows)
+        with self._transaction(tenant_id, user_id, run_id) as select:
+            result = select(query)
+        return replace(result, executed_sql=sql)
+
+    @contextmanager
+    def snapshot(self, *, tenant_id: UUID, user_id: UUID) -> Iterator[Select]:
+        """Run several fixed aggregates against one consistent snapshot of the data: a single
+        REPEATABLE READ, READ ONLY transaction of the reporting role, with the same tenant
+        binding, row-level security and timeouts as ``execute``. The tenant binding is checked
+        again at the end: one that expired half way would have read as "no rows"."""
+
+        with self._transaction(tenant_id, user_id, uuid4(), consistent=True) as select:
+            yield select
+
+    @contextmanager
+    def _transaction(
+        self, tenant_id: UUID, user_id: UUID, run_id: UUID, *, consistent: bool = False
+    ) -> Iterator[Select]:
         with self._bound_connection(tenant_id, user_id, run_id) as (raw, secret):
             try:
                 with raw.cursor() as cur:
                     # psycopg opens the transaction implicitly; these run first in it.
                     cur.execute("SET TRANSACTION READ ONLY")
+                    if consistent:
+                        cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
                     cur.execute(f"SET LOCAL statement_timeout = {self._timeout_ms}")
                     cur.execute("SET LOCAL lock_timeout = 1000")
                     cur.execute("SET LOCAL idle_in_transaction_session_timeout = 15000")
@@ -177,21 +208,10 @@ class ReportExecutor:
                     cur.execute("SET LOCAL work_mem = '16MB'")
                     # Transaction-local: gone at rollback, never on another session.
                     cur.execute("SELECT set_config('eaios.report_ctx', %s, true)", (secret,))
-                    cur.execute("SELECT reporting_ctx.report_context_tenant()")
-                    bound = cur.fetchone()
-                    if bound is None or bound[0] is None or UUID(str(bound[0])) != tenant_id:
-                        raise QueryError("context_mismatch")
-                    cur.execute(wrapped, parameters)
-                    if cur.description is None:
-                        raise QueryError("no_result_set")
-                    columns = []
-                    for column in cur.description:
-                        kind = RESULT_TYPES.get(column.type_code)
-                        if kind is None:
-                            raise QueryError("unsupported_result_type", str(column.type_code))
-                        columns.append({"name": column.name, "type": kind})
-                    fetched = cur.fetchmany(limit)
-                    executed_at = datetime.now(UTC)
+                    self._check_bound(cur, tenant_id)
+                    yield lambda query: self._select(cur, query)
+                    if consistent:
+                        self._check_bound(cur, tenant_id)
             except psycopg.errors.QueryCanceled as exc:
                 raise QueryError("statement_timeout") from exc
             except psycopg.errors.InsufficientPrivilege as exc:
@@ -202,13 +222,37 @@ class ReportExecutor:
                 raise QueryError("database_error", exc.sqlstate or type(exc).__name__) from exc
             finally:
                 raw.rollback()
-        if len(fetched) > self._max_rows:
-            raise QueryError("too_many_rows", f"limit {self._max_rows}")
-        rows = [[_cell(value) for value in row] for row in fetched]
+
+    @staticmethod
+    def _check_bound(cur: psycopg.Cursor[Any], tenant_id: UUID) -> None:
+        cur.execute("SELECT reporting_ctx.report_context_tenant()")
+        bound = cur.fetchone()
+        if bound is None or bound[0] is None or UUID(str(bound[0])) != tenant_id:
+            raise QueryError("context_mismatch")
+
+    @staticmethod
+    def _select(cur: psycopg.Cursor[Any], query: FixedQuery) -> QueryResult:
+        limit = query.max_rows + 1
+        # Server-side bound parameters; the SQL text itself is fixed or validated.
+        wrapped = f"SELECT * FROM ({query.sql}) AS report_query LIMIT %(row_limit)s"  # noqa: S608
+        parameters = {**query.values, "row_limit": limit}
+        cur.execute(wrapped, parameters)
+        if cur.description is None:
+            raise QueryError("no_result_set")
+        columns = []
+        for column in cur.description:
+            kind = RESULT_TYPES.get(column.type_code)
+            if kind is None:
+                raise QueryError("unsupported_result_type", str(column.type_code))
+            columns.append({"name": column.name, "type": kind})
+        fetched = cur.fetchmany(limit)
+        executed_at = datetime.now(UTC)
+        if len(fetched) > query.max_rows:
+            raise QueryError("too_many_rows", f"limit {query.max_rows}")
         return QueryResult(
-            executed_sql=sql,
+            executed_sql=query.sql,
             parameters=parameters,
             columns=columns,
-            rows=rows,
+            rows=[[_cell(value) for value in row] for row in fetched],
             executed_at=executed_at,
         )

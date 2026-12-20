@@ -75,6 +75,7 @@ from app.reporting.contracts import (
     Step,
     VerificationLabel,
 )
+from app.reporting.dashboard_question import OutsideView, ViewLimit, limit_plan, view_needs
 from app.reporting.executor import QueryError, QueryResult, ReportExecutor
 from app.reporting.model_client import (
     FAKE_LABEL,
@@ -112,6 +113,26 @@ from app.tenancy.config import pack_enabled
 logger = logging.getLogger("eaios.reports")
 
 SUPPORTED_REPORT = "sales.fulfilled"
+VIEW_MESSAGE = (
+    "I can't answer that from this dashboard view. I can split, rank or compare its net sales, "
+    "orders, customers and units. Remove the dashboard context to ask about anything else."
+)
+UNNAMED_CUSTOMERS = (
+    "Some orders in this period come from an uploaded file that does not name customers, so a "
+    "customer figure would be incomplete. Ask about net sales, orders or days instead.",
+    "بعض طلبات هذه الفترة لا تتضمن أسماء العملاء، لذلك لن يكون رقم العملاء مكتملًا. "
+    "اسأل عن صافي المبيعات أو الطلبات أو الأيام.",
+)
+UNPLACED_ORDERS = (
+    "Some orders in this period come from an uploaded file that does not record a region, so a "
+    "figure for one region would be incomplete. Ask about all regions instead.",
+    "بعض طلبات هذه الفترة لا تتضمن المنطقة، لذلك لن يكون رقم منطقة واحدة مكتملًا. "
+    "اسأل عن كل المناطق بدلًا من ذلك.",
+)
+VIEW_MESSAGE_AR = (
+    "لا يمكن الإجابة عن هذا السؤال من عرض لوحة المبيعات الحالي. "
+    "أزل سياق لوحة المبيعات للسؤال عن بيانات أخرى."
+)
 SQL_MAX_TOKENS = 400
 REPORT_MAX_TOKENS = 400
 ROUTER_MAX_TOKENS = 20
@@ -170,6 +191,7 @@ class RunState(TypedDict, total=False):
     # A plain total ("Sales of 2026", "Total sales") planned over the covered days.
     total_ask: cov.TotalAsk | None
     zero: bool  # a verified zero: the covered period records no matching orders
+    view: ViewLimit | None  # asked from the sales dashboard: the answer stays inside it
     trend: bool  # one span split by time: the fixed trend answer (an.trend_facts)
 
 
@@ -428,6 +450,7 @@ class ReportWorkflow:
             store.update_run(
                 conn, run.id, resource_id=profile.resource_id, report_key=profile.report_key
             )
+            saved_view = store.dashboard_view(conn, run.id)
             decision = authorize_dataset(conn, state["user_id"], profile.resource_id)
             self._audit(
                 conn,
@@ -455,7 +478,13 @@ class ReportWorkflow:
         stats["model"] = self.deps.model.describe()
         stats["prompt_version"] = PROMPT_VERSION
         stats["profile_version"] = profile.version
-        return {"profile": profile, "dataset": dataset, "sql_attempt": 0, "report_attempt": 0}
+        return {
+            "profile": profile,
+            "dataset": dataset,
+            "sql_attempt": 0,
+            "report_attempt": 0,
+            "view": ViewLimit.from_record(saved_view) if saved_view else None,
+        }
 
     def _direct_plan(self, state: RunState, planned: an.Plan) -> dict[str, Any]:
         self._stats_for(state)["plan"] = planned.describe()
@@ -572,6 +601,10 @@ class ReportWorkflow:
                     AbstentionCode.CLARIFICATION_NEEDED, "undated_or_unsupported_period"
                 )
             }
+        if state.get("view") is not None:
+            if self.deps.settings.report_planner and self.deps.executor is not None:
+                return {"planning": True, "plan_attempt": 0, "plan": None}
+            return self._view_plan(state, "planner_off")
         if (
             not state.get("fallback")
             and self.deps.executor is not None
@@ -631,6 +664,49 @@ class ReportWorkflow:
             "form": decision.form,
             "claim": decision.claim,
         }
+
+    def _unnamed_customers(self, state: RunState, planned: an.Plan) -> bool:
+        """Whether a dashboard question about customers meets orders that name none (uploaded
+        files keep them under one placeholder, which is never reported as a customer)."""
+
+        if "customers" not in planned.measures and "customer" not in planned.dims:
+            return False
+        sql = validate_sql(an.customer_names_sql(planned))
+        return int(self._query(state, sql.deparsed).rows[0][1] or 0) > 0
+
+    def _unplaced_orders(self, state: RunState, planned: an.Plan) -> bool:
+        """Whether a dashboard question about one region meets orders that record none: their
+        region would read as zero sales ("Europe fell by 100%")."""
+
+        if not {"region", "country"} & {dim for dim, _values in planned.filters}:
+            return False
+        everywhere = an.replace_plan(
+            planned,
+            source="orders",
+            measures=("orders",),
+            dims=(),
+            filters=(("region", ("UNSPECIFIED",)),),
+        )
+        sql = validate_sql(an.customer_names_sql(everywhere))
+        return int(self._query(state, sql.deparsed).rows[0][0] or 0) > 0
+
+    def _view_plan(self, state: RunState, why: str, reason: str = "") -> dict[str, Any]:
+        """A dashboard question without a model plan: the rules plan it, or it is refused.
+        Never the fixed questions, which report the whole company."""
+
+        if self.deps.executor is None:
+            return {"terminal": {"kind": "fail", "code": ErrorCode.REPORTS_UNAVAILABLE}}
+        vocab = state.get("vocab") or self._vocab(state, [])
+        needs = state.get("needs") or req.read_needs(state["question"], vocab)
+        asked = None if state.get("ruled") else view_needs(state["question"], needs)
+        if asked is not None and (ruled := self._rule_plan(state, asked, vocab)) is not None:
+            return ruled
+        terminal = self._abstain(AbstentionCode.UNSUPPORTED_REQUEST, f"view_unplanned:{why}")
+        terminal["messages"] = (
+            an.unanswered_message(reason, _named_parts(needs)) if reason else VIEW_MESSAGE,
+            VIEW_MESSAGE_AR,
+        )
+        return {"terminal": terminal, "planning": False, "plan": None, "plan_feedback": []}
 
     def _today(self) -> date:
         return self.deps.today() if self.deps.today is not None else date.today()
@@ -1087,6 +1163,8 @@ class ReportWorkflow:
 
         self._stat(state, "rejections", f"plan:{why}")
         question = state["question"]
+        if state.get("view") is not None:
+            return self._view_plan(state, why, reason or (state.get("plan_feedback") or [""])[-1])
         if snapshot.FISCAL.search(question):
             first = state["dataset"].get("first_date")
             ref_date: date = state["dataset"]["reference_date"]
@@ -1318,7 +1396,7 @@ class ReportWorkflow:
             names = [str(r[0]) for r in self._query(state, an.customer_sql(customers)).rows]
         return an.vocab_from(rows, names)
 
-    def plan(self, state: RunState) -> dict[str, Any]:
+    def plan(self, state: RunState) -> dict[str, Any]:  # noqa: PLR0915 - one planning pass
         attempt = state.get("plan_attempt", 0) + 1
         if attempt > 1:
             self._status(
@@ -1336,18 +1414,27 @@ class ReportWorkflow:
         dataset = state["dataset"]
         hints = an.question_customer_hints(state["question"])
         vocab = state.get("vocab") or self._vocab(state, hints)
-        answer = self.deps.model.chat(
-            plan_messages(
-                state["question"],
-                vocab,
-                dataset.get("first_date"),
-                dataset["reference_date"],
-                state.get("plan_feedback"),
-            ),
-            purpose="plan",
-            max_tokens=PLAN_MAX_TOKENS,
-            cancel=self._token(state),
-        )
+        try:
+            answer = self.deps.model.chat(
+                plan_messages(
+                    state["question"],
+                    vocab,
+                    dataset.get("first_date"),
+                    dataset["reference_date"],
+                    state.get("plan_feedback"),
+                ),
+                purpose="plan",
+                max_tokens=PLAN_MAX_TOKENS,
+                cancel=self._token(state),
+            )
+        except InferenceCancelled:
+            raise
+        except ModelError as exc:
+            if state.get("view") is None:
+                raise
+            # The dashboard works without a model, and so do the questions its rules can plan.
+            self._stat(state, "model_errors", f"plan:{exc.code}")
+            return self._view_plan({**state, "vocab": vocab}, "model_unavailable")
         self._model_call(state, "plan", answer)
         if names := an.asked_customers(answer.text):
             merged = list(dict.fromkeys([*hints, *names]))
@@ -1499,6 +1586,23 @@ class ReportWorkflow:
     def analyse(self, state: RunState) -> dict[str, Any]:
         planned, profile = state["plan"], state["profile"]
         assert planned is not None  # noqa: S101 - set by the plan node
+        view = state.get("view")
+        if view is not None:
+            regions = self._vocab(state, []).values.get("region", ())
+            try:
+                planned = limit_plan(planned, view, profile.included_statuses, regions)
+            except OutsideView as exc:
+                terminal = self._abstain(AbstentionCode.UNSUPPORTED_REQUEST, "outside_view")
+                terminal["messages"] = exc.messages
+                return {"terminal": terminal}
+            for missing, why, messages in (
+                (self._unnamed_customers, "unnamed_customers", UNNAMED_CUSTOMERS),
+                (self._unplaced_orders, "unplaced_orders", UNPLACED_ORDERS),
+            ):
+                if missing(state, planned):
+                    terminal = self._abstain(AbstentionCode.UNSUPPORTED_REQUEST, why)
+                    terminal["messages"] = messages
+                    return {"terminal": terminal}
         try:
             for sql in an.compile_sql(planned):
                 validate_sql(sql)
@@ -1515,7 +1619,11 @@ class ReportWorkflow:
         try:
             # Amounts in different currencies are never added together (no verified
             # conversion rule): each currency is reported on its own, as itself.
-            currencies = self._currencies(state, planned)
+            currencies = (
+                [(planned.currency, 0)]
+                if planned.currency is not None
+                else self._currencies(state, planned)
+            )
         except (QueryError, SqlRejected) as exc:
             return self._fall_back(state, f"currency_{getattr(exc, 'code', 'check')}")
         if len(currencies) <= 1:
@@ -1526,6 +1634,7 @@ class ReportWorkflow:
             self._status(state, Step.QUERY_EXECUTION, "completed")
             self._checked(state)
             return {
+                "plan": planned,
                 "analysis": {
                     "groups": part["groups"],
                     "totals": part["totals"],

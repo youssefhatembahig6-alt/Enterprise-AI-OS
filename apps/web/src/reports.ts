@@ -8,6 +8,7 @@
 
 import { API_BASE_URL, ApiError, type ApiErrorBody, FETCH_CREDENTIALS } from "./api.js";
 import type { ConsultantInput } from "./consultant.js";
+import type { DashboardRequest } from "./dashboard.js";
 import { bearer } from "./sessionToken.js";
 
 export type ReportEventType =
@@ -255,6 +256,7 @@ export async function startReport(
   quote: string | null = null,
   sources: SourceScope = "company",
   consultant: ConsultantInput | null = null,
+  dashboard: DashboardRequest | null = null,
 ): Promise<{ runId: string | null; ended: "done" | "dropped" }> {
   const response = await fetch(`${API_BASE_URL}/api/v1/chat`, {
     method: "POST",
@@ -267,6 +269,7 @@ export async function startReport(
       ...(quote ? { quote } : {}),
       ...(sources === "drive" ? { sources } : {}),
       ...(mode === "consultant" && consultant ? { consultant } : {}),
+      ...(dashboard ? { dashboard } : {}),
     }),
     credentials: FETCH_CREDENTIALS,
     cache: "no-store",

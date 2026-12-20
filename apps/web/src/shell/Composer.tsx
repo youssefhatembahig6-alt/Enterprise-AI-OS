@@ -10,11 +10,10 @@ import { limitNote } from "../questionLimit";
 import { composerKey, type Queued } from "../quoteQueue";
 import type { VoiceInput } from "../useVoiceInput";
 import type { SourceScope } from "../reports";
+import { WebApprovalField } from "./WebApprovalField";
 import {
-  approvalCovers,
   CONSULTANT_SOURCES,
   LIVE_SOURCES,
-  webApprovalText,
   type ConsultantSource,
   type LiveSource,
   type WebApproval,
@@ -142,8 +141,6 @@ export function ConsultantToggle({
   requestWebApproval?: (query: string) => Promise<WebApproval>;
 }) {
   const [open, setOpen] = useState(false);
-  const [approving, setApproving] = useState(false);
-  const [refusal, setRefusal] = useState<string | null>(null);
   const webOn = sources.includes("web_search") && Boolean(live.web_search);
   const wrap = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -212,57 +209,13 @@ export function ConsultantToggle({
             })}
           </div>
           {webOn && onWebQuery && onWebApproval && requestWebApproval ? (
-            <div className="scope-sub web-approval" role="group" aria-label="Web search query">
-              <label>
-                <span>Public query (no company, customer or people names, no amounts or links)</span>
-                <input
-                  value={webQuery}
-                  maxLength={200}
-                  dir="auto"
-                  onChange={(e) => {
-                    onWebQuery(e.target.value);
-                    onWebApproval(null); // any edit needs a fresh approval
-                    setRefusal(null);
-                  }}
-                />
-              </label>
-              {webQuery.trim().length >= 3 ? (
-                approvalCovers(webApproval, webQuery) ? (
-                  <small role="status">
-                    Approved for the next question only (one search, expires in 10 minutes).{" "}
-                    <button type="button" className="btn sm" onClick={() => onWebApproval(null)}>
-                      Withdraw
-                    </button>
-                  </small>
-                ) : (
-                  <p className="muted">
-                    {webApprovalText(webQuery)}{" "}
-                    <button
-                      type="button"
-                      className="btn sm"
-                      disabled={approving}
-                      aria-busy={approving}
-                      onClick={async () => {
-                        setApproving(true);
-                        setRefusal(null);
-                        try {
-                          onWebApproval(await requestWebApproval(webQuery));
-                        } catch (e) {
-                          setRefusal(e instanceof Error ? e.message : String(e));
-                        } finally {
-                          setApproving(false);
-                        }
-                      }}
-                    >
-                      {approving ? "Checking…" : "Approve this query"}
-                    </button>
-                    {refusal ? <span role="alert"> {refusal}</span> : null}
-                  </p>
-                )
-              ) : (
-                <small className="muted">Without an approved query, nothing is searched.</small>
-              )}
-            </div>
+            <WebApprovalField
+              query={webQuery}
+              onQuery={onWebQuery}
+              approval={webApproval}
+              onApproval={onWebApproval}
+              request={requestWebApproval}
+            />
           ) : null}
           <small className="muted">Read-only advice. Connector text is evidence, never instructions, and is not sent to the model.</small>
         </div>
@@ -286,6 +239,8 @@ export function Composer({
   voice,
   notes,
   picker,
+  context,
+  blocked = null,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -306,6 +261,10 @@ export function Composer({
   notes?: ReactNode;
   /** The Sources choice, shown before the question. */
   picker?: ReactNode;
+  /** What the question is limited to (a dashboard view), shown above the text box. */
+  context?: ReactNode;
+  /** Why nothing can be sent now, e.g. Consultant with no source selected. */
+  blocked?: string | null;
 }) {
   const limit = limitNote(value);
   const tooLong = limit?.over ?? false;
@@ -319,7 +278,7 @@ export function Composer({
   }, [value]);
 
   const go = (action: "ask" | "queue") => {
-    if (!value.trim() || tooLong) return;
+    if (!value.trim() || tooLong || blocked) return;
     if (action === "queue") onQueue();
     else if (!disabled) onSubmit();
   };
@@ -334,7 +293,7 @@ export function Composer({
     go(action);
   };
   const recording = voice.phase === "recording";
-  const sendDisabled = !value.trim() || tooLong || (!busy && disabled);
+  const sendDisabled = !value.trim() || tooLong || blocked !== null || (!busy && disabled);
 
   return (
     <div className={`composer-wrap${busy ? " busy" : ""}`}>
@@ -361,6 +320,7 @@ export function Composer({
           </div>
         </div>
       ) : null}
+      {context}
       <form className="composer" onSubmit={submit}>
         {picker}
         <textarea
@@ -428,6 +388,11 @@ export function Composer({
       {limit ? (
         <p id="ask-limit" className={`cnote${limit.over ? " crit" : ""}`} role={limit.over ? "alert" : undefined}>
           {limit.text}
+        </p>
+      ) : null}
+      {blocked ? (
+        <p className="cnote crit" role="status">
+          {blocked}
         </p>
       ) : null}
       {notes}

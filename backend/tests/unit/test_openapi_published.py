@@ -36,6 +36,11 @@ def test_published_openapi_matches_app() -> None:
         "/api/v1/auth/renew",
         "/api/v1/me",
         "/api/v1/chat",
+        # The sales dashboard (docs/contracts/dashboard.md)
+        "/api/v1/dashboard/sales",
+        "/api/v1/dashboard/sales/details",
+        "/api/v1/dashboard/sales/evidence",
+        "/api/v1/dashboard/sales/export.csv",
         # PR 1: re-run a decision brief with changed assumptions
         "/api/v1/consultant/runs/{run_id}/recalculate",
         # PR 2: check a published brief against one selected Google document

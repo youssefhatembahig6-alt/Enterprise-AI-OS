@@ -40,6 +40,12 @@ export const ICONS = {
   menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
   sidebar: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>',
   check: '<path d="M5 12l5 5 9-10"/>',
+  grid: '<rect x="4" y="4" width="6.5" height="6.5" rx="1.2"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.2"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.2"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.2"/>',
+  chev: '<path d="M6 9l6 6 6-6"/>',
+  out: '<path d="M7 17L17 7M9 7h8v8"/>',
+  day: '<rect x="3.5" y="5" width="17" height="15" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4M12 13v4"/>',
+  folder: '<path d="M3 6h6l2 3h10v10H3z"/>',
+  spark: '<path d="M11 5l1.9 5.1L18 12l-5.1 1.9L11 19l-1.9-5.1L4 12l5.1-1.9zM19 3v4M17 5h4"/>',
   download: '<path d="M12 4v12M6 10l6 6 6-6M4 20h16"/>',
 } as const;
 

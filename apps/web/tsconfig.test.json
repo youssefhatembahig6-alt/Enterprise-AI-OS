@@ -31,6 +31,10 @@
     "src/scheduledTasks.ts",
     "src/integrations.ts",
     "src/consultant.ts",
+    "src/dashboard.ts",
+    "src/popoverPlace.ts",
+    "src/sourcePicker.ts",
+    "src/viewChats.ts",
     "test"
   ]
 }

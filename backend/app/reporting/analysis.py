@@ -2858,6 +2858,9 @@ def check_summary(  # noqa: PLR0915 - one checking pass over the sentences
             problems.append(f"sentence {number}: {one} is not the highest")
         if one and lowest and low and not high and one not in lowest.labels:
             problems.append(f"sentence {number}: {one} is not the lowest")
+        problems += [
+            f"sentence {number}: {p}" for p in _other_extremes(sentence, plan, groups, aliases)
+        ]
         problems += [f"sentence {number}: {p}" for p in _ties(sentence, named, highest, lowest)]
         if _mixed_units(sentence, plan, found):
             problems.append(
@@ -2935,6 +2938,49 @@ def _rank_claims(
         if value not in ranks[label]:
             shown = " or ".join(ordinal(r) for r in sorted(ranks[label]))
             out.append(f"{label} ranks {shown}, not {ordinal(value)}")
+    return out
+
+
+_EXTREME_OF = {
+    "units": re.compile(r"\b(highest|most|lowest|fewest|least)\s+(?:number\s+of\s+)?units\b", re.I),
+    "orders": re.compile(
+        r"\b(highest|most|lowest|fewest|least)\s+(?:number\s+of\s+)?orders?\b(?!\s+value)", re.I
+    ),
+    "customers": re.compile(
+        r"\b(highest|most|lowest|fewest|least)\s+(?:number\s+of\s+)?customers\b", re.I
+    ),
+    "average_order": re.compile(r"\b(highest|lowest)\s+average\s+order\b", re.I),
+}
+
+
+def _other_extremes(
+    sentence: str, plan: Plan, groups: Sequence[Group], aliases: dict[str, set[str]]
+) -> list[str]:
+    """ "A had the highest units sold at 144, followed by B with 152": the group named just
+    before such a claim must lead in that figure. The ranking by the plan's first figure is
+    checked on its own; this covers the others."""
+
+    spots = sorted(
+        (start, g.label)
+        for g in groups
+        for name in aliases.get(g.label, {g.label})
+        for start, _end in _spans(sentence, name, aliases)
+    )
+    out = []
+    for key in plan.measures[1:]:
+        values = {g.label: g.values[key] for g in groups if key in g.values}
+        pattern = _EXTREME_OF.get(key)
+        if pattern is None or len(values) < 2:
+            continue
+        for said in pattern.finditer(sentence):
+            before = [label for start, label in spots if start < said.start() and label in values]
+            if not before:
+                continue
+            low = said[1].lower() in ("lowest", "fewest", "least")
+            best = min(values.values()) if low else max(values.values())
+            if values[before[-1]] != best:
+                word = "lowest" if low else "highest"
+                out.append(f"{before[-1]} does not have the {word} {measure(key).label.lower()}")
     return out
 
 

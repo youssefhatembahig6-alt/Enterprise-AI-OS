@@ -9,6 +9,7 @@ import { ApiError } from "./api.js";
 import { resumeReport, startReport, type AskMode, type ChatStart, type ReportEvent, type SourceScope } from "./reports.js";
 import { applyEvent, EMPTY_RUN, newRequestId, type RunView } from "./runView.js";
 import type { ConsultantInput } from "./consultant.js";
+import type { DashboardRequest } from "./dashboard.js";
 
 const MAX_RECONNECTS = 5;
 
@@ -42,6 +43,7 @@ export async function executeRun(
   quote: string | null = null,
   sources: SourceScope = "company",
   consultant: ConsultantInput | null = null,
+  dashboard: DashboardRequest | null = null,
 ): Promise<string | null> {
   let view: RunView = EMPTY_RUN;
   const onEvent = (event: ReportEvent) => {
@@ -62,6 +64,7 @@ export async function executeRun(
       quote,
       sources,
       consultant,
+      dashboard,
     );
     if (runId && !view.runId) {
       view = { ...view, runId };
@@ -111,8 +114,12 @@ export async function executeChatTurn(
   quote: string | null = null,
   sources: SourceScope = "company",
   consultant: ConsultantInput | null = null,
+  dashboard: DashboardRequest | null = null,
 ): Promise<string | null> {
   let last: RunView | null = null;
+  // A question about a dashboard view is answered from the sales data only, so neither the
+  // Consultant nor the Drive choice of another chat is sent with it.
+  if (dashboard) [sources, consultant] = ["company", null];
   // Consultant mode is explicit; everything else keeps the server's automatic routing.
   const failure = await executeRun(
     token,
@@ -128,6 +135,7 @@ export async function executeChatTurn(
     quote,
     consultant ? "company" : sources,
     consultant,
+    dashboard,
   );
   const final = last as RunView | null;
   if (!signal.aborted && final?.table && final.done?.outcome === "published" && final.runId) {

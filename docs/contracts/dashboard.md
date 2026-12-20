@@ -1,0 +1,84 @@
+# Sales dashboard contract
+
+Prepared 20 December 2026. The **Dashboard** page ("Sales overview"), its API, and the chat questions asked from it. Schema: [openapi.json](../openapi.json). It reads the same dataset under the same rules as the verified sales reports ([reports.md](reports.md), ADR [0201](../adr/0201-restricted-report-sql.md), [0202](../adr/0202-report-authorization-and-row-scope.md)); there is no second copy of the data, no migration and no new permission.
+
+## Where each figure comes from
+
+Source of every row: the tenant's sales dataset through the `reporting.*` views, which hold the imported company dataset plus the approved uploads **the caller may read**. An order number exists once: an upload that repeats an order the dataset already holds is refused when it is loaded, so no order is counted twice. Permission for every row: `dataset.query` on the report profile's dataset resource, evaluated on the server for each request.
+
+Orders counted ("eligible"): status in the profile's `included_statuses` (NileTech: Fulfilled), `order_date` inside the period, one currency.
+
+| Widget | Formula | When it cannot be shown |
+| --- | --- | --- |
+| Net sales | `sum(subtotal)` of eligible orders, before tax | — (a covered period without orders is 0.00) |
+| Fulfilled orders | `count(*)` of eligible orders | — |
+| Avg. order value | net sales ÷ orders, rounded half up to cents | no orders: not defined |
+| Active customers | different `customer_id` of eligible orders, without the placeholder that stands for unnamed customers in uploads | some orders unnamed: "Known customers", with "Named on x of y orders"; none named: the **Tax** total takes its place |
+| Daily net sales | net sales per `order_date`, beside the same day number of the comparison period; 7-day steps for long periods | a covered day without orders is 0.00; a day the shorter month does not have is empty, not zero |
+| Sales by region | net sales per recorded order `region`, ranked; selecting one filters the page | no region recorded: net sales by calendar week (or month); some unrecorded: a "Region not recorded" row, included in the totals |
+| Top products | order lines grouped by product name, as in the verified reports: `sum(quantity)`, `sum(line_total)` | lines missing on any order, or not adding up to the subtotals: the highest sales days, with the reason |
+| Data insight | fixed rules over the figures above: the region with the largest change, else the top product's share, else the highest sales day | It compares sizes and never states a cause |
+
+**Periods.** Default: the latest calendar month the caller's data covers in full. A range that is partly covered is reported for its covered days and labelled partial. At most 366 days.
+
+**Comparison.** A whole calendar month is compared with the whole month before it (28–31 days, and the page names both); any other range with the same number of days immediately before it. No comparison when the data does not cover that period in full. No percentage when the earlier amount is zero: the reason is shown.
+
+**A region needs every order to record one.** When any order of the chosen period has no region (uploaded files do not record it), a view filtered to one region is `region_unavailable`: those orders may belong to it, so its figure would be too low. When only the comparison period has such orders, the view is shown without a comparison and says why. A question about one region is refused for the same reason.
+
+**Currency.** One currency per view. Others are offered as a selector; amounts are never converted or added. Amounts are exact decimal strings from the database to the browser, which formats them and never sums them.
+
+**Labels.** "Updated" is when the figures were read. "Data to" is the last covered day. The page never says "live".
+
+## API
+
+All routes are `GET`, need `Authorization: Bearer <session token>`, take identity from the session, and answer with `Cache-Control: no-store`. Filters: `start` and `end` (both or neither), `region`, `currency`.
+
+| Route | Returns |
+| --- | --- |
+| `/api/v1/dashboard/sales` | Scope, coverage, source, filter options, figures, series, breakdown, top rows, insight |
+| `/api/v1/dashboard/sales/details?kind=products\|days&sort=&order=&page=&page_size=` | One sorted page of the table. `sort` is an allowlist; `page_size` is at most 50 |
+| `/api/v1/dashboard/sales/evidence` | The figures of the view, definitions, reconciliation checks, the fixed queries that ran with their values, and the dataset fingerprint |
+| `/api/v1/dashboard/sales/export.csv` | The view as UTF-8 CSV with its period, comparison, region, currency, source, coverage and read time. Cells starting with `= + - @`, a tab or a return are neutralised. It names no order and no customer |
+
+| Status | Code | Meaning |
+| --- | --- | --- |
+| 403 | `dashboard_restricted` | No current `dataset.query`. Also when the tenant has no sales data, so the answer does not say which |
+| 403 | `capability_disabled` | The reporting pack is off for the tenant |
+| 422 | `invalid_filter` | Dates, region, currency or sort not accepted |
+| 503 | `reports_unavailable`, `dashboard_unavailable` | Reporting is not configured, or the read failed or changed half way; safe to retry |
+
+`status` in a 200: `ready`, `empty` (covered, no orders), `period_unavailable`, `region_unavailable`, `no_data`.
+
+## How a request is answered
+
+1. Authorize `dataset.query` and read the caller's coverage. Each decision is audited as `dashboard.authorize`.
+2. Run the fixed queries of `app/reporting/dashboard.py` as the restricted reporting role, in one `REPEATABLE READ, READ ONLY` transaction with the same tenant binding, row security and timeouts as a report. Every value is a bound parameter and every sort comes from an allowlist. No model writes or runs a dashboard query.
+3. Check that days and regions (and products, when shown) add up to the totals. A view that does not reconcile is not served.
+4. Authorize again and compare the data fingerprint. Access lost meanwhile is a refusal; changed data is a retry.
+
+Nothing is cached on the server. The browser keeps the view in memory only, cancels a request when a filter changes, ignores late answers, and clears the figures on sign-out, account change or a refusal.
+
+## Questions about a view
+
+`POST /api/v1/chat` accepts `dashboard: {start, end, region?, currency, compare}`. These are **filters only**: no amount is accepted from the client. The server:
+
+1. validates the filters, saves them with the run, and returns them in the run's first event, so the page shows what the answer was limited to;
+2. adds the period and region to a question that names none (a month named without a year is the month on the page), then plans it as any sales question; the saved chat keeps the words that were typed;
+3. authorizes again, and holds **every** plan, from the model or from the rules, to the view: its currency and region are always applied, and a plan for other days, another region, other order statuses or invoices is refused with the reason. It is never answered for the whole company instead;
+4. computes and verifies the answer again from the database.
+
+With no model, the rules plan questions about sales, orders, products, regions or days, and refuse anything else. It cannot be combined with `sources: "drive"` or consultant mode.
+
+In the app, "Investigate with AI" opens a new chat with an editable question; nothing is sent until the employee sends it. The view is shown as chips that can be removed, belongs to that chat only, and leaves any other unsent question as it was. Opening the saved chat later brings the view back.
+
+## Connector menu
+
+The composer's **+** menu chooses the sources of the next question. It sends no request of its own.
+
+| Mode | Choice | Sent with the question |
+| --- | --- | --- |
+| Normal | one of Company data or Google Drive; switching Drive off returns to Company data | `sources: "drive"` or nothing |
+| Consultant | any of the sources the person may use | `consultant.sources`; with none selected the question is not sent |
+| Dashboard view | the sales data, fixed; the note says how to leave the view | `dashboard` |
+
+A source that needs attention shows its real state and, where the person can act, a link to the Connectors page. The menu never connects, disconnects, pauses or grants anything, and web search still asks for approval of its exact query.

@@ -101,12 +101,16 @@ async function run() {
   await expectText("1 of 4 connected", 15000);
   assert.equal(await evaluate("window.polls"), 3);
   assert.ok(await evaluate("!location.hash && !window.sessionStorage.getItem('niletech.signin.proof')"));
-  await evaluate('document.querySelector(".connector-pick > button").click()');
+  await evaluate('document.querySelector(".connector-plus").click()');
   await expectText("Manage connectors");
+  // The menu chooses sources for the next question; it never connects an account.
+  const choices = () => evaluate(`[...document.querySelectorAll('.connector-pop [role="radio"], .connector-pop [role="switch"]')]
+    .map(row => [row.innerText.trim(), row.getAttribute("aria-checked")])`);
+  assert.deepEqual(await choices(), [["Company data", "true"]]);
+  assert.ok(await evaluate(`document.querySelector('.connector-pop [aria-label="Connect Google Drive"]') !== null`));
   const switches = () => evaluate(`[...document.querySelectorAll('.connector-row [role="switch"]')]
     .map(button => [button.getAttribute("aria-label"), button.getAttribute("aria-checked")])`);
   const expected = [["Google Drive", "false"], ["Gmail", "true"], ["Google Sheets", "false"], ["Google Calendar", "false"]];
-  assert.deepEqual(await switches(), expected);
   await click("Manage connectors");
   await expectText("Workspace sources");
   assert.deepEqual(await switches(), expected);
