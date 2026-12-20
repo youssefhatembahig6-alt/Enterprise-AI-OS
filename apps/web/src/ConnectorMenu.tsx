@@ -96,8 +96,7 @@ function Panel({ mode, consultantOn, rows, onPick, loading, failed, onOpen, onMa
   // The status is read again each time the menu opens.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => onOpen(), []);
-  const found = searchRows(rows, query);
-  const matches = ar && query.trim() ? rows.filter(row => found.includes(row) || t(row.name).includes(query.trim())) : found;
+  const matches = searchRows(rows, query, ar ? t : undefined);
   const note = mode === "normal" && !consultantOn ? "One source at a time." : NOTES[mode];
   return (
     <div {...language} className="connector-in" onKeyDown={moveRows}>

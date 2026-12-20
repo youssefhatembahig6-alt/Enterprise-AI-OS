@@ -11,6 +11,7 @@ const origin = "https://renderer.test";
 
 // Runs before the bundle, in the renderer. Only the desktop scenario gets the bridge.
 function fixtures() {
+  window.localStorage.setItem("niletech.sales.language", "en");
   const mode = location.search.slice(1);
   const ticket = "abcdefghijklmnopqrstuv";
   const url = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -85,7 +86,9 @@ async function run() {
     return net.fetch(pathToFileURL(path.join(dist, target.pathname)).href);
   });
   const win = new BrowserWindow({ show: false, width: 375, height: 700, webPreferences: { backgroundThrottling: false } });
-  const evaluate = (js) => win.webContents.executeJavaScript(js);
+  const evaluate = (js) => win.webContents.executeJavaScript(js).catch((error) => {
+    throw new Error("Renderer check failed: " + js, { cause: error });
+  });
   const click = (text) => evaluate(
     '[...document.querySelectorAll("button")].find(b => b.innerText.trim() === ' + JSON.stringify(text) + ').click()',
   );

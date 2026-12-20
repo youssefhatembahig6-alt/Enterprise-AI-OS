@@ -130,9 +130,14 @@ function workspaceRows(p: PickerInput): PickerRow[] {
 }
 
 /** Search as typed: any part of the name, upper or lower case. */
-export function searchRows(rows: readonly PickerRow[], query: string): PickerRow[] {
+export function searchRows(rows: readonly PickerRow[], query: string, displayName?: (name: string) => string): PickerRow[] {
   const q = query.trim().toLocaleLowerCase();
-  return q ? rows.filter((r) => r.name.toLocaleLowerCase().includes(q)) : [...rows];
+  if (!q) return [...rows];
+  // Arabic construct phrases often omit the article, e.g. مبيعات الشركة.
+  const term = q.replace(/^ال(?=.{3})/u, "");
+  return rows.filter(({ name }) =>
+    name.toLocaleLowerCase().includes(q) || displayName?.(name).toLocaleLowerCase().includes(term)
+  );
 }
 
 /** Normal chat: one source at a time. Turning Drive off returns to Company data, and
