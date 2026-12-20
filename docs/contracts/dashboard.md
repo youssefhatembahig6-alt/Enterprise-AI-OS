@@ -82,3 +82,11 @@ The composer's **+** menu chooses the sources of the next question. It sends no 
 | Dashboard view | the sales data, fixed; the note says how to leave the view | `dashboard` |
 
 A source that needs attention shows its real state and, where the person can act, a link to the Connectors page. The menu never connects, disconnects, pauses or grants anything, and web search still asks for approval of its exact query.
+
+## Follow-up to #115
+
+For dashboard windows shorter than 28 days, common questions such as “What were net sales?” can use the existing verified rules before asking the model for a plan. A complete plan still goes through view limits, authorization and verification. Other wording and incomplete rule plans keep the existing model path. This optimization only removes planning calls. Translation and narrative generation can still require the gateway.
+
+A question that requires product lines checks line coverage before joining products. The dashboard and the question share the same per-order reconciliation query. If lines are absent or totals disagree, the question explains the missing product detail in English or Arabic and suggests sales by day. This check runs only for authorized dashboard investigations. Normal access refusals are unchanged.
+
+The language control in Sales overview and the connector picker switches those surfaces between English and Arabic. The default follows the browser language. The browser stores the display preference under `niletech.sales.language`. It contains no account or sales data. Filter keys, currency, product names, submitted questions, query evidence and the CSV contract retain their original values. Unrecognized service text falls back to English. Other workspace pages retain their existing language.

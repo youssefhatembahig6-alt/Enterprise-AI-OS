@@ -1,10 +1,11 @@
+import { useSalesLocale } from "../useSalesLocale";
 /**
  * The exact text a web search may send, and its single-use approval. Shown in the Consultant
  * menu and in the connector menu while Web search is on: without an approval the switch alone
  * searches nothing.
  */
 import { useRef, useState } from "react";
-import { approvalCovers, webApprovalText, type WebApproval } from "../consultant";
+import { WEB_PROVIDER, approvalCovers, webApprovalText, type WebApproval } from "../consultant";
 
 export interface WebApprovalProps {
   query: string;
@@ -17,6 +18,7 @@ export interface WebApprovalProps {
 }
 
 export function WebApprovalField({ query, onQuery, approval, onApproval, request }: WebApprovalProps) {
+  const { ar, t } = useSalesLocale();
   const [approving, setApproving] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
   // The pressed button is replaced by the result, so focus goes to the field and the menu
@@ -35,9 +37,9 @@ export function WebApprovalField({ query, onQuery, approval, onApproval, request
     }
   };
   return (
-    <div className="scope-sub web-approval" role="group" aria-label="Web search query">
+    <div className="scope-sub web-approval" role="group" aria-label={t("Web search query")}>
       <label>
-        <span>Public query (no company, customer or people names, no amounts or links)</span>
+        <span>{t("Public query (no company, customer or people names, no amounts or links)")}</span>
         <input
           ref={field}
           value={query}
@@ -54,19 +56,19 @@ export function WebApprovalField({ query, onQuery, approval, onApproval, request
         />
       </label>
       {query.trim().length < 3 ? (
-        <small className="muted">Without an approved query, nothing is searched.</small>
+        <small className="muted">{t("Without an approved query, nothing is searched.")}</small>
       ) : approvalCovers(approval, query) ? (
         <small role="status">
-          Approved for the next question only (one search, expires in 10 minutes).{" "}
+          {t("Approved for the next question only (one search, expires in 10 minutes).")}{" "}
           <button type="button" className="btn sm" onClick={() => { field.current?.focus(); onApproval(null); }}>
-            Withdraw
+            {t("Withdraw")}
           </button>
         </small>
       ) : (
         <p className="muted">
-          {webApprovalText(query)}{" "}
+          {ar ? `سيُرسل «${query.trim()}» فقط إلى ${WEB_PROVIDER.name} (${WEB_PROVIDER.host}) وسيُستخدم رصيد بحث واحد من ميزانية اليوم. لن تُرسل أي بيانات أخرى من المحادثة أو المستندات أو المصادر.` : webApprovalText(query)}{" "}
           <button type="button" className="btn sm" disabled={approving} aria-busy={approving} onClick={() => void approve()}>
-            {approving ? "Checking…" : "Approve this query"}
+            {approving ? t("Checking…") : t("Approve this query")}
           </button>
           {refusal ? <span role="alert"> {refusal}</span> : null}
         </p>

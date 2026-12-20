@@ -1,3 +1,4 @@
+import { useSalesLocale } from "./useSalesLocale";
 /**
  * The signed-in app in the NileTech Assistant shell (ui-demo/eaios-interactive-prototype.html):
  * top bar (Studio), labelled rail (Atlas) or floating dock (Oasis) | conversations | Ask or a
@@ -178,6 +179,7 @@ export function ChatPage({
   /** The composer's paperclip: upload documents (Files), or say why it is unavailable. */
 }) {
   const toast = useToast();
+  const { t: salesText } = useSalesLocale();
   const [state, dispatch] = useReducer(chatReducer, INITIAL_CHAT);
   // The latest state for callbacks that resolve later (a chat's history loading).
   const stateRef = useRef(state);
@@ -1054,7 +1056,7 @@ export function ChatPage({
         </div>
         <nav className="nav" aria-label="Main">
           {navButton("chat", "ask", "Ask")}
-          {navButton("dashboard", "grid", "Dashboard")}
+          {navButton("dashboard", "grid", salesText("Dashboard"))}
           {navButton("files", "files", "Files")}
           {navButton("connectors", "plug", "Connectors")}
           {navButton("approvals", "appr", "Approvals", canEmail ? pending : 0)}
@@ -1368,7 +1370,7 @@ export function ChatPage({
           ) : null}
         </section>
 
-        {view === "dashboard" && <section className="other-view dash-view" aria-label="Dashboard">
+        {view === "dashboard" && <section className="other-view dash-view" aria-label={salesText("Dashboard")}>
           <DashboardPanel
             token={token}
             filters={dashFilters}

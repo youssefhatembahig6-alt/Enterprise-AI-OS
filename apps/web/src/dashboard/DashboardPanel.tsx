@@ -1,3 +1,4 @@
+import { useSalesLocale } from "../useSalesLocale";
 /**
  * Sales overview (docs/contracts/dashboard.md): the figures of the verified sales data this
  * account may read, for one period, region and currency. The server chooses the default
@@ -51,6 +52,7 @@ export function DashboardPanel({
   onSessionEnded: () => void;
   picker: ReactNode;
 }) {
+  const { ar, language, toggle, t } = useSalesLocale();
   const toast = useToast();
   const [data, setData] = useState<SalesDashboard | null>(null);
   const [problem, setProblem] = useState<Problem | null>(null);
@@ -94,8 +96,8 @@ export function DashboardPanel({
   const scope = data?.scope ?? null;
   const shown = useMemo(() => (scope ? shownFilters(scope) : filters), [scope, filters]);
   const view = data ? viewOf(data) : null;
-  const current = scope ? shortPeriod(scope.period, scope.comparison) : "";
-  const against = scope?.comparison ? shortPeriod(scope.comparison, scope.period) : null;
+  const current = scope ? t(shortPeriod(scope.period, scope.comparison)) : "";
+  const against = scope?.comparison ? t(shortPeriod(scope.comparison, scope.period)) : null;
   const restricted = problem?.kind === "restricted" || problem?.kind === "off";
 
   const change = (next: Partial<Filters>) => onFilters({ ...shown, ...next });
@@ -110,7 +112,7 @@ export function DashboardPanel({
       link.download = filename;
       link.click();
       window.setTimeout(() => URL.revokeObjectURL(href), 10_000);
-      toast("Sales overview exported");
+      toast(t("Sales overview exported"));
     } catch (err) {
       const p = problemOf(err);
       if (p.kind === "unavailable") toast(`Not exported: ${p.message}`);
@@ -122,33 +124,33 @@ export function DashboardPanel({
 
   const ready = data?.status === "ready" || data?.status === "empty";
   return (
-    <div className="eaios-dash page" aria-busy={busy}>
+    <div {...language} className="eaios-dash page" aria-busy={busy}>
       <header className="dash-top">
         <div className="dash-title">
-          <h1>Sales overview</h1>
+          <div className="dash-language"><h1>{t("Sales overview")}</h1><button type="button" className="linklike small" lang={ar ? "en" : "ar"} onClick={toggle}>{ar ? "English" : "العربية"}</button></div>
           {data ? (
             <p>
               <span>{data.tenant}</span>
               <span className="slash">/</span>
-              <span className="dot">{scope?.region?.label ?? "All regions"}</span>
+              <span className="dot">{t(scope?.region?.label ?? "All regions")}</span>
               <span className="dot">
-                Updated{" "}
+                {t("Updated")}{" "}
                 <time dateTime={data.fetched_at} title={new Date(data.fetched_at).toLocaleString()}>
                   {new Date(data.fetched_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
                 </time>
               </span>
               {data.coverage ? (
-                <span className="dot" title={data.coverage.message}>
-                  Data to {dayText(data.coverage.last)}
+                <span className="dot" title={t(data.coverage.message)}>
+                  {t("Data to")} {t(dayText(data.coverage.last))}
                 </span>
               ) : null}
             </p>
           ) : (
-            <p role="status">{restricted ? "Limited by your access" : busy ? "Loading…" : "Not loaded"}</p>
+            <p role="status">{restricted ? t("Limited by your access") : busy ? t("Loading…") : t("Not loaded")}</p>
           )}
         </div>
         {data ? (
-          <div className="dash-controls" role="group" aria-label="Filters">
+          <div className="dash-controls" role="group" aria-label={t("Filters")}>
             {data.options.regions.length || scope?.region ? (
               <RegionFilter regions={data.options.regions} value={scope?.region ?? null} onChange={(region) => change({ region: region ?? undefined })} />
             ) : null}
@@ -156,10 +158,10 @@ export function DashboardPanel({
               <CurrencyFilter currencies={data.options.currencies} value={scope.currency} onChange={(currency) => change({ currency })} />
             ) : null}
             <DateFilter period={scope?.period ?? null} months={data.options.months} coverage={data.coverage} onChange={(start, end) => change({ start, end })} />
-            <button type="button" className="dash-pill round" aria-label="Read the figures again" title="Read the figures again" disabled={busy} onClick={() => setTries((t) => t + 1)}>
+            <button type="button" className="dash-pill round" aria-label={t("Read the figures again")} title={t("Read the figures again")} disabled={busy} onClick={() => setTries((t) => t + 1)}>
               <Icon k="redo" size={17} />
             </button>
-            <button type="button" className="dash-pill round" aria-label="Export this view as CSV" title="Export this view as CSV" disabled={!ready || exporting} aria-busy={exporting} onClick={() => void exportCsv()}>
+            <button type="button" className="dash-pill round" aria-label={t("Export this view as CSV")} title={t("Export this view as CSV")} disabled={!ready || exporting} aria-busy={exporting} onClick={() => void exportCsv()}>
               <Icon k="download" size={17} />
             </button>
           </div>
@@ -169,23 +171,23 @@ export function DashboardPanel({
       {restricted ? (
         <div className="dash-card dash-state">
           <Icon k="lock" size={22} />
-          <h2>{problem.kind === "off" ? "Sales reports are turned off" : "You do not have access to sales figures"}</h2>
+          <h2>{problem.kind === "off" ? t("Sales reports are turned off") : t("You do not have access to sales figures")}</h2>
           <p>
             {problem.kind === "off"
-              ? "The sales reports pack is not enabled for your organization."
-              : "Ask an administrator if you need them. The rest of the assistant works as before."}
+              ? t("The sales reports pack is not enabled for your organization.")
+              : t("Ask an administrator if you need them. The rest of the assistant works as before.")}
           </p>
         </div>
       ) : problem ? (
         <div className="dash-alert" role="alert">
-          <span>{problem.message}</span>
+          <span>{t(problem.message)}</span>
           {problem.kind === "filter" ? (
             <button type="button" className="btn sm" onClick={() => onFilters({})}>
-              Use the default period
+              {t("Use the default period")}
             </button>
           ) : (
             <button type="button" className="btn sm" onClick={() => setTries((t) => t + 1)}>
-              Try again
+              {t("Try again")}
             </button>
           )}
         </div>
@@ -196,10 +198,10 @@ export function DashboardPanel({
         <div className={`dash-body${busy ? " stale" : ""}`}>
           {data.message ? (
             <p className="dash-alert quiet" role="status">
-              <span>{data.message}</span>
+              <span>{t(data.message)}</span>
               {data.status !== "ready" && data.status !== "no_data" && Object.keys(filters).length ? (
                 <button type="button" className="btn sm" onClick={() => onFilters({})}>
-                  Use the default period
+                  {t("Use the default period")}
                 </button>
               ) : null}
             </p>
@@ -207,18 +209,18 @@ export function DashboardPanel({
           {scope?.partial ? (
             <p className="dash-alert quiet">
               <span>
-                Partial period: figures cover {scope.period.label}
-                {scope.asked ? ` of the ${scope.asked.label} you asked for` : ""}.
+                {ar ? "الفترة جزئية. تغطي الأرقام " : "Partial period: figures cover "}{t(scope.period.label)}
+                {scope.asked ? ar ? ` من الفترة المطلوبة ${t(scope.asked.label)}` : ` of the ${scope.asked.label} you asked for` : ""}.
               </span>
             </p>
           ) : null}
           {data.notices.map((n) => (
             <p key={n} className="dash-alert quiet">
-              <span>{n}</span>
+              <span>{t(n)}</span>
             </p>
           ))}
           {scope && data.metrics.length ? <Metrics metrics={data.metrics} currency={scope.currency} against={against} /> : null}
-          {scope && !scope.comparison && scope.comparison_reason && data.metrics.length ? <p className="dash-note">{scope.comparison_reason}</p> : null}
+          {scope && !scope.comparison && scope.comparison_reason && data.metrics.length ? <p className="dash-note">{t(scope.comparison_reason)}</p> : null}
           {scope && (data.series || data.breakdown) ? (
             <div className="dash-row r1">
               {data.series ? (
@@ -238,7 +240,7 @@ export function DashboardPanel({
               <section className="dash-card" aria-label={data.table.title}>
                 <TopPanel table={data.table} currency={scope.currency} against={against} onAll={() => setOpen("details")} />
               </section>
-              <section className="dash-card" aria-label="Data insight">
+              <section className="dash-card" aria-label={t("Data insight")}>
                 <InsightPanel
                   insight={data.insight}
                   source="Company sales data"
@@ -260,7 +262,7 @@ export function DashboardPanel({
           filters={shown}
           view={view}
           kind={data.table.kind}
-          title={data.table.kind === "products" ? "All products" : "All sales days"}
+          title={data.table.kind === "products" ? t("All products") : t("All sales days")}
           against={against}
           onClose={() => setOpen(null)}
           onProblem={onProblem}
@@ -274,8 +276,9 @@ export function DashboardPanel({
 }
 
 function Skeleton() {
+  const { t } = useSalesLocale();
   return (
-    <div className="dash-skel" role="status" aria-label="Loading the sales overview">
+    <div className="dash-skel" role="status" aria-label={t("Loading the sales overview")}>
       <div className="dash-card k" />
       <div className="dash-row r1">
         <div className="dash-card c" />
@@ -305,6 +308,7 @@ function AskBar({
   onAsk: (question: string) => void;
   picker: ReactNode;
 }) {
+  const { t } = useSalesLocale();
   const limit = limitNote(draft);
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -317,20 +321,20 @@ function AskBar({
         <input
           value={draft}
           dir={isArabic(draft) ? "rtl" : "auto"}
-          placeholder="Ask about this data…"
-          aria-label="Ask about this data"
+          placeholder={t("Ask about this data…")}
+          aria-label={t("Ask about this data")}
           autoComplete="off"
           aria-invalid={limit?.over || undefined}
           onChange={(e) => onDraft(e.target.value)}
         />
-        <button type="submit" className="send" aria-label="Ask" title="Ask" disabled={!draft.trim() || !sendable || disabled || limit?.over}>
+        <button type="submit" className="send" aria-label={t("Ask")} title={t("Ask")} disabled={!draft.trim() || !sendable || disabled || limit?.over}>
           <Icon k="send" size={19} />
         </button>
       </form>
       {limit ? <p className={`dash-note${limit.over ? " crit" : ""}`}>{limit.text}</p> : null}
       {!sendable ? (
         <p className="dash-note" role="status">
-          Questions need the model, which is not connected. The figures above do not use it.
+          {t("Questions need the model, which is not connected. The figures above do not use it.")}
         </p>
       ) : null}
     </div>

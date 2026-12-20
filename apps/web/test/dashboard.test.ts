@@ -1,3 +1,4 @@
+import { salesArabic } from "../src/salesLocale.js";
 // The Sales overview page: formatting, chart geometry, filters and the scoped chat question.
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
@@ -140,4 +141,13 @@ test("a reopened dashboard chat goes on inside its view, unless the view was rem
   const removed = changeViewChat(openViewChat({}, "a", view), "a", { view: null }) ?? {};
   assert.equal(restoreViewChat(removed, "a", view), removed);
   assert.deepEqual(restoreViewChat({}, "a", null), {});
+});
+
+test("Arabic labels preserve the checked amounts and provider identities", () => {
+  assert.equal(salesArabic("Google Drive"), "Google Drive");
+  assert.equal(salesArabic("Search connectors"), "البحث في الموصلات");
+  assert.equal(salesArabic("June 2026"), "يونيو 2026");
+  assert.equal(salesArabic("Europe had the largest increase"), "سجّلت أوروبا أكبر ارتفاع");
+  const text = salesArabic("Europe net sales rose by USD 401 against May 2026. Net sales across all regions rose by USD 305.");
+  assert.match(text, /ارتفع.*USD 401.*مايو 2026.*USD 305/);
 });

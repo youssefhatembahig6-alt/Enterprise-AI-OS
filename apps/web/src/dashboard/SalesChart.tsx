@@ -1,3 +1,4 @@
+import { useSalesLocale } from "../useSalesLocale";
 /**
  * Net sales over time: this period as a line with a faint fill, the comparison period as a
  * dashed muted line aligned by day of the period. Pointing at the chart, or the arrow keys,
@@ -26,11 +27,12 @@ function when(start: string | null, end: string | null): string {
 }
 
 function Amount({ value, currency, orders }: { value: string | null; currency: string; orders?: number | null }) {
-  if (value === null) return <>No data</>;
+  const { ar, t } = useSalesLocale();
+  if (value === null) return <>{t("No data")}</>;
   return (
     <>
       {currency} {exact(value)}
-      {orders != null ? <small> · {orders === 1 ? "1 order" : `${orders} orders`}</small> : null}
+      {orders != null ? <small> · {ar ? `${orders} طلب` : orders === 1 ? "1 order" : `${orders} orders`}</small> : null}
     </>
   );
 }
@@ -47,17 +49,18 @@ export function SalesChart({
   current: string;
   previous: string | null;
 }) {
+  const { t } = useSalesLocale();
   const [table, setTable] = useState(false);
   const { points } = series;
   return (
     <>
       <div className="dash-ph">
         <div>
-          <h2>{series.title}</h2>
+          <h2>{t(series.title)}</h2>
           <span className="sub">{currency}</span>
         </div>
         <span className="grow" />
-        <ul className="dash-legend" aria-label="Legend">
+        <ul className="dash-legend" aria-label={t("Legend")}>
           <li>
             <i className="now" aria-hidden /> {current}
           </li>
@@ -68,26 +71,26 @@ export function SalesChart({
           ) : null}
         </ul>
         <button type="button" className="linklike small" aria-pressed={table} onClick={() => setTable((t) => !t)}>
-          {table ? "Chart" : "Table"}
+          {table ? t("Chart") : t("Table")}
         </button>
       </div>
       {table ? (
-        <div className="tw dash-data" tabIndex={0} role="region" aria-label={`${series.title}, table`}>
+        <div className="tw dash-data" tabIndex={0} role="region" aria-label={`${t(series.title)}, table`}>
           <table>
             <thead>
               <tr>
-                <th scope="col">{series.grain === "week" ? "Week" : "Date"}</th>
+                <th scope="col">{series.grain === "week" ? t("Week") : t("Date")}</th>
                 <th scope="col" className="n">{current}</th>
-                {previous ? <th scope="col">Compared with</th> : null}
+                {previous ? <th scope="col">{t("Compared with")}</th> : null}
                 {previous ? <th scope="col" className="n">{previous}</th> : null}
               </tr>
             </thead>
             <tbody>
               {points.map((p, i) => (
                 <tr key={i}>
-                  <td>{when(p.start, p.end) || "—"}</td>
+                  <td>{t(when(p.start, p.end)) || "—"}</td>
                   <td className="n">{p.value === null ? "—" : exact(p.value)}</td>
-                  {previous ? <td>{when(p.previous_start, p.previous_end) || "—"}</td> : null}
+                  {previous ? <td>{t(when(p.previous_start, p.previous_end)) || "—"}</td> : null}
                   {previous ? <td className="n">{p.previous === null ? "—" : exact(p.previous)}</td> : null}
                 </tr>
               ))}
@@ -95,7 +98,7 @@ export function SalesChart({
           </table>
         </div>
       ) : (
-        <Plot points={points} title={series.title} currency={currency} current={current} previous={previous} />
+        <Plot points={points} title={t(series.title)} currency={currency} current={current} previous={previous} />
       )}
     </>
   );
@@ -114,6 +117,7 @@ function Plot({
   current: string;
   previous: string | null;
 }) {
+  const { ar, t } = useSalesLocale();
   const box = useRef<HTMLDivElement>(null);
   const fill = useId();
   const [width, setWidth] = useState(0);
@@ -163,7 +167,7 @@ function Plot({
           height={HEIGHT}
           role="img"
           tabIndex={0}
-          aria-label={`${title}, ${current}${previous ? ` with ${previous} for comparison` : ""}. Use the arrow keys to read each value, or open the table.`}
+          aria-label={ar ? `${title}، ${current}. استخدم مفاتيح الأسهم لقراءة القيم أو افتح الجدول.` : `${title}, ${current}${previous ? ` with ${previous} for comparison` : ""}. Use the arrow keys to read each value, or open the table.`}
           onPointerMove={move}
           onPointerDown={move}
           onPointerLeave={() => setAt(null)}
@@ -192,7 +196,7 @@ function Plot({
               y={HEIGHT - 8}
               textAnchor={points.length === 1 ? "middle" : i === 0 ? "start" : i === points.length - 1 ? "end" : "middle"}
             >
-              {points[i]?.label}
+              {t(points[i]?.label ?? "")}
             </text>
           ))}
           {now.map((run, i) => (
@@ -221,13 +225,13 @@ function Plot({
         <div className={`dash-tip${x > width / 2 ? " left" : ""}`} style={{ left: x }} role="status">
           <div>
             <i className="now" aria-hidden />
-            <span>{when(chosen.start, chosen.end) || `No such day in ${current}`}</span>
+            <span>{t(when(chosen.start, chosen.end)) || `No such day in ${current}`}</span>
             <b>{chosen.start ? <Amount value={chosen.value} currency={currency} orders={chosen.orders} /> : null}</b>
           </div>
           {previous ? (
             <div>
               <i className="then" aria-hidden />
-              <span>{when(chosen.previous_start, chosen.previous_end) || `No such day in ${previous}`}</span>
+              <span>{t(when(chosen.previous_start, chosen.previous_end)) || `No such day in ${previous}`}</span>
               <b>{chosen.previous_start ? <Amount value={chosen.previous} currency={currency} /> : null}</b>
             </div>
           ) : null}

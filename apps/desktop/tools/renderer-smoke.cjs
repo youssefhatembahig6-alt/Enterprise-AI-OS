@@ -40,6 +40,16 @@ function fixtures() {
       return ok({ access_token: "test" });
     }
     if (new Headers(init?.headers).get("Authorization") !== "Bearer test") return offline();
+    if (endpoint.endsWith("/dashboard/sales")) {
+      const period = { start: "2026-06-08", end: "2026-06-14", label: "June 8–14, 2026" };
+      const region = { value: "EUROPE", label: "Europe" };
+      return ok({
+        status: "ready", tenant: "Test", fetched_at: new Date().toISOString(),
+        options: { regions: [region], currencies: ["USD"], months: [] },
+        scope: { period, region, currency: "USD", comparison: null }, notices: [],
+        metrics: [{ key: "orders", label: "Fulfilled orders", kind: "count", value: "17", change: { percent: null } }],
+      });
+    }
     if (endpoint.endsWith("/me")) return ok({
       user_id: "1", email: "test@example.invalid", display_name: "Test",
       tenant: { id: "1", slug: "local", name: "Test" }, roles: [], groups: [], capabilities: [],
@@ -101,6 +111,27 @@ async function run() {
   await expectText("1 of 4 connected", 15000);
   assert.equal(await evaluate("window.polls"), 3);
   assert.ok(await evaluate("!location.hash && !window.sessionStorage.getItem('niletech.signin.proof')"));
+  await evaluate('document.querySelector(".nav button[title=Dashboard]").click()');
+  await expectText("Fulfilled orders");
+  await click("العربية");
+  await expectText("الطلبات المنفذة");
+  assert.equal(await evaluate('document.querySelector(".eaios-dash").dir'), "rtl");
+  await expectText("أوروبا");
+  assert.equal(await evaluate('document.querySelector(".dash-kpis .v").innerText.trim()'), "17");
+  await evaluate('document.querySelector(".dash-ask .connector-plus").click()');
+  await expectText("إدارة الموصلات");
+  await evaluate(`
+    const search = document.querySelector(".connector-pop input");
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(search, "المبيعات");
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+  `);
+  await expectText("بيانات مبيعات الشركة");
+  assert.equal(await evaluate('document.querySelector(".connector-pop [role=radio]").getAttribute("aria-checked")'), "true");
+  await evaluate('document.querySelector(".connector-pop input").dispatchEvent(new KeyboardEvent("keydown", {key:"Escape", bubbles:true}))');
+  await click("English");
+  await expectText("Fulfilled orders");
+  await evaluate('document.querySelector(".nav button[title=Ask]").click()');
+  await expectText("1 of 4 connected");
   await evaluate('document.querySelector(".connector-plus").click()');
   await expectText("Manage connectors");
   // The menu chooses sources for the next question; it never connects an account.

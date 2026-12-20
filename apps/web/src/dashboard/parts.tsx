@@ -1,3 +1,4 @@
+import { useSalesLocale } from "../useSalesLocale";
 /** The small pieces of the Sales overview page. Each shows what the server sent. */
 import type { ReactNode } from "react";
 import {
@@ -19,38 +20,40 @@ import {
 import { Icon } from "../shell/ui";
 
 export function ChangeText({ change, against }: { change: Change; against: string | null }) {
+  const { t } = useSalesLocale();
   const v = changeView(change, against);
   return (
-    <span className={`dash-change ${v.tone}`} title={v.full}>
+    <span className={`dash-change ${v.tone}`} title={t(v.full)}>
       {v.tone === "up" || v.tone === "down" ? (
         <>
           <span aria-hidden>{v.tone === "up" ? "↑" : "↓"} </span>
           <span className="sr-only">{v.tone === "up" ? "Up " : "Down "}</span>
         </>
       ) : null}
-      {v.text}
+      {t(v.text)}
     </span>
   );
 }
 
 export function Metrics({ metrics, currency, against }: { metrics: Metric[]; currency: string; against: string | null }) {
+  const { t } = useSalesLocale();
   return (
     <dl className="dash-card dash-kpis">
       {metrics.map((m) => {
-        const t = metricText(m, currency);
+        const formatted = metricText(m, currency);
         const valid = m.change.percent !== null;
         return (
           <div key={m.key}>
-            <dt>{m.label}</dt>
-            <dd className="v" title={t.full}>
-              <span aria-hidden={t.short !== t.full || undefined}>{t.short}</span>
-              {t.short !== t.full ? <span className="sr-only">{t.full}</span> : null}
+            <dt>{t(m.label)}</dt>
+            <dd className="v" title={formatted.full}>
+              <span aria-hidden={formatted.short !== formatted.full || undefined}>{formatted.short}</span>
+              {formatted.short !== formatted.full ? <span className="sr-only">{formatted.full}</span> : null}
             </dd>
             <dd className="c">
               <ChangeText change={m.change} against={against} />
-              {valid && against ? <span> vs {against}</span> : null}
+              {valid && against ? <span> {t("vs")} {against}</span> : null}
             </dd>
-            {m.note ? <dd className="note">{m.note}</dd> : null}
+            {m.note ? <dd className="note">{t(m.note)}</dd> : null}
           </div>
         );
       })}
@@ -69,18 +72,19 @@ export function BreakdownPanel({
   region: string | null;
   onRegion: (value: string | null) => void;
 }) {
+  const { t } = useSalesLocale();
   const values = data.items.map((i) => i.value);
   return (
     <>
       <div className="dash-ph">
         <div>
-          <h2>{data.title}</h2>
+          <h2>{t(data.title)}</h2>
           <span className="sub">{currency}</span>
         </div>
         <span className="grow" />
         {region ? (
           <button type="button" className="linklike small" onClick={() => onRegion(null)}>
-            Show all regions
+            {t("Show all regions")}
           </button>
         ) : null}
       </div>
@@ -89,14 +93,14 @@ export function BreakdownPanel({
           const on = region !== null && i.filter === region;
           const body = (
             <>
-              <span className="l">{i.label}</span>
+              <span className="l">{t(i.label)}</span>
               <span className="track" aria-hidden>
                 <span style={{ inlineSize: `${barWidth(i.value, values)}%` }} />
               </span>
               <span className="v">{exact(i.value)}</span>
             </>
           );
-          const title = `${i.label}: ${currency} ${exact(i.value)}, ${i.orders} orders${i.share ? `, ${i.share}% of net sales` : ""}`;
+          const title = `${t(i.label)}: ${currency} ${exact(i.value)}, ${i.orders} orders${i.share ? `, ${i.share}% of net sales` : ""}`;
           return (
             <li key={i.key} className={region && !on ? "dim" : undefined}>
               {i.filter ? (
@@ -110,7 +114,7 @@ export function BreakdownPanel({
           );
         })}
       </ul>
-      {data.note ? <p className="dash-note">{data.note}</p> : null}
+      {data.note ? <p className="dash-note">{t(data.note)}</p> : null}
     </>
   );
 }
@@ -134,8 +138,9 @@ export function RowsTable({
   onSort?: (key: string) => void;
   label: string;
 }) {
+  const { t } = useSalesLocale();
   const columns = COLUMNS[kind].filter((c) => c.key !== "change" || against !== null);
-  const head = (key: string, text: string): ReactNode => (key === "change" ? `vs ${against}` : text);
+  const head = (key: string, text: string): ReactNode => (key === "change" ? `${t("vs")} ${against}` : t(text));
   return (
     <div className="tw">
       <table className="dash-table" aria-label={label}>
@@ -177,7 +182,7 @@ export function RowsTable({
               ))
             : days.map((d) => (
                 <tr key={d.day}>
-                  <td>{dayText(d.day)}</td>
+                  <td>{t(dayText(d.day))}</td>
                   <td className="n">{exact(String(d.orders))}</td>
                   <td className="n">
                     {currency} {exact(d.net_sales)}
@@ -192,24 +197,25 @@ export function RowsTable({
 }
 
 export function TopPanel({ table, currency, against, onAll }: { table: TopTable; currency: string; against: string | null; onAll: () => void }) {
+  const { t } = useSalesLocale();
   const empty = table.products.length + table.days.length === 0;
   return (
     <>
       <div className="dash-ph">
-        <h2>{table.title}</h2>
+        <h2>{t(table.title)}</h2>
         <span className="grow" />
         {!empty ? (
           <button type="button" className="linklike accent" aria-haspopup="dialog" onClick={onAll}>
-            View all <Icon k="out" size={14} />
+            {t("View all")} <Icon k="out" size={14} />
           </button>
         ) : null}
       </div>
       {empty ? (
-        <p className="dash-note">No fulfilled sales to list in this view.</p>
+        <p className="dash-note">{t("No fulfilled sales to list in this view.")}</p>
       ) : (
-        <RowsTable kind={table.kind} products={table.products} days={table.days} currency={currency} against={against} label={table.title} />
+        <RowsTable kind={table.kind} products={table.products} days={table.days} currency={currency} against={against} label={t(table.title)} />
       )}
-      {table.reason ? <p className="dash-note">{table.reason}</p> : null}
+      {table.reason ? <p className="dash-note">{t(table.reason)}</p> : null}
     </>
   );
 }
@@ -225,25 +231,26 @@ export function InsightPanel({
   onEvidence: () => void;
   onInvestigate: (question: string) => void;
 }) {
+  const { t } = useSalesLocale();
   return (
     <div className="dash-insight">
       <p className="tag">
-        <Icon k="spark" size={18} /> {insight?.label ?? "Data insight"}
+        <Icon k="spark" size={18} /> {t(insight?.label ?? "Data insight")}
       </p>
       {insight ? (
         <>
-          <h2 className="head">{insight.headline}</h2>
-          <p className="body">{insight.text}</p>
+          <h2 className="head">{t(insight.headline)}</h2>
+          <p className="body">{t(insight.text)}</p>
         </>
       ) : (
-        <p className="body">There is not enough comparable data in this view for a finding.</p>
+        <p className="body">{t("There is not enough comparable data in this view for a finding.")}</p>
       )}
       <button type="button" className="linklike under" aria-haspopup="dialog" onClick={onEvidence}>
-        {source} · Evidence <Icon k="out" size={13} />
+        {t(source)} · {t("Evidence")} <Icon k="out" size={13} />
       </button>
       {insight ? (
         <button type="button" className="dash-go" onClick={() => onInvestigate(insight.question)}>
-          Investigate with AI <span aria-hidden className="arrow">→</span>
+          {t("Investigate with AI")} <span aria-hidden className="arrow">→</span>
         </button>
       ) : null}
     </div>
