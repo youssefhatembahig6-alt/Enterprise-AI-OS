@@ -38,6 +38,7 @@ from app.reporting.analysis import show_value
 from app.reporting.contracts import ReportProfile
 from app.reporting.dashboard_scope import Window
 from app.reporting.executor import FixedQuery, QueryError, QueryResult, ReportExecutor, Select
+from app.reporting.line_coverage import lines_sql
 from app.repositories.audit import record_audit_event
 from app.schemas.dashboard import (
     DashboardBreakdown,
@@ -267,22 +268,6 @@ def _days_sql(where: str) -> str:
     )
 
 
-def _lines_sql(where: str) -> str:
-    """One row per order first, so an order's amount is never counted once per line."""
-
-    return (
-        "SELECT count(*) AS orders, count(*) FILTER (WHERE x.net IS NULL) AS missing,"  # noqa: S608
-        " count(*) FILTER (WHERE x.net IS NOT NULL AND (x.net <> o.subtotal OR x.unknown > 0))"
-        " AS mismatched, coalesce(sum(x.net), 0) AS net"
-        " FROM reporting.sales_orders o LEFT JOIN ("
-        "SELECT l.order_id, sum(l.line_total) AS net,"
-        " count(*) FILTER (WHERE p.id IS NULL OR l.line_total IS NULL OR l.quantity IS NULL)"
-        " AS unknown"
-        " FROM reporting.sales_order_lines l LEFT JOIN reporting.sales_products p"
-        f" ON p.id = l.product_id GROUP BY l.order_id) x ON x.order_id = o.id WHERE {where}"
-    )
-
-
 def _product_rows(where: str) -> str:
     """Products by name, as in the verified reports: a name sold in two tiers is one row."""
 
@@ -479,7 +464,7 @@ class SalesDashboardService:
         picked = {"region": view.region} if view.region else {}
         view.now = _totals(run("Totals", _totals_sql(where), {**values, **place, **picked}, 1))
         view.days = _by_day(run("Net sales by day", _days_sql(where), {**values, **picked}, 366))
-        view.lines = _lines(run("Order lines", _lines_sql(where), {**values, **picked}, 1))
+        view.lines = _lines(run("Order lines", lines_sql(where), {**values, **picked}, 1))
         if earlier is not None:
             old = {**earlier, **picked}
             view.before = _totals(
@@ -488,7 +473,7 @@ class SalesDashboardService:
             view.days_before = _by_day(
                 run("Net sales by day, comparison", _days_sql(where), old, 366)
             )
-            view.lines_before = _lines(run("Order lines, comparison", _lines_sql(where), old, 1))
+            view.lines_before = _lines(run("Order lines, comparison", lines_sql(where), old, 1))
         if view.now.orders == 0:
             view.status = "empty"
             view.message = (

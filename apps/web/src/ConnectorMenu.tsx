@@ -1,3 +1,4 @@
+import { useSalesLocale } from "./useSalesLocale";
 /**
  * The composer's + button: search the connectors and choose which sources the next
  * questions use. It shares its state with the Sources and Consultant menus. Accounts,
@@ -73,13 +74,14 @@ export interface ConnectorMenuProps {
 }
 
 export function ConnectorMenu(props: ConnectorMenuProps) {
+  const { t } = useSalesLocale();
   return (
     <Popover
-      label="Connectors"
-      title="Connectors"
+      label={t("Connectors")}
+      title={t("Connectors")}
       className="ib connector-plus"
       prefer="above"
-      panelLabel="Connectors for this chat"
+      panelLabel={t("Connectors for this chat")}
       panelClass="connector-pop"
       trigger={<Icon k="plus" size={21} />}
     >
@@ -89,46 +91,47 @@ export function ConnectorMenu(props: ConnectorMenuProps) {
 }
 
 function Panel({ mode, consultantOn, rows, onPick, loading, failed, onOpen, onManage, warning, web }: ConnectorMenuProps) {
+  const { ar, language, t, toggle } = useSalesLocale();
   const [query, setQuery] = useState("");
   // The status is read again each time the menu opens.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => onOpen(), []);
-  const found = searchRows(rows, query);
+  const matches = searchRows(rows, query, ar ? t : undefined);
   const note = mode === "normal" && !consultantOn ? "One source at a time." : NOTES[mode];
   return (
-    <div className="connector-in" onKeyDown={moveRows}>
+    <div {...language} className="connector-in" onKeyDown={moveRows}>
       <input
         type="search"
         data-autofocus
         value={query}
         dir="auto"
-        placeholder="Search connectors"
-        aria-label="Search connectors"
+        placeholder={t("Search connectors")}
+        aria-label={t("Search connectors")}
         autoComplete="off"
         onChange={(e) => setQuery(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === "Enter") e.preventDefault(); // searching never sends the question
         }}
       />
-      <div className="connector-rows" role={mode === "consultant" ? "group" : "radiogroup"} aria-label="Sources for this chat">
-        {found.map((r) => (
+      <div className="connector-rows" role={mode === "consultant" ? "group" : "radiogroup"} aria-label={t("Sources for this chat")}>
+        {matches.map((r) => (
           <Row key={r.key} row={r} onPick={onPick} onManage={onManage} />
         ))}
-        {found.length === 0 ? (
+        {matches.length === 0 ? (
           <p className="connector-note" role="status">
-            {query.trim() ? `No connector matches “${query.trim()}”.` : "No connectors are available."}
+            {query.trim() ? ar ? `لا يوجد موصل يطابق «${query.trim()}».` : `No connector matches “${query.trim()}”.` : t("No connectors are available.")}
           </p>
         ) : null}
         {loading ? (
           <p className="connector-note" role="status">
-            <span className="spin" aria-hidden /> Checking connections…
+            <span className="spin" aria-hidden /> {t("Checking connections…")}
           </p>
         ) : null}
         {failed && !loading ? (
           <p className="connector-note" role="alert">
-            Some connections could not be checked.{" "}
+            {t("Some connections could not be checked.")}{" "}
             <button type="button" className="linklike" data-row onClick={onOpen}>
-              Try again
+              {t("Try again")}
             </button>
           </p>
         ) : null}
@@ -136,14 +139,15 @@ function Panel({ mode, consultantOn, rows, onPick, loading, failed, onOpen, onMa
       {web ? <WebApprovalField {...web} /> : null}
       {warning ? (
         <p className="connector-note warn" role="alert">
-          {warning}
+          {t(warning)}
         </p>
       ) : note ? (
-        <p className="connector-note">{note}</p>
+        <p className="connector-note">{t(note)}</p>
       ) : null}
       <div className="connector-foot">
+        <button type="button" data-row lang={ar ? "en" : "ar"} onClick={toggle}>{ar ? "English" : "العربية"}</button>
         <button type="button" data-row onClick={() => onManage("connectors")}>
-          Manage connectors
+          {t("Manage connectors")}
         </button>
       </div>
     </div>
@@ -151,18 +155,19 @@ function Panel({ mode, consultantOn, rows, onPick, loading, failed, onOpen, onMa
 }
 
 function Row({ row, onPick, onManage }: { row: PickerRow; onPick: (key: RowKey) => void; onManage: ConnectorMenuProps["onManage"] }) {
+  const { t } = useSalesLocale();
   const { action } = row;
   if (row.choice === "none")
     return (
-      <div className="connector-item" title={row.hint}>
+      <div className="connector-item" title={row.hint ? t(row.hint) : undefined}>
         <Logo k={row.key} />
-        <span className="nm">{row.name}</span>
+        <span className="nm">{t(row.name)}</span>
         {action ? (
-          <button type="button" className="act" data-row aria-label={`${action.label} ${row.name}`} onClick={() => onManage(action.to)}>
-            {action.label}
+          <button type="button" className="act" data-row aria-label={`${t(action.label)} ${t(row.name)}`} onClick={() => onManage(action.to)}>
+            {t(action.label)}
           </button>
         ) : (
-          <span className="st">{row.status}</span>
+          <span className="st">{t(row.status ?? "")}</span>
         )}
       </div>
     );
@@ -174,13 +179,13 @@ function Row({ row, onPick, onManage }: { row: PickerRow; onPick: (key: RowKey) 
       role={row.choice === "many" ? "switch" : "radio"}
       aria-checked={row.checked}
       aria-disabled={row.disabled || undefined}
-      title={row.hint}
+      title={row.hint ? t(row.hint) : undefined}
       onClick={() => {
         if (!row.disabled) onPick(row.key);
       }}
     >
       <Logo k={row.key} />
-      <span className="nm">{row.name}</span>
+      <span className="nm">{t(row.name)}</span>
       <span className="sw" aria-hidden />
     </button>
   );

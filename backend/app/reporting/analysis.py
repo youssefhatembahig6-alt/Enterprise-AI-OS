@@ -29,6 +29,7 @@ from itertools import pairwise
 from typing import Any, Literal
 
 from app.reporting.contracts import Period
+from app.reporting.line_coverage import lines_sql
 from app.reporting.prompts import MalformedOutput, _json_object, format_money
 from app.reporting.router import day_period, span, written_period
 
@@ -3595,6 +3596,22 @@ def zero_fact(plan: Plan, currency: str) -> Fact:
         ((0, first),),
         "zero",
     )
+
+
+def line_coverage_sql(plan: Plan) -> str:
+    """Check orders before any product join could silently drop incomplete ones."""
+
+    # Use the requested periods and dashboard region. Product filters cannot be
+    # applied until we know that all orders have usable product information.
+    scoped = replace_plan(
+        plan,
+        source="orders",
+        dims=(),
+        measures=("orders",),
+        filters=tuple(pair for pair in plan.filters if pair[0] == "region"),
+        customer_region=False,
+    )
+    return lines_sql(_where(scoped))
 
 
 def customer_names_sql(plan: Plan) -> str:

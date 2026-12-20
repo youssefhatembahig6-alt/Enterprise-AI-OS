@@ -560,8 +560,9 @@ dialog.mbox .workspace-tools { margin-block: 16px; overflow-wrap: anywhere; font
 .eaios-shell .connector-pop .web-approval p { margin: 0; }
 .eaios-shell .connector-pop .web-approval small { font-size: 12px; }
 .eaios-shell .connector-note.warn { color: var(--crit); }
-.eaios-shell .connector-foot { flex: none; border-top: 1px solid var(--line); padding: 5px; }
+.eaios-shell .connector-foot { display: flex; flex-direction: row-reverse; flex: none; border-top: 1px solid var(--line); padding: 5px; }
 .eaios-shell .connector-foot button { display: block; width: 100%; height: 34px; padding: 0 9px; border-radius: 8px; font-size: 13.5px; text-align: start; }
+.eaios-shell .connector-foot button[lang] { width: auto; color: var(--accent); }
 .eaios-shell .connector-foot button:hover { background: var(--surface2); }
 .eaios-shell :is(.connector-item, .connector-item .act, .connector-foot button, .dash-opt, .dash-pill, .linklike, .dash-bars button, .dash-go, .dash-x, .view-chips button):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 @media (forced-colors: active) { .eaios-shell .connector-item .sw { border: 1px solid; } .eaios-shell .connector-item[aria-checked=true] .sw { background: Highlight; } }
@@ -813,3 +814,4 @@ dialog.mbox .workspace-tools { margin-block: 16px; overflow-wrap: anywhere; font
 .eaios-shell .decision-brief .db-recalc { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface2); color: var(--fg); font: inherit; font-size: 12.5px; cursor: pointer; }
 .eaios-shell .decision-brief .db-recalc:disabled { opacity: .55; cursor: default; }
 .eaios-shell .decision-brief .db-recalc:not(:disabled):hover { background: var(--line); }
+.eaios-shell .dash-language { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }

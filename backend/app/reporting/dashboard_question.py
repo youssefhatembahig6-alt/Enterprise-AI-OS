@@ -171,6 +171,24 @@ def scoped_question(question: str, view: ViewLimit) -> str:
     return body + (end or "?")
 
 
+_SIMPLE = re.compile(
+    r"(?:(?:what (?:was|were|is|are)|show(?: me)?|how many) )?"
+    r"(?:(?:our|the|total|fulfilled) )*"
+    r"(?:(?:net |gross )?sales|revenue|orders|customers|units sold|average order value|"
+    r"top (?:[0-9]+ )?products(?: by net sales)?|which product generated the most revenue)"
+    r"(?: by (?:day|region|product))?",
+    re.I,
+)
+
+
+def simple_view_question(question: str, view: ViewLimit) -> bool:
+    """Recognize only simple prompts with the exact context appended by scoped_question."""
+    body = question.rstrip("?.!").removesuffix(f" in {view.window.label}")
+    if view.region:
+        body = body.removesuffix(f" in the {view.region_label} region")
+    return bool(_SIMPLE.fullmatch(body))
+
+
 def view_needs(question: str, needs: Needs) -> Needs | None:
     """What a dashboard question asks, for the rules to plan when no model plan exists; None
     when it names nothing the dashboard measures. Without this check the rules would answer

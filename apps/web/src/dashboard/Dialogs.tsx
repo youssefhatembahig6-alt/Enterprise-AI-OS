@@ -1,3 +1,4 @@
+import { useSalesLocale } from "../useSalesLocale";
 /** View all (sorted and paged by the server) and the evidence behind the figures. Both are
  * read when they open, under the caller's access at that moment. */
 import { useEffect, useState } from "react";
@@ -21,13 +22,14 @@ import { Icon, Modal } from "../shell/ui";
 import { RowsTable } from "./parts";
 
 function Head({ title, view, onClose }: { title: string; view: DashboardView; onClose: () => void }) {
+  const { t } = useSalesLocale();
   return (
     <div className="dash-dh">
       <div>
         <h2>{title}</h2>
-        <p className="muted small">{viewText(view)}</p>
+        <p className="muted small">{t(viewText(view))}</p>
       </div>
-      <button type="button" className="dash-x" aria-label="Close" onClick={onClose}>
+      <button type="button" className="dash-x" aria-label={t("Close")} onClick={onClose}>
         <Icon k="x" size={18} />
       </button>
     </div>
@@ -54,6 +56,7 @@ export function DetailsDialog({
   /** Access was lost: the page must drop its figures too. */
   onProblem: (p: Problem) => void;
 }) {
+  const { language, t } = useSalesLocale();
   const [by, setBy] = useState<{ sort: string; order: "asc" | "desc" }>({ sort: "net_sales", order: "desc" });
   const [page, setPage] = useState(1);
   const [data, setData] = useState<Details | null>(null);
@@ -86,14 +89,14 @@ export function DetailsDialog({
   const pages = data ? Math.max(1, Math.ceil(data.total / data.page_size)) : 1;
   return (
     <Modal label={title} onClose={onClose} wide>
-      <div className="eaios-dash" aria-busy={busy}>
+      <div {...language} className="eaios-dash" aria-busy={busy}>
         <Head title={title} view={view} onClose={onClose} />
         {problem ? (
           <p className="dash-note crit" role="alert">
-            {problem.message}{" "}
+            {t(problem.message)}{" "}
             {problem.kind === "unavailable" ? (
               <button type="button" className="linklike" onClick={() => setTries((t) => t + 1)}>
-                Try again
+                {t("Try again")}
               </button>
             ) : null}
           </p>
@@ -114,22 +117,22 @@ export function DetailsDialog({
           />
         ) : !problem ? (
           <p className="muted" role="status">
-            Loading…
+            {t("Loading…")}
           </p>
         ) : null}
         {data ? (
           <div className="dash-pages">
             <span className="muted small" role="status">
               {data.total === 0
-                ? "No rows"
+                ? t("No rows")
                 : `${(data.page - 1) * data.page_size + 1}–${Math.min(data.total, data.page * data.page_size)} of ${exact(String(data.total))}`}
             </span>
             <span className="grow" />
             <button type="button" className="btn sm" disabled={busy || page <= 1} onClick={() => setPage((p) => p - 1)}>
-              Previous
+              {t("Previous")}
             </button>
             <button type="button" className="btn sm" disabled={busy || page >= pages} onClick={() => setPage((p) => p + 1)}>
-              Next
+              {t("Next")}
             </button>
           </div>
         ) : null}
@@ -151,6 +154,7 @@ export function EvidenceDialog({
   onClose: () => void;
   onProblem: (p: Problem) => void;
 }) {
+  const { language, t } = useSalesLocale();
   const [data, setData] = useState<Evidence | null>(null);
   const [problem, setProblem] = useState<Problem | null>(null);
   const [tries, setTries] = useState(0);
@@ -171,21 +175,21 @@ export function EvidenceDialog({
     return () => controller.abort();
   }, [token, filters, tries, onProblem]);
   return (
-    <Modal label="Evidence for this view" onClose={onClose} wide>
-      <div className="eaios-dash" aria-busy={!data && !problem}>
-        <Head title="Evidence for this view" view={view} onClose={onClose} />
+    <Modal label={t("Evidence for this view")} onClose={onClose} wide>
+      <div {...language} className="eaios-dash" aria-busy={!data && !problem}>
+        <Head title={t("Evidence for this view")} view={view} onClose={onClose} />
         {problem ? (
           <p className="dash-note crit" role="alert">
-            {problem.message}{" "}
+            {t(problem.message)}{" "}
             {problem.kind === "unavailable" ? (
               <button type="button" className="linklike" onClick={() => setTries((t) => t + 1)}>
-                Try again
+                {t("Try again")}
               </button>
             ) : null}
           </p>
         ) : !data ? (
           <p className="muted" role="status">
-            Reading the evidence again…
+            {t("Reading the evidence again…")}
           </p>
         ) : (
           <EvidenceBody data={data} />
@@ -196,15 +200,16 @@ export function EvidenceDialog({
 }
 
 function EvidenceBody({ data }: { data: Evidence }) {
+  const { t } = useSalesLocale();
   const { scope } = data;
   const rows: [string, string][] = [
     ["Source", data.source.name],
     ["Measured", data.source.basis],
     ["Period", rangeText(scope.period.start, scope.period.end)],
     ["Compared with", scope.comparison ? rangeText(scope.comparison.start, scope.comparison.end) : (scope.comparison_reason ?? "Nothing")],
-    ["Region", scope.region?.label ?? "All regions"],
+    ["Region", scope.region?.label ?? t("All regions")],
     ["Currency", scope.currency],
-    ["Data covers", `${dayText(data.coverage.first)} to ${dayText(data.coverage.last)}`],
+    ["Data covers", `${dayText(data.coverage.first)} to ${t(dayText(data.coverage.last))}`],
     ...(data.source.uploads.length ? ([["Uploaded files in this period", data.source.uploads.join(", ")]] as [string, string][]) : []),
     ["Read at", new Date(data.fetched_at).toLocaleString()],
   ];
@@ -212,35 +217,35 @@ function EvidenceBody({ data }: { data: Evidence }) {
     <div className="dash-ev">
       {data.insight ? (
         <section>
-          <h3>{data.insight.headline}</h3>
-          <p>{data.insight.text}</p>
+          <h3>{t(data.insight.headline)}</h3>
+          <p>{t(data.insight.text)}</p>
           <table>
             <tbody>
               {data.insight.figures.map((f) => (
                 <tr key={f.label}>
-                  <td>{f.label}</td>
+                  <td>{t(f.label)}</td>
                   <td className="n">{f.value}</td>
                 </tr>
               ))}
             </tbody>
           </table>
-          <p className="muted small">{data.insight.method}</p>
+          <p className="muted small">{t(data.insight.method)}</p>
         </section>
       ) : null}
       <section>
-        <h3>Figures</h3>
+        <h3>{t("Figures")}</h3>
         <table>
           <thead>
             <tr>
-              <th scope="col">Figure</th>
-              <th scope="col" className="n">This period</th>
-              <th scope="col" className="n">Comparison</th>
+              <th scope="col">{t("Figure")}</th>
+              <th scope="col" className="n">{t("This period")}</th>
+              <th scope="col" className="n">{t("Comparison")}</th>
             </tr>
           </thead>
           <tbody>
             {data.figures.map((m) => (
               <tr key={m.key}>
-                <td>{m.label}</td>
+                <td>{t(m.label)}</td>
                 <td className="n">{metricText(m, scope.currency).full}</td>
                 <td className="n">{metricText({ ...m, value: m.change.previous }, scope.currency).full}</td>
               </tr>
@@ -249,37 +254,37 @@ function EvidenceBody({ data }: { data: Evidence }) {
         </table>
       </section>
       <section>
-        <h3>Scope and source</h3>
+        <h3>{t("Scope and source")}</h3>
         <dl>
           {rows.map(([k, v]) => (
             <div key={k}>
-              <dt>{k}</dt>
-              <dd dir="auto">{v}</dd>
+              <dt>{t(k)}</dt>
+              <dd dir="auto">{k === "Uploaded files in this period" ? v : t(v)}</dd>
             </div>
           ))}
         </dl>
       </section>
       <section>
-        <h3>Checks</h3>
+        <h3>{t("Checks")}</h3>
         <ul>
           {data.checks.map((c) => (
             <li key={c.name}>
-              <b className={c.passed ? "ok" : "crit"}>{c.passed ? "✓" : "✕"}</b> {c.name}
-              <small className="muted"> {c.detail}</small>
+              <b className={c.passed ? "ok" : "crit"}>{c.passed ? "✓" : "✕"}</b> {t(c.name)}
+              <small className="muted"> {t(c.detail)}</small>
             </li>
           ))}
         </ul>
       </section>
       <section>
-        <h3>Definitions</h3>
+        <h3>{t("Definitions")}</h3>
         <ul>
           {data.definitions.map((d) => (
-            <li key={d}>{d}</li>
+            <li key={d}>{t(d)}</li>
           ))}
         </ul>
       </section>
       <details>
-        <summary>Queries ({data.queries.length})</summary>
+        <summary>{t("Queries")} ({data.queries.length})</summary>
         {data.queries.map((q) => (
           <div key={q.name}>
             <p className="small">

@@ -75,7 +75,13 @@ from app.reporting.contracts import (
     Step,
     VerificationLabel,
 )
-from app.reporting.dashboard_question import OutsideView, ViewLimit, limit_plan, view_needs
+from app.reporting.dashboard_question import (
+    OutsideView,
+    ViewLimit,
+    limit_plan,
+    simple_view_question,
+    view_needs,
+)
 from app.reporting.executor import QueryError, QueryResult, ReportExecutor
 from app.reporting.model_client import (
     FAKE_LABEL,
@@ -122,6 +128,12 @@ UNNAMED_CUSTOMERS = (
     "customer figure would be incomplete. Ask about net sales, orders or days instead.",
     "بعض طلبات هذه الفترة لا تتضمن أسماء العملاء، لذلك لن يكون رقم العملاء مكتملًا. "
     "اسأل عن صافي المبيعات أو الطلبات أو الأيام.",
+)
+INCOMPLETE_LINES = (
+    "Product details are missing or incomplete for some orders in this period. "
+    "Try sales by day or choose a period with complete product lines.",
+    "تفاصيل المنتجات غير متوفرة أو غير مكتملة لبعض الطلبات في هذه الفترة. "
+    "اسأل عن المبيعات حسب اليوم أو اختر فترة تتوفر فيها تفاصيل المنتجات.",
 )
 UNPLACED_ORDERS = (
     "Some orders in this period come from an uploaded file that does not record a region, so a "
@@ -601,8 +613,14 @@ class ReportWorkflow:
                     AbstentionCode.CLARIFICATION_NEEDED, "undated_or_unsupported_period"
                 )
             }
-        if state.get("view") is not None:
+        if (view := state.get("view")) is not None:
             if self.deps.settings.report_planner and self.deps.executor is not None:
+                # Short, explicit date ranges often cost multiple failed model drafts.
+                # Only skip inference for a complete, validated in-window rule plan.
+                if view.window.days < 28 and simple_view_question(state["question"], view):
+                    direct = self._view_plan(state, "short_period")
+                    if direct.get("plan") is not None and not direct.get("unmet"):
+                        return direct
                 return {"planning": True, "plan_attempt": 0, "plan": None}
             return self._view_plan(state, "planner_off")
         if (
@@ -664,6 +682,13 @@ class ReportWorkflow:
             "form": decision.form,
             "claim": decision.claim,
         }
+
+    def _incomplete_lines(self, state: RunState, planned: an.Plan) -> bool:
+        if planned.source != "lines":
+            return False
+        sql = validate_sql(an.line_coverage_sql(planned))
+        row = self._query(state, sql.deparsed).rows[0]
+        return bool(row[1] or row[2])
 
     def _unnamed_customers(self, state: RunState, planned: an.Plan) -> bool:
         """Whether a dashboard question about customers meets orders that name none (uploaded
@@ -1598,6 +1623,7 @@ class ReportWorkflow:
             for missing, why, messages in (
                 (self._unnamed_customers, "unnamed_customers", UNNAMED_CUSTOMERS),
                 (self._unplaced_orders, "unplaced_orders", UNPLACED_ORDERS),
+                (self._incomplete_lines, "incomplete_lines", INCOMPLETE_LINES),
             ):
                 if missing(state, planned):
                     terminal = self._abstain(AbstentionCode.UNSUPPORTED_REQUEST, why)

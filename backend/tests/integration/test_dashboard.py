@@ -578,6 +578,15 @@ def test_an_uploaded_month_uses_honest_fallbacks(client: TestClient, sales_db: D
     )  # fmt: skip
     assert stream.done["outcome"] == "abstained"
     assert "does not name customers" in stream.done["abstention"]["message"]
+    for start in ("2026-07-01", "2026-06-15"):
+        products = ask(
+            client,
+            token,
+            "What are the top products by net sales?",
+            dashboard={"start": start, "end": "2026-07-31", "currency": "USD"},
+        )
+        assert products.done["outcome"] == "abstained"
+        assert "Product details are missing" in products.done["abstention"]["message"]
 
 
 def test_zero_base_and_switched_off_reports(client: TestClient, sales_db: DbHarness) -> None:
@@ -610,3 +619,24 @@ def test_one_region_is_not_reported_from_orders_that_record_none(
     )
     assert stream.done["outcome"] == "abstained", stream.raw
     assert "does not record a region" in stream.done["abstention"]["message"]
+
+
+def test_short_dashboard_total_skips_model_planning(
+    client: TestClient, sales_db: DbHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deps = client.app.state.report_runner.workflow.deps  # type: ignore[attr-defined]
+    monkeypatch.setattr(deps, "settings", deps.settings.model_copy(update={"report_planner": True}))
+    visited: list[str] = []
+    monkeypatch.setattr(deps, "before_node", lambda name, state: visited.append(name))
+    token = login(client, sales_db, READER)
+    start, end = "2026-06-08", "2026-06-14"
+    expected = _fulfilled(sales_db, start, end, "EUROPE")
+    stream = ask(
+        client,
+        token,
+        "What were net sales?",
+        dashboard={"start": start, "end": end, "region": "EUROPE", "currency": "USD"},
+    )
+    assert stream.done["outcome"] == "published", stream.raw
+    assert "analyse" in visited and "plan" not in visited
+    assert f"{expected.net:,.2f}" in stream.raw
