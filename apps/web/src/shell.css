@@ -815,3 +815,26 @@ dialog.mbox .workspace-tools { margin-block: 16px; overflow-wrap: anywhere; font
 .eaios-shell .decision-brief .db-recalc:disabled { opacity: .55; cursor: default; }
 .eaios-shell .decision-brief .db-recalc:not(:disabled):hover { background: var(--line); }
 .eaios-shell .dash-language { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+
+/* The same floating dock opens every authorized dashboard. */
+.eaios-shell .board-nav { display: flex; flex-wrap: wrap; gap: 4px; max-width: 1360px; margin: 0 auto 18px; border-bottom: 1px solid var(--line); }
+.eaios-shell .board-nav button { padding: 9px 14px; color: var(--muted); font-size: 14px; border-bottom: 2px solid transparent; }
+.eaios-shell .board-nav button:hover { color: var(--fg); }
+.eaios-shell .board-nav button[aria-current] { border-color: var(--accent); color: var(--fg); font-weight: 600; }
+.eaios-shell .board-page :is(.dash-controls,select) { min-width: 0; max-width: 100%; }
+.eaios-shell .board-page select { color: var(--fg); cursor: pointer; text-overflow: ellipsis; }
+.eaios-shell .board-page .dash-kpis .v { text-align: start; }
+.eaios-shell .board-page .dash-bars li button { grid-template-columns: minmax(80px, 28%) minmax(28px,1fr) auto; width: 100%; text-align: start; }
+.eaios-shell .board-page .dash-bars li button[aria-pressed=true], .eaios-shell .board-highlight { background: var(--surface2); }
+.eaios-shell .board-detail { overflow-wrap: anywhere; font-size: 14px; line-height: 1.55; }
+.eaios-shell .board-detail :is(p,dl,details) { margin-top: 14px; }
+.eaios-shell .board-detail :is(p,li) { color: var(--muted); }
+.eaios-shell .board-detail dl div { display:flex; gap:8px; justify-content:space-between; border-bottom:1px solid var(--line); padding-block:6px; }
+.eaios-shell .board-detail summary { color:var(--accent); cursor:pointer; }
+.eaios-shell .board-detail li { margin-block: 8px; font-size:13px; }
+.eaios-shell .board-table { overflow-x:auto; }
+.eaios-shell .board-table td:not(.n) { white-space:normal; }
+.eaios-shell .board-page[dir=rtl] .dash-kpis dd { text-align: right; }
+.eaios-shell .board-nav select { max-width: 100%; margin-inline-start: auto; color: var(--fg); }
+.eaios-shell .board-nav button:focus-visible { outline: 2px solid var(--accent); }
+.eaios-shell .board-page .dash-bars button > span:first-child { overflow-wrap: anywhere; }

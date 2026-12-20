@@ -1,3 +1,4 @@
+import { available, initialBoard, sectionsFor, type Catalog } from "../src/dashboard/boards.js";
 import { salesArabic } from "../src/salesLocale.js";
 // The Sales overview page: formatting, chart geometry, filters and the scoped chat question.
 import assert from "node:assert/strict";
@@ -150,4 +151,16 @@ test("Arabic labels preserve the checked amounts and provider identities", () =>
   assert.equal(salesArabic("Europe had the largest increase"), "سجّلت أوروبا أكبر ارتفاع");
   const text = salesArabic("Europe net sales rose by USD 401 against May 2026. Net sales across all regions rose by USD 305.");
   assert.match(text, /ارتفع.*USD 401.*مايو 2026.*USD 305/);
+});
+
+test("only granted dashboards are selectable, including targets without sales actuals", () => {
+  const empty: Catalog = { sections: [], sales: false, fetched_at: "" };
+  assert.equal(initialBoard(empty, "finance"), undefined);
+  const section: Catalog["sections"][number] = { board: "sales", title: "Regional targets", period: "2025-Q4", note: "", currency: "USD",
+    metrics: {}, columns: [], rows: [], chart: [], sources: [] };
+  const data: Catalog = { ...empty, sections: [section, { ...section, period: "2026-Q1" }, { ...section, board: "hr" }] };
+  assert.deepEqual(available(data), ["sales", "hr"]);
+  assert.equal(initialBoard(data, "hr", "finance"), "hr");
+  assert.equal(initialBoard(data, "hr", "sales"), "sales");
+  assert.equal(sectionsFor(data, "sales")[0]?.period, "2026-Q1");
 });

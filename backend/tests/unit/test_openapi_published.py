@@ -37,6 +37,7 @@ def test_published_openapi_matches_app() -> None:
         "/api/v1/me",
         "/api/v1/chat",
         # The sales dashboard (docs/contracts/dashboard.md)
+        "/api/v1/dashboard/views",
         "/api/v1/dashboard/sales",
         "/api/v1/dashboard/sales/details",
         "/api/v1/dashboard/sales/evidence",

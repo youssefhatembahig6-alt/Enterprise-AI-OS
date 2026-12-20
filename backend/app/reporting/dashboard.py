@@ -35,11 +35,14 @@ from app.reporting import dashboard_scope as ds
 from app.reporting import store
 from app.reporting.access import authorize_dataset
 from app.reporting.analysis import show_value
+from app.reporting.board_documents import department_sections, readable
+from app.reporting.board_ledger import ledger_sections
 from app.reporting.contracts import ReportProfile
 from app.reporting.dashboard_scope import Window
 from app.reporting.executor import FixedQuery, QueryError, QueryResult, ReportExecutor, Select
 from app.reporting.line_coverage import lines_sql
 from app.repositories.audit import record_audit_event
+from app.schemas.boards import BoardCatalog, BoardSection
 from app.schemas.dashboard import (
     DashboardBreakdown,
     DashboardChange,
@@ -66,7 +69,7 @@ from app.schemas.dashboard import (
     SalesDashboard,
 )
 from app.security.context import AccessContext
-from app.tenancy.config import RUN_KIND_PACK, require_pack
+from app.tenancy.config import RUN_KIND_PACK, CapabilityDisabled, require_pack
 
 REPORT_KEY = "sales.fulfilled"
 UNSPECIFIED = "UNSPECIFIED"
@@ -126,6 +129,7 @@ class Access:
     fingerprint: str
     first: date | None
     last: date
+    invoice_snapshot: date
     uploads: tuple[tuple[str, date, date], ...]  # title, first day, last day
     epoch: int
 
@@ -366,8 +370,53 @@ class SalesDashboardService:
             fingerprint=str(info["fingerprint"]),
             first=first.replace(day=1) if first is not None else None,
             last=cov.cutoff(info["reference_date"], self.today()),
+            invoice_snapshot=info["invoice_snapshot"],
             uploads=tuple(uploads),
             epoch=int(conn.execute(text("SELECT policy_epoch FROM tenants")).scalar_one()),
+        )
+
+    def _department_sections(self, ctx: AccessContext) -> list[BoardSection]:
+        with tenant_transaction(self._app, ctx.tenant_id, ctx.user_id) as conn:
+            docs = readable(conn, ctx.user_id, ctx.subject.department)
+            result = department_sections(docs)
+            record_audit_event(
+                conn,
+                request_id=ctx.request_id,
+                tenant_id=ctx.tenant_id,
+                user_id=ctx.user_id,
+                event_type="dashboard.documents",
+                action="resource.read",
+                decision="allow" if result else "deny",
+                reason="eligible" if result else "no_eligible_summaries",
+                details={"sources": len(docs)},
+            )
+        return result
+
+    def boards(self, ctx: AccessContext) -> BoardCatalog:
+        """Each source must pass its own policy. Document access never unlocks sales."""
+        sections = self._department_sections(ctx)
+        financial: list[BoardSection] = []
+        try:
+            access = self._authorize(ctx, "views")
+            if self._executor and access.profile.included_statuses == ("FULFILLED",):
+                with self._executor.snapshot(
+                    tenant_id=ctx.tenant_id, user_id=ctx.user_id
+                ) as select:
+                    financial = ledger_sections(
+                        select, access.first, access.last, access.invoice_snapshot, access.dataset
+                    )
+            if self._authorize(ctx, "views.publish") != access:
+                raise DashboardUnavailable("data_changed")
+            sales = True
+        except (DashboardRestricted, CapabilityDisabled):
+            financial = []
+            sales = False
+        except QueryError as exc:
+            raise DashboardUnavailable(exc.code) from exc
+        if sections and self._department_sections(ctx) != sections:
+            raise DashboardUnavailable("data_changed")
+        return BoardCatalog(
+            sales=sales, sections=financial + sections, fetched_at=datetime.now(UTC)
         )
 
     def _compute(
