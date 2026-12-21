@@ -350,6 +350,8 @@ class Plan:
 
     @property
     def invoice_label(self) -> str:
+        if self.dims == ("invoice_status",):
+            return "Invoice status"
         return (
             "Overdue"
             if dict(self.filters).get("invoice_status") == ("OVERDUE",)
@@ -358,6 +360,8 @@ class Plan:
 
     @property
     def invoice_label_ar(self) -> str:
+        if self.dims == ("invoice_status",):
+            return "حالة الفواتير"
         return (
             "المتأخرة"
             if dict(self.filters).get("invoice_status") == ("OVERDUE",)
@@ -1174,7 +1178,8 @@ def _filters(plan: Plan) -> list[str]:
     elif plan.statuses:
         clauses.append(f"o.status IN ({', '.join(_literal(s) for s in plan.statuses)})")
     if plan.currency:
-        clauses.append(f"o.currency = {_literal(plan.currency)}")
+        currency_column = "i.currency" if plan.source == "invoices" else "o.currency"
+        clauses.append(f"{currency_column} = {_literal(plan.currency)}")
     for dim, values in plan.filters:
         field = "c.region" if plan.customer_region and dim == "region" else CATEGORY_DIMS[dim].sql
         clauses.append(f"{field} IN ({', '.join(_literal(v) for v in values)})")
@@ -1195,6 +1200,8 @@ def _where(plan: Plan) -> str:
 
 def _dim_sql(plan: Plan, dim: str) -> str:
     column = plan.date_column
+    if dim == "invoice_number" and plan.invoice_snapshot:
+        return "i.invoice_number"
     if dim == "period":
         whens = " ".join(
             f"WHEN {_between(p, column)} THEN {_literal(p.label)}" for p in plan.periods
@@ -1445,6 +1452,12 @@ def read_groups(
         for key in plan.measures:
             if key in DERIVED and (found := _derive(key, values)) is not None:
                 values[key] = found
+        if (
+            plan.invoice_snapshot
+            and keys == ("invoice_status",)
+            and raw_keys[0] not in {"PAID", "OPEN", "OVERDUE"}
+        ):
+            raise ResultRejected("unknown_invoice_status")
         parts = tuple(_key_label(plan, d, v) for d, v in zip(keys, raw_keys, strict=True))
         label = " \u00b7 ".join(parts) if parts else plan.periods[0].label
         groups.append(Group(index, tuple(raw_keys), label, parts, values))
@@ -1736,6 +1749,45 @@ def _pp(value: Decimal) -> Decimal:
     return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
+def _ledger_facts(groups: Sequence[Group], totals: dict[str, Decimal], currency: str) -> list[Fact]:
+    """Reconciled status rows supply the denominator and both balance components."""
+    by_status = {g.keys[0]: g.values for g in groups}
+    late = by_status.get("OVERDUE", {})
+    paid = by_status.get("PAID", {}).get("invoiced", Decimal(0))
+    count = late.get("orders", Decimal(0))
+    amount = late.get("invoiced", Decimal(0))
+    whole, invoiced = totals["orders"], totals["invoiced"]
+    share = rate(count, whole)
+    if share is None:
+        return []
+    citations = tuple((i, k) for i in range(len(groups)) for k in ("orders", "invoiced"))
+    billed, settled, balance, overdue = (
+        display("money", v, currency) for v in (invoiced, paid, invoiced - paid, amount)
+    )
+    return [
+        Fact(
+            f"Overdue: {count:,} of {whole:,} invoices ({share}%), worth {overdue}.",
+            f"المتأخرة: {count:,} من {whole:,} فاتورة ({share}%) بقيمة {overdue}.",
+            (count, whole, amount),
+            (share,),
+            (),
+            citations,
+            "total",
+        ),
+        Fact(
+            f"Invoiced: {billed}. Marked paid: {settled}. Outstanding: {balance}. "
+            "A paid status does not establish when cash was received.",
+            f"الفواتير: {billed}. المسجلة كمدفوعة: {settled}. المستحق: {balance}. "
+            "حالة الدفع لا تثبت تاريخ التحصيل.",
+            (invoiced, paid, invoiced - paid),
+            (),
+            (),
+            citations,
+            "total",
+        ),
+    ]
+
+
 def facts(
     plan: Plan, groups: Sequence[Group], totals: dict[str, Decimal], currency: str
 ) -> list[Fact]:
@@ -1745,7 +1797,21 @@ def facts(
 
     if not groups and "customer" in plan.group_dims:
         return []
-    found = _facts(plan, groups, totals, currency)
+    if plan.invoice_snapshot and plan.dims == ("invoice_number",):
+        count = len(groups)
+        total = _total_row(plan, totals, currency)
+        found = [
+            replace(
+                total,
+                english=f"Showing the {count} largest invoices by face value. {total.english}",
+                arabic=f"نعرض أكبر {count} فاتورة حسب القيمة. {total.arabic}",
+                cites=((count, "orders"), (count, "invoiced")),
+            )
+        ]
+    elif plan.invoice_snapshot and plan.dims == ("invoice_status",):
+        found = _ledger_facts(groups, totals, currency)
+    else:
+        found = _facts(plan, groups, totals, currency)
     if plan.invoice_snapshot:
         en, ar = plan.invoice_scope()
         found = [

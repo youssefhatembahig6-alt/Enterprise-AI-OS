@@ -170,3 +170,33 @@ def test_overdue_wordings(question: str) -> None:
     assert p and p.statuses == ("FULFILLED",)
     assert "all data" in p.title() and "30 June 2026" in p.title()
     check_portfolio(p, 151, "50019564.54")
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "How much money are customers currently owing us?",
+        "What do they still owe us?",
+        "What is the outstanding balance?",
+        "Total unpaid invoices",
+        "How much is owed to us?",
+    ],
+)
+def test_outstanding(question: str) -> None:
+    from app.chat.routing import route_chat
+
+    assert route_chat(question, None).route == "report"
+    p = invoice_plan(question, START, END)
+    assert p and p.all_invoices and "Outstanding" in p.title()
+    check_portfolio(p, 464, "153074780.22")
+
+
+def test_invoice_queries_keep_the_requested_grain() -> None:
+    highest = invoice_plan("Which client has the highest outstanding balance?", START, END)
+    assert highest and highest.dims == ("customer",) and highest.top == 1
+    percent = invoice_plan("What percentage of invoices are overdue?", START, END)
+    assert percent and percent.dims == ("invoice_status",) and not percent.filters
+    for p in (highest, percent):
+        for sql in an.compile_sql(p):
+            validate_sql(sql)
+    assert not invoice_plan("How much do we owe?", START, END)

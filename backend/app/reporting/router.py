@@ -457,7 +457,7 @@ _UNSUPPORTED = (
     (
         "payment_basis",
         re.compile(
-            r"\b(paid|collected|collections|cash|receipts|outstanding|overdue|unpaid|receivable)\b",
+            r"\b(paid|collected|collections|cash|receipts)\b",
             re.I,
         ),
     ),

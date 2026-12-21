@@ -566,7 +566,7 @@ class ReportWorkflow:
                 "حدد رمز منتج واحد أو عائلة منتجات وفترة متاحة لحساب صافي المبيعات.",
             )
             return {"terminal": terminal}
-        if snapshot.AGING.search(question):
+        if snapshot.receivables(question):
             dataset = state["dataset"]
             as_of = dataset.get("invoice_snapshot", reference)
             first = dataset.get("first_date")
@@ -580,7 +580,8 @@ class ReportWorkflow:
                 return self._direct_plan(state, invoice)
             terminal = self._abstain(AbstentionCode.CLARIFICATION_NEEDED, "aging_scope")
             terminal["messages"] = (
-                "Ask for invoices past due at the reference date, optionally by issue quarter. "
+                f"Invoice status as of {as_of.day} {as_of:%B %Y}. "
+                "Ask for overdue or outstanding totals, optionally by issue quarter. "
                 "Historical balances require payment history.",
                 "حدد الفواتير المتأخرة في التاريخ المرجعي. الأرصدة السابقة تتطلب سجل المدفوعات.",
             )
@@ -813,6 +814,12 @@ class ReportWorkflow:
     def _currencies(self, state: RunState, planned: an.Plan) -> list[tuple[str, int]]:
         """The currencies of the orders in the plan's periods (with how many orders)."""
 
+        if planned.invoice_snapshot:
+            sql = validate_sql(
+                "SELECT i.currency AS currency, count(*) AS orders"  # noqa: S608
+                f" FROM {an._from(planned)} WHERE {an._where(planned)} GROUP BY i.currency"
+            )
+            return [(str(r[0]), int(r[1])) for r in self._query(state, sql.deparsed).rows]
         days = " OR ".join(
             f"(o.order_date BETWEEN DATE '{p.start.isoformat()}' AND DATE '{p.end.isoformat()}')"
             for p in planned.periods
@@ -1299,6 +1306,23 @@ class ReportWorkflow:
         reference: date = state["dataset"]["reference_date"]
         first: date | None = state["dataset"].get("first_date")
         question = state.get("question", "")
+        # The model often fills a mandatory period with an arbitrary year. Keep
+        # the full accessible span unless the caller supplied a time or view.
+        if (
+            first
+            and question
+            and not state.get("view")
+            and not planned.invoice_snapshot
+            and not an._YEAR.search(question)
+            and not an._RELATIVE.search(question)
+            and not re.search(
+                r"\b(?:q[1-4]|h[12]|today|yesterday|first|next|since|until|from|between)\b|السابق|الحالي|الماضي",
+                question,
+                re.I,
+            )
+            and not has_undated_days(question)
+        ):
+            planned = replace(planned, periods=(day_period(first, reference),))
         spanned = self._years_as_span(planned, first, reference, question)
         if spanned is not planned and cov.asks_full_year(question):
             # "Full-year actuals from 2024 to 2026": complete years are required, as for a
@@ -1831,6 +1855,25 @@ class ReportWorkflow:
             except (QueryError, SqlRejected) as exc:
                 return self._fall_back(state, f"gaps_{getattr(exc, 'code', 'check')}")
             found.append(an.all_data_fact(planned, total, currency, empty))
+        if (
+            not ask
+            and not planned.invoice_snapshot
+            and not planned.uncovered
+            and not planned.compared
+            and planned.whole.start == state["dataset"].get("first_date")
+            and planned.whole.end == state["dataset"]["reference_date"]
+        ):
+            found.append(
+                an.Fact(
+                    f"All available data: {planned.whole.label}.",
+                    f"كل البيانات: {planned.whole.label}.",
+                    (),
+                    (),
+                    (),
+                    (),
+                    "coverage",
+                )
+            )
         if planned.uncovered:
             reference: date = state["dataset"]["reference_date"]
             found.append(an.partial_fact(planned, total, reference, currency))

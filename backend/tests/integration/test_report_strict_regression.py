@@ -349,3 +349,22 @@ def test_invoice_aging(
     assert row["orders"] == count
     assert Decimal(str(row["invoiced"])) == Decimal(amount)
     assert "2026-06-30" in result["title"]
+
+
+@pytest.mark.parametrize(
+    ("q", "answer"),
+    [
+        ("Which invoices are overdue?", "50,019,564.54"),
+        ("Which customer has the highest outstanding balance?", "3,473,072.70"),
+        ("What percentage of invoices are overdue?", "8.04%"),
+        ("What is the difference between invoiced and collected revenue?", "153,074,780.22"),
+    ],
+)
+def test_finance_status_grain(
+    make_client: Callable[..., TestClient], report_db: DbHarness, q: str, answer: str
+) -> None:
+    client = make_client()
+    stream = ask(client, token_for(client, report_db, FINANCE), q)
+    assert stream.done["outcome"] == "published"
+    assert "30 June 2026" in text_of(stream)
+    assert answer in text_of(stream)

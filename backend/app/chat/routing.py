@@ -308,7 +308,7 @@ def _company_handler(text: str, order: OrderRequest) -> tuple[Handler, str] | No
         return "report", "margin_figures"
     if snapshot.TERRITORY.fullmatch(text.strip()):
         return "report", "sales_data_terms"
-    if (snapshot.AGING.search(text) or snapshot.limitation(text)) and not (
+    if (snapshot.receivables(text) or snapshot.limitation(text)) and not (
         _WHY.search(text)
         or _SALES_POLICY.search(text)
         or re.search(r"\b(policy|memo|guide|commentary|document)\b", text, re.I)
@@ -409,7 +409,7 @@ def is_settled(question: str) -> bool:
     route = route_chat(question, None)
     if route.reason in ("empty", "greeting", "small_talk", "definition", "fiscal_sales"):
         return True
-    if route.reason == "sales_data_terms" and snapshot.AGING.search(question):
+    if route.reason == "sales_data_terms" and snapshot.receivables(question):
         return True
     periods = extract_periods(question)
     if route.route != "report" or len(periods) != 1 or unsupported_reason(question):
