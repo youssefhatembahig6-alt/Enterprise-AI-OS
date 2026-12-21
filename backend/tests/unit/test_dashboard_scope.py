@@ -49,6 +49,22 @@ def test_default_period_is_the_latest_fully_covered_month() -> None:
     assert (part, partial) == (Window(date(2026, 7, 1), date(2026, 7, 14)), True)
 
 
+def test_a_file_that_starts_mid_month_does_not_cover_that_whole_month() -> None:
+    base, june = date(2024, 7, 3), date(2024, 6, 15)
+    half = Window(june, date(2024, 6, 30))
+    assert ds.covered_from(base, []) == date(2024, 7, 1)  # the base data covers whole months
+    assert ds.covered_from(base, [Window(date(2026, 7, 1), date(2026, 7, 31))]) == date(2024, 7, 1)
+    assert ds.covered_from(base, [half]) == june
+    may = Window(date(2024, 5, 1), date(2024, 5, 31))
+    assert ds.covered_from(base, [may]) == date(2024, 7, 1)  # June is missing between them
+    assert ds.covered_from(base, [may, Window(date(2024, 6, 1), date(2024, 6, 30))]) == may.start
+    assert ds.covered_from(None, []) is None
+    assert [m.label for m in ds.covered_months(june, date(2024, 8, 31))] == [
+        "August 2024",
+        "July 2024",
+    ]
+
+
 def test_months_compare_with_months_and_other_periods_with_equal_lengths() -> None:
     assert ds.comparison_window(Window(date(2026, 3, 1), date(2026, 3, 31))) == Window(
         date(2026, 2, 1), date(2026, 2, 28)

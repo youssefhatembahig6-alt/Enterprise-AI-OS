@@ -365,12 +365,11 @@ class SalesDashboardService:
                 text("SELECT title FROM documents WHERE id = :d"), {"d": upload["document_id"]}
             ).scalar_one_or_none()
             uploads.append((str(title or "Uploaded file"), upload["start"], upload["end"]))
-        first = info["first_date"]
         return Access(
             profile=profile,
             dataset=str(info["dataset"]),
             fingerprint=str(info["fingerprint"]),
-            first=first.replace(day=1) if first is not None else None,
+            first=info["covered_from"],
             last=cov.cutoff(info["reference_date"], self.today()),
             invoice_snapshot=info["invoice_snapshot"],
             uploads=tuple(uploads),
@@ -806,7 +805,9 @@ class SalesDashboardService:
             queries=view.queries,
         )
 
-    def export(self, ctx: AccessContext, filters: Filters) -> tuple[str, bytes]:
+    def export(
+        self, ctx: AccessContext, filters: Filters, *, partial: bool = False
+    ) -> tuple[str, bytes]:
         def build(view: View, select: Select) -> list[DashboardProduct]:
             if not self._has_products(view):
                 return []
@@ -818,7 +819,7 @@ class SalesDashboardService:
         region = f"-{view.region.lower()}" if view.region else ""
         safe = "".join(c if c.isascii() and (c.isalnum() or c in "-_") else "-" for c in region)
         name = f"sales-overview-{view.window.start}-to-{view.window.end}{safe}.csv"
-        return name, to_csv(view, render(view, ctx.tenant_name), products)
+        return name, to_csv(view, render(view, ctx.tenant_name), products, partial=partial)
 
 
 # -- reading rows ----------------------------------------------------------------------------
@@ -1238,7 +1239,13 @@ def csv_text(value: str) -> str:
     return f"'{value}" if value[:1] in ("=", "+", "-", "@", "\t", "\r", "\n") else value
 
 
-def to_csv(view: View, shown: SalesDashboard, products: Sequence[DashboardProduct]) -> bytes:
+def to_csv(
+    view: View,
+    shown: SalesDashboard,
+    products: Sequence[DashboardProduct],
+    *,
+    partial: bool = False,
+) -> bytes:
     """The figures on the page with their filters and source: totals per day, region or
     product only, never single orders or customers."""
 
@@ -1257,7 +1264,7 @@ def to_csv(view: View, shown: SalesDashboard, products: Sequence[DashboardProduc
 
     row("Sales overview", shown.tenant)
     row("Period", scope.period.start.isoformat(), scope.period.end.isoformat())
-    row("Partial period", "yes" if scope.partial else "no")
+    row("Partial period", "yes" if scope.partial or partial else "no")
     if scope.comparison:
         row("Comparison", scope.comparison.start.isoformat(), scope.comparison.end.isoformat())
     else:

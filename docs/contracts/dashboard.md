@@ -38,7 +38,7 @@ All routes are `GET`, need `Authorization: Bearer <session token>`, take identit
 | `/api/v1/dashboard/sales` | Scope, coverage, source, filter options, figures, series, breakdown, top rows, insight |
 | `/api/v1/dashboard/sales/details?kind=products\|days&sort=&order=&page=&page_size=` | One sorted page of the table. `sort` is an allowlist; `page_size` is at most 50 |
 | `/api/v1/dashboard/sales/evidence` | The figures of the view, definitions, reconciliation checks, the fixed queries that ran with their values, and the dataset fingerprint |
-| `/api/v1/dashboard/sales/export.csv` | The view as UTF-8 CSV with its period, comparison, region, currency, source, coverage and read time. Cells starting with `= + - @`, a tab or a return are neutralised. It names no order and no customer |
+| `/api/v1/dashboard/sales/export.csv` | The view as UTF-8 CSV with its period, comparison, region, currency, source, coverage and read time. Cells starting with `= + - @`, a tab or a return are neutralised. `partial=true` marks the exported days as part of a longer period that was asked for. It names no order and no customer |
 
 | Status | Code | Meaning |
 | --- | --- | --- |

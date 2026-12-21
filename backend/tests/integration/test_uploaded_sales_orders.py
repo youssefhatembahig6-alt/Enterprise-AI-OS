@@ -199,3 +199,45 @@ def test_the_application_role_still_cannot_write_sales_tables(sales_db: DbHarnes
                 text("SELECT has_table_privilege(:r, 'sales_orders', :p)"),
                 {"r": sales_db.app_role, "p": privilege},
             ).scalar_one()
+
+
+def test_an_earlier_file_covers_only_the_days_it_states(
+    client: TestClient, sales_db: DbHarness
+) -> None:
+    def covered() -> date:
+        tenant = sales_db.foundation.tenants["niletech"].id
+        engine = client.app.state.documents._engine  # type: ignore[attr-defined]
+        with tenant_transaction(engine, tenant) as conn:
+            info = dataset_info(conn)
+        assert info is not None
+        first: date = info["covered_from"]
+        return first
+
+    base = covered()
+    assert base.day == 1
+    before = date(base.year - (base.month == 1), (base.month - 2) % 12 + 1, 15)
+    month, year = before.strftime("%B"), before.year
+    title = f"NileTech sales orders\n{month} {year} fulfilled sales\n"
+    stated = f"Includes fulfilled orders dated {month} 15 through {month} 30.\n"
+    count = "3 orders | USD 300.00 net\n"
+    listed = f"The following pages list all 3 {month} {year} orders by order date.\n"
+
+    def rows(first: int) -> str:
+        return "Order Order date Status Net Tax Gross\n" + "".join(
+            f"SO-{first + n} {year}-{before.month:02}-{16 + n} FULFILLED 100.00 14.00 114.00\n"
+            for n in range(3)
+        )
+
+    # Without control totals that reconcile, a file never extends what the data covers.
+    for body, coverage, expected in (
+        (title + stated + rows(930001) + "USD\n", "unverified", base),
+        (title + count + stated + listed + rows(940001) + "USD\n", "verified", before),
+    ):
+        document_id = _upload(client, sales_db, f"earlier-{coverage}.txt", body)
+        assert len(_uploaded(sales_db, document_id)) == 3
+        assert _detail(client, sales_db, document_id)["sales_orders"]["coverage"] == coverage
+        assert covered() == expected
+        token = login(client, sales_db, UPLOADER)
+        deleted = client.delete(f"/api/v1/documents/{document_id}", headers=auth(token))
+        assert deleted.status_code == 204
+    assert covered() == base

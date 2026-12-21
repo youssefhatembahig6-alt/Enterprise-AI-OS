@@ -18,6 +18,7 @@ from sqlalchemy import Connection, text
 
 from app.documents.sales_orders import covered_until
 from app.reporting.contracts import EVENT_VERSION, EventType, ReportProfile, RunStatus
+from app.reporting.dashboard_scope import Window, covered_from
 from app.reporting.executor import QueryResult, result_sha256
 
 
@@ -151,27 +152,38 @@ def dataset_info(conn: Connection, user_id: UUID | None = None) -> dict[str, Any
     if readable:
         marks = ",".join(f"{u.document_id}:{u.version}" for u in readable)
         fingerprint = hashlib.sha256(f"{fingerprint};{marks}".encode()).hexdigest()
-    reference = covered_until(
-        row.reference_date,
-        [(u.period_start, u.period_end) for u in readable if u.coverage == "verified"],
-    )
+    verified_periods = [
+        (u.period_start, u.period_end) for u in readable if u.coverage == "verified"
+    ]
+    reference = covered_until(row.reference_date, verified_periods)
     if stop is not None:
         reference = min(reference, stop)
+    listed = [
+        {
+            "document_id": u.document_id,
+            "start": min(d for d in (u.period_start, u.first_order) if d),
+            "end": u.period_end,
+        }
+        for u in readable
+        if u.period_start is not None or u.first_order is not None
+    ]
+    base = row.first_date
+    if uploads:
+        base = conn.execute(
+            text(
+                "SELECT min(o.order_date) FROM sales_orders o WHERE NOT EXISTS ("
+                "SELECT 1 FROM sales_order_uploads u"
+                " WHERE u.tenant_id = o.tenant_id AND u.order_id = o.id)"
+            )
+        ).scalar_one()
     return {
         "dataset": row.dataset,
         "fingerprint": fingerprint,
         "reference_date": reference,
         "invoice_snapshot": row.reference_date,
         "first_date": row.first_date,
-        "uploads": [
-            {
-                "document_id": u.document_id,
-                "start": min(d for d in (u.period_start, u.first_order) if d),
-                "end": u.period_end,
-            }
-            for u in readable
-            if u.period_start is not None or u.first_order is not None
-        ],
+        "covered_from": covered_from(base, [Window(start, end) for start, end in verified_periods]),
+        "uploads": listed,
     }
 
 

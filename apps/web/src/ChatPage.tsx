@@ -445,8 +445,8 @@ export function ChatPage({
       question: string,
       quoted: string | null = null,
       // The dashboard view to ask about (default: the open chat's own), and whether the
-      // question starts a new chat whatever is open.
-      { view: asked, fresh = false }: { view?: DashboardView | null; fresh?: boolean } = {},
+      // question starts a new chat whatever is open. A queued one leaves the text box alone.
+      { view: asked, fresh = false, queued = false }: { view?: DashboardView | null; fresh?: boolean; queued?: boolean } = {},
     ) => {
       const text = question.trim();
       if (!text || !sendable || overLimit(text)) return; // never sent shortened
@@ -526,8 +526,10 @@ export function ChatPage({
       if (fresh) {
         if (dashboardView) setViewChats((all) => openViewChat(all, conversationId, dashboardView));
       } else {
-        setDraft("");
-        setQuote(null);
+        if (!queued) {
+          setDraft("");
+          setQuote(null);
+        }
         if (!current) {
           setViewChats((all) => moveViewChat(all, key, conversationId));
           setNewKey("");
@@ -806,13 +808,18 @@ export function ChatPage({
   const onStop = runningHere.length === 0 ? undefined : stopRuns.length === 0 ? null : () => stopRuns.forEach((t) => void cancel(t));
   const activeId = state.activeId;
 
-  // The next queued question of this chat, as soon as it is free again.
+  // The next queued question of this chat, as soon as it is free again. One that has no
+  // usable Consultant source stays queued: ask() would refuse it and the text would be lost.
+  const sourceMissing = consult && consultantOn && usable.length === 0;
+  // Web search alone is a source only once its exact query is approved.
+  const queueWaits =
+    consult && consultantOn && !usable.some((s) => s !== "web_search" || approvalCovers(webApproval, webQuery));
   useEffect(() => {
-    const found = nextQueued(queue, activeId, busy || !sendable);
+    const found = nextQueued(queue, activeId, busy || !sendable, queueWaits);
     if (!found) return;
     setQueue(found.rest);
-    ask(found.next.question, found.next.quote, { view: found.next.dashboard ?? null });
-  }, [queue, activeId, busy, sendable, ask]);
+    ask(found.next.question, found.next.quote, { view: found.next.dashboard ?? null, queued: true });
+  }, [queue, activeId, busy, sendable, queueWaits, ask]);
 
   const queueDraft = () => {
     const text = draft.trim();
@@ -982,7 +989,7 @@ export function ChatPage({
   };
 
   // Consultant with every source off: nothing is sent, and no source is used in their place.
-  const noSource = consult && consultantOn && !ownChat?.view && usable.length === 0 ? NO_CONSULTANT_SOURCE : null;
+  const noSource = sourceMissing && !ownChat?.view ? NO_CONSULTANT_SOURCE : null;
   const connectorMenu = (mode: PickerMode) => (
     <ConnectorMenu
       mode={mode}

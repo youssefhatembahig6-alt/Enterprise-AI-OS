@@ -237,6 +237,10 @@ def test_export_holds_the_shown_view_only(client: TestClient, sales_db: DbHarnes
     assert ["Region", "Gulf"] in rows and ["Period", "2026-06-01", "2026-06-30"] in rows
     assert ["Net sales", str(expected.net)] in [r[:2] for r in rows]
     assert not any("Europe" in r or any(c.startswith("SO-") for c in r) for r in rows)
+    # The page's own days are exported; it says when they are part of a longer period.
+    assert ["Partial period", "no"] in rows
+    cut = _get(client, sales_db, "/export.csv", partial="true", **JUNE).content.decode("utf-8-sig")
+    assert ["Partial period", "yes"] in list(csv.reader(io.StringIO(cut)))
 
 
 # -- zero, missing and mixed -----------------------------------------------------------------

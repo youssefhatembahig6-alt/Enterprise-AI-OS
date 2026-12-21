@@ -10391,6 +10391,18 @@
         "operationId": "sales_export_api_v1_dashboard_sales_export_csv_get",
         "parameters": [
           {
+            "description": "The days shown are only part of the period asked for",
+            "in": "query",
+            "name": "partial",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "The days shown are only part of the period asked for",
+              "title": "Partial",
+              "type": "boolean"
+            }
+          },
+          {
             "description": "First day, with end",
             "in": "query",
             "name": "start",

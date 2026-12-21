@@ -136,8 +136,15 @@ def sales_evidence(
     response_class=Response,
     responses={**_ERRORS, 200: {"content": {"text/csv": {}}, "description": "The shown view."}},
 )
-def sales_export(ctx: CurrentContext, service: Service, filters: FilterQuery) -> Response:
-    name, content = _answer(lambda: service.export(ctx, filters))
+def sales_export(
+    ctx: CurrentContext,
+    service: Service,
+    filters: FilterQuery,
+    partial: Annotated[
+        bool, Query(description="The days shown are only part of the period asked for")
+    ] = False,
+) -> Response:
+    name, content = _answer(lambda: service.export(ctx, filters, partial=partial))
     return Response(
         content,
         media_type="text/csv; charset=utf-8",

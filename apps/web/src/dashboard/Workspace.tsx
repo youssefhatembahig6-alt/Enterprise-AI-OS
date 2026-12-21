@@ -6,6 +6,9 @@ import { Icon } from "../shell/ui";
 import { DashboardPanel } from "./DashboardPanel";
 import { available, boards, initialBoard, reportKey, sectionsFor, type Board, type Catalog, type Section } from "./boards";
 
+/** A refresh with no answer by then counts as failed, so revoked figures never stay on screen. */
+const REFRESH_TIMEOUT_MS = 20_000;
+
 type Props = ComponentProps<typeof DashboardPanel> & { identity: Identity };
 
 export function DashboardWorkspace(props: Props) {
@@ -31,8 +34,14 @@ function Workspace({identity, ...sales}: Props) {
     const read = async () => {
       if (pending || signal.aborted) return;
       pending = true;
+      const attempt = new AbortController();
+      const stop = () => attempt.abort();
+      signal.addEventListener("abort", stop);
+      const limit = window.setTimeout(stop, REFRESH_TIMEOUT_MS);
       try {
-        const next = await request<Catalog>("/api/v1/dashboard/views", {signal}, token);
+        const next = await request<Catalog>("/api/v1/dashboard/views", {signal: attempt.signal}, token);
+        // A body cut off by the limit reads as null, not as an error.
+        if (!next) throw new Error("no answer");
         if (!signal.aborted) { setData(next); setError(false); }
       } catch (err: unknown) {
         if (signal.aborted) return;
@@ -40,6 +49,8 @@ function Workspace({identity, ...sales}: Props) {
         if (err instanceof ApiError && err.status === 401) onSessionEnded();
         else setError(true);
       } finally {
+        window.clearTimeout(limit);
+        signal.removeEventListener("abort", stop);
         pending = false;
       }
     };

@@ -9,7 +9,7 @@
 
 import { CONSULTANT_SOURCES, type ConsultantSource } from "./consultant.js";
 import { cardView as googleCard, driveScopeReady, services, type GoogleStatus } from "./google.js";
-import { cardView as liveCard, liveAvailability, NAMES, PROVIDERS, type IntegrationsStatus } from "./integrations.js";
+import { cardView as liveCard, liveAvailability, NAMES, PROVIDERS, waitingFor, type IntegrationsStatus } from "./integrations.js";
 import type { SourceScope } from "./reports.js";
 
 /** normal: one of Company data or Drive. consultant: several. view: a dashboard question,
@@ -94,9 +94,9 @@ function liveRows(p: PickerInput): PickerRow[] {
     if (!s || s.state === "disabled") return []; // off for this workspace
     const card = liveCard(s);
     const base = { key, name: NAMES[key], choice: "none" as const, checked: false, hint: card.detail };
+    const wait = waitingFor(s);
+    if (wait) return [{ ...base, status: wait }];
     if (usable[key]) {
-      const wait = blocked(card.label);
-      if (wait) return [{ ...base, status: wait }];
       if (p.mode === "consultant")
         return [{ ...base, choice: "many", checked: p.consultSources.includes(key), hint: key === "web_search" ? "Sends only a query you approve" : card.detail }];
       return [{ ...base, status: p.mode === "view" ? "Not used here" : p.consultantOn ? "In Consultant" : "Connected" }];
@@ -106,11 +106,6 @@ function liveRows(p: PickerInput): PickerRow[] {
     if (s.can_manage) return [{ ...base, action: { label: "Manage", to: "connectors" } }];
     return [{ ...base, status: card.label }];
   });
-}
-
-/** Connected, but the person's account is not ready to be read yet. */
-function blocked(label: string): string | null {
-  return label === "Waiting for approval" || label === "Not linked" || label === "Choose a site" ? label : null;
 }
 
 function workspaceRows(p: PickerInput): PickerRow[] {

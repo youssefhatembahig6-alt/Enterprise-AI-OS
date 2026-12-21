@@ -27,6 +27,9 @@ function fixtures() {
       openGoogleConsent: async (target) => target === url && !document.querySelector(".gcards"),
     };
   }
+  // With shortLimit, the 20-second limit of a dashboard refresh passes at once.
+  const later = window.setTimeout.bind(window);
+  window.setTimeout = (run, ms, ...args) => later(run, window.shortLimit && ms === 20_000 ? 200 : ms, ...args);
   window.fetch = async (input, init) => {
     const endpoint = new URL(input, location.href).pathname;
     const body = JSON.parse(init?.body || "{}");
@@ -42,6 +45,12 @@ function fixtures() {
     }
     if (new Headers(init?.headers).get("Authorization") !== "Bearer test") return offline();
     if (endpoint.endsWith("/dashboard/views")) {
+      if (window.stalled === "body") return new Response(new ReadableStream({
+        start: (body) => init.signal.addEventListener("abort", () => body.error(new DOMException("Aborted", "AbortError"))),
+      }));
+      if (window.stalled) return new Promise((_, reject) => {
+        init.signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
+      });
       const amount = window.updatedAmount || "123.00";
       return ok({ sales: true, fetched_at: new Date().toISOString(), sections: [{
         board: "finance", title: "Invoice status", period: "2026-06-30", currency: "USD",
@@ -137,6 +146,14 @@ async function run() {
   `);
   await expectText("456");
   assert.equal(await evaluate('document.querySelector(".board-page .dash-kpis .v").title'), "456");
+  // A refresh that never answers must not leave the earlier figures on screen.
+  for (const part of ["headers", "body"]) {
+    await evaluate(`window.stalled = "${part}"; window.shortLimit = true; document.dispatchEvent(new Event("visibilitychange"))`);
+    await expectText("Could not load dashboards");
+    assert.ok(!(await evaluate("document.body.innerText")).includes("456"));
+    await evaluate('window.stalled = window.shortLimit = false; document.dispatchEvent(new Event("visibilitychange"))');
+    await expectText("Invoice status");
+  }
   await evaluate("delete document.hidden");
   await click("العربية");
   await expectText("حالة الفواتير");

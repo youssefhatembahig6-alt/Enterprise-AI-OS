@@ -129,7 +129,7 @@ def _reports(
         with executor.snapshot(tenant_id=tenant, user_id=source) as select:
             reports = ledger_sections(
                 select,
-                data["first_date"],
+                data["covered_from"],
                 cutoff(data["reference_date"], date.today()),
                 data["invoice_snapshot"],
                 data["dataset"],

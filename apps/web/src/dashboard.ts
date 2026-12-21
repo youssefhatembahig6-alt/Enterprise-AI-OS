@@ -180,6 +180,13 @@ export function shownFilters(scope: Scope): Filters {
   };
 }
 
+/** The same filters with the period as it was asked for, so the server marks a partly
+ * covered one partial again when one other filter changes. */
+export function askedFilters(scope: Scope): Filters {
+  const { start, end } = scope.asked ?? scope.period;
+  return { ...shownFilters(scope), start, end };
+}
+
 const PATH = "/api/v1/dashboard/sales";
 
 export const dashboard = {
@@ -194,8 +201,8 @@ export const dashboard = {
   evidence: (token: string, filters: Filters, signal?: AbortSignal) =>
     request<Evidence>(`${PATH}/evidence${filterQuery(filters)}`, { signal }, token),
   /** The current view as CSV, written and access-checked by the server. */
-  exportCsv: async (token: string, filters: Filters): Promise<{ blob: Blob; filename: string }> => {
-    const response = await fetch(`${API_BASE_URL}${PATH}/export.csv${filterQuery(filters)}`, {
+  exportCsv: async (token: string, filters: Filters, partial = false): Promise<{ blob: Blob; filename: string }> => {
+    const response = await fetch(`${API_BASE_URL}${PATH}/export.csv${filterQuery(filters, partial ? { partial: "true" } : {})}`, {
       headers: { Authorization: bearer(token) },
       credentials: FETCH_CREDENTIALS,
       cache: "no-store",
