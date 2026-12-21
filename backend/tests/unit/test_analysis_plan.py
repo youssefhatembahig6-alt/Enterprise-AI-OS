@@ -596,3 +596,24 @@ def test_customer_ranking_keeps_unnamed_sales_only_in_totals() -> None:
     assert "placeholder_amount" in an.customer_names_sql(p)
     fact = an.customer_names_fact(p, [5, 2, 3, Decimal("1234.56")], 2, "USD")
     assert "USD 1,234.56" in fact.english and fact.required
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "According to the quarterly report, Q1 2026 revenue was USD 80,934,385.00.",
+        "The figures match the register.",
+        "The spreadsheet confirms sales of USD 80,934,385.00.",
+    ],
+)
+def test_register_cannot_verify_another_source(claim: str) -> None:
+    p, groups, totals = trend_result()
+    problems, _ = an.check_summary([claim], p, groups, totals, an.facts(p, groups, totals, "USD"))
+    assert any("source" in problem for problem in problems)
+
+
+def test_distinguish_a_report_request_from_a_source_comparison() -> None:
+    from app.reporting.provenance import needs_other_source
+
+    assert needs_other_source("Compare the workbook against the order register.")
+    assert not needs_other_source("Generate a sales report comparing Q1 and Q2.")

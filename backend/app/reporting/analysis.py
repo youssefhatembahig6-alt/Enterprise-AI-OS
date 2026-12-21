@@ -32,6 +32,7 @@ from app.reporting.contracts import Period
 from app.reporting.ledger_scope import FULFILLED, INVOICE_JOIN, invoice_population
 from app.reporting.line_coverage import lines_sql
 from app.reporting.prompts import MalformedOutput, _json_object, format_money
+from app.reporting.provenance import unsupported_source
 from app.reporting.router import day_period, span, written_period
 
 MAX_GROUPS = 36
@@ -2849,6 +2850,8 @@ def check_summary(  # noqa: PLR0915 - one checking pass over the sentences
     highest = next((f for f in found if f.kind == "highest"), None)
     lowest = next((f for f in found if f.kind == "lowest"), None)
     for number, sentence in enumerate(sentences, start=1):
+        if unsupported_source(sentence):
+            problems.append(f"sentence {number}: source not in the query evidence")
         cited: list[tuple[int, str]] = []
         named = [g for g in groups if _names(sentence, g, aliases)] or [
             g  # "Business rose 7.9M": the series named without its periods

@@ -42,7 +42,8 @@ def requested_source(question: str, title: str) -> bool:
     """
     named = re.search(
         r"\b(?:according to|(?:stated|reported|listed|shown|published) in|from) "
-        r"the ((?:[\w-]+ ){1,5}?(?:report|register|statement|checklist|handbook))\b",
+        r"(?:the )?((?:[\w-]+ ){0,5}?(?:report|register|statement|checklist|handbook|"
+        r"spreadsheet|workbook|memo|dashboard))\b",
         question,
         re.I,
     )

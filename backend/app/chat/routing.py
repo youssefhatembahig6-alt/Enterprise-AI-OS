@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Literal
 
 from app.legal.extract import question_clause_kinds
 from app.reporting import snapshot
+from app.reporting.provenance import needs_other_source
 from app.reporting.requirements import OrderRequest, asks_margin, classify_order
 from app.reporting.router import (
     _MONTH_RE,
@@ -409,6 +410,8 @@ def is_settled(question: str) -> bool:
     route = route_chat(question, None)
     if route.reason in ("empty", "greeting", "small_talk", "definition", "fiscal_sales"):
         return True
+    if route.route == "report" and needs_other_source(question):
+        return True  # keep both sources together through routing
     if route.reason == "sales_data_terms" and snapshot.receivables(question):
         return True
     periods = extract_periods(question)

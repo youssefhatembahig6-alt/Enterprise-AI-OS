@@ -2235,6 +2235,8 @@ def _subject_problem(claim: str, question: str, passage: dict[str, Any]) -> str 
 
 
 def _quote_problem(claim: str, question: str, quote: str, passage: dict[str, Any]) -> str | None:
+    if not evidence.requested_source(claim, passage["title"]):
+        return "the attributed source is not the cited document"
     if reason := _subject_problem(claim, question, passage):
         return reason
     if reconciliations.tax_mismatch(claim, quote):
@@ -2756,6 +2758,17 @@ class DocumentAnswerWorkflow(ReportWorkflow):
         relevant = relevance_filter(
             settings.relevance_filter, settings.relevance_min_score, state["question"], passages
         )
+        if self.kind == "documents" and relevant:
+            relevant = [
+                p for p in relevant if evidence.requested_source(state["question"], p["title"])
+            ]
+            if not relevant:
+                terminal = self._abstain(AbstentionCode.NO_SOURCES, "unread_source")
+                terminal["messages"] = (
+                    "I did not read the requested source, so I cannot verify this.",
+                    "لم أقرأ المصدر المطلوب ولا يمكنني التحقق من ذلك.",
+                )
+                return {"terminal": terminal}
         if rerank:
             relevant = [
                 p

@@ -19,6 +19,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from app.reporting.contracts import OUTPUT_COLUMNS, SalesReportIntent
+from app.reporting.provenance import unsupported_source
 
 _MONTHS = "|".join(name for name in calendar.month_name if name)
 _PERIOD_PATTERNS = (
@@ -97,6 +98,8 @@ def check_sentence(
         result.failures.append("percentage_not_in_evidence")
     if _SCALE.search(text):
         result.failures.append("rounded_or_scaled_figure")
+    if unsupported_source(text):
+        result.failures.append("source_not_in_evidence")
     if _PAYMENT.search(text):
         result.failures.append("payment_claim_not_in_evidence")
     cited = {c: row[c] for c in cites if c in OUTPUT_COLUMNS}

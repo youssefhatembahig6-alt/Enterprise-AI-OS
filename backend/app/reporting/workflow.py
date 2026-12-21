@@ -102,6 +102,7 @@ from app.reporting.prompts import (
     router_messages,
     sql_messages,
 )
+from app.reporting.provenance import needs_other_source
 from app.reporting.router import (
     day_period,
     has_undated_days,
@@ -597,6 +598,14 @@ class ReportWorkflow:
                     AbstentionCode.UNSUPPORTED_REQUEST, "individual_order_identity"
                 )
             }
+        if needs_other_source(state["question"]):
+            terminal = self._abstain(AbstentionCode.UNSUPPORTED_REQUEST, "unread_source")
+            terminal["messages"] = (
+                "I did not read the requested external source. I cannot verify its figures "
+                "or compare them with the order register.",
+                "لم أقرأ المصدر الخارجي المطلوب ولا يمكنني مقارنة أرقامه بسجل الطلبات.",
+            )
+            return {"terminal": terminal}
         if direct := self._snapshot_route(state, reference):
             return direct
         fixed = read_fixed(state["question"])

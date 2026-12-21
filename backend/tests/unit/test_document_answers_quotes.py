@@ -72,3 +72,12 @@ def test_published_citations_include_every_source_of_a_repeated_sentence() -> No
     answer, cited = DocumentAnswerWorkflow.build_answer(stub, {"sentences": merged})
     assert answer[0]["citations"] == ["c1", "c2"]
     assert {c["document_id"] for c in cited.values()} == {one["document_id"], two["document_id"]}
+
+
+def test_claim_cannot_credit_a_different_report() -> None:
+    from app.documents.answers import _quote_problem
+    from tests.unit.test_worked_answers import source
+
+    line = "Sales were USD 100."
+    p = source(line, title="Order register")
+    assert _quote_problem("According to the sales report, sales were USD 100.", "Sales?", line, p)
