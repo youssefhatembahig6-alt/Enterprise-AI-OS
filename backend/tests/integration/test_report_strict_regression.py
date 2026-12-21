@@ -55,7 +55,7 @@ B_PLAN = json.dumps(
 )
 N_QUESTION = (
     "For marked overdue invoices issued in Q1 2025, show the total invoice amount and number of "
-    "invoices. Include all underlying order statuses. Do not substitute the order date for "
+    "invoices. Include fulfilled orders. Do not substitute the order date for "
     "the invoice issue date."
 )
 # The model leaves the date basis out: the question's "issued" still decides it.
@@ -195,8 +195,8 @@ def test_n_invoices_by_issue_date_not_order_date(
     client, token, stream, _ = ask_as_finance(make_client, report_db, script, N_QUESTION)
     result = run_of(client, token, stream)
     (row,) = rows(result)
-    assert row["orders"] == 15
-    assert Decimal(str(row["invoiced"])) == Decimal("5196829.08")
+    assert row["orders"] == 12
+    assert Decimal(str(row["invoiced"])) == Decimal("3954139.02")
     assert result["definition"]["date_basis"] == "invoice_issue_date"
     # The fixture has invoices whose order and issue dates fall in different quarters: by
     # order date the same question finds 17 invoices and USD 5,411,714.52.
@@ -219,7 +219,8 @@ def test_n_invoices_issued_in_another_quarter_when_plans_are_rejected(
     (row,) = rows(result)
     assert row["orders"] == scalar(
         report_db,
-        "SELECT count(*) FROM sales_invoices WHERE status = 'OVERDUE' "
+        "SELECT count(*) FROM sales_invoices i JOIN sales_orders o ON i.order_id=o.id "
+        "WHERE o.status='FULFILLED' AND i.status = 'OVERDUE' "
         "AND issue_date BETWEEN '2025-04-01' AND '2025-06-30'",
     )
     assert result["definition"]["date_basis"] == "invoice_issue_date"
@@ -329,8 +330,8 @@ def test_profit_stays_unsupported_whatever_the_model_says(
 @pytest.mark.parametrize(
     ("question", "count", "amount"),
     [
-        ("How many invoices were overdue on 30 June 2026?", 548, "178299557.94"),
-        ("How many past due invoices were issued in Q1 2025?", 63, "23092080.54"),
+        ("How many invoices were overdue on 30 June 2026?", 151, "50019564.54"),
+        ("How many past due invoices were issued in Q1 2025?", 12, "3954139.02"),
     ],
 )
 def test_invoice_aging(

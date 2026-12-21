@@ -409,6 +409,8 @@ def is_settled(question: str) -> bool:
     route = route_chat(question, None)
     if route.reason in ("empty", "greeting", "small_talk", "definition", "fiscal_sales"):
         return True
+    if route.reason == "sales_data_terms" and snapshot.AGING.search(question):
+        return True
     periods = extract_periods(question)
     if route.route != "report" or len(periods) != 1 or unsupported_reason(question):
         return False

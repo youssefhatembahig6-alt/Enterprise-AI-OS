@@ -8,6 +8,7 @@ from decimal import Decimal
 
 from app.reporting.dashboard_scope import covered_months, percent
 from app.reporting.executor import FixedQuery, Select
+from app.reporting.ledger_scope import INVOICE_JOIN, invoice_population
 from app.schemas.boards import BoardSection
 
 _ORDERS = """
@@ -20,12 +21,12 @@ _ORDERS = """
  WHERE order_date BETWEEN %(first)s AND %(last)s
  GROUP BY currency, month ORDER BY currency, month
 """
-_INVOICES = """
+_INVOICES = f"""
  SELECT i.currency, i.status, count(*) AS invoices, sum(i.amount) AS amount
- FROM reporting.sales_invoices i JOIN reporting.sales_orders o ON o.id=i.order_id
- WHERE i.issue_date <= %(as_of)s AND o.status='FULFILLED'
+ FROM {INVOICE_JOIN}
+ WHERE {invoice_population("%(as_of)s")}
  GROUP BY i.currency, i.status ORDER BY i.currency, i.status
-"""
+"""  # noqa: S608 - fixed ledger scope
 
 
 def _pct(a: Decimal, b: Decimal) -> str:

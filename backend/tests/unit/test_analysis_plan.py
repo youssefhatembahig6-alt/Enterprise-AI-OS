@@ -144,7 +144,7 @@ def test_order_status_and_invoice_plans_count_the_right_orders() -> None:
         },
         "overdue invoices in 2025",
     )
-    assert overdue.source == "invoices" and overdue.statuses == ()
+    assert overdue.source == "invoices" and overdue.statuses == ("FULFILLED",)
 
 
 def test_customers_are_always_a_top_list_and_products_use_order_lines() -> None:

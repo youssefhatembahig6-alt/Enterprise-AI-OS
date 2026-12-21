@@ -164,8 +164,8 @@ def test_invoices_issued_in_a_quarter_are_dated_by_their_issue_date() -> None:
     assert "i.issue_date >= DATE '2025-01-01' AND i.issue_date <= DATE '2025-03-31'" in sql
     assert "o.order_date" not in sql
     other = planned(raw, "Overdue invoice amount and count for Q1 2025 orders")
-    assert other.date_basis == "order_date"
-    assert "o.order_date >= DATE '2025-01-01'" in an.compile_sql(other)[0]
+    assert other.date_basis == "issue_date"
+    assert "o.order_date" not in an.compile_sql(other)[0]
 
 
 def test_issued_invoices_need_the_invoice_data() -> None:

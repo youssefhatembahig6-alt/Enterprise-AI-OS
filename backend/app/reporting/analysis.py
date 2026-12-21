@@ -29,6 +29,7 @@ from itertools import pairwise
 from typing import Any, Literal
 
 from app.reporting.contracts import Period
+from app.reporting.ledger_scope import FULFILLED, INVOICE_JOIN, invoice_population
 from app.reporting.line_coverage import lines_sql
 from app.reporting.prompts import MalformedOutput, _json_object, format_money
 from app.reporting.router import day_period, span, written_period
@@ -333,19 +334,35 @@ class Plan:
     # at a time (no verified conversion rule), never added into one total.
     currency: str | None = None
     invoice_snapshot: date | None = None
-    past_due: bool = False
+    all_invoices: bool = False
     customer_region: bool = False
 
     def invoice_scope(self) -> tuple[str, str]:
         if not self.invoice_snapshot:
             return "", ""
-        en, ar = "Stored OVERDUE label", "التصنيف المسجل OVERDUE"
-        if self.past_due:
-            en, ar = "Unpaid and past due", "غير مدفوعة ومتأخرة"
-            if dict(self.filters).get("invoice_status") == ("OPEN",):
-                en, ar = "OPEN and past due", "مفتوحة ومتأخرة"
-        day = self.invoice_snapshot.isoformat()
-        return (f"{en} as of {day}, all order statuses", f"{ar} في {day}، جميع حالات الطلبات")
+        day = self.invoice_snapshot
+        scope = "all data" if self.all_invoices else "by issue date"
+        scope_ar = "كل البيانات" if self.all_invoices else "حسب تاريخ الإصدار"
+        return (
+            f"{self.invoice_label} as of {day.day} {day:%B %Y} ({day}), fulfilled orders, {scope}",
+            f"{self.invoice_label_ar} في {day}، الطلبات المنفذة، {scope_ar}",
+        )
+
+    @property
+    def invoice_label(self) -> str:
+        return (
+            "Overdue"
+            if dict(self.filters).get("invoice_status") == ("OVERDUE",)
+            else "Outstanding (open and overdue)"
+        )
+
+    @property
+    def invoice_label_ar(self) -> str:
+        return (
+            "المتأخرة"
+            if dict(self.filters).get("invoice_status") == ("OVERDUE",)
+            else "المستحقة (المفتوحة والمتأخرة)"
+        )
 
     @property
     def compared(self) -> bool:
@@ -918,12 +935,14 @@ def read_plan(  # noqa: PLR0915 - one checking pass over the plan
     statuses: tuple[str, ...] = tuple(default_statuses)
     if "order_status" in filters:
         statuses = filters.pop("order_status")
-    elif "order_status" in dims or source == "invoices" or rates:
+    elif source == "invoices":
+        statuses = FULFILLED
+    elif "order_status" in dims or rates:
         statuses = ()
 
     date_basis: DateBasis = "order_date"
     by_issue = str(raw.get("date") or "").lower() in ("issue_date", "invoice_date", "issued")
-    if by_issue or _ISSUED.search(question):
+    if source == "invoices" or by_issue or _ISSUED.search(question):
         if source == "invoices":
             date_basis = "issue_date"
         elif _ISSUED.search(question):
@@ -1131,7 +1150,7 @@ def _from(plan: Plan) -> str:
             " JOIN reporting.sales_products p ON p.id = l.product_id"
         )
     elif plan.source == "invoices":
-        sql = "reporting.sales_invoices i JOIN reporting.sales_orders o ON o.id = i.order_id"
+        sql = INVOICE_JOIN
     else:
         sql = "reporting.sales_orders o"
     if "customers" in needs:
@@ -1148,11 +1167,11 @@ def _between(period: Period, column: str = "o.order_date") -> str:
 
 def _filters(plan: Plan) -> list[str]:
     clauses = []
-    if plan.past_due:
-        if plan.source != "invoices" or not plan.invoice_snapshot:
-            raise ValueError("Aging requires a dated invoice snapshot")
-        clauses.append(f"i.due_date < DATE '{plan.invoice_snapshot.isoformat()}'")
-    if plan.statuses:
+    if plan.invoice_snapshot:
+        if plan.source != "invoices" or plan.statuses != FULFILLED:
+            raise ValueError("Invalid invoice snapshot scope")
+        clauses.append(invoice_population(f"DATE '{plan.invoice_snapshot.isoformat()}'"))
+    elif plan.statuses:
         clauses.append(f"o.status IN ({', '.join(_literal(s) for s in plan.statuses)})")
     if plan.currency:
         clauses.append(f"o.currency = {_literal(plan.currency)}")
@@ -1164,6 +1183,8 @@ def _filters(plan: Plan) -> list[str]:
 
 def _where(plan: Plan) -> str:
     column = plan.date_column
+    if plan.invoice_snapshot and plan.all_invoices:
+        return " AND ".join(_filters(plan))
     if plan.compared:
         parts = [" OR ".join(f"({_between(p, column)})" for p in plan.periods)]
         clauses = [f"({parts[0]})"]

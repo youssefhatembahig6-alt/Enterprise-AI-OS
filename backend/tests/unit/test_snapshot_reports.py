@@ -17,16 +17,19 @@ END = date(2026, 6, 30)
 @pytest.mark.parametrize(
     ("question", "expected"),
     [
-        ("How many invoices were overdue on 30 June 2026?", 548),
-        ("How many were marked OVERDUE?", 189),
-        ("How many OPEN invoices were past due?", 370),
-        ("How many overdue invoices were issued in Q1 2025?", 63),
-        ("كم عدد الفواتير المتأخرة في 30 يونيو 2026؟", 548),
+        ("How many invoices were overdue on 30 June 2026?", 151),
+        ("How many were marked OVERDUE?", 151),
+        ("How many overdue invoices were issued in Q1 2025?", 12),
+        ("كم عدد الفواتير المتأخرة في 30 يونيو 2026؟", 151),
     ],
 )
 def test_snapshot_query(question: str, expected: int) -> None:
     plan = invoice_plan(question, START, END)
     assert plan and "2026-06-30" in plan.title()
+    check_portfolio(plan, expected, "50019564.54" if expected == 151 else None)
+
+
+def check_portfolio(plan: an.Plan, expected: int, value: str | None) -> None:
     sql, total = an.compile_sql(plan)
     validate_sql(sql)
     assert sql == total
@@ -35,21 +38,25 @@ def test_snapshot_query(question: str, expected: int) -> None:
         db.executescript("""
         ATTACH ':memory:' AS reporting;
         CREATE TABLE reporting.sales_invoices(order_id,issue_date,due_date,status,amount);
-        CREATE TABLE reporting.sales_orders(id);
+        CREATE TABLE reporting.sales_orders(id,status);
         """)
         db.executemany(
             "INSERT INTO reporting.sales_invoices VALUES (:order_id,:issue_date,:due_date,:status,:amount)",
             rows,
         )
-        db.executemany("INSERT INTO reporting.sales_orders VALUES (:order_id)", rows)
+        db.executemany(
+            "INSERT INTO reporting.sales_orders VALUES (:id,:status)",
+            verify_vendored().records("orders"),
+        )
         count, amount = db.execute(sql.replace("DATE '", "'")).fetchone()
         assert count == expected
-        if expected == 548:
-            assert round(Decimal(str(amount)), 2) == Decimal("178299557.94")
+        if value:
+            assert round(Decimal(str(amount)), 2) == Decimal(value)
 
 
 def test_unsupported_scope() -> None:
     for question in (
+        "How many OPEN invoices were past due?",
         "overdue on 2024-01-01",
         "How many overdue invoices were there on June 29 2026?",
         "How many overdue invoices were there in Egypt on June 30, 2026?",
@@ -143,3 +150,23 @@ def test_customer_country_is_not_region_and_product_lines_count_once() -> None:
                 for line in src.records("order_lines")
                 if line["product_id"] in ids and line["order_id"] in fulfilled
             )
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "How many invoices are overdue and what is their total value?",
+        "total of late invoices",
+        "Customers who haven't paid us past the due date: how much is that in total?",
+        "ما إجمالي الفواتير المتأخرة؟",
+        "overdue invocies count and sum",
+    ],
+)
+def test_overdue_wordings(question: str) -> None:
+    from app.chat.routing import route_chat
+
+    assert route_chat(question, None).route == "report"
+    p = invoice_plan(question, START, END)
+    assert p and p.statuses == ("FULFILLED",)
+    assert "all data" in p.title() and "30 June 2026" in p.title()
+    check_portfolio(p, 151, "50019564.54")

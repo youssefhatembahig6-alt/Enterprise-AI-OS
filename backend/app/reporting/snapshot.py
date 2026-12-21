@@ -6,9 +6,13 @@ from datetime import date
 
 from app.reporting import analysis as an
 from app.reporting.contracts import Period
+from app.reporting.ledger_scope import FULFILLED
 from app.reporting.router import day_period, extract_periods
 
-AGING = re.compile(r"\b(?:overdue|past[ -]due)\b|متأخر|تجاوزت تاريخ الاستحقاق", re.I)
+AGING = re.compile(
+    r"\b(?:overdue|past (?:the )?due|past-due|late (?:bills?|invoices?)|invoices? (?:are )?late)\b|متأخر|تجاوزت تاريخ الاستحقاق",
+    re.I,
+)
 HISTORY = re.compile(
     r"\b(?:cash (?:arrived|received|collected|reached|deposited|flow|inflow)|cash did|"
     r"collections received|"
@@ -64,7 +68,9 @@ def invoice_plan(question: str, first: date, snapshot: date) -> an.Plan | None:
     ):
         text = text.replace(spelling.lower(), "snapshot")
     period = day_period(first, snapshot)
-    issued = re.search(r"\bissued (?:in |during )?((?:q[1-4] )?20\d\d)\b", text)
+    issued = re.search(
+        r"\b(?:issued (?:in |during )?|in |during |for )((?:q[1-4] )?20\d\d)\b", text
+    )
     if issued:
         window = an.read_period(issued[1].upper())
         if not window or window.start < first or window.end > snapshot:
@@ -72,11 +78,14 @@ def invoice_plan(question: str, first: date, snapshot: date) -> an.Plan | None:
         period = window
         text = text.replace(issued[0], "")
     # Refuse extra scopes rather than silently dropping a customer, date or status.
+    text = re.sub(r"haven['’]t|have not", "unpaid", text)
     remaining = re.sub(
         r"\b(?:how|many|much|what|was|were|are|is|there|the|a|of|at|on|as|for|and|in|all|"
         r"order|statuses|status|underlying|include|showing|please|label|flag|with|"
         r"(?:do not substitute|rather than) (?:the )?order date(?: for the invoice issue date)?|"
-        r"invoices?|overdue|open|past|due|unpaid|count|amount|value|total|number|"
+        r"invoices?|invocies|bills?|overdue|past|due|unpaid|count|amount|value|total|number|"
+        r"late|sum|who|customers?|paid|us|that|their|do|we|our|currently|now|balance|"
+        r"إجمالي|اجمالي|مجموع|ما|هو|فاتورة|فواتير|متأخرة|"
         r"show|give|me|snapshot|reference|date|marked|stored|labelled|labeled|flagged|"
         r"كم|عدد|الفواتير|المتأخرة|المفتوحة|قيمة|في|بتاريخ|حتى|المصنفة|عند|تاريخ|المرجع)\b",
         "",
@@ -84,26 +93,20 @@ def invoice_plan(question: str, first: date, snapshot: date) -> an.Plan | None:
     )
     if re.search(r"\w", remaining):
         return None
-    stored = bool(
-        re.search(r"\b(marked|stored|labelled|labeled|flagged|label|flag)\b|المصنفة", text)
-    )
-    opened = bool(re.search(r"\bopen\b|المفتوحة", text))
-    if stored and (opened or ("overdue" not in text and "المصنفة" not in text)):
-        return None
-    labels = ("OVERDUE",) if stored else ("OPEN",) if opened else ("OPEN", "OVERDUE")
+    labels = ("OVERDUE",)
     return an.Plan(
         measures=("orders", "invoiced"),
         dims=(),
         periods=(period,),
         filters=(("invoice_status", labels),),
-        statuses=(),
+        statuses=FULFILLED,
         source="invoices",
         top=None,
         order=None,
         chart="table",
         date_basis="issue_date",
         invoice_snapshot=snapshot,
-        past_due=not stored,
+        all_invoices=issued is None,
     )
 
 
