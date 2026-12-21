@@ -301,6 +301,11 @@
             "title": "Rows",
             "type": "array"
           },
+          "shared_live": {
+            "default": false,
+            "title": "Shared Live",
+            "type": "boolean"
+          },
           "sources": {
             "items": {
               "type": "string"

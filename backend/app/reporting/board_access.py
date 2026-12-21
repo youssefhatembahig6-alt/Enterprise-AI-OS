@@ -35,7 +35,7 @@ def account_sections(conn: Connection, user: UUID) -> list[BoardSection]:
         text("""
         SELECT p.topic,p.sections,p.published_at
         FROM dashboard_publications p JOIN tenants t ON t.id=p.tenant_id
-        WHERE p.user_id=:u AND p.policy_epoch=t.policy_epoch
+        WHERE p.user_id=:u AND p.live_scope IS NULL AND p.policy_epoch=t.policy_epoch
           AND p.published_at > now()-interval '30 days' ORDER BY p.topic
     """),
         {"u": user},

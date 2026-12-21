@@ -4,7 +4,7 @@ import { barWidth, exact, headline } from "../dashboard";
 import { useSalesLocale } from "../useSalesLocale";
 import { Icon } from "../shell/ui";
 import { DashboardPanel } from "./DashboardPanel";
-import { available, boards, initialBoard, sectionsFor, type Board, type Catalog, type Section } from "./boards";
+import { available, boards, initialBoard, reportKey, sectionsFor, type Board, type Catalog, type Section } from "./boards";
 
 type Props = ComponentProps<typeof DashboardPanel> & { identity: Identity };
 
@@ -27,14 +27,31 @@ function Workspace({identity, ...sales}: Props) {
     const { signal } = controller;
     setError(false);
     setData(null);
-    request<Catalog>("/api/v1/dashboard/views", {signal}, token).then(catalog => {
-      if (!signal.aborted) setData(catalog);
-    }, (err: unknown) => {
-      if (signal.aborted) return;
-      if (err instanceof ApiError && err.status === 401) onSessionEnded();
-      else setError(true);
-    });
-    return () => controller.abort();
+    let pending = false;
+    const read = async () => {
+      if (pending || signal.aborted) return;
+      pending = true;
+      try {
+        const next = await request<Catalog>("/api/v1/dashboard/views", {signal}, token);
+        if (!signal.aborted) { setData(next); setError(false); }
+      } catch (err: unknown) {
+        if (signal.aborted) return;
+        setData(null);
+        if (err instanceof ApiError && err.status === 401) onSessionEnded();
+        else setError(true);
+      } finally {
+        pending = false;
+      }
+    };
+    const refreshVisible = () => { if (!document.hidden) void read(); };
+    void read();
+    const timer = window.setInterval(refreshVisible, 60_000);
+    document.addEventListener("visibilitychange", refreshVisible);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refreshVisible);
+    };
   }, [token, onSessionEnded, version]);
 
   const board = data && initialBoard(data, identity.attributes.department, chosen);
@@ -67,16 +84,12 @@ function Workspace({identity, ...sales}: Props) {
           </select>}
         </nav>
       )}
-      {board === "sales" && data.sales && !(dual && targets) ? <DashboardPanel {...sales} /> : (
+      {board === "sales" && data.sales && !(dual && targets) ? <DashboardPanel {...sales} refreshedAt={data.fetched_at} /> : (
         <Department key={board} board={board} sections={sectionsFor(data,board)}
           tenant={identity.tenant.name} report={report} pick={key => {setReport(key); refresh();}} refresh={refresh} updated={data.fetched_at} />
       )}
     </>
   );
-}
-
-function reportKey(section: Section) {
-  return JSON.stringify([section.board, section.title, section.period, section.currency]);
 }
 
 function Department({board, sections, tenant, refresh, updated, report, pick}: {
@@ -95,6 +108,7 @@ function Department({board, sections, tenant, refresh, updated, report, pick}: {
             <button type="button" className="linklike small" lang={ar ? "en" : "ar"} onClick={toggle}>{ar ? "English" : "العربية"}</button>
           </div>
           <p><bdi>{tenant}</bdi> · <bdi>{t(section.period)}</bdi>{section.currency && <> · {section.currency}</>}
+            {section.shared_live && <> · {t("Live summary")}</>}
             {" · "}{section.published_at
               ? <span className="board-snapshot">{t("Published snapshot")} · {new Date(section.published_at).toLocaleDateString(ar ? "ar" : "en", { dateStyle: "medium" })}</span>
               : <>{t("Updated")} {new Date(updated).toLocaleTimeString(ar ? "ar" : "en", {hour:"numeric",minute:"2-digit"})}</>}</p>
@@ -102,7 +116,9 @@ function Department({board, sections, tenant, refresh, updated, report, pick}: {
         <div className="dash-controls">
           {sections.length > 1 && (
             <select aria-label={t("Report")} className="dash-pill" value={reportKey(section)} onChange={e => pick(e.target.value)}>
-              {sections.map(item => <option key={reportKey(item)} value={reportKey(item)}>{t(item.title)} · {t(item.period)} {item.currency}</option>)}
+              {sections.map(item => <option key={reportKey(item)} value={reportKey(item)}>{t(item.title)} · {t(item.period)} {item.currency}
+                {item.published_at ? " · " + t("Published snapshot") : item.shared_live ? " · " + t("Live summary") : ""}
+              </option>)}
             </select>
           )}
           <button type="button" className="dash-pill round" aria-label={t("Read the figures again")} title={t("Read the figures again")} onClick={refresh}>
@@ -118,7 +134,10 @@ function Department({board, sections, tenant, refresh, updated, report, pick}: {
 function Report({section}: {section: Section}) {
   const { t } = useSalesLocale();
   const [metric, setMetric] = useState(section.chart[0] ?? 0);
-  const [selected, setSelected] = useState<number | null>(null);
+  const [picked, setPicked] = useState<string | null>(null);
+  // A refresh can change the ranking or roll a month out of the chart.
+  const rowIndex = section.rows.findIndex(row => row[0] === picked);
+  const selected = rowIndex < 0 ? null : rowIndex;
   const values = section.rows.map(r => r[metric] ?? "0");
   const numeric = section.chart.length > 0;
   const focus = selected ?? (section.columns[0] === "Month" ? section.rows.length - 1 : 0);
@@ -146,7 +165,7 @@ function Report({section}: {section: Section}) {
           <ul className="dash-bars">
             {section.rows.map(([label],i) => (
               <li key={i} className={selected !== null && selected !== i ? "dim" : ""}>
-                <button type="button" aria-pressed={selected === i} onClick={() => setSelected(selected === i ? null : i)}>
+                <button type="button" aria-pressed={selected === i} onClick={() => setPicked(selected === i ? null : label ?? null)}>
                   <span>{t(label ?? "")}</span>
                   <span className="track" aria-hidden><span style={{inlineSize: barWidth(values[i] ?? "0",values)+"%"}} /></span>
                   <bdi className="v">{exact(values[i] ?? "")}</bdi>

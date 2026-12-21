@@ -253,6 +253,7 @@ const arabic: Record<string, string> = {
   "Agreement review": "مراجعة الاتفاقيات",
   "Account status": "حالة الحسابات",
   "Monthly sales": "المبيعات الشهرية",
+  "Live summary": "ملخص مباشر",
   "Published snapshot": "ملخص منشور",
   "Sales reports": "تقارير المبيعات",
   "Sales orders": "طلبات المبيعات",

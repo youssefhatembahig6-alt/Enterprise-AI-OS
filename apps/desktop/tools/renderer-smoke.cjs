@@ -42,10 +42,11 @@ function fixtures() {
     }
     if (new Headers(init?.headers).get("Authorization") !== "Bearer test") return offline();
     if (endpoint.endsWith("/dashboard/views")) {
+      const amount = window.updatedAmount || "123.00";
       return ok({ sales: true, fetched_at: new Date().toISOString(), sections: [{
         board: "finance", title: "Invoice status", period: "2026-06-30", currency: "USD",
-        metrics: { Outstanding: "123.00" }, note: "Fulfilled orders only.", chart: [2, 1],
-        columns: ["Status", "Invoices", "Amount"], rows: [["Open", "3", "123.00"]], sources: ["Test ledger"],
+        metrics: { Outstanding: amount }, note: "Fulfilled orders only.", chart: [2, 1],
+        columns: ["Status", "Invoices", "Amount"], rows: [["Open", "3", amount]], sources: ["Test ledger"],
       }] });
     }
     if (endpoint.endsWith("/dashboard/sales")) {
@@ -128,6 +129,15 @@ async function run() {
   await expectText("Outstanding");
   await evaluate('document.querySelector(".board-page .dash-bars button").click()');
   await expectText("Invoices");
+  // A hidden test window returns to the foreground with a changed invoice total.
+  await evaluate(`
+    window.updatedAmount = "456.00";
+    Object.defineProperty(document, "hidden", { configurable: true, value: false });
+    document.dispatchEvent(new Event("visibilitychange"));
+  `);
+  await expectText("456");
+  assert.equal(await evaluate('document.querySelector(".board-page .dash-kpis .v").title'), "456");
+  await evaluate("delete document.hidden");
   await click("العربية");
   await expectText("حالة الفواتير");
   await click("المبيعات");

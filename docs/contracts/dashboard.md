@@ -1,6 +1,6 @@
 # Sales dashboard contract
 
-Prepared 20 December 2026. The **Dashboard** page ("Sales overview"), its API, and the chat questions asked from it. Schema: [openapi.json](../openapi.json). It reads the same dataset under the same rules as the verified sales reports ([reports.md](reports.md), ADR [0201](../adr/0201-restricted-report-sql.md), [0202](../adr/0202-report-authorization-and-row-scope.md)); there is no second copy of the data and no new permission. Migration 0040 adds only the published summaries (see "Published summaries").
+Prepared 20 December 2026. The **Dashboard** page ("Sales overview"), its API, and the chat questions asked from it. Schema: [openapi.json](../openapi.json). It reads the same dataset under the same rules as the verified sales reports ([reports.md](reports.md), ADR [0201](../adr/0201-restricted-report-sql.md), [0202](../adr/0202-report-authorization-and-row-scope.md)); there is no second copy of the data and no new permission. Migrations 0040 and 0041 support separate summary sharing (see "Published summaries").
 
 ## Where each figure comes from
 
@@ -129,11 +129,25 @@ remain on Sales overview only.
 
 ### Published summaries
 
-A department admin manages accounts but reads no documents and no sales data. The tenant
-owner can give one named account one numeric summary without granting either:
+Administration alone grants no document or sales access. The owner can approve
+a numeric summary for one named account. A live share recomputes on every read.
+A one-time snapshot remains fixed. Both use the existing source account access.
+
+The visible dashboard refreshes every 60 seconds, on returning to the tab, and
+on manual refresh. A request after revocation omits the share. Already rendered
+figures remain visible until the next refresh. A failed catalog read clears the
+page. A report selector distinguishes direct, live shared and dated reports,
+including when the period and currency are identical.
+
+Apply migration 0041 before the API update. It preserves all previous snapshots.
+To convert an approved source, recipient and topic, review the live preview
+and apply it once. The new grant replaces that recipient's snapshot for the
+same topic. No periodic owner command is needed. A downgrade deletes live grants
+and retains remaining snapshots.
 
 ```bash
-python -m app.cli publish-dashboard --tenant <tenant-id> --source <user-id> --recipient <user-id> --topic sales          # preview
+python -m app.cli publish-dashboard --tenant <tenant-id> --source <user-id> --recipient <user-id> --topic sales --live          # preview live access
+python -m app.cli publish-dashboard --tenant <tenant-id> --source <user-id> --recipient <user-id> --topic sales --live --apply  # enable live access
 python -m app.cli publish-dashboard --tenant <tenant-id> --source <user-id> --recipient <user-id> --topic sales --apply  # publish
 python -m app.cli publish-dashboard --tenant <tenant-id> --recipient <user-id> --topic sales --revoke
 ```
@@ -152,9 +166,23 @@ It needs `MIGRATION_DATABASE_URL` (owner role), plus `DATABASE_URL` and `REPORT_
 | `legal` | Agreement review | legal |
 | `hr` | Workforce, Attendance, Leave requests | hr |
 
-- **Computed with the source account's own access** at that moment. Sales topics need the source's `dataset.query`; document topics need the source in the recipient's department (and the same country for `legal`).
-- **Refused** for an inactive account, oneself, a recipient outside the topic's departments or without read or identity administration there, a recipient with any explicit denial in that department, a disabled pack, or a topic with nothing to publish.
-- **Only the summary:** it is stored in `dashboard_publications` (migration 0040) with source labels replaced by "Sales orders" or "Department summaries"; no document titles, contract names, records, evidence, export or chat context. The recipient still gets 403 from every Sales overview route.
-- **Only the recipient reads it.** The application role has `SELECT` on its own rows (row security on tenant and user) and no write access. The page labels it "Published snapshot" with its date.
-- **It expires** when the tenant's access policy epoch changes (any role, group, grant, country, clearance, department or resource change) and after 30 days. Publish again to renew. `--revoke` deletes it.
-- Every publish and revoke is audited as `dashboard.publish`. The migration publishes nothing.
+
+- **Access checks** use the authenticated tenant, current active source and recipient,
+  department scope, recipient capability, country and clearance. Legal sharing requires
+  matching countries. A direct or group denial in either Finance or Sales blocks
+  ledger sharing. Other topics check their source department. Disabled packs,
+  missing required data, self-sharing and unsupported topics do not produce reports.
+- **Live grants** store no figures. The recipient row binds the source and target
+  departments, countries and clearances, and the ledger dataset ID where applicable.
+  Each read rechecks grants, pack, dataset and upload coverage or reviewed document
+  access. Unrelated uploads and policy changes do not expire the grant. Changing
+  a bound attribute hides it until the original scope returns or a new grant is issued.
+  New document editions still require digest review. No contract titles, customer
+  records or evidence links are shared. Live sharing grants no Sales API, export or
+  chat access. The catalog marks these reports with `shared_live`.
+- **One-time snapshots** retain their original 30-day and policy-epoch limits.
+  Use them only for fixed reports. No snapshot becomes ongoing access automatically.
+- **Audit and revocation** use the owner database login in `details.operator` and a
+  separate source UUID for publication. A shared database login cannot identify a
+  human operator. The read-only application has recipient-specific row security.
+  Revocation deletes the approval. API clients cannot choose the source or recipient.
