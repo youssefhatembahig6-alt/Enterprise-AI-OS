@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { ApiError } from "../src/api.js";
 import {
-  areaPath, axisLabel, axisTicks, barWidth, changeView, type Coverage, dashboard, dateTicks, exact, filterQuery, headline,
+  areaPath, askedFilters, axisLabel, axisTicks, barWidth, changeView, type Coverage, dashboard, dateTicks, exact, filterQuery, headline,
   lineRuns, metricText, nearest, nextSort, problemOf, rangeProblem, rangeText, readView, shortPeriod, shownFilters,
   viewRequest, viewText, type DashboardView, type Scope,
 } from "../src/dashboard.js";
@@ -83,6 +83,12 @@ test("details, evidence and export ask for the view on screen", async () => {
   const scope: Scope = { period: june, partial: false, asked: null, comparison: may, comparison_reason: null, currency: "USD", region: view.region, statuses: [] };
   assert.equal(filterQuery({}), "");
   assert.equal(filterQuery(shownFilters(scope), { page: 2 }), "?start=2026-06-01&end=2026-06-30&currency=USD&region=EUROPE&page=2");
+  // Dialogs and the export read exactly the days on screen; the export says they are partial.
+  const wide = { start: "2026-06-15", end: "2026-07-15", label: "15 June - 15 July 2026" };
+  const part = { ...scope, region: null, partial: true, asked: wide, period: { ...june, start: "2026-06-15" } };
+  assert.deepEqual(shownFilters(part), { start: "2026-06-15", end: "2026-06-30", currency: "USD" });
+  assert.deepEqual(askedFilters(part), { start: "2026-06-15", end: "2026-07-15", currency: "USD" });
+  assert.deepEqual(askedFilters(scope), shownFilters(scope));
   const asked: string[] = [];
   globalThis.fetch = (async (url: RequestInfo | URL) => {
     asked.push(String(url));
@@ -90,6 +96,8 @@ test("details, evidence and export ask for the view on screen", async () => {
   }) as typeof fetch;
   assert.equal((await dashboard.exportCsv("t", shownFilters(scope))).filename, "sales.csv");
   assert.match(asked[0] ?? "", /\/dashboard\/sales\/export\.csv\?start=2026-06-01&end=2026-06-30&currency=USD&region=EUROPE$/);
+  await dashboard.exportCsv("t", shownFilters(part), part.partial);
+  assert.match(asked[1] ?? "", /\?start=2026-06-15&end=2026-06-30&currency=USD&partial=true$/);
 });
 
 test("each refusal is its own state", () => {

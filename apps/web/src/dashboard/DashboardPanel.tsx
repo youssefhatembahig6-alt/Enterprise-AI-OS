@@ -8,6 +8,7 @@ import { useSalesLocale } from "../useSalesLocale";
  */
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import {
+  askedFilters,
   dashboard,
   dayText,
   problemOf,
@@ -63,11 +64,12 @@ export function DashboardPanel({
   const [open, setOpen] = useState<"details" | "evidence" | null>(null);
   const [exporting, setExporting] = useState(false);
 
-  // Any refusal drops the figures on screen; a failed request only says so.
+  // Any refusal drops the figures on screen (a refused filter can mean its data is no
+  // longer readable); a failed request only says so.
   const onProblem = useCallback(
     (p: Problem) => {
       if (p.kind === "session") onSessionEnded();
-      if (p.kind === "restricted" || p.kind === "off" || p.kind === "session") {
+      if (p.kind !== "unavailable") {
         setData(null);
         setOpen(null);
       }
@@ -97,17 +99,18 @@ export function DashboardPanel({
 
   const scope = data?.scope ?? null;
   const shown = useMemo(() => (scope ? shownFilters(scope) : filters), [scope, filters]);
+  const asked = scope ? askedFilters(scope) : filters;
   const view = data ? viewOf(data) : null;
   const current = scope ? t(shortPeriod(scope.period, scope.comparison)) : "";
   const against = scope?.comparison ? t(shortPeriod(scope.comparison, scope.period)) : null;
   const restricted = problem?.kind === "restricted" || problem?.kind === "off";
 
-  const change = (next: Partial<Filters>) => onFilters({ ...shown, ...next });
+  const change = (next: Partial<Filters>) => onFilters({ ...asked, ...next });
 
   const exportCsv = async () => {
     setExporting(true);
     try {
-      const { blob, filename } = await dashboard.exportCsv(token, shown);
+      const { blob, filename } = await dashboard.exportCsv(token, shown, scope?.partial);
       const href = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = href;
@@ -117,7 +120,9 @@ export function DashboardPanel({
       toast(t("Sales overview exported"));
     } catch (err) {
       const p = problemOf(err);
-      if (p.kind === "unavailable") toast(`Not exported: ${p.message}`);
+      // Refused filters may be those of an earlier view; the page's own reads judge the
+      // present one. Lost access always clears the page.
+      if (p.kind === "unavailable" || p.kind === "filter") toast(`Not exported: ${p.message}`);
       else onProblem(p);
     } finally {
       setExporting(false);
@@ -260,6 +265,7 @@ export function DashboardPanel({
 
       {open === "details" && data?.table && view ? (
         <DetailsDialog
+          key={JSON.stringify([view, data.table.kind])} // another period or list starts empty
           token={token}
           filters={shown}
           view={view}
@@ -271,7 +277,7 @@ export function DashboardPanel({
         />
       ) : null}
       {open === "evidence" && view ? (
-        <EvidenceDialog token={token} filters={shown} view={view} onClose={() => setOpen(null)} onProblem={onProblem} />
+        <EvidenceDialog key={JSON.stringify(view)} token={token} filters={shown} view={view} onClose={() => setOpen(null)} onProblem={onProblem} />
       ) : null}
     </div>
   );

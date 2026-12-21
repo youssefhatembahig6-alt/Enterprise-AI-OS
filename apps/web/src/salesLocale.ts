@@ -228,6 +228,7 @@ const arabic: Record<string, string> = {
   "Not linked": "غير مرتبط",
   "Waiting for approval": "بانتظار الموافقة",
   "Choose a site": "اختر موقعاً",
+  "No sources": "لا توجد مصادر",
   "Off": "معطل",
   "Set up": "إعداد",
   "Manage": "إدارة",

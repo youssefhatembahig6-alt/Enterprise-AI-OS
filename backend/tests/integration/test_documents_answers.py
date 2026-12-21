@@ -820,7 +820,8 @@ def test_the_last_draft_shows_only_its_checked_sentences(
     assert stream.done["outcome"] == "published", stream.raw[-500:]
     shown = " ".join(payload for _, _, payload in _normalize(stream))
     assert "past their due date" in shown
-    assert "likely" not in shown and "999" not in shown
+    # The whole sentence: a random message ID may contain "999".
+    assert "likely" not in shown and "It cost 999 dollars" not in shown
     assert len([f for f in stream.of("status") if f.data["state"] == "retrying"]) == 2
 
 

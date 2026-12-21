@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { usableSources } from "../src/consultant.js";
 import type { GoogleStatus } from "../src/google.js";
-import type { Provider, ProviderStatus } from "../src/integrations.js";
+import { liveAvailability, type Provider, type ProviderStatus } from "../src/integrations.js";
 import { place } from "../src/popoverPlace.js";
 import { chooseOne, type PickerInput, pickerRows, searchRows, toggleMany } from "../src/sourcePicker.js";
 
@@ -70,6 +70,26 @@ test("an expired or missing connection offers the way back, not a switch", () =>
     assert.equal(shown?.checked, false, state);
     assert.ok(shown?.action ?? shown?.status, state);
   }
+});
+
+test("a connected source that cannot be read yet is neither offered nor sent", () => {
+  const read = { "jira.search_issues": true, "slack.read_channel_history": true };
+  const site = { selected: null, available: [] } as unknown as ProviderStatus["sites"];
+  const cases: [Provider, Partial<ProviderStatus>, string][] = [
+    ["jira", { scope: "user", identity_mapped: false }, "Waiting for approval"],
+    ["jira", { scope: "user", identity_mapped: true, sites: site }, "Choose a site"],
+    ["slack", { identity_mapped: false }, "Not linked"],
+    ["slack", { identity_mapped: false, can_manage: true }, "Not linked"],
+    ["slack", { identity_mapped: true, sources: 0 }, "No sources"],
+  ];
+  for (const [provider, over, label] of cases) {
+    const integrations = { fake: false, providers: { [provider]: live(provider, "connected", { operations: read, ...over }) } };
+    const shown = row(input({ mode: "consultant", consultSources: [provider], integrations }), provider);
+    assert.deepEqual([shown?.choice, shown?.checked, shown?.status], ["none", false, label]);
+    assert.deepEqual(usableSources([provider], liveAvailability(integrations)), [], label);
+  }
+  const ready = { fake: false, providers: { slack: live("slack", "connected", { operations: read, identity_mapped: true }) } };
+  assert.deepEqual(usableSources(["slack"], liveAvailability(ready)), ["slack"]);
 });
 
 test("search matches any part of a name in any case", () => {

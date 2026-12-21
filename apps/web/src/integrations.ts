@@ -189,14 +189,25 @@ export const LIVE_KEYS: Record<Provider, true> = {
   google_docs: true, odoo: true, jira: true, slack: true, web_search: true,
 };
 
+/** Connected, but the person's account is not ready to be read yet: why, or null. */
+export function waitingFor(s: ProviderStatus): string | null {
+  if (s.state !== "connected") return null;
+  // The server refuses an unlinked Slack account to managers too; their card still tests it.
+  if (s.provider === "slack" && s.identity_mapped === false) return "Not linked";
+  const { label } = cardView(s);
+  if (label === "Waiting for approval" || label === "Choose a site") return label;
+  // The server refuses a read with no allowed source. Web search has no source list.
+  return s.provider !== "web_search" && s.sources === 0 ? "No sources" : null;
+}
+
 /** Which providers this person could read in a consultant run right now: switched on,
- * connected, and at least one operation allowed. Web search also needs a per-run query
+ * connected, not waiting for a link, approval, site or source, and at least one operation allowed. Web search also needs a per-run query
  * approval, so it is offered here but only sent with an approved query. */
 export function liveAvailability(s: IntegrationsStatus): Partial<Record<Provider, boolean>> {
   const out: Partial<Record<Provider, boolean>> = {};
   for (const p of PROVIDERS) {
     const st = s.providers[p];
-    out[p] = Boolean(st && st.state === "connected" && Object.values(st.operations).some(Boolean));
+    out[p] = Boolean(st && st.state === "connected" && !waitingFor(st) && Object.values(st.operations).some(Boolean));
   }
   return out;
 }

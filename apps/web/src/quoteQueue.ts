@@ -40,16 +40,18 @@ export function composerKey(
   return busy ? "queue" : "ask"; // as in the prototype: Enter during an answer queues the question
 }
 
-/** The next question to ask in ``conversationId`` and the queue without it, when it is free. */
+/** The next question to ask in ``conversationId`` and the queue without it, when it is free.
+ * With ``sourceMissing`` only a dashboard question, which needs no chosen source, can go. */
 export function nextQueued(
   queue: readonly Queued[],
   conversationId: string | null,
   busy: boolean,
+  sourceMissing = false,
 ): { next: Queued; rest: Queued[] } | null {
   if (busy || conversationId === null) return null;
   const index = queue.findIndex((q) => q.conversationId === conversationId);
   const next = queue[index];
-  if (next === undefined) return null;
+  if (next === undefined || (sourceMissing && !next.dashboard)) return null;
   return { next, rest: queue.filter((_, i) => i !== index) };
 }
 

@@ -42,6 +42,15 @@ test("queued questions are asked in order, one chat at a time, only when it is f
   assert.deepEqual(withoutChat(queue, "a").map((x) => x.id), ["2"]);
 });
 
+test("a queued question waits while the Consultant has no usable source", () => {
+  const plain: Queued = { id: "1", conversationId: "a", question: "q", quote: null };
+  const june = { start: "2026-06-01", end: "2026-06-30", label: "June 2026" };
+  const view = { period: june, comparison: null, region: null, currency: "USD", source: "s" };
+  assert.equal(nextQueued([plain], "a", false, true), null);
+  assert.equal(nextQueued([plain], "a", false, false)?.next.id, "1");
+  assert.equal(nextQueued([{ ...plain, dashboard: view }], "a", false, true)?.next.id, "1");
+});
+
 test("a turn keeps the text it quoted", () => {
   const state = chatReducer(INITIAL_CHAT, {
     type: "ask",

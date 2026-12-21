@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import calendar
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
@@ -51,11 +52,23 @@ def month_of(day: date) -> Window:
     return Window(day.replace(day=1), day.replace(day=last))
 
 
+def covered_from(base: date | None, uploads: Iterable[Window]) -> date | None:
+    """The first covered day. The base data covers whole months, so its first order's month
+    counts from day 1. A verified uploaded file moves that back to its own stated start,
+    which may be mid-month, when no gap lies between them (``covered_until`` for the end)."""
+
+    start = base.replace(day=1) if base else None
+    for period in sorted(uploads, key=lambda p: p.end, reverse=True):
+        if start is None or period.start < start <= period.end + DAY:
+            start = period.start
+    return start
+
+
 def covered_months(first: date, last: date) -> list[Window]:
     """The calendar months the data covers in full, latest first."""
 
     found, month = [], month_of(last)
-    while month.start >= first.replace(day=1):
+    while month.start >= first:
         if month.end <= last:
             found.append(month)
         month = month_of(month.start - DAY)
