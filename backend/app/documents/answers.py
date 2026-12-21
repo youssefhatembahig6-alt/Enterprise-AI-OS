@@ -202,6 +202,39 @@ def significant_terms(text_: str) -> set[str]:
     }
 
 
+# A retrieval hit can be on topic while the quoted sentence answers a
+# different question. Do not count a shared year, a title or filler as support.
+_INTENTS = (
+    (r"deadlines?", r"deadline|due (?:by|on|date)|no later than|must .* by"),
+    (r"risks?|threats?", r"risk|exposure|threat|vulnerab|uncertain"),
+    (r"less active|inactive|declining activity", r"inactiv|declin|less active|last order|churn"),
+    (r"financial (?:position|health)", r"balance sheet|assets|liabilities|liquidity|cash flow"),
+    (r"bottlenecks?", r"bottleneck|block|constraint|delay"),
+    (r"delayed|behind schedule", r"delay|behind schedule|overdue|slip"),
+    (r"priorities", r"priorit|objective|goal"),
+    (r"cfo", r"chief financial officer|cfo"),
+    (r"wfh|work from home|من البيت", r"remote|home|عن بعد|المنزل"),
+)
+_GENERIC_QUESTION_TERMS = significant_terms(
+    "company important current please give tell show biggest information data"
+)
+
+
+def addresses_question(question: str, sentence: dict[str, Any]) -> bool:
+    """Require evidence of the requested topic in the answer or its exact span."""
+    answer = f"{sentence['text']} {sentence.get('quote', '')}"
+    words = {w for w in significant_terms(question) - _GENERIC_QUESTION_TERMS if not w.isdigit()}
+    for part in question_parts(question) or [question]:
+        requested = [a for q, a in _INTENTS if re.search(rf"\b(?:{q})\b", part, re.I)]
+        if requested:
+            if any(re.search(a, answer, re.I) for a in requested):
+                return True
+            continue
+        if words & significant_terms(part) & significant_terms(answer):
+            return True
+    return False
+
+
 def lexical_keep(question: str, passage: str) -> bool:
     return bool(significant_terms(question) & significant_terms(passage))
 
@@ -2960,6 +2993,14 @@ class DocumentAnswerWorkflow(ReportWorkflow):
                     held.append({**checked, "order": index})
                     continue
                 verified.append({**checked, "order": index})
+        if self.kind == "documents":
+            for candidates in (verified, worked, held):
+                for candidate in candidates.copy():
+                    if not addresses_question(state["question"], candidate):
+                        candidates.remove(candidate)
+                        feedback.append(
+                            f"sentence {candidate['order']}: does not answer the question"
+                        )
         if worked:
             self._stat(state, "worked_out", len(worked))
         if held:
@@ -3216,6 +3257,8 @@ class DocumentAnswerWorkflow(ReportWorkflow):
             if mode != "fake"
             else None,
         }
+        if self.kind == "documents":
+            verification["relevance"] = "question_matched"
         if mode == "fake":
             verification["inference_label"] = FAKE_LABEL
         # Sentences with no quote: what the documents checked do not state or confirm.

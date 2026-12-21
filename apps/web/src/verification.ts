@@ -136,6 +136,9 @@ export function isChecked(view: RunView): boolean {
   return (
     view.done?.outcome === "published" &&
     view.done.verification?.label !== CONSULTANT_LABEL &&
+    (view.done.verification?.label !== DOCUMENT_LABEL ||
+      (view.done.verification.quotes === "exact_spans_of_cited_versions" &&
+        view.done.verification.relevance === "question_matched")) &&
     verificationText(view.done)?.tone === "ok" &&
     !view.fakeLabel
   );

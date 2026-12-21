@@ -285,3 +285,21 @@ def fiscal_total(question: str, first: date, last: date) -> an.Plan | None:
         order=None,
         chart="table",
     )
+
+
+def month_extreme(question: str) -> str | None:
+    """Only infer net sales for an unqualified performance ranking."""
+    text = question.casefold()
+    match = re.search(r"\b(best|strongest|highest|worst|weakest|lowest)\b", text)
+    if not match or not re.search(r"\bmonths?\b", text):
+        return None
+    rest = re.sub(
+        r"\b(?:what|which|when|was|is|were|our|we|had|the|a|for|of|with|did|have|in|"
+        r"best|worst|strongest|weakest|highest|lowest|performing|performance|"
+        r"months?|sales|revenue|net|show|me|please|by|all|time|ever)\b",
+        "",
+        text,
+    )
+    if re.search(r"\w", rest):
+        return None
+    return "asc" if match[1] in ("worst", "weakest", "lowest") else "desc"

@@ -307,6 +307,8 @@ def _company_handler(text: str, order: OrderRequest) -> tuple[Handler, str] | No
         # "Our gross margin on X in 2025": a figure the sales data cannot give (no costs);
         # the report says so instead of a document search that finds nothing.
         return "report", "margin_figures"
+    if snapshot.month_extreme(text):
+        return "report", "sales_data_terms"
     if snapshot.TERRITORY.fullmatch(text.strip()):
         return "report", "sales_data_terms"
     if (snapshot.receivables(text) or snapshot.limitation(text)) and not (
@@ -412,7 +414,9 @@ def is_settled(question: str) -> bool:
         return True
     if route.route == "report" and needs_other_source(question):
         return True  # keep both sources together through routing
-    if route.reason == "sales_data_terms" and snapshot.receivables(question):
+    if route.reason == "sales_data_terms" and (
+        snapshot.receivables(question) or snapshot.month_extreme(question)
+    ):
         return True
     periods = extract_periods(question)
     if route.route != "report" or len(periods) != 1 or unsupported_reason(question):

@@ -101,6 +101,8 @@ export interface Verification {
   inference_label?: string;
   /** Documents: sentences without a quote, which say what the documents do not state. */
   uncited_sentences?: number;
+  relevance?: string;
+  quotes?: string;
   /** M8 general replies: the served chat model that produced it (gateway mode). */
   model?: { name: string | null; revision: string | null };
   checker: null | {

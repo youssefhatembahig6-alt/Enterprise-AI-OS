@@ -81,3 +81,26 @@ def test_claim_cannot_credit_a_different_report() -> None:
     line = "Sales were USD 100."
     p = source(line, title="Order register")
     assert _quote_problem("According to the sales report, sales were USD 100.", "Sales?", line, p)
+
+
+def test_unrelated_verbatim_quote_is_not_checked() -> None:
+    from tests.unit.test_worked_answers import run_verify, source
+
+    for question, line in [
+        ("What is our financial position?", "The vacancy has no closing date."),
+        ("Which deadlines are approaching?", "Every head boy. Economic force she important land."),
+        ("Which customers are less active?", "Customer addresses are stored in the CRM."),
+        ("What are our financial risks?", "Our financial team approved the travel budget."),
+    ]:
+        texts, _, _ = run_verify(
+            question, [{"text": line, "quote": line, "cites": ["s1"]}], source(line)
+        )
+        assert not texts
+
+
+def test_month_extremes_go_to_sales() -> None:
+    from app.chat.routing import route_chat
+
+    for q in ["What was our best-performing month?", "Worst month?", "Which month was strongest?"]:
+        assert route_chat(q, None).route == "report"
+    assert route_chat("Which month was best for hiring?", None).route != "report"

@@ -514,6 +514,24 @@ class ReportWorkflow:
 
     def _snapshot_route(self, state: RunState, reference: date) -> dict[str, Any] | None:
         question = state["question"]
+        if direction := snapshot.month_extreme(question):
+            first = state["dataset"].get("first_date")
+            if not first or not self.deps.executor:
+                return {"terminal": self._abstain(AbstentionCode.NO_ACCESSIBLE_DATA, "no_sales")}
+            return self._direct_plan(
+                state,
+                an.Plan(
+                    measures=("net_sales",),
+                    dims=("month",),
+                    periods=(day_period(first, reference),),
+                    filters=(),
+                    statuses=("FULFILLED",),
+                    source="orders",
+                    top=1,
+                    order="asc" if direction == "asc" else "desc",
+                    chart="table",
+                ),
+            )
         if snapshot.FAMILY_RANK.search(question):
             return {
                 "terminal": self._abstain(
@@ -1942,6 +1960,7 @@ class ReportWorkflow:
         groups, totals, found = data["groups"], data["totals"], state["facts"]
         if (
             planned.uncovered
+            or snapshot.month_extreme(state["question"])
             or snapshot.FISCAL.search(state["question"])
             or any(f.kind == "customer_names" for f in found)
             or planned.invoice_snapshot
