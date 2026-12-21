@@ -29,6 +29,7 @@ import { BreakdownPanel, InsightPanel, Metrics, TopPanel } from "./parts";
 import { SalesChart } from "./SalesChart";
 
 export function DashboardPanel({
+  refreshedAt,
   token,
   filters,
   onFilters,
@@ -40,6 +41,7 @@ export function DashboardPanel({
   onSessionEnded,
   picker,
 }: {
+  refreshedAt?: string;
   token: string;
   filters: Filters;
   onFilters: (f: Filters) => void;
@@ -91,7 +93,7 @@ export function DashboardPanel({
       },
     );
     return () => controller.abort();
-  }, [token, filters, tries, onProblem]);
+  }, [token, filters, tries, onProblem, refreshedAt]);
 
   const scope = data?.scope ?? null;
   const shown = useMemo(() => (scope ? shownFilters(scope) : filters), [scope, filters]);

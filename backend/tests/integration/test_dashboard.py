@@ -824,3 +824,96 @@ def test_migration_0040_publishes_nothing_and_round_trips() -> None:
         assert exists(harness) is False
         migrate(harness, "0040_dashboard_publications")
         assert exists(harness) is True
+
+
+def test_live_dashboard_follows_data_and_permissions(
+    client: TestClient, sales_db: DbHarness
+) -> None:
+    from app.reporting.board_publish import Refused, publish, revoke
+
+    service = client.app.state.dashboard  # type: ignore[attr-defined]
+    tenant = sales_db.foundation.tenants["niletech"]
+    source = tenant.users["finance-reader"].id
+    recipient = tenant.users["sales-admin"].id
+    headers = auth(login(client, sales_db, "niletech/sales-admin"))
+
+    def share() -> None:
+        publish(
+            sales_db.owner_engine,
+            service._app,
+            service._executor,
+            tenant.id,
+            source,
+            recipient,
+            "sales",
+            apply=True,
+            live=True,
+        )
+
+    def amount() -> Decimal | None:
+        response = client.get("/api/v1/dashboard/views", headers=headers)
+        assert response.status_code == 200 and not response.json()["sales"]
+        for section in response.json()["sections"]:
+            if section["title"] == "Monthly sales":
+                assert section["shared_live"] and section["published_at"] is None
+                assert section["sources"] == ["Sales orders"]
+                return Decimal(section["metrics"]["Net sales"])
+        return None
+
+    share()
+    original = amount()
+    assert original
+    audit = _one(
+        sales_db,
+        "SELECT user_id,details FROM audit_events WHERE action='dashboard.publish' "
+        "ORDER BY occurred_at DESC LIMIT 1",
+    )
+    assert (
+        audit.user_id is None
+        and audit.details["source"] == str(source)
+        and audit.details["operator"]
+    )
+    _run(sales_db, "UPDATE dashboard_publications SET published_at=now()-interval '31 days'")
+    _upload(
+        client, sales_db, "unrelated.txt", "An ordinary HR memo without financial records.", "hr"
+    )
+    assert amount() == original
+    _run(
+        sales_db,
+        "INSERT INTO sales_orders (tenant_id,id,order_number,customer_id,order_date,region,"
+        "status,subtotal,tax,total,currency) SELECT tenant_id,gen_random_uuid(),'LIVE-1',customer_id,"
+        "(SELECT max(order_date) FROM sales_orders),region,'FULFILLED',10,0,10,'USD' "
+        "FROM sales_orders LIMIT 1",
+    )
+    try:
+        assert amount() == original + 10
+    finally:
+        _run(sales_db, "DELETE FROM sales_orders WHERE order_number='LIVE-1'")
+    assert amount() == original
+    doc = _upload(client, sales_db, "sales-memo.txt", "Sales team meeting notes.", "sales")
+    _run(
+        sales_db,
+        "INSERT INTO resource_grants (tenant_id,resource_id,user_id,effect,action) "
+        "VALUES (:t,:d,:u,'deny','resource.read')",
+        t=tenant.id,
+        d=doc,
+        u=recipient,
+    )
+    assert amount() is None
+    with pytest.raises(Refused, match="Explicit denial"):
+        share()
+    _run(
+        sales_db,
+        "DELETE FROM resource_grants WHERE resource_id=:d AND user_id=:u",
+        d=doc,
+        u=recipient,
+    )
+    assert amount() == original
+    _run(sales_db, "UPDATE users SET country='AE' WHERE id=:u", u=source)
+    try:
+        assert amount() is None
+    finally:
+        _run(sales_db, "UPDATE users SET country='EG' WHERE id=:u", u=source)
+    assert amount() == original
+    assert revoke(sales_db.owner_engine, tenant.id, recipient, "sales") == 1
+    assert amount() is None

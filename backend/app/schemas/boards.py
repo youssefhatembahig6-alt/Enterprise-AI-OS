@@ -31,6 +31,7 @@ class BoardSection(StrictModel):
     sources: list[str]
     currency: str | None = None
     published_at: datetime | None = None
+    shared_live: bool = False
     # Numeric columns that can be plotted. The first column always labels the row.
     chart: list[int] = Field(default_factory=list)
 

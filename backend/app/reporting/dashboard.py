@@ -38,6 +38,7 @@ from app.reporting.analysis import show_value
 from app.reporting.board_access import account_sections
 from app.reporting.board_documents import department_sections, readable
 from app.reporting.board_ledger import ledger_sections
+from app.reporting.board_publish import live_sections
 from app.reporting.contracts import ReportProfile
 from app.reporting.dashboard_scope import Window
 from app.reporting.executor import FixedQuery, QueryError, QueryResult, ReportExecutor, Select
@@ -392,6 +393,10 @@ class SalesDashboardService:
                 reason="eligible" if result else "no_eligible_summaries",
                 details={"sources": len(docs)},
             )
+        try:
+            result.extend(live_sections(self._app, self._executor, ctx.tenant_id, ctx.user_id))
+        except QueryError as exc:
+            raise DashboardUnavailable(exc.code) from exc
         return result
 
     def boards(self, ctx: AccessContext) -> BoardCatalog:

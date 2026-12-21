@@ -1,4 +1,4 @@
-import { available, initialBoard, sectionsFor, type Catalog, type Section } from "../src/dashboard/boards.js";
+import { available, initialBoard, reportKey, sectionsFor, type Catalog, type Section } from "../src/dashboard/boards.js";
 import { salesArabic } from "../src/salesLocale.js";
 // The Sales overview page: formatting, chart geometry, filters and the scoped chat question.
 import assert from "node:assert/strict";
@@ -176,4 +176,13 @@ test("new department boards, administration and published summaries", () => {
   assert.equal(initialBoard(data, "customer-support"), "support");
   assert.equal(initialBoard(data, "legal"), "sales");
   assert.equal(sectionsFor(data, "sales")[0]?.title, "Monthly sales");
+});
+
+test("direct, live shared and dated reports in the same period remain selectable", () => {
+  const base: Section = { board: "hr", title: "Workforce", period: "2026-06-30", currency: null,
+    note: "", metrics: {}, columns: [], rows: [], chart: [], sources: [] };
+  const options = [base, { ...base, shared_live: true }, { ...base, published_at: "2026-12-20T00:00:00Z" }];
+  for (const item of options) {
+    assert.equal(options.find(s => reportKey(s) === reportKey(item)), item);
+  }
 });

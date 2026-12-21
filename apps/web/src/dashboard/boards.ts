@@ -16,6 +16,7 @@ export interface Section {
   period: string;
   note: string;
   currency: string | null;
+  shared_live?: boolean;
   published_at?: string | null;
   metrics: Record<string, string>;
   columns: string[];
@@ -50,4 +51,9 @@ export function sectionsFor(data: Catalog, board: Board) {
   const priority = ["Business performance", "Strategic priorities", "Riyadh expansion", "Order fulfillment", "Office staffing"];
   if (board === "executive" || board === "operations") items.sort((a,b) => priority.indexOf(a.title) - priority.indexOf(b.title));
   return items;
+}
+
+// A period can have both an independently readable report and an owner share.
+export function reportKey(s: Section) {
+  return JSON.stringify([s.board, s.title, s.period, s.currency, s.shared_live ?? false, s.published_at ?? null]);
 }
