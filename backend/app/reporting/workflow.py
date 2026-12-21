@@ -694,7 +694,7 @@ class ReportWorkflow:
         """Whether a dashboard question about customers meets orders that name none (uploaded
         files keep them under one placeholder, which is never reported as a customer)."""
 
-        if "customers" not in planned.measures and "customer" not in planned.dims:
+        if "customers" not in planned.measures:
             return False
         sql = validate_sql(an.customer_names_sql(planned))
         return int(self._query(state, sql.deparsed).rows[0][1] or 0) > 0
@@ -1761,7 +1761,7 @@ class ReportWorkflow:
             span_days = (planned.periods[0].end - planned.periods[0].start).days + 1
             extra.append(an.empty_days_fact(planned, empty, span_days))
         found[:0] = extra
-        if "customer_names" in planned.extras:
+        if "customer_names" in planned.extras or "customer" in planned.dims:
             names_sql = validate_sql(an.customer_names_sql(planned))
             try:
                 names = self._query(state, names_sql.deparsed)
@@ -1773,7 +1773,10 @@ class ReportWorkflow:
             if isinstance(evidence, dict) and "terminal" in evidence:
                 return evidence
             saved.append(evidence)
-            found.insert(0, an.customer_names_fact(planned, names.rows[0], len(saved) - 1))
+            if names.rows[0][1] or "customer_names" in planned.extras:
+                found.insert(
+                    0, an.customer_names_fact(planned, names.rows[0], len(saved) - 1, currency)
+                )
         return {
             "groups": groups,
             "totals": total,
@@ -1888,6 +1891,7 @@ class ReportWorkflow:
         if (
             planned.uncovered
             or snapshot.FISCAL.search(state["question"])
+            or any(f.kind == "customer_names" for f in found)
             or planned.invoice_snapshot
             or state.get("zero")
             or state.get("total_ask") is not None

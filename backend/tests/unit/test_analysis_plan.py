@@ -584,3 +584,15 @@ def test_top_products_with_nested_names_and_their_combined_share() -> None:
     assert an.check_summary(swapped, p, groups, totals, found)[0] != []
     wrong, _ = an.check_summary(["Platform 2 sold 35.50."], p, groups, totals, found)
     assert any("not the figure of Platform 2" in w for w in wrong), wrong
+
+
+def test_customer_ranking_keeps_unnamed_sales_only_in_totals() -> None:
+    p = plan({**TREND, "group_by": ["customer"], "measures": ["net_sales"], "top": 2})
+    grouped, totals = an.compile_sql(p)
+    for sql in (grouped, totals, an.customer_names_sql(p)):
+        validate_sql(sql)
+    assert "c.name <> 'Uploaded file'" in grouped.split("GROUP BY")[0]
+    assert "Uploaded file" not in totals
+    assert "placeholder_amount" in an.customer_names_sql(p)
+    fact = an.customer_names_fact(p, [5, 2, 3, Decimal("1234.56")], 2, "USD")
+    assert "USD 1,234.56" in fact.english and fact.required

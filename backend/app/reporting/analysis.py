@@ -1217,6 +1217,8 @@ def _rollup_sql(plan: Plan) -> tuple[str, str]:
         return totals, totals
     selects = [f"{_dim_sql(plan, d)} AS {d}" for d in keys] + measures
     grouped = f"{head}{', '.join(selects)} FROM {outer}"
+    if "customer" in keys and plan.top and not ordered_by_derived(plan):
+        grouped += f" WHERE c.name <> {_literal(PLACEHOLDER_CUSTOMER)}"
     grouped += f" GROUP BY {', '.join(str(i + 1) for i in range(len(keys)))}"
     return grouped, totals
 
@@ -1275,6 +1277,8 @@ def compile_sql(plan: Plan) -> tuple[str, str]:
             return each, totals
     selects = [f"{_dim_sql(plan, d)} AS {d}" for d in keys] + measures
     grouped = f"SELECT {', '.join(selects)} FROM {source} WHERE {where}"  # noqa: S608
+    if "customer" in keys and plan.top and not ordered_by_derived(plan):
+        grouped += f" AND c.name <> {_literal(PLACEHOLDER_CUSTOMER)}"
     grouped += f" GROUP BY {', '.join(str(i + 1) for i in range(len(keys)))}"
     if plan.top and not ordered_by_derived(plan):
         first = DERIVED[plan.measures[0]][0] if plan.measures[0] in DERIVED else plan.measures[0]
@@ -1398,8 +1402,12 @@ def read_groups(
         rows = rows or [zeros]
     totals = dict(zip(plan.queried(), (_decimal(v) for v in total_rows[0]), strict=True))
     nothing = not keys and all(not v for v in total_rows[0])  # an ungrouped total of no order
-    if not zero_ok and (
-        not rows or nothing or (not keys and totals.get("orders", Decimal(1)) == 0)
+    # A top list may be empty even when the totals include unnamed orders.
+    unnamed_only = "customer" in keys and plan.top and any(total_rows[0])
+    if (
+        not zero_ok
+        and not unnamed_only
+        and (not rows or nothing or (not keys and totals.get("orders", Decimal(1)) == 0))
     ):
         raise ResultRejected("no_matching_rows")
     groups: list[Group] = []
@@ -1427,6 +1435,10 @@ def read_groups(
         for key in plan.queried():
             if additive(plan, key) and sum(g.values[key] for g in groups) != totals[key]:
                 raise ResultRejected("groups_do_not_add_up")
+    if "customer" in keys:
+        # Unbounded queries must reconcile before removing unnamed groups.
+        index = keys.index("customer")
+        groups = [g for g in groups if g.keys[index] != PLACEHOLDER_CUSTOMER]
     if "dependent_rank" in plan.extras:
         _add_ranks(plan, groups)
     if ordered_by_derived(plan):
@@ -1710,6 +1722,8 @@ def facts(
     Groups left out of the rankings (no region recorded, a zero denominator) keep their
     table rows, so the sentences about the others are cited past them."""
 
+    if not groups and "customer" in plan.group_dims:
+        return []
     found = _facts(plan, groups, totals, currency)
     if plan.invoice_snapshot:
         en, ar = plan.invoice_scope()
@@ -3622,17 +3636,22 @@ def customer_names_sql(plan: Plan) -> str:
     if " reporting.sales_customers c " not in f"{source} ":
         source += " JOIN reporting.sales_customers c ON c.id = o.customer_id"
     placeholder = _literal(PLACEHOLDER_CUSTOMER)
+    amount = {"lines": "l.line_total", "invoices": "i.amount"}.get(plan.source, "o.subtotal")
+    if plan.measures[0] == "gross_sales":
+        amount = "o.total"
     return (
         f"SELECT count(DISTINCT o.id) AS orders,"  # noqa: S608 - catalogue parts and _literal
         f" count(DISTINCT o.id) FILTER (WHERE c.name = {placeholder}) AS placeholder_orders,"
-        f" count(DISTINCT c.id) FILTER (WHERE c.name <> {placeholder}) AS named_customers"
+        f" count(DISTINCT c.id) FILTER (WHERE c.name <> {placeholder}) AS named_customers,"
+        f" sum({amount}) FILTER (WHERE c.name = {placeholder}) AS placeholder_amount"
         f" FROM {source} WHERE {_where(plan)}"
     )
 
 
-def customer_names_fact(plan: Plan, row: Sequence[Any], evidence_index: int) -> Fact:
+def customer_names_fact(plan: Plan, row: Sequence[Any], evidence_index: int, currency: str) -> Fact:
     orders, placeholder, named = (Decimal(str(v or 0)) for v in row[:3])
     where = plan.whole.label
+    amount = _decimal(row[3])
     if placeholder == 0:
         english = (
             f"Customer names: all {int(orders):,} orders in {where} name an actual customer "
@@ -3643,32 +3662,28 @@ def customer_names_fact(plan: Plan, row: Sequence[Any], evidence_index: int) -> 
             f"عميل فعلي ({_bdi(f'{int(named):,}')} عميل)، لذلك يتوفر تقسيم حسب العميل."
         )
     else:
-        rest = orders - placeholder
+        value = display("money", amount, currency)
+        basis = "Invoiced amount" if plan.source == "invoices" else "Net sales"
+        if plan.measures[0] == "gross_sales":
+            basis = "Gross sales"
         english = (
-            f"Customer names: {int(placeholder):,} of the {int(orders):,} orders in {where} are "
-            f"recorded under the placeholder customer “{PLACEHOLDER_CUSTOMER}”, which "
-            "is an unknown customer, not an actual name"
+            f"{basis} without a customer name: {value} across {int(placeholder):,} "
+            f"of {int(orders):,} orders in {where}. These sales are included in the total. "
             + (
-                ", so a month-by-month breakdown by named customer is not available for them."
-                if rest == 0
-                else f"; only the other {int(rest):,} orders name actual customers "
-                f"({int(named):,}), so a breakdown by named customer covers only those."
+                f"Only the {int(named):,} named customers can be ranked."
+                if named
+                else "No named customers can be ranked."
             )
         )
         arabic = (
-            f"أسماء العملاء: {_bdi(f'{int(placeholder):,}')} من {_bdi(f'{int(orders):,}')} طلبًا "
-            f"في {_bdi(where)} مسجلة باسم العميل البديل «{PLACEHOLDER_CUSTOMER}»، وهو عميل غير "
-            "معروف وليس اسمًا فعليًا"
-            + (
-                "، لذلك لا يتوفر تقسيم شهري حسب العملاء المسمّين لهذه الطلبات."
-                if rest == 0
-                else f"؛ وتحمل الطلبات الأخرى ({_bdi(f'{int(rest):,}')}) أسماء عملاء فعليين."
-            )
+            f"المبلغ بلا اسم عميل: {_bdi(value)} ضمن الإجمالي. "
+            f"عدد الطلبات بلا اسم عميل: {int(placeholder):,} من {int(orders):,}. "
+            f"عدد العملاء المسمّين: {int(named):,}."
         )
     return Fact(
         english,
         arabic,
-        (orders, placeholder, named, orders - placeholder),
+        (orders, placeholder, named, orders - placeholder, amount),
         (),
         (where,),
         (),
