@@ -570,6 +570,20 @@ def test_a_question_about_what_happens_stays_factual(question: str) -> None:
     assert frame.factual and not draft.options and draft.preferred is None
 
 
+def test_a_name_already_in_arabic_is_not_translated_again() -> None:
+    """The real model turned the typed label for construction into an unrelated sentence."""
+
+    frame, draft = weigh(STEP, assumptions=typed(("البناء", "700000"), ("Racking", "210000")))
+    lead = render.headline(draft.decision, "ar")
+    assert "«البناء»" in lead
+    templates = {"recommendation/text": lead}
+    assert briefs.translatable_names(draft, frame, templates) == ["Racking"]
+    assert (
+        "«البناء»"
+        in briefs.arabic_table(templates, {"Racking": "الأرفف"}, {})["recommendation/text"]
+    )
+
+
 DISCOUNT = "Should we offer a 15% discount on a one-year contract or run a campaign?"
 
 

@@ -31,6 +31,7 @@ from app.consultant.intent import FACT_OPERATIONS
 from app.consultant.judge import Judgment
 from app.consultant.schemas import Brief
 from app.consultant.understand import MONEY, Frame
+from app.consultant.words import ARABIC
 
 
 class BriefInconsistent(ValueError):
@@ -529,7 +530,8 @@ def clarify_brief(frame: Frame, question: str, as_of: str, language: str) -> dic
 
 
 def translatable_names(draft: Draft, frame: Frame, templates: dict[str, str]) -> list[str]:
-    """The employee's names that appear in the Arabic sentences, to translate (only)."""
+    """The employee's names that appear in the Arabic sentences, to translate (only). A name
+    they wrote in Arabic stays as it is."""
 
     seen: dict[str, None] = {}
     for o in draft.options:
@@ -540,7 +542,7 @@ def translatable_names(draft: Draft, frame: Frame, templates: dict[str, str]) ->
         for n in render.names_in(t):
             seen.setdefault(n, None)
     fixed = {en for en, _ in render.BUDGET_LABELS.values()}
-    return [n for n in seen if n not in fixed]
+    return [n for n in seen if n not in fixed and not ARABIC.search(n)]
 
 
 __all__ = [

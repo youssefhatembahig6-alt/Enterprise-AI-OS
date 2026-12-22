@@ -17,7 +17,7 @@ from decimal import Decimal
 from typing import Literal
 
 from app.consultant.calc import dec
-from app.consultant.words import bare, cue, plain
+from app.consultant.words import ARABIC, bare, cue, plain
 
 Role = Literal["cost", "part", "unclear", "other"]
 
@@ -197,7 +197,6 @@ _GENERIC = frozenset(
 _CUT = re.compile(
     r"\b(?:from|of|for|in|on|by|after|at|per|before|with|to|over|during|this|next|last)\b|[(,\d]"
 )
-_ARABIC = re.compile(r"[\u0600-\u06ff]")
 
 
 def is_income(label: str) -> bool:
@@ -205,7 +204,7 @@ def is_income(label: str) -> bool:
     revenue" is, "sales office fit-out" and "loan repayment" are not."""
 
     words = [w for w in re.findall(r"[^\W\d_]+|[(,\d]", plain(label)) if w]
-    if _ARABIC.search(label):  # what it is about comes first
+    if ARABIC.search(label):  # what it is about comes first
         named = [bare(w) for w in words if bare(w) not in _GENERIC]
         return bool(named and _INCOME.fullmatch(named[0]))
     pieces = [p.split() for p in _CUT.split(plain(label))]
@@ -366,7 +365,7 @@ def _after(text: str) -> tuple[str, bool]:
     way = bool(goes and goes.group("way")) or bool(inside)
     rest = inside.group("in") if inside else text[goes.end() :] if goes else text
     rest = rest.strip()
-    if _ARABIC.match(rest) and re.match(r"(?:لل|ل|على |في |من [أا]جل )\w", rest):
+    if ARABIC.match(rest) and re.match(r"(?:لل|ل|على |في |من [أا]جل )\w", rest):
         rest, way = re.sub(r"^(?:لل|ل(?=\w{3})|على |في |من [أا]جل )", "", rest), True
     if end := _NP_END.search(rest):
         rest = rest[: end.start()] if end.start() or not way else rest

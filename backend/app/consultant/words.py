@@ -11,6 +11,8 @@ _ONE_SPELLING = str.maketrans(
 )  # fmt: skip
 _MARKS = re.compile("[\u064b-\u0652\u0640]")
 _WORD = re.compile(r"[^\W\d_]{2,}")
+# Any letter of the Arabic script.
+ARABIC = re.compile("[\u0600-\u06ff]")
 _ARABIC_PREFIX = re.compile(r"^(?:[وف]?(?:بال|كال|ال|لل)|[وفبلك](?=\w{3}))(?=\w{2})")
 
 
@@ -43,4 +45,4 @@ def leftover(text: str, known: frozenset[str]) -> set[str]:
     return {w for w in _WORD.findall(text) if w not in known and bare(w) not in known}
 
 
-__all__ = ["arabic", "bare", "cue", "leftover", "plain"]
+__all__ = ["ARABIC", "arabic", "bare", "cue", "leftover", "plain"]
