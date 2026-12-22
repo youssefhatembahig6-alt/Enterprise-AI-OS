@@ -247,9 +247,8 @@ def _done_to(before: str) -> bool | None:
     stand in between in Arabic ("اعد المقاول الخطتين")."""
 
     if m := re.search(rf"^(.*?)(?:{_WITHOUT.pattern})$", before):
-        return not m[1].strip() or bool(
-            re.search(rf"{_NOT.pattern}|\bno\b", m[1])
-        )  # "without both we lose the grant"
+        # "Without both we lose the grant", "there is no opening without both"
+        return not m[1].strip() or bool(re.search(rf"{_NOT.pattern}|\bno\b", m[1]))
     m = re.search(rf"([\w']+)(?: {_WITH})?$", before)
     if not m:
         return None
@@ -273,11 +272,11 @@ def _done_to(before: str) -> bool | None:
 def _follows(between: str) -> bool:
     """Whether one plan needs, enables or follows the other: "the roof plan ... the walls plan"."""
 
-    if m := _WITHOUT.search(between):
+    if _WITHOUT.search(between):
         alone = re.search(
             r"\b(?:can|could|may|works?|even|well|fine)\b|(?<!\w)[يت](?:مكن|عمل)", between
         )
-        return bool(_NOT.search(between) or "only" in between or not alone) and bool(m)
+        return bool(_NOT.search(between) or "only" in between or not alone)
     if _NEXT.search(between):
         return True
     if _APART.search(between) or _NOT.search(between):
