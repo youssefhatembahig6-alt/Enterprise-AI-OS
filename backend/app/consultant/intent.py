@@ -21,7 +21,6 @@ from dataclasses import dataclass, field
 from typing import Literal, get_args
 
 from app.consultant import asked, dates
-from app.consultant.amounts import MONEY
 from app.consultant.words import arabic as _ar
 from app.consultant.words import cue as _cue
 from app.consultant.words import plain
@@ -470,21 +469,22 @@ _BETWEEN = re.compile(
 )
 
 
-def _step(main: str, text: str) -> re.Match[str] | None:
-    """The step that ``main``, the first question of ``text``, asks about."""
+def _step(main: str, costed: bool) -> re.Match[str] | None:
+    """The step that ``main``, the first question, asks about."""
 
-    return _STEP.search(main) or (_COSTED_STEP.search(main) if MONEY.search(text) else None)
+    return _STEP.search(main) or (_COSTED_STEP.search(main) if costed else None)
 
 
-def read_options(text: str) -> list[str]:
+def read_options(text: str, costed: bool = False) -> list[str]:
     """The competing options the question itself names, or none. A reason, a trailing
-    request, an amount, a date or an assumption is not an option."""
+    request, an amount, a date or an assumption is not an option. ``costed``: the employee
+    gave a cost, in the text or beside it."""
 
     main = main_question(text)
     if m := _BETWEEN.search(main):
         found = [" ".join(_REQUEST.sub("", _REASON.sub(" ", m.group(g))).split()) for g in "ab"]
         return distinct(_shared_noun(found)) if all(_is_option(p) for p in found) else []
-    if m := _step(main, text):
+    if m := _step(main, costed):
         if parts := _split(m.group("body")):
             return distinct(parts)
         return []
@@ -834,16 +834,17 @@ def read_intent(
     *,
     given: int = 0,
     priced: bool = False,
+    costed: bool = False,
     own: tuple[str, ...] = (),
 ) -> Intent:
     """``kind``: the business category. ``options``: those the question names. ``given``:
     how many options the employee typed separately. ``priced``: a figure of money, or a
-    percentage change, was supplied for this question. ``own``: the company's name, which
-    never names a part of it."""
+    percentage change, was supplied for this question. ``costed``: one of them is a cost.
+    ``own``: the company's name, which never names a part of it."""
 
     main, text = main_question(question), " ".join(question.split())
     low_main, low = plain(main), plain(text)
-    step = bool(_step(main, text) or _STEP_AR.search(low_main))
+    step = bool(_step(main, costed) or _STEP_AR.search(low_main))
     operation, clear = _operation(low_main, low, kind, max(len(options), given), step)
     if operation in FACT_OPERATIONS and (given or (priced and step)):
         operation = "scenario"

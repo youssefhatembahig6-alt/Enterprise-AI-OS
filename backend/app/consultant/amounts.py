@@ -370,7 +370,6 @@ def _after(text: str) -> tuple[str, bool]:
         rest, way = re.sub(r"^(?:لل|ل(?=\w{3})|على |في |من [أا]جل )", "", rest), True
     if end := _NP_END.search(rest):
         rest = rest[: end.start()] if end.start() or not way else rest
-    # "vans and trailers": two things of one amount.
     rest = " ".join(_WHEN.sub("", rest).strip(" -.!?؟").split())
     words = rest.split()
     while words and words[0].lower() in _ARTICLES | {"our", "its", "their", "this", "that"}:
@@ -549,7 +548,7 @@ _OPEN_COST = re.compile(
     r"(?!\w)",
     re.I,
 )
-_NOT_COSTS = cue(r"demand|market|benefits?|revenues?|sales|risks?|returns?|date|timing|date|when",
+_NOT_COSTS = cue(r"demand|market|benefits?|revenues?|sales|risks?|returns?|date|timing|when",
                  "الطلب", "السوق", "الايرادات", "المبيعات", "المخاطر")  # fmt: skip
 
 

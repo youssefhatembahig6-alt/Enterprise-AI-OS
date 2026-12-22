@@ -531,6 +531,27 @@ def test_a_step_that_comes_with_its_cost_is_a_decision(
         assert [o.feasibility for o in draft.options] == states
 
 
+def test_a_step_is_a_decision_when_its_costs_are_typed_beside_it() -> None:
+    """The same step, and the same costs in the form's own fields."""
+
+    parts = typed(("Construction", "700000"), ("Equipment", "210000"))
+    whole = typed(("Depot", "600000"), ("Site lease", "650000"))
+    for ask in ("Will", "Should"):
+        frame, step = weigh(f"{ask} we open the Aswan depot?", *PLANS, assumptions=parts)
+        assert (frame.operation, step.decision.action, step.options) == ("scenario", "replan", [])
+        choice = f"{ask} we open the Aswan depot or lease a site?"
+        _, unknown = weigh(choice, *PLANS, assumptions=parts)
+        assert [o.feasibility for o in unknown.options] == ["unknown", "unknown"]
+        assert unknown.preferred is None
+        _, costed = weigh(choice, *PLANS, assumptions=whole)
+        assert costed.preferred == "open the Aswan depot"
+    # Without a currency it is asked about, and money that is no cost makes no decision.
+    frame, _ = weigh("Will we open the Aswan depot for 700,000?")
+    assert "currency" in (clarification(frame) or "")
+    frame, _ = weigh("Will we open the Aswan depot? Expected revenue is EUR 900,000.")
+    assert frame.factual
+
+
 @pytest.mark.parametrize(
     "question",
     [

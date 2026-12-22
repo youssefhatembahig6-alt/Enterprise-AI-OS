@@ -310,7 +310,10 @@ def read_frame(
             replace(a, value=extra.overrides[a.id]) if a.id in extra.overrides else a
             for a in assumptions
         ]
-    alternatives = list(extra.alternatives) or intent.read_options(text)
+    costed = any(g.role != "other" for g in given) or any(
+        a.unit == "money" and a.role != "other" for a in assumptions
+    )
+    alternatives = list(extra.alternatives) or intent.read_options(text, costed)
     kind = _type(text)
 
     def meaning() -> intent.Intent:
@@ -320,6 +323,7 @@ def read_frame(
             alternatives,
             given=len(extra.alternatives),
             priced=any(a.unit == "money" or a.change is not None for a in assumptions),
+            costed=costed,
             own=(company,) if company else (),
         )
 
