@@ -25,7 +25,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from app.consultant import amounts, guard, render
+from app.consultant import amounts, calc, guard, render
 from app.consultant import authority as auth
 from app.consultant.decide import Draft, SalesFact, Stmt
 from app.consultant.evidence import Conflict, Item
@@ -33,7 +33,7 @@ from app.consultant.findings import shown_amounts
 from app.consultant.intent import FACT_OPERATIONS
 from app.consultant.judge import Judgment
 from app.consultant.schemas import Brief
-from app.consultant.understand import MONEY, Assumption, Frame
+from app.consultant.understand import MONEY, Assumption, Frame, parse_money
 from app.consultant.words import ARABIC
 
 
@@ -343,6 +343,15 @@ def _money_in(text: str) -> list[str]:
     return [" ".join(m.group(0).split()) for m in MONEY.finditer(text)]
 
 
+def _in_row(figure: calc.Input, row: str) -> bool:
+    """Whether the row of a document that a figure cites holds its amount. The currency of a
+    cost table is in its heading, so a row that names one must name the same."""
+
+    held = {calc.dec(n.replace(",", "")) for n in re.findall(r"\d[\d,]*(?:\.\d+)?", row)}
+    named = {currency for _, currency in map(parse_money, MONEY.finditer(row)) if currency}
+    return figure.value in held and (not named or figure.currency in named)
+
+
 def check_brief(  # noqa: PLR0915 - one pass over every decision-critical part
     brief: dict[str, Any],
     draft: Draft,
@@ -435,10 +444,14 @@ def check_brief(  # noqa: PLR0915 - one pass over every decision-critical part
                 problems.append("the preference's basis does not show it fits the budget")
     # Figures that contradict each other may be named, exactly as they were given or cited,
     # and never used to show that a cost fits or is saved.
-    given = {(a["id"], a["value"], a["currency"]) for a in brief.get("assumptions", [])}
+    given = {(a["id"], a["label"], a["value"], a["currency"]) for a in brief.get("assumptions", [])}
+    cited = {e["id"]: e for e in brief.get("evidence", [])}
     for figure in draft.disputed:
-        own = (figure.ref, str(figure.value), figure.currency)
-        if own not in given and figure.ref not in known:
+        own = (figure.ref, figure.label, str(figure.value), figure.currency)
+        source = cited.get(figure.ref or "")
+        # The employee's figures are listed as evidence too: being there shows nothing by itself.
+        yours = source is None or source["source_type"] == "user_assumption"
+        if (yours and own not in given) or (source and not _in_row(figure, source["quote"])):
             problems.append(f"{figure.money()} is not a figure that was given")
         if any(
             c.kind in ("remaining_budget", "savings") and figure in c.inputs

@@ -483,8 +483,9 @@ Shown = tuple[str, str]  # (the name of a figure or "", the amount)
 
 def clash(kind: str, whole: Shown, others: list[Shown]) -> Pair:
     """Why the figures given for one cost cannot all be right. ``kind``: other figures for
-    all of it, a part that is more than it, parts that do not all fit in it, or a cost that is
-    more than it and may be a part ("unsure")."""
+    all of it, a part that is more than it, parts that do not all fit in it, a cost that is more
+    than it and may be a part ("unsure"), or one that may be another figure for all of it
+    ("differ")."""
 
     total, total_ar = _figure(*whole)
     shown = [_figure(*o) for o in others]
@@ -506,6 +507,14 @@ def clash(kind: str, whole: Shown, others: list[Shown]) -> Pair:
             f"{names} {are} more than {total}: if {it} for the same cost, the figures contradict "
             "each other.",
             f"{names_ar} أكبر من {total_ar}: إذا كانت تخص التكلفة نفسها فالأرقام تتعارض مع بعضها.",
+        )
+    if kind == "differ":
+        one = len(others) == 1
+        return (
+            f"{names} {'is' if one else 'are'} not the same amount as {total}: if "
+            f"{'it is' if one else 'they are'} for the same cost, the figures contradict each "
+            "other.",
+            f"{names_ar} لا تساوي {total_ar}: إذا كانت تخص التكلفة نفسها فالأرقام تتعارض مع بعضها.",
         )
     return (
         f"{names} cannot all be part of {total}.",
@@ -589,6 +598,55 @@ def not_options(labels: list[str]) -> Pair:
         f"ليس واضحًا أن {names_ar} هي الخيارات المطلوب الاختيار بينها: قد تكون كلها تكاليف لخيار "
         "واحد. لم تُقارن ولم تُجمع معًا، ولم يُفضَّل أي منها. اذكر الخيارات والتكلفة الكاملة لكل "
         "منها.",
+    )
+
+
+def needed_together(labels: list[str]) -> Pair:
+    """Costs that the employee says are all needed, or are parts of one plan."""
+
+    names, names_ar = _join([en(n) for n in labels], "en"), _join([f"«{n}»" for n in labels], "ar")
+    return (
+        f"You say that {names} are needed together, or are parts or versions of one plan, so they "
+        "are not alternatives: they were not compared or added together, and none is preferred. "
+        "Name the options to choose between and give the complete cost of each.",
+        f"ذكرتَ أن {names_ar} مطلوبة معًا، أو أنها أجزاء أو نسخ من خطة واحدة، لذلك فهي ليست "
+        "بدائل: لم تُقارن ولم تُجمع معًا، ولم يُفضَّل أي منها. اذكر الخيارات المطلوب الاختيار بينها "
+        "والتكلفة الكاملة لكل منها.",
+    )
+
+
+def read_as_options(labels: list[str]) -> Pair:
+    """What was assumed when only the names of the costs show that they compete."""
+
+    names, names_ar = _join([en(n) for n in labels], "en"), _join([f"«{n}»" for n in labels], "ar")
+    return (
+        f"{names} were read as alternatives because each is named as one. If they are needed "
+        "together, this comparison does not hold.",
+        f"قُرئت {names_ar} على أنها بدائل لأن اسم كل منها يدل على ذلك. إذا كانت مطلوبة معًا فلا تصح "
+        "هذه المقارنة.",
+    )
+
+
+def not_about_this(labels: list[str], *, sure: bool) -> Pair:
+    """Costs that name something else than what is asked about. ``sure``: they certainly do."""
+
+    names, names_ar = _join([en(n) for n in labels], "en"), _join([f"«{n}»" for n in labels], "ar")
+    are, was = ("is", "it was") if len(labels) == 1 else ("are", "they were")
+    if sure:
+        return (
+            f"{names} {are} for something other than what you asked about, so {was} not used.",
+            f"{names_ar} تخص شيئًا غير ما سألت عنه، لذلك لم تُستخدم.",
+        )
+    return (
+        f"It is not clear that {names} {are} for what you asked about, so {was} not used.",
+        f"ليس واضحًا أن {names_ar} تخص ما سألت عنه، لذلك لم تُستخدم.",
+    )
+
+
+def step_not_priced() -> Pair:
+    return (
+        "The cost of this step is not known, so it was not checked against a budget.",
+        "تكلفة هذه الخطوة غير معروفة، لذلك لم تُقارن بأي ميزانية.",
     )
 
 
@@ -980,6 +1038,11 @@ def missing(key: str, **p: str) -> tuple[str, str]:
             f"{p.get('figures', '')})",
             f"تأكيد تكلفة {of_ar} (ذُكرت أرقام متعارضة: {p.get('figures', '')})",
         ),
+        "purpose": (
+            f"what each of these figures is for: {p.get('figures', '')}; and the cost of what you "
+            "asked about",
+            f"ما يخصه كل رقم من هذه الأرقام: {p.get('figures', '')}، وتكلفة ما سألت عنه",
+        ),
         "budget": (
             "the approved budget or another spending limit",
             "الميزانية المعتمدة أو أي حد آخر للإنفاق",
@@ -1062,10 +1125,25 @@ def headroom(option: str, budget_kind: str, amount: str) -> tuple[str, str]:
     )
 
 
-def your_figure(label: str, shown: str) -> tuple[str, str]:
+def your_figure(label: str, shown: str, about: str = "asked") -> tuple[str, str]:
+    """``about``: whose cost it is (``subjects``), as only those asked about are used."""
+
+    more, more_ar = {
+        "asked": ("", ""),
+        "other": (
+            " It is for something other than what you asked about, so it was not used.",
+            " وهو يخص شيئًا غير ما سألت عنه، لذلك لم يُستخدم.",
+        ),
+    }.get(
+        about,
+        (
+            " It is not clear that it is for what you asked about, so it was not used.",
+            " وليس واضحًا أنه يخص ما سألت عنه، لذلك لم يُستخدم.",
+        ),
+    )
     return (
-        f"“{label}” ({shown}) is your figure, not a verified company record.",
-        f"«{label}» ({shown}) رقم قدّمته أنت، وليس سجلًا موثقًا للشركة.",
+        f"“{label}” ({shown}) is your figure, not a verified company record.{more}",
+        f"«{label}» ({shown}) رقم قدّمته أنت، وليس سجلًا موثقًا للشركة.{more_ar}",
     )
 
 

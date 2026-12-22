@@ -45,4 +45,49 @@ def leftover(text: str, known: frozenset[str]) -> set[str]:
     return {w for w in _WORD.findall(text) if w not in known and bare(w) not in known}
 
 
-__all__ = ["ARABIC", "arabic", "bare", "cue", "leftover", "plain"]
+# -- one word in two forms
+
+_ENDING = re.compile(r"(?<=\w{3})(?:ings?|ed|es|s|e|ment|al|\u0627)$")
+# Two words for one thing to do, so that "Building" is the cost of "build a depot".
+_SAME = (
+    frozenset(("construction", "building", "build")), frozenset(("rent", "rental", "lease")),
+    frozenset(("staff", "recruitment", "recruiting", "hire", "salaries")),
+    frozenset(("نفتح", "نفتتح", "افتتاح", "فتح")),
+    frozenset(("بناء", "نبني", "انشاء")), frozenset(("ايجار", "نستاجر", "استئجار")),
+)  # fmt: skip
+
+# "تشغيل" (running) is the noun of "نشغل" (we run), and so for every verb of this form.
+_DOING = re.compile(r"ت(\w\w)ي(\w)|[ني](\w{3})")
+
+
+def _root(word: str) -> str:
+    found = _DOING.fullmatch(word)
+    return "".join(filter(None, found.groups())).replace("ؤ", "\u0627") if found else ""
+
+
+# "عيادتنا" (our clinic) is a "عيادة"; "مستودعنا" is a "مستودع".
+_OURS = re.compile(r"(?<=\w{3})ت(?:نا|كم|هم|\u0647\u0627)$|(?<=\w{4})(?:نا|كم|هم|\u0647\u0627)$")
+
+
+def plain_noun(word: str) -> str:
+    """An Arabic noun without the ending that says whose it is."""
+
+    if not (found := _OURS.search(word)):
+        return word
+    return word[: found.start()] + ("\u0647" if found.group()[0] == "\u062a" else "")
+
+
+def same_word(a: str, b: str) -> bool:
+    a, b = plain_noun(a), plain_noun(b)
+    if a == b or (len(a) > 4 and a[:5] == b[:5]) or _ENDING.sub("", a) == _ENDING.sub("", b):
+        return True
+    # A first letter that is a preposition in one form and part of the word in the other.
+    if a and b and ((a[0] in "وفبلك" and a[1:] == b) or (b[0] in "وفبلك" and b[1:] == a)):
+        return True
+    if (root := _root(a)) and root == _root(b):
+        return True
+    return any({_ENDING.sub("", w) for w in group} >= {_ENDING.sub("", a), _ENDING.sub("", b)}
+               for group in _SAME)  # fmt: skip
+
+
+__all__ = ["ARABIC", "arabic", "bare", "cue", "leftover", "plain", "plain_noun", "same_word"]

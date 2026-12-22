@@ -211,6 +211,110 @@ def test_the_costs_of_one_plan_are_never_the_plans(
     assert "budget_variance" in kinds and not kinds & {"remaining_budget", "savings", "what_if"}
 
 
+CHOICE = "Should we open the Riyadh office or lease a site?"
+
+
+@pytest.mark.parametrize("sources", [["documents", "policies"], EVERY])
+@pytest.mark.parametrize("figures", [("1,850,000", "1,300,000"), ("1,700,000", "1,300,000")])
+def test_a_smaller_figure_for_all_of_it_contradicts_a_total(
+    env: Env, riyadh: Any, model: UseModel, sources: list[str], figures: tuple[str, str]
+) -> None:
+    """Whether the total would be over the budget or would fit, a second figure for the whole
+    office leaves its cost open; correcting it settles it."""
+
+    model(talkative())
+    total, other = figures
+    brief = riyadh(
+        f"{CHOICE} Total office cost: USD {total}. Office cost: USD {other}. Site lease: USD "
+        "1,750,000.", sources=sources, web_query=None, approve=None,
+    )  # fmt: skip
+    answer = brief["recommendation"]
+    assert [o["feasibility"] for o in brief["options"]] == ["unknown", "feasible"]
+    assert answer["preferred_option"] is None and "contradict" in answer["text"]
+    assert f"USD {total}" in answer["text"] and f"USD {other}" in answer["text"]
+    assert not {c["kind"] for c in brief["calculations"]} & {"savings", "what_if"}
+
+
+def test_a_smaller_rival_that_a_recalculation_adds_or_settles(env: Env, model: UseModel) -> None:
+    model(talkative())
+    question = (f"{CHOICE} Total office cost: USD 1,700,000. Office cost: USD 1,700,000. Site "
+                "lease: USD 1,850,000.")  # fmt: skip
+    stream = env.consult(EXEC, question, consultant={"sources": ["documents", "policies"]})
+    first = brief_of(stream)
+    assert first["recommendation"]["preferred_option"] == "Open the Riyadh office"
+    ids = {a["label"]: a["id"] for a in first["assumptions"]}
+    token, run = env.token(EXEC), str(stream.run_id)
+    for value, preferred in (("1300000", None), ("1700000", "Open the Riyadh office")):
+        r = env.client.post(
+            f"/api/v1/consultant/runs/{run}/recalculate",
+            json={"changes": [{"id": ids["Office cost"], "value": value}]},
+            headers=auth(token),
+        )
+        assert r.status_code == 202, r.text
+        run = r.json()["run_id"]
+        brief = brief_of(replay(env.client, token, run))
+        assert brief["recommendation"]["preferred_option"] == preferred
+        assert ("contradict" in brief["recommendation"]["text"]) is (preferred is None)
+
+
+@pytest.mark.parametrize("sources", [["documents", "policies"], EVERY])
+def test_the_cost_of_another_office_is_shown_and_not_used(
+    env: Env, riyadh: Any, model: UseModel, sources: list[str]
+) -> None:
+    model(talkative())
+    brief = riyadh(
+        f"{CHOICE} Riyadh office: USD 1,700,000. Jeddah office: USD 2,400,000. Site lease: USD "
+        "1,850,000.", sources=sources, web_query=None, approve=None,
+    )  # fmt: skip
+    assert [o["feasibility"] for o in brief["options"]] == ["feasible", "infeasible"]
+    assert brief["recommendation"]["preferred_option"] == "Open the Riyadh office"
+    assert "USD 600,000" not in json.dumps(brief)  # what the other office is over by
+    given = next(a for a in brief["assumptions"] if a["label"] == "Jeddah office")
+    assert given["value"] == "2400000"
+    assert any("Jeddah office" in r["text"] and "not used" in r["text"] for r in brief["risks"])
+
+
+@pytest.mark.parametrize("article", ["", "The "])
+def test_another_office_alone_does_not_make_this_one_unaffordable(
+    env: Env, model: UseModel, article: str
+) -> None:
+    model(talkative())
+    question = f"Should we open the Riyadh office? {article}Jeddah office: USD 2,400,000."
+    brief = brief_of(env.consult(EXEC, question,
+                                 consultant={"sources": ["documents", "policies"]}))  # fmt: skip
+    answer = brief["recommendation"]
+    assert answer["action"] == "facts_only" and "not used" in answer["text"]
+    assert not brief["calculations"] and brief["missing"]
+
+
+@pytest.mark.parametrize("sources", [["documents", "policies"], EVERY])
+@pytest.mark.parametrize(
+    "said",
+    [
+        "We need both the safety plan and the drainage plan.",
+        "These are the components of a single plan.",
+    ],
+)
+def test_plans_that_are_needed_together_are_not_weighed(
+    env: Env, riyadh: Any, model: UseModel, sources: list[str], said: str
+) -> None:
+    """Not even when the model names them as the options."""
+
+    names = ["Safety plan", "Drainage plan"]
+    framed = json.dumps(json.loads(HOSTILE) | {"alternatives": names})
+    model(FakeModelClient({"consult_frame": [framed] * 3, "consult_judge": [EXPLAINED] * 3}))
+    brief = riyadh(
+        "Which Riyadh office plan should we choose? " + said + " Safety plan: USD 1,900,000. "
+        "Drainage plan: USD 1,100,000.", sources=sources, web_query=None, approve=None,
+    )  # fmt: skip
+    answer = brief["recommendation"]
+    assert brief["options"] == [] and answer["preferred_option"] is None
+    assert "needed together" in answer["text"]
+    assert any("options being considered" in m for m in brief["missing"])
+    kinds = {c["kind"] for c in brief["calculations"]}
+    assert not kinds & {"remaining_budget", "savings", "what_if"}
+
+
 def test_real_plans_with_the_same_amounts_are_still_weighed(env: Env, model: UseModel) -> None:
     offers = (
         "Which offer for the Riyadh office should we choose? {}: USD 1,900,000. {}: USD 210,000."

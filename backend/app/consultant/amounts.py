@@ -143,25 +143,29 @@ RATE = re.compile(
     re.I,
 )
 # A part of what one step costs ("equipment", "تكلفة البناء"), whatever the step is.
-PART = cue(
+PART_WORDS = (
     r"construction|building|build|equipment|machin\w+|labou?r|materials?|furnitur\w+|"
     r"fit[- ]?out|fitting|racking|licen[cs]\w+|permits?|training|install\w*|shipping|"
     r"transport\w*|freight|salar\w+|wages?|payroll|staff\w*|recruit\w*|marketing|advertis\w+|"
     r"rent|utilities|power|insurance|tax(?:es)?|customs|duties|maintenance|consult\w+|legal|"
     r"contingency|software|hardware|land|design|fees?|deposits?|security|set-?up|commissions?|"
-    r"phase \w+|stage \w+",
+    r"phase \w+|stage \w+"
+)
+PART_WORDS_AR = (
     "بناء", "انشاء", "انشاءات", "معدات", "اجهزه", "عماله", "مواد", "اثاث", "تجهيز", "تجهيزات",
     "تراخيص", "تصاريح", "تدريب", "تركيب", "شحن", "نقل", "رواتب", "اجور", "تسويق", "ايجار",
     "تامين", "ضرائب", "جمارك", "صيانه", "استشارات", "برمجيات", "ارض", "تصميم", "رسوم",
 )  # fmt: skip
+PART = cue(PART_WORDS, *PART_WORDS_AR)
 # Words that say it is a cost, not of what.
 COST_WORD = cue(
     r"it|this|that|these|will|would|should|may|might|which|costs?|expenses?|price|total|overall|"
     r"whole|full|complete|all-in|in all|altogether|estimated|expected|investment|"
-    r"spend(?:ing)?|amount|sum|money|value|project|the|of|for|and|in|proposed|grand|entire|all|"
+    r"spend(?:ing)?|expenditure|outlay|capex|amount|sum|money|value|project|the|of|for|and|in|proposed|grand|entire|all|"
     r"(?:(?<=whole )|(?<=entire ))(?:job|thing|works?|lot|scheme|undertaking|exercise|operation)",
     "تكلفه", "تكاليف", "كلفه", "اجمالي", "اجماليه", "كامله", "كلي", "كليه", "مجموع", "سعر",
-    "ثمن", "قيمه", "مبلغ", "مشروع",
+    "ثمن", "قيمه", "مبلغ", "مشروع", "نفقه", "نفقات", "مصروف", "مصروفات", "مصاريف",
+    "كلف", "كلفت", "يكلف", "تكلف", "سيكلف", "ستكلف", "كلفنا", "كلفتنا",
 )  # fmt: skip
 ALL_OF_IT = cue(
     r"total|overall|whole|entire|(?:full|complete) (?:cost|price)|in all|all told|altogether|"
@@ -192,6 +196,12 @@ _ON_TOP = cue(
     "اضافي", "اضافيه", "بالاضافه",
 )  # fmt: skip
 _PLUS = re.compile(r"\bplus\b|[&+]|(?<!\w)زائد(?!\w)", re.I)
+# "EUR 400,000 of it" is inside what was given before.
+_SHARE = re.compile(
+    r"\s*of (?:it|this|that|which|the (?:total|whole|sum))\b|"
+    r"\s*من(?:\u0647\u0627|\u0647)(?!\w)",
+    re.I,
+)
 _WITHIN = re.compile(r"\binclud\w*|\bof which\b|(?<!\w)(?:منها|يشمل|تشمل|شامل[ةه]?)(?!\w)", re.I)
 # "EUR 600,000 or EUR 700,000": two figures for one cost.
 _OR_ELSE = re.compile(r"\s*,?\s*(?:or|او|أو|/)\s*(?:even |maybe |perhaps |about |around )?", re.I)
@@ -348,7 +358,7 @@ _AT_A_COST = re.compile(
 )
 _GOES_TO = re.compile(
     r"^[\s,]*(?:(?:of|from|out of)\s+(?:the|our|this|its)\s+(?:\w+\s+){0,2}budget\b\s*)?"
-    r"(?:(?:which|that)\s+)?"
+    r"(?:of (?:it|this|that|which|the total)\s+)?(?:(?:which|that)\s+)?"
     r"(?:(?:is|are|was|were|(?:will|would|must|should|has to|have to) be)\s+)?"
     r"(?:(?:needed|required|necessary|planned|reserved|allocated|set aside|paid|spent)\s+)?"
     r"(?P<takes>(?:covers?|covering|goes?|going|pays?|paying)\s+)?"
@@ -390,13 +400,21 @@ _WORTH = re.compile(r"\b(?:worth|valued at)\s*$", re.I)
 _LONG = 6  # words in the name of a cost, at most
 
 
+_BIDS = re.compile(r"quote[sd]?", re.I)
+_NOTED = re.compile(r"(?P<name>[^,،()]+)\((?P<note>[^()]{2,40})\)$")
+_PLACED = re.compile(r"[^\W\d_]+(?: [^\W\d_]+)?, [A-Z][\w-]+")  # "Depot, Cairo"
+
+
 def _before(text: str) -> tuple[str, bool]:
     """(the name given before an amount, whether the words between them say it is its cost)."""
 
     text = _ABOUT.sub("", " " + text.rstrip()).strip()
     link = _LINK.search(text)
     subject = (text[: link.start()] if link else text).strip(" -\u2013:,.(")
-    subject = re.split(r"[,،(]\s*", subject)[-1]
+    if noted := _NOTED.search(subject):  # "Depot (Cairo): EUR 900,000"
+        subject = f"{noted.group('name').strip()} ({noted.group('note').strip()})"
+    elif not (link and link.group().strip() == ":" and _PLACED.fullmatch(subject)):
+        subject = re.split(r"[,،(]\s*", subject)[-1]
     words = subject.split()
     if words and words[0].lower() in _OPENERS:
         while words and words[0].lower().strip(",") in _LEAD_IN:
@@ -407,6 +425,8 @@ def _before(text: str) -> tuple[str, bool]:
     for_it = re.search(r"(?:^|\s)(?:for|by|with|spending|paying|costing)$", name, re.I)
     if for_it:  # "Should we open the depot for EUR 700,000?"
         return name[: for_it.start()].strip(), True
+    if link and _BIDS.fullmatch(link.group().strip()) and name:
+        return f"{' '.join(name.split()[-_LONG:])} quoted", True  # who, and not what for
     if link is None and len(words) > _LONG:  # a clause, not a name
         return "", False
     return " ".join(name.split()[-_LONG:]), link is not None
@@ -496,6 +516,8 @@ def _role(label: str, before: str, after: str, said: bool) -> Role:
         return "unclear"
     if _THERE_IS.match(before) and not spends:
         return "unclear"
+    if _SHARE.match(after):
+        return "part"
     near = f"{low[-30:]} | {plain(after)} | {plain(label)}"
     if _ON_TOP.search(f"{low[-30:]} | {plain(label)}") and not _WITHIN.search(before):
         return "extra"

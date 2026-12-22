@@ -9,12 +9,16 @@ stays a cost, whatever it is. What shows it:
   these");
 * each name says it is one of the things to choose: an option or a plan, what the question asks
   for ("which roof": "steel roof", "tile roof"), or an offer when a supplier is chosen;
-* the names are versions of the one thing asked about ("full plan" and "phased plan")."""
+* the names are versions of the one thing asked about ("full plan" and "phased plan").
+
+What the employee says about them comes first (``together``): costs that are needed together, or
+are parts or revisions of one plan, never compete, whatever they are called."""
 
 from __future__ import annotations
 
 import re
 from collections.abc import Callable
+from typing import NamedTuple
 
 from app.consultant import amounts
 from app.consultant.intent import main_question
@@ -48,7 +52,17 @@ ONE_SIDED = cue(
     r"earlier|initial",
     "ادني", "اعلي", "اقصي", "سابق", "سابقه", "اسوا", "افضل",
 )  # fmt: skip
+# What holds a whole choice: "Phased plan", "Option A", "the second offer".
+CONTAINER = cue(
+    r"plans?|options?|alternatives?|scenarios?|proposals?|offers?|quotes?|quotations?|bids?|"
+    r"approach|choice|versions?|programmes?|programs?|projects?|initiative|expansion|"
+    r"roll-?out|launch|new|one",
+    "خطه", "خيار", "بديل", "عرض", "مقترح", "نسخه", "توسع", "جديد", "جديده",
+)  # fmt: skip
 _ENTIRE = cue(r"full|complete", "كامل", "كامله")
+# The same, said of a plan or an offer: "old plan" and "new plan", but not "old depot".
+EARLIER = cue(r"old|new|initial|draft|amended|adjusted|modified|former", "قديم", "قديمه", "جديد",
+               "جديده", "اولي", "اوليه", "مبدئي", "مبدئيه")  # fmt: skip
 _NOUNS = {
     # Taking one leaves the others, whatever they are called.
     "option": r"options?|alternatives?|scenarios?|choices?|خيار(?:ات)?|بديل|بدائل|سيناريو",
@@ -106,12 +120,16 @@ _THEN = re.compile(rf"[\s:()¤]*[,،]\s*{_GLUE}")
 _AND = re.compile(rf"[\s:()¤]*\s(?:and\s+|و\s*){_GLUE}")
 
 
+_NO_NOUN = re.compile(r"(?:should|shall|do|does|did|is|are|would|will|can|could|must|of)\b")
+
+
 def asked_for(question: str) -> str:
     """What a "which ..." question asks to choose ("Aswan depot plan"), or nothing."""
 
     m = _ASKED.search(plain(main_question(question)))
     found = (m["np"] or m["ar"] or "") if m else ""
-    return "" if found in ("one", "ones") else found.strip()
+    # "Which should we fund first, ...": no noun says what they are.
+    return "" if found in ("one", "ones") or _NO_NOUN.match(found) else found.strip()
 
 
 def _joined(question: str, labels: list[str]) -> list[str]:
@@ -143,6 +161,198 @@ def _joined(question: str, labels: list[str]) -> list[str]:
     return []
 
 
+# -- what is needed together, and what is one thing ------------------------------------------------
+
+_SAID = re.compile(r"(?<=[.!?؟;])\s+|\n")
+_NAME = r"§\d+"
+_ALSO = r"(?:(?:both|all|each|also|equally|just|only|simply|really|together|now|still|معا) ){0,4}"
+_JOINED = (
+    r"(?:(?: ?, ?(?:and |و ?)?| (?:and|plus|&|as well as|along with|together with|و) ?)"
+    rf"{_ALSO}{_NAME})"
+)
+_GROUP = rf"{_NAME}{_JOINED}+"
+_SORT = (
+    r"(?: (?:plans?|items?|costs?|works?|parts?|elements?|things?|jobs?|pieces?|options?|"
+    r"proposals?|figures?|amounts?|expenses?|projects?))?"
+)
+_EVERY = (
+    r"(?:(?:them |these |those )?(?:both|all(?: (?:two|three|four|five))?)"
+    rf"(?: (?:of )?(?:them|these|those|the))?{_SORT}|each(?: one)?(?: of (?:them|these|those))?)"
+)
+_EVERY_AR = (
+    r"(?:كلاهما|كليهما|كلتاهما|كلتيهما|كل منهما|كلها|جميعها|جميعهم|كلهم|(?:الخطتان|الخطتين|"
+    r"الاثنان|الاثنين|الاثنتين|البندان|البندين)(?: معا)?)"
+)
+_THEY = (
+    rf"(?:{_EVERY}|(?:these|they|those|the (?:two|three|four))(?! of)"
+    rf"(?: two| three| four)?{_SORT})"
+)
+_THEY_AR = rf"(?:{_EVERY_AR}|هذه|هذان|هاتان|هما|هي)"
+_WHO = rf"(?:(?:both |all )?(?:{_GROUP}|{_NAME}){_SORT}|{_THEY}|{_THEY_AR})"
+_MANY = rf"(?:(?:both |all )?(?:of )?:? ?{_GROUP}|{_EVERY}|(?:كل من )?{_GROUP}|{_EVERY_AR})"
+# After "both" on its own: "both speed and quality" is about something else.
+_ENDS = (
+    r"(?= ?(?:[.,;:!?؟()،¤]|$)| (?:eventually|anyway|now|too|together|at once|for|in|by|because|"
+    r"since|so|as|this|and we|regardless|معا|في|لان|حتي)\b"
+    r"| to (?:open|run|operate|finish|complete|launch|start|make|get)\b)"
+)
+_WEIGHED = (
+    r"(?!(?:compar|consider|review|look|evaluat|assess|weigh|stud|pric|cost|ask|discuss|check|"
+    r"analy|approv|sign|quot|not\b|never\b)\w*)"
+)
+_PIECES = (
+    r"(?:components?|parts?|elements?|pieces?|portions?|sections?|halves|modules?|ingredients?|"
+    r"workstreams?|work packages?|stages|phases|line items?|building blocks?)"
+)
+_MANY_THINGS = r"(?:two|three|four|each|every|different|separate|several|independent|competing)"
+_ONE_PLAN = (
+    r"(?:plan|project|programme|program|initiative|"
+    r"package|scheme|design|job|whole|option|proposal|same one)"
+)
+_ONE_PLAN_AR = r"(?:ال)?(?:خطه|مشروع|حزمه|تصميم|مقترح|عمل)"
+_NEEDED = (
+    r"(?:required|needed|necessary|essential|mandatory|compulsory|obligatory|indispensable|"
+    r"non-negotiable|unavoidable|a must|must-haves?)"
+)
+_TOGETHER = tuple(
+    re.compile(pattern)
+    for pattern in (
+        # "We need both the safety plan and the drainage plan", "we must do both"
+        r"\b(?:needs?|requires?|want|must have|have to have|insists? on|depends? on|"
+        rf"rel(?:y|ies) on|calls? for|demands?) (?:to {_WEIGHED}\w+ )?(?:for )?"
+        rf"{_MANY}{_ENDS}",
+        r"\b(?:must|will|shall|have to|has to|need to|needs to|going to|are|plan to|intend to) "
+        rf"(?:all )?{_WEIGHED}(?:be )?\w+ (?:for |in |on |out |with |ahead with )?{_MANY}{_ENDS}",
+        r"\b(?:cannot|can't|can not|could not|couldn't|impossible to) (?:\w+ ){1,4}?without "
+        rf"{_MANY}{_ENDS}",
+        r"(?<!\w)(?:س?نحتاج|يلزمنا|يلزم|نريد|لا بد من(?: تنفيذ)?|يجب تنفيذ|علينا تنفيذ|سننفذ) "
+        rf"(?:الي )?{_MANY}{_ENDS}",
+        rf"(?<!\w)لا (?:يمكن|نستطيع|يمكننا)(?: \w+){{1,4}}? (?:بدون|دون|من دون) {_MANY}{_ENDS}",
+        # "Both are required", "the safety plan is mandatory"
+        rf"{_WHO} (?:(?:are|is|will be|must be) )?{_ALSO}{_NEEDED}\b"
+        r"(?! (?:to (?:have|get|be|pass|meet|include|show)|for each)\b)",
+        rf"{_WHO} (?:must|have to|has to|need to|needs to) {_ALSO}(?:be {_WEIGHED}\w+|"
+        r"go ahead|proceed|happen|go in|come first)",
+        rf"{_WHO} (?:معا )?(?:مطلوب|ضروري|لازم|الزامي|اساسي|واجب)\w*",
+        # "These are the components of a single plan", "they make up one plan"
+        rf"{_WHO} (?:are|is|were|form|make up|represent) {_ALSO}"
+        rf"(?:(?:the|two|three|four|different|necessary|main|cost|a|an) )*{_PIECES}"
+        rf"(?: ?(?:[.,;:!?()]|$)| (?:of|in|to|within) (?!{_MANY_THINGS}\b)(?:[\w'-]+ ){{0,5}}?"
+        rf"(?:{_ONE_PLAN}\b|{_NAME}))",
+        rf"{_WHO} {_ALSO}(?:are |is )?{_ALSO}(?:included in|covered by|belong to|make up|form|"
+        rf"constitute|fall under|sit within) (?:one|a single|the same|the|this|our|that) (?:\w+ )"
+        rf"{{0,3}}?{_ONE_PLAN}\b",
+        rf"(?<!§\d is )(?<!§\d\d is )\b(?:one|a single|the same) (?:\w+ )?{_ONE_PLAN} "
+        r"(?:with|in|of|made of|made up of|split into|divided into) "
+        rf"(?:two|three|four|several) {_PIECES}",
+        rf"{_WHO} (?:هي |هما )?(?:مكونات|اجزاء|جزءان|جزء|جزءا|عناصر|بنود|اقسام) (?:من )?(?:نفس )?"
+        rf"{_ONE_PLAN_AR}(?!\w)",
+        # "The plan includes a safety plan and a drainage plan", "one plan covers both"
+        r"(?<!each )(?<!every )(?<!both )\b(?:one|a single|the same|the|this|our|that|any|"
+        rf"whichever) (?:[\w'-]+ ){{0,3}}?{_ONE_PLAN} (?:(?:will|would|must|should|has to|also|"
+        r"already) )*(?:includes?|contains?|covers?|consists? of|comprises?|combines?|is made up "
+        rf"of|needs?|requires?|has|have) (?:{_MANY}{_ENDS}|{_NAME})",
+        rf"(?<!\w){_ONE_PLAN_AR}(?: \w+){{0,3}}? (?:س?[تي]شمل|س?[تي]تضمن|س?[تي]ضم|[تي]تكون من|"
+        rf"[تي]غطي) (?:{_MANY}{_ENDS}|{_NAME})",
+    )
+)
+# Said of all of them, with or without their names.
+_LINKED = re.compile(
+    r"\b(?:done|delivered|built|bought|funded|go|goes|belong|come|comes|work) (?:hand in hand|"
+    r"together)\b|\bcomplement(?:ary|s? (?:each other|one another))\b|\bone without the other\b|"
+    r"\bas (?:a|one) (?:single )?(?:package|bundle|set)\b|\binseparable\b|"
+    r"\bnot (?:really )?(?:a |an )?(?:choice|question of|either[- ]or)\b|"
+    r"\bnot (?:really |real |actually )?(?:alternatives|competing|mutually exclusive|options|"
+    r"rivals|choices)\b|\b(?:neither|none)(?: of (?:them|these|those|the two))?(?: (?:plan|one))? "
+    r"(?:can|could|may|is) (?:be )?(?:skipped|dropped|omitted|left out|avoided|removed|optional|"
+    r"cut)\b|\bcannot (?:skip|drop|omit|leave out|do without|avoid) (?:either|any)\b|"
+    r"(?<!\w)(?:ليست (?:خيارات )?(?:بدائل|بديله)|ليست خيارات|ليسا بديلين|ليستا بديلتين|"
+    r"(?:مكمل|متكامل)(?:تان|ان|تين|ين)|"
+    r"لا (?:يمكن|نستطيع) الاستغناء عن (?:اي|كل)\w*)(?!\w)"
+)
+_REVISED = re.compile(
+    rf"{_NAME} (?:(?:now|has|have|was|is|been|will|then) )*(?:(?:replace[sd]?|supersede[sd]?|"
+    r"update[sd]?|revise[sd]?|corrects?|corrected|changed)(?: (?:by|with|to|into))?|(?:a|an|the) "
+    r"(?:later |new |newer |latest )?(?:revision|update|(?:revised |updated |newer |new |later )?"
+    rf"version|correction) (?:of|to)) {_NAME}"
+    rf"|{_WHO} (?:are|is) (?:(?:the|two|three|just|only|both|different) )*(?:revisions?|drafts?|"
+    r"estimates?|figures?|updates?) (?:of|for) (?:the same|one|a single)\b"
+    rf"|{_NAME} (?:تحل محل|يحل محل|(?:هي |هو )?(?:نسخه معدله|تعديل|تحديث) (?:من|ل)) ?{_NAME}"
+)
+# "The Orlop plan includes the safety plan": only what is inside it is no option.
+_HOLDS = re.compile(
+    rf"{_NAME} (?:(?:will|would|also|already|itself) )*(?:includes?|contains?|covers?|consists? of|"
+    rf"comprises?|incorporates?|تشمل|يشمل|تتضمن|يتضمن) (?:both )?(?P<inside>{_GROUP}|{_NAME})"
+    rf"|(?P<part>{_GROUP}|{_NAME}) (?:(?:is|are|هي|هو) )?(?:(?:already|a|جزء) )*"
+    rf"(?:part of|parts of|included in|covered by|component of|components of|من) {_NAME}"
+)
+_DENIED = re.compile(
+    r"(?:\b(?:not|never|no|nor|cannot|can't|don't|doesn't|didn't|won't|needn't|isn't|aren't|"
+    r"wouldn't|than|instead of|unless|if|whether|without)|(?<!\w)(?:لا|لن|ليس|ليست|لم|بدون|اذا|هل))"
+    r"(?: [\w']+){0,3} $|\b(?:do|does|must|should|can|could|would) (?:we|i|they|it) (?:\w+ )?$"
+)
+
+
+def _mentions(label: str) -> list[str]:
+    """How a text may call a cost: "the safety plan", "safety", or "walls" for "depot walls"."""
+
+    whole = _PRICE_WORD.sub(" ", plain(label)).split()
+    head, own = _split(label)
+    ways = [plain(label).split(), whole]
+    if own and len(" ".join(own)) > 2:
+        kind = any(re.fullmatch(nouns, head) for nouns in _NOUNS.values())
+        ways.append(own if kind else [head])
+    return [
+        r" ".join(rf"(?:[وفبلك]{{0,2}}(?:ال|لل)?)?{re.escape(bare(w))}" for w in way)
+        if ARABIC.search(" ".join(way)) else " ".join(map(re.escape, way))
+        for way in ways if way
+    ]  # fmt: skip
+
+
+def together(text: str, labels: list[str], *, by_name: bool = False) -> list[str]:
+    """The names, of the costs given, that the text says are needed together, are parts of one
+    plan or are revisions of one another. ``by_name``: only when it calls them by their names,
+    and not by "both" or "these"."""
+
+    found: set[int] = set()
+    low = plain(amounts.MONEY.sub(" ¤ ", amounts.one_form(text)))
+    ways = sorted(((w, n) for n, label in enumerate(labels) for w in _mentions(label)),
+                  key=lambda way: -len(way[0]))  # fmt: skip
+    for way, n in ways:
+        low = re.sub(rf"(?<![\w§])(و(?=\w))?{way}(?!\w)", rf"\1 §{n} ", low)
+    low = re.sub(r"\b(?:the|an?|our|its|their|your) +(?=§)", "", low)
+    # "We need both suppliers", when the names are those of suppliers.
+    kinds = {asked_for(text).split(" ")[-1], *(_split(label)[0] for label in labels)} - {""}
+    low = re.sub(rf"\b(?:{'|'.join(map(re.escape, kinds)) or '-'})(?:e?s)\b", "options", low)
+    for sentence in _SAID.split(low):
+        said = " ".join(re.sub(r"(?<=\d) +([.,;:!?])", r"\1", sentence).split())
+        named = {int(n) for n in re.findall(r"§(\d+)", said)}
+        inside: set[int] = set()
+        for m in _HOLDS.finditer(said):
+            if not _DENIED.search(said[: m.start()]):
+                inside |= {int(n) for n in re.findall(r"\d+", m.group("inside") or m.group("part"))}
+        if inside:
+            found |= inside
+            continue
+        for pattern in (*_TOGETHER, _REVISED, _LINKED):
+            for m in pattern.finditer(said):
+                if pattern is not _LINKED and _DENIED.search(said[: m.start()]):
+                    continue
+                own = {int(n) for n in re.findall(r"§(\d+)", m.group(0))}
+                if pattern is _LINKED and len(named) >= 2:
+                    own = named
+                found |= own or (set() if by_name else set(range(len(labels))))
+    return [label for n, label in enumerate(labels) if n in found]
+
+
+# -- which names compete ---------------------------------------------------------------------------
+
+
+class Choice(NamedTuple):
+    names: list[str]
+    assumed: bool = False  # only their names show it: each says that it is a plan
+
+
 def reads_as_plan(label: str) -> bool:
     """Whether a name says by itself that it is one plan among others."""
 
@@ -157,12 +367,25 @@ def revisions(labels: list[str], *, listed: bool = False) -> bool:
     plan" and "current plan"). ``listed``: they were given as options, so only "low" and "high"
     or "best case" and "worst case" are still two figures for one."""
 
-    def thing(label: str) -> str:
-        low = _PRICE_WORD.sub(" ", plain(label))
-        low = BOUND.sub(" ", low) if listed else _ENTIRE.sub(" ", ESTIMATE.sub(" ", low))
-        return " ".join(sorted(low.split()))
+    return len({_thing(label, listed) for label in labels}) < len(labels)
 
-    return len({thing(label) for label in labels}) < len(labels)
+
+def _thing(label: str, listed: bool = False) -> str:
+    """A name without the words that say which figure for it is meant."""
+
+    low = _PRICE_WORD.sub(" ", plain(label))
+    if listed:
+        return " ".join(sorted(BOUND.sub(" ", low).split()))
+    low = _ENTIRE.sub(" ", ESTIMATE.sub(" ", low))
+    if re.search(rf"(?<!\w)(?:ال)?(?:{_NOUNS['plan']}|{_NOUNS['offer']})(?!\w)", low):
+        low = EARLIER.sub(" ", low)
+    return " ".join(sorted(low.split()))
+
+
+def _distinct(labels: list[str]) -> list[str]:
+    """The names without the earlier revisions of one that is there too."""
+
+    return list({_thing(label): label for label in labels}.values())
 
 
 def _kind(label: str, asked: str, choice: bool, buys: bool) -> str | None:
@@ -191,15 +414,21 @@ def _kind(label: str, asked: str, choice: bool, buys: bool) -> str | None:
 
 def competing(
     question: str, operation: str, labels: list[str], covers: Callable[[str, str], bool]
-) -> list[str]:
+) -> Choice:
     """The names, of the costs given, that are options to choose between: at least two, or
     none. ``covers(name, whole)``: whether a name adds nothing to what ``whole`` is about."""
 
     labels = list({plain(label): label for label in reversed(labels)}.values())[::-1]
+    held = together(question, labels)
+    labels = [label for label in labels if label not in held]
     main = main_question(question)
     if found := _joined(question, labels):
-        return found
+        return Choice(found)
     choice = operation == "choice"
+    if choice and _POINTS.search(plain(main)):
+        listed = [n for n in labels if not amounts.PART.search(plain(n))]
+        if len(listed) >= 2:
+            return Choice(listed)
     asked, buys = asked_for(question), bool(_BUYS.search(plain(main)))
     kinds: dict[str, list[str]] = {}
     for label in labels:
@@ -209,19 +438,28 @@ def competing(
         if (VERSION.search(low) or ESTIMATE.search(low)) and covers(label, main):
             thing = " ".join(ESTIMATE.sub(" ", VERSION.sub(" ", low)).split())
             kinds.setdefault(f"versions of {thing}", []).append(label)
-    if choice and _POINTS.search(plain(main)):
-        kinds["listed"] = [n for n in labels if not amounts.PART.search(plain(n))]
-    kinds = {k: v for k, v in kinds.items() if not k.startswith("versions") or not revisions(v)}
-    best = max(kinds.values(), key=len, default=[])
-    return best if len(best) >= 2 else []
+    best = max(map(_distinct, kinds.values()), key=len, default=[])
+    told = any(VERSION.search(plain(n)) or _marked(n) for n in best)
+    return Choice(best, assumed=not told) if len(best) >= 2 else Choice([])
+
+
+def _marked(label: str) -> bool:
+    head, own = _split(label)
+    return bool(re.fullmatch(_NOUNS["option"], head)) or bool(
+        len(own) == 1 and _MARK.fullmatch(own[0])
+    )
 
 
 __all__ = [
+    "CONTAINER",
+    "EARLIER",
     "ESTIMATE",
     "ONE_SIDED",
     "VERSION",
+    "Choice",
     "asked_for",
     "competing",
     "reads_as_plan",
     "revisions",
+    "together",
 ]
