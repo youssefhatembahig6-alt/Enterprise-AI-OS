@@ -57,7 +57,7 @@ from app.consultant.evidence import (
     reconcile,
     title_subject,
 )
-from app.consultant.findings import conclude, on_subject, skips_sales
+from app.consultant.findings import conclude, of_subject, on_subject, skips_sales
 from app.consultant.intent import about_figures, asks_budget
 from app.consultant.schemas import ConsultantInput
 from app.consultant.understand import (
@@ -392,6 +392,8 @@ class ConsultantWorkflow(ReportWorkflow):
                     ignore=ignore,
                     heads=heads,
                 )
+                if kind == "documents":
+                    found = of_subject(frame, found)
                 self._timing(state, f"retrieve_{kind}", time.monotonic() - started)
                 for item in found:
                     key = (str(item.document_id), int(item.char_start or 0))

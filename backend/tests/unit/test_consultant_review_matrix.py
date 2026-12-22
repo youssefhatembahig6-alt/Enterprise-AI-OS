@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from app.consultant import calc
+from app.consultant import asked, calc
 from app.consultant import connectors as live
 from app.consultant.decide import SalesFact, decide
 from app.consultant.evidence import Item, from_passages, reconcile
@@ -240,6 +240,35 @@ def test_a_document_table_gives_options_only_when_it_compares_them(
     assert draft.preferred == (names[1] if names else None)
 
 
+@pytest.mark.parametrize(
+    ("question", "over"),
+    [
+        (f"{STEP} Construction cost: EUR 700,000. Equipment cost: EUR 210,000.", "EUR 60,000"),
+        (f"{STEP} Construction cost: EUR 300,000. Equipment cost: EUR 210,000.", None),
+        (f"{STEP} Total cost: EUR 700,000.", "EUR 60,000"),
+        (f"{STEP} Labour: EUR 90,000. Materials: EUR 80,000. Permits: EUR 7,000.", None),
+        ("هل نفتح مستودع أسوان؟ Construction cost: EUR 700,000. Equipment cost: EUR 210,000.",
+         "EUR 60,000"),
+    ],
+)  # fmt: skip
+def test_the_plans_of_a_document_never_replace_the_costs_of_the_step(
+    question: str, over: str | None
+) -> None:
+    frame = read(question)
+    items = from_passages([BUDGET], ["aswan", "depot"], start=1, now=NOW, policy_epoch=1,
+                          policy=False)  # fmt: skip
+    plans = table(("Current plan", "655000"), ("Phased plan", "500000"))
+    draft = decide(frame, items, reconcile(items, TODAY, set()), [], TODAY, plans)
+    assert draft.options == [] and draft.preferred is None
+    assert "Phased plan" not in draft.recommendation
+    assert (over is None) or over in draft.recommendation
+    # A choice the employee does name still takes its costs from the document.
+    chosen = read("Within the approved budget, should we follow the current plan or the phased "
+                  "plan for the Aswan depot?")  # fmt: skip
+    picked = decide(chosen, items, reconcile(items, TODAY, set()), [], TODAY, plans)
+    assert len(picked.options) == 2 and all(o.cost for o in picked.options)
+
+
 # -- B. the answer is about what was asked --------------------------------------------------------
 
 # (question, a word of what is missing). None of these is money customers owe the company.
@@ -321,6 +350,26 @@ def found_in(question: str, *docs: dict[str, Any]) -> list[Item]:
     for n, item in enumerate(items, start=1):
         item.id = f"e{n}"
     return items
+
+
+@pytest.mark.parametrize(
+    ("question", "passage", "about"),
+    [
+        (
+            "What is the total budget for marketing?",
+            "Riyadh office. Budget: USD 1.8 million",
+            False,
+        ),
+        ("What is the total budget for marketing?", "Marketing plan. Budget: EUR 88,000", True),
+        ("How much did we spend on hiring?", "We spend too much on travel", False),
+        ("ما ميزانية التسويق؟", "مكتب الرياض. الميزانية: 1.8 مليون دولار", False),
+        ("ما ميزانية التسويق؟", "خطة التسويق. الميزانية: 88,000 يورو", True),
+        # Without a subject of its own, a question about budgets is about all of them.
+        ("What is the total budget?", "Riyadh office. Budget: USD 1.8 million", True),
+    ],
+)
+def test_the_measure_asked_for_is_not_its_subject(question: str, passage: str, about: bool) -> None:
+    assert asked.on_subject(question, passage) is about
 
 
 def test_a_document_that_states_the_measure_answers_it() -> None:

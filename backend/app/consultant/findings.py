@@ -63,6 +63,16 @@ def _measured(frame: Frame, passages: tuple[Item, ...], external: Gathered) -> s
     }
 
 
+def of_subject(frame: Frame, passages: list[Item]) -> list[Item]:
+    """The document passages for a question about a figure no record holds: those that mention
+    its subject. The nearest passage to "the marketing budget" may be another project's
+    budget, which is not an answer and is not quoted as one."""
+
+    if not frame.factual or "documents" in frame.named or not set(frame.gaps) & set(MEASURES):
+        return passages
+    return [i for i in passages if asked.on_subject(frame.question, f"{i.title} {i.quote}")]
+
+
 def on_subject(frame: Frame, found: Gathered) -> Gathered:
     """What was found, without the Jira issues, Slack messages and Google Docs passages about
     something else. These sources return what is recent or open whatever is asked, so for a

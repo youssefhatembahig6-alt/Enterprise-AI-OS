@@ -796,7 +796,9 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
     if estimates and frame.budgeted:
         found, more = _estimate_costs([n for n in names if n not in costs], estimates)
         more = [m for m in more if m not in names]
-        if names or len(_compared(more)) >= 2:
+        # The plans of a document are compared only when the question leaves the cost open: a
+        # step that comes with its own costs is checked on those.
+        if names or (len(_compared(more)) >= 2 and not _step_costs(frame, names)):
             costs.update(found)
             names += _compared(more)
     options = [OptionDraft(n, costs.get(n), defer=bool(_DEFER.search(n))) for n in names]

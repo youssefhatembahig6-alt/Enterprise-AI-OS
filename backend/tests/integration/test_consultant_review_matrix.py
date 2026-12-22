@@ -72,6 +72,20 @@ def test_the_parts_of_one_step_are_not_weighed_and_recalculate(env: Env, model: 
     assert brief_of(replay(env.client, token, str(stream.run_id))) == first
 
 
+def test_the_plans_of_a_connected_document_do_not_replace_the_parts(
+    env: Env, riyadh: Any, model: UseModel
+) -> None:
+    """The connected forecast prices a "Current plan" and a "Phased plan" for Riyadh."""
+
+    model(talkative())
+    brief = riyadh(PARTS, sources=EVERY, web_query=None, approve=None)
+    assert states(brief)["google_docs"] == "complete"
+    assert brief["options"] == [] and brief["recommendation"]["preferred_option"] is None
+    assert "Construction cost" in brief["recommendation"]["text"]
+    assert "USD 150,000" in brief["recommendation"]["text"]
+    assert "Phased plan" not in brief["recommendation"]["text"]
+
+
 @pytest.mark.parametrize(
     "question",
     [
@@ -95,6 +109,27 @@ def test_another_measure_reads_no_connector_total(
     assert "USD 750" not in raw and "EUR 500" not in raw and "invoice" not in raw
     assert brief["missing"] and brief["options"] == [] and not brief["calculations"]
     assert purposes(fake) == []
+
+
+@pytest.mark.parametrize(
+    ("question", "quoted"),
+    [
+        ("What is the total budget for marketing?", False),
+        ("What is the budget of the Aswan depot?", False),
+        ("What is the budget for the Riyadh office?", True),
+    ],
+)
+def test_the_budget_of_another_project_is_not_quoted(
+    env: Env, model: UseModel, question: str, quoted: bool
+) -> None:
+    """The one budget in the documents is for the Riyadh office."""
+
+    model(talkative())
+    brief = brief_of(env.consult(EXEC, question, consultant={"sources": ["documents"]}))
+    facts = " ".join(f["text"] for f in brief["facts"])
+    assert ("USD 1.8 million" in facts) is quoted
+    assert states(brief)["documents"] == ("complete" if quoted else "none")
+    assert bool(brief["missing"]) is not quoted
 
 
 def test_outstanding_issues_are_read_from_jira(env: Env, riyadh: Any) -> None:

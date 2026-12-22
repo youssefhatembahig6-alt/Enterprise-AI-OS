@@ -355,9 +355,12 @@ def general(text: str, names: tuple[str, ...] = ()) -> bool:
 
 def on_subject(question: str, passage: str) -> bool:
     """Whether a record found without being named speaks of what the question is about: one
-    of its names, or without any, one of its other words. A general question has none."""
+    of its names, or without any, one of its other words. The measure itself is not one of
+    them: every budget is called a budget. A general question has none."""
 
-    about = _names(question) or subject(plain(question))
+    text = plain(question)
+    measure = dict(_MEASURES).get(other_measure(text) or "")
+    about = _names(question) or subject(measure.sub(" ", text) if measure else text)
     there = {bare(w)[:5] for w in _LETTERS.findall(plain(passage))}
     return not about or bool({bare(w)[:5] for w in about} & there)
 
