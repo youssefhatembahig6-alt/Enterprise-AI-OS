@@ -21,6 +21,7 @@ from typing import Annotated, Any
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
 from app.consultant import amounts, dates, intent
+from app.consultant.alternatives import asked_for
 from app.consultant.amounts import MONEY, parse_money
 from app.consultant.calc import dec
 from app.consultant.schemas import SOURCE_KEYS, ConsultantInput
@@ -290,7 +291,7 @@ def read_frame(
 
     extra = extra or ConsultantInput()
     text = " ".join(question.split())
-    given = amounts.read(text)
+    given = amounts.read(" ".join(amounts.by_line(question).split()))
     assumptions: list[Assumption] = []
 
     def add(label: str, value: Decimal, unit: str, currency: str | None, **more: Any) -> None:
@@ -444,10 +445,24 @@ FRAME_SCHEMA: dict[str, Any] = {
 }
 
 
+def _is_a_cost(option: str, frame: Frame) -> bool:
+    """Whether an option the model puts forward only repeats the name of a cost the employee
+    gave, or what the question asks to choose. Whether a cost competes with another is read
+    from the employee's words by the rules (``alternatives``), never from the model."""
+
+    words = intent.stems(option)
+    names = [a.label for a in frame.money_assumptions() if a.role != "other"]
+    costs = [held for n in names if (held := intent.stems(amounts.COST_WORD.sub(" ", n)))]
+    if any(words <= held or held <= words for held in costs):
+        return True
+    return bool(words) and words <= intent.stems(asked_for(frame.question))
+
+
 def merge_model_frame(frame: Frame, raw: Any) -> tuple[Frame, list[str]]:
     """Keep only what passes: the whole reply must match ``FrameReply``; then no digits
     anywhere, short search topics, and alternatives only for a choice whose options the
-    rules could not read, through the rules' own gate (``intent.grounded_options``). The
+    rules could not read, through the rules' own gate (``intent.grounded_options``), and
+    never the name of a cost. The
     operation, its sources and its needs are never changed. Returns the merged frame and
     the reasons for what was dropped. Never raises on model output."""
 
@@ -466,7 +481,9 @@ def merge_model_frame(frame: Frame, raw: Any) -> tuple[Frame, list[str]]:
         dropped.append("objective")
     alternatives = list(frame.alternatives)
     if not alternatives and frame.operation == "choice":
-        alternatives, refused = intent.grounded_options(reply.alternatives, frame.question)
+        offered = [a for a in reply.alternatives if not _is_a_cost(a, frame)]
+        alternatives, refused = intent.grounded_options(offered, frame.question)
+        refused += len(reply.alternatives) - len(offered)
         dropped += ["alternative"] * refused
     elif not alternatives:
         dropped += ["alternative"] * len(reply.alternatives)

@@ -39,7 +39,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -305,15 +305,7 @@ def _docs(
             by_uuid[str(view["id"])] = item.id
             out.items.append(item)
         for estimate in _estimates(rows):
-            out.costs.append(
-                calc.Input(
-                    estimate.label,
-                    estimate.value,
-                    "money",
-                    estimate.currency,
-                    by_uuid.get(str(estimate.ref)),
-                )
-            )
+            out.costs.append(replace(estimate, ref=by_uuid.get(str(estimate.ref))))
     return _state(outcomes)
 
 

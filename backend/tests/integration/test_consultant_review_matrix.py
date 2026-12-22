@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from app.reporting.model_client import FakeModelClient
 from tests.integration import test_consultant as base
 from tests.integration import test_riyadh_evaluation as evaluation
 from tests.integration.document_support import auth
@@ -27,6 +28,8 @@ from tests.integration.test_consultant import (
 )
 from tests.integration.test_consultant_operations import (
     EVERY,
+    EXPLAINED,
+    HOSTILE,
     Live,
     UseModel,
     purposes,
@@ -134,6 +137,116 @@ def test_a_part_of_a_cost_makes_no_option_affordable(
     assert not any("leaves" in c["label"] for c in brief["calculations"])
     raw = json.dumps(brief)
     assert "1,910,000" not in raw and "2,120,000" not in raw  # nothing was added up
+
+
+DISPUTED = (
+    "Should we open the Riyadh office or lease a site? Total office cost: USD 1,700,000. "
+    "Office construction: USD 1,900,000. Site lease: USD 1,850,000."
+)
+COMPONENTS = "Which Riyadh office plan should we choose? {}: USD 1,900,000. {}: USD 210,000."
+
+
+@pytest.mark.parametrize("sources", [["documents", "policies"], EVERY])
+def test_a_total_that_its_own_part_contradicts_is_used_for_nothing(
+    env: Env, riyadh: Any, model: UseModel, sources: list[str]
+) -> None:
+    model(talkative())
+    brief = riyadh(DISPUTED, sources=sources, web_query=None, approve=None)
+    office, lease = brief["options"]
+    assert (office["feasibility"], lease["feasibility"]) == ("unknown", "infeasible")
+    answer = brief["recommendation"]
+    assert answer["preferred_option"] is None and not any(o["preferred"] for o in brief["options"])
+    assert "contradict" in answer["text"]
+    assert "USD 1,700,000" in answer["text"] and "USD 1,900,000" in answer["text"]
+    assert any("figures that contradict each other" in m for m in brief["missing"])
+    kinds = {c["kind"] for c in brief["calculations"]}
+    assert not kinds & {"remaining_budget", "savings", "what_if"}
+    raw = json.dumps(brief)
+    assert "USD 100,000 " not in raw.replace("by USD 100,000 ", "")  # what the total would leave
+    assert "USD 150,000" not in raw  # what it would save against the lease
+
+
+def test_correcting_the_contradiction_settles_it(env: Env, model: UseModel) -> None:
+    model(talkative())
+    stream = env.consult(EXEC, DISPUTED, consultant={"sources": ["documents", "policies"]})
+    first = brief_of(stream)
+    assert first["recommendation"]["preferred_option"] is None
+    token = env.token(EXEC)
+
+    def change(run_id: str, label: str, value: str) -> tuple[str, dict[str, Any]]:
+        amount = next(a for a in first["assumptions"] if a["label"] == label)
+        r = env.client.post(
+            f"/api/v1/consultant/runs/{run_id}/recalculate",
+            json={"changes": [{"id": amount["id"], "value": value}]},
+            headers=auth(token),
+        )
+        assert r.status_code == 202, r.text
+        return r.json()["run_id"], brief_of(replay(env.client, token, r.json()["run_id"]))
+
+    settled, brief = change(str(stream.run_id), "Office construction", "900000")
+    assert brief["recommendation"]["preferred_option"] == "Open the Riyadh office"
+    assert "contradict" not in json.dumps(brief)
+    _, again = change(settled, "Total office cost", "800000")
+    assert again["recommendation"]["preferred_option"] is None
+    assert [o["feasibility"] for o in again["options"]] == ["unknown", "infeasible"]
+    assert "contradict" in again["recommendation"]["text"]
+
+
+@pytest.mark.parametrize("names", [("Walls", "Roof"), ("Zorbit", "Quaxel")])
+@pytest.mark.parametrize("sources", [["documents", "policies"], EVERY])
+def test_the_costs_of_one_plan_are_never_the_plans(
+    env: Env, riyadh: Any, model: UseModel, sources: list[str], names: tuple[str, str]
+) -> None:
+    """Not even when the model names them as the options."""
+
+    framed = json.dumps(json.loads(HOSTILE) | {"alternatives": list(names)})
+    model(FakeModelClient({"consult_frame": [framed] * 3, "consult_judge": [EXPLAINED] * 3}))
+    brief = riyadh(COMPONENTS.format(*names), sources=sources, web_query=None, approve=None)
+    answer = brief["recommendation"]
+    assert brief["options"] == [] and answer["preferred_option"] is None
+    assert "It is not clear that" in answer["text"] and "USD 100,000" in answer["text"]
+    assert any("options being considered" in m for m in brief["missing"])
+    kinds = {c["kind"] for c in brief["calculations"]}
+    assert "budget_variance" in kinds and not kinds & {"remaining_budget", "savings", "what_if"}
+
+
+def test_real_plans_with_the_same_amounts_are_still_weighed(env: Env, model: UseModel) -> None:
+    offers = (
+        "Which offer for the Riyadh office should we choose? {}: USD 1,900,000. {}: USD 210,000."
+    )
+    for asked, first, second in (
+        (COMPONENTS, "Full plan", "Phased plan"),
+        (COMPONENTS, "Zorbit plan", "Quaxel plan"),
+        (offers, "Brindle offer", "Orlop offer"),
+    ):
+        model(talkative())
+        question = asked.format(first, second)
+        stream = env.consult(EXEC, question, consultant={"sources": ["documents", "policies"]})
+        brief = brief_of(stream)
+        assert [(o["name"], o["feasibility"]) for o in brief["options"]] == [
+            (first, "infeasible"), (second, "feasible")
+        ]  # fmt: skip
+        assert brief["recommendation"]["preferred_option"] == second
+
+
+@pytest.mark.parametrize(
+    ("arabic", "english", "said"),
+    [
+        ("هل نفتح مكتب الرياض أم نستأجر موقعًا؟ إجمالي تكلفة المكتب: 1,700,000 دولار. بناء المكتب: "
+         "1,900,000 دولار. إيجار الموقع: 1,850,000 دولار.", DISPUTED, "تتعارض"),
+        ("أي خطة لمكتب الرياض يجب أن نختار؟ الجدران: 1,900,000 دولار. الأرضيات: 210,000 دولار.",
+         COMPONENTS.format("Walls", "Flooring"), "ليس واضحًا أن"),
+    ],
+)  # fmt: skip
+def test_both_are_answered_the_same_way_in_arabic(
+    env: Env, model: UseModel, arabic: str, english: str, said: str
+) -> None:
+    model(evaluation.translator(english))
+    brief = brief_of(env.consult(EXEC, arabic, consultant={"sources": ["documents", "policies"]}))
+    assert brief["recommendation"]["preferred_option"] is None
+    assert not any(o["feasibility"] == "feasible" for o in brief["options"])
+    assert not {c["kind"] for c in brief["calculations"]} & {"remaining_budget", "savings"}
+    assert said in brief["arabic"]["recommendation/text"]
 
 
 @pytest.mark.parametrize(

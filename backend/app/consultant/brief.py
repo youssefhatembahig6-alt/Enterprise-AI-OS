@@ -430,7 +430,19 @@ def check_brief(  # noqa: PLR0915 - one pass over every decision-critical part
                 or "scenario" in c.notes
             ):
                 problems.append("the preference's basis does not show it fits the budget")
-    allowed_money = shown_amounts(draft)
+    # Figures that contradict each other may be named, exactly as they were given or cited,
+    # and never used to show that a cost fits or is saved.
+    given = {(a["id"], a["value"], a["currency"]) for a in brief.get("assumptions", [])}
+    for figure in draft.disputed:
+        own = (figure.ref, str(figure.value), figure.currency)
+        if own not in given and figure.ref not in known:
+            problems.append(f"{figure.money()} is not a figure that was given")
+        if any(
+            c.kind in ("remaining_budget", "savings") and figure in c.inputs
+            for c in draft.calculations
+        ):
+            problems.append(f"the disputed figure {figure.money()} is used in a calculation")
+    allowed_money = shown_amounts(draft) | {i.money() for i in draft.disputed}
     for shown in _money_in(rec.get("text", "")):
         if shown not in allowed_money:
             problems.append(f"amount {shown} in the recommendation is not a calculation's")

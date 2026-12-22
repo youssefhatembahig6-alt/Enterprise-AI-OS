@@ -61,7 +61,7 @@ _COST = re.compile(r"(?:cost|total cost|cost category|expense category)\s*\(([A-
 _TOTAL = {"total expenditure", "total cost", "total expenses", "total spending", "grand total"}
 
 
-def _estimates(records: list[dict[str, Any]]) -> list[calc.Input]:
+def _estimates(records: list[dict[str, Any]]) -> list[calc.Estimate]:
     tables: dict[tuple[str, str], list[tuple[str, list[str]]]] = {}
     for record in records:
         loc = record["locator"]["detail"]
@@ -76,7 +76,8 @@ def _estimates(records: list[dict[str, Any]]) -> list[calc.Input]:
         for ref, cells in rows[1:]:
             if len(cells) != len(headers) or len(cells) < 2:
                 continue
-            if headers[0].lower() in {"option", "alternative", "plan", "scenario"}:
+            listed = headers[0].lower() in {"option", "alternative", "plan", "scenario"}
+            if listed:
                 match = _COST.fullmatch(headers[1])
                 pairs = [(cells[0], cells[1])]
             elif cells[0].lower() in _TOTAL:
@@ -90,7 +91,9 @@ def _estimates(records: list[dict[str, Any]]) -> list[calc.Input]:
                 if not label or len(label) > 120 or not _AMOUNT.fullmatch(amount):
                     continue
                 value = calc.dec(amount.replace(",", ""))
-                estimates.append(calc.Input(label, value, "money", match[1].upper(), ref))
+                estimates.append(
+                    calc.Estimate(label, value, "money", match[1].upper(), ref, compared=listed)
+                )
     return estimates
 
 

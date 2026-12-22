@@ -12,14 +12,14 @@ cost of the decision (a budget, a limit, revenue, a loan)."""
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Literal
 
 from app.consultant.calc import dec
 from app.consultant.words import ARABIC, bare, cue, plain
 
-Role = Literal["cost", "part", "unclear", "other"]
+Role = Literal["cost", "part", "extra", "unclear", "other"]
 
 _CODES = r"USD|EUR|GBP|EGP|SAR|AED|KWD|QAR"
 _SYMBOL = {"$": "USD", "€": "EUR", "£": "GBP"}
@@ -101,6 +101,23 @@ _MONEY_AR = tuple(
 )
 
 
+# "600,000 to 700,000 EUR", "between EUR 600,000 and 700,000": the currency is that of both.
+_LARGE = r"\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?\s?(?:k|m|thousand|million)\b"
+_ENDS = re.compile(
+    rf"(?P<both>(?:\bbetween|(?<!\w)بين)\s+)?(?P<c1>(?:{_CODES})\s?|[$€£]\s?)?(?P<low>{_LARGE})"
+    rf"(?P<mid>\s*(?:to|up to|[إا]ل[ىي]|[-\u2013\u2014]|and|و)\s*)"
+    rf"(?P<c2>(?:{_CODES})\s?|[$€£]\s?)?(?P<high>{_LARGE})(?P<c3>\s?(?:{_CODES})\b)?",
+    re.I,
+)
+
+
+def _one_currency(m: re.Match[str]) -> str:
+    code = (m["c1"] or m["c2"] or m["c3"] or "").strip()
+    if not code or (not m["both"] and m["mid"].strip().lower() in ("and", "و")):
+        return m.group(0)
+    return f"{m['both'] or ''}{code} {m['low']}{m['mid']}{code} {m['high']}"
+
+
 def one_form(text: str) -> str:
     """The text with its figures written one way: Arabic digits, "700 000 EUR" and
     "700.000 EUR" are all read as seven hundred thousand, never as seven hundred or nothing."""
@@ -113,7 +130,7 @@ def one_form(text: str) -> str:
         text = _DOTTED.sub(lambda m: m.group(0).replace(".", ","), text)
     for code, pattern in _MONEY_AR:
         text = pattern.sub(lambda m, code=code: f"{code} {m.group(1)}", text)  # type: ignore[misc]
-    return text
+    return _ENDS.sub(_one_currency, text)
 
 
 # -- what a name says about a cost -----------------------------------------------------------------
@@ -141,14 +158,22 @@ PART = cue(
 COST_WORD = cue(
     r"it|this|that|these|will|would|should|may|might|which|costs?|expenses?|price|total|overall|"
     r"whole|full|complete|all-in|in all|altogether|estimated|expected|investment|"
-    r"spend(?:ing)?|amount|sum|money|value|project|the|of|for|and|in|proposed",
-    "تكلفه", "تكاليف", "كلفه", "اجمالي", "اجماليه", "كامله", "سعر", "ثمن", "قيمه", "مبلغ",
-    "مشروع",
+    r"spend(?:ing)?|amount|sum|money|value|project|the|of|for|and|in|proposed|grand|entire|all|"
+    r"(?:(?<=whole )|(?<=entire ))(?:job|thing|works?|lot|scheme|undertaking|exercise|operation)",
+    "تكلفه", "تكاليف", "كلفه", "اجمالي", "اجماليه", "كامله", "كلي", "كليه", "مجموع", "سعر",
+    "ثمن", "قيمه", "مبلغ", "مشروع",
 )  # fmt: skip
 ALL_OF_IT = cue(
-    r"total|overall|whole|all-in|full cost|in all|altogether", "اجمالي", "اجماليه", "كامله"
-)
+    r"total|overall|whole|entire|(?:full|complete) (?:cost|price)|in all|all told|altogether|"
+    r"all[- ]in(?! (?:all|one|the|place))",
+    "اجمالي", "اجماليه", "كامله", "كلي", "كليه", "مجموع", "اجمالا",
+)  # fmt: skip
 _GIVEN_PLAN = r"(?! (?:plan|option|scenario|offer|version|opening|expansion|launch|rollout))"
+# "Another quote says EUR 700,000" gives another figure, not a further cost.
+_ANOTHER = (
+    r"another(?! (?:(?:one|quotes?|quotations?|estimates?|figures?|source|document|report|"
+    r"supplier|vendor|contractor) )?(?:says?|said|puts|gives|shows?|states?|estimates?|claims?)\b)"
+)
 _NOT_ALL = cue(
     r"excl|exclud\w*|exclusive of|not includ\w*|without|before|plus|if|assuming|provided|unless|"
     r"still|and more|or more|at least|"
@@ -156,11 +181,24 @@ _NOT_ALL = cue(
     r"first (?:phase|stage|instal\w*|payment|part|step|year|month|quarter)|"
     rf"initial(?:ly)?{_GIVEN_PLAN}|up ?front|deposit|down ?payment|advance|"
     rf"to (?:start|begin|get started)|so far|already|(?:part|half|some|most) of|"
-    rf"partial(?:ly)?{_GIVEN_PLAN}|another|additional|extra|further|also|"
+    rf"partial(?:ly)?{_GIVEN_PLAN}|{_ANOTHER}|additional|extra|further|also|"
     r"phase (?:one|1|i)|stage (?:one|1|i)",
     "بدون", "دون", "باستثناء", "عدا", "قبل", "بخلاف", "اضافي", "اضافيه", "اخري", "مبدئيا",
     "دفعه", "عربون", "مقدم",
 )  # fmt: skip
+# Said to come on top of what was given before it, so what came before is not all of it.
+_ON_TOP = cue(
+    rf"{_ANOTHER}|additional|extra|further|also|in addition|on top|contingency|buffer|overruns?",
+    "اضافي", "اضافيه", "بالاضافه",
+)  # fmt: skip
+_PLUS = re.compile(r"\bplus\b|[&+]|(?<!\w)زائد(?!\w)", re.I)
+_WITHIN = re.compile(r"\binclud\w*|\bof which\b|(?<!\w)(?:منها|يشمل|تشمل|شامل[ةه]?)(?!\w)", re.I)
+# "EUR 600,000 or EUR 700,000": two figures for one cost.
+_OR_ELSE = re.compile(r"\s*,?\s*(?:or|او|أو|/)\s*(?:even |maybe |perhaps |about |around )?", re.I)
+# "EUR 600,000 to EUR 700,000", "between EUR 600,000 and EUR 700,000": neither is the cost.
+_RANGE = re.compile(r"\s*(?:(?:up )?to|[إا]ل[ىي]|[-\u2013\u2014])\s*(?:about |around )?", re.I)
+_BETWEEN = re.compile(r"(?:\bbetween|(?<!\w)بين)\s*$", re.I)
+_AND = re.compile(r"\s*(?:and\s|و)\s*", re.I)
 # Only right before the amount: "from EUR 600,000", "over EUR 600,000", "between ... and ...".
 _FROM = re.compile(r"\b(?:from|over|between|first)\s*$|(?<!\w)(?:من|بين|على ال[أا]قل)\s*$", re.I)
 
@@ -199,6 +237,9 @@ _CUT = re.compile(
 )
 
 
+_LIMITED = cue(r"budget|spending", "ميزانيه", "موازنه", "انفاق", "صرف", "مالي", "تمويل", "تكلفه")
+
+
 def is_income(label: str) -> bool:
     """Whether a name is one of money that is no cost, by the word it is about: "expected
     revenue" is, "sales office fit-out" and "loan repayment" are not."""
@@ -206,6 +247,10 @@ def is_income(label: str) -> bool:
     words = [w for w in re.findall(r"[^\W\d_]+|[(,\d]", plain(label)) if w]
     if ARABIC.search(label):  # what it is about comes first
         named = [bare(w) for w in words if bare(w) not in _GENERIC]
+        if named == ["سقف"]:
+            return False  # a roof as often as a limit: asked about (``roof_or_limit``)
+        if len(named) > 1 and named[0] == "سقف" and not _LIMITED.search(" ".join(named[1:])):
+            return False  # "سقف المستودع" is the roof of the depot, not a spending limit
         return bool(named and _INCOME.fullmatch(named[0]))
     pieces = [p.split() for p in _CUT.split(plain(label))]
     pieces = [p for p in pieces if p]
@@ -217,13 +262,21 @@ def is_income(label: str) -> bool:
     return bool(head and _INCOME.fullmatch(head[-1].strip(".:;-")))
 
 
+def roof_or_limit(label: str) -> bool:
+    """ "السقف" on its own is a roof or a limit: which one is asked, never assumed."""
+
+    return [bare(w) for w in plain(label).split()] == ["سقف"]
+
+
 def typed_role(label: str) -> Role:
     """The role of an amount the employee typed under a name of its own."""
 
     low = plain(label)
     if BUDGET.search(low) or is_income(label):
         return "other"
-    return "part" if _NOT_ALL.search(low) else "cost"
+    if roof_or_limit(label):
+        return "unclear"
+    return "extra" if _ON_TOP.search(low) else "part" if _NOT_ALL.search(low) else "cost"
 
 
 # -- reading the text around an amount -------------------------------------------------------------
@@ -287,7 +340,9 @@ _LEAD_IN = _OPENERS | frozenset(
     "commit put set aside about around allocate going نحتاج سنحتاج ندفع سندفع ننفق سننفق نصرف "
     "نستثمر سيكلف ستكلف يكلف تكلف سيتطلب يتطلب".split()
 )
-_ARTICLES = frozenset({"and", "or", "the", "a", "an", "with", "what", "happens", "but", "then"})
+_ARTICLES = frozenset(
+    "and or the a an with what happens but then although though while whereas however yet".split()  # noqa: SIM905
+)
 _AT_A_COST = re.compile(
     r"\s+(?:at|for|with)\s+(?:an?|the)\s+(?:\w+\s+)?(?:cost|price|sum|investment|amount)$", re.I
 )
@@ -296,7 +351,7 @@ _GOES_TO = re.compile(
     r"(?:(?:which|that)\s+)?"
     r"(?:(?:is|are|was|were|(?:will|would|must|should|has to|have to) be)\s+)?"
     r"(?:(?:needed|required|necessary|planned|reserved|allocated|set aside|paid|spent)\s+)?"
-    r"(?:(?:covers?|covering|goes?|going|pays?|paying)\s+)?"
+    r"(?P<takes>(?:covers?|covering|goes?|going|pays?|paying)\s+)?"
     r"(?P<way>(?:(?:for|on|in|towards?|to|of|as)\s+)*)",
     re.I,
 )
@@ -362,7 +417,7 @@ def _after(text: str) -> tuple[str, bool]:
 
     inside = re.match(r"\s*\((?P<in>[^)]{2,60})\)", text)
     goes = _GOES_TO.match(text)
-    way = bool(goes and goes.group("way")) or bool(inside)
+    way = bool(goes and (goes.group("way") or goes.group("takes"))) or bool(inside)
     rest = inside.group("in") if inside else text[goes.end() :] if goes else text
     rest = rest.strip()
     if ARABIC.match(rest) and re.match(r"(?:لل|ل|على |في |من [أا]جل )\w", rest):
@@ -385,8 +440,14 @@ class Amount:
     role: Role
 
 
+_HOLLOW = cue(
+    r"was|were|actually|really|not|now|instead|rather", "كان", "كانت", "فعلا", "ليس", "و", "الي"
+)
+
+
 def _generic(name: str) -> bool:
-    return not COST_WORD.sub(" ", plain(name)).split()
+    left = _HOLLOW.sub(" ", COST_WORD.sub(" ", plain(name)))
+    return not re.search(r"\w", left)
 
 
 def _named(before: str, after: str, asked: bool) -> tuple[str, bool]:
@@ -401,6 +462,7 @@ def _named(before: str, after: str, asked: bool) -> tuple[str, bool]:
     for name in (left, right):
         if BUDGET.search(plain(name)):
             return name, False
+    left, right = ("" if not _HOLLOW.sub(" ", plain(n)).strip(" ()") else n for n in (left, right))
     whole = bool(ALL_OF_IT.search(plain(f"{before} {after}")))
     if _INVEST.search(before[-40:]) and (asked or not right):
         return "proposed investment", True
@@ -420,6 +482,8 @@ def _named(before: str, after: str, asked: bool) -> tuple[str, bool]:
 def _role(label: str, before: str, after: str, said: bool) -> Role:
     if BUDGET.search(plain(label)) or is_income(label):
         return "other"
+    if roof_or_limit(label):
+        return "unclear"
     low = plain(before)
     spends = [m.end() for m in _SPENDS.finditer(low)]
     brings = [m.end() for m in _BRINGS.finditer(low)]
@@ -433,6 +497,8 @@ def _role(label: str, before: str, after: str, said: bool) -> Role:
     if _THERE_IS.match(before) and not spends:
         return "unclear"
     near = f"{low[-30:]} | {plain(after)} | {plain(label)}"
+    if _ON_TOP.search(f"{low[-30:]} | {plain(label)}") and not _WITHIN.search(before):
+        return "extra"
     if _NOT_ALL.search(near) or _FROM.search(before) or _OPEN_ENDED.match(after):
         return "part"
     if said or spends or PART.search(plain(label)):
@@ -571,6 +637,35 @@ _LABELLED = re.compile(
 )
 
 
+# A line that goes on from the one before it ("EUR 600,000" / "for the depot").
+_GOES_ON = re.compile(
+    r"\(|(?:for|to|in|on|of|at|and|or|plus|per|each|an?|which|that|is|are|as|by|from|with|"
+    r"without|exclud\w*|includ\w*|before|after|only|so|but)\b|(?:من|في|او|أو|إلى|الى|لكل)(?!\w)",
+    re.I,
+)
+
+
+_CUT_OFF = re.compile(
+    r"(?:,|\b(?:and|or|plus|to|of|for|the|an?|is|costs?)|(?<!\w)(?:و|او|أو|من))$", re.I
+)
+_ITEM = re.compile(r"[^.;:]{1,80}?\s*(?::|=|[-\u2013\u2014]|\bis|\bcosts?|\()\s*¤")
+
+
+def by_line(text: str) -> str:
+    """A list written on lines without full stops, with its lines kept apart: the name on one
+    line is not that of the amount above it. A sentence that goes on is left as it is."""
+
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    out = lines[:1]
+    for line in lines[1:]:
+        last, this = (MONEY.sub("¤", one_form(part)) for part in (out[-1], line))
+        ended = bool(re.search(r"¤[\s)]*$", last)) and not _GOES_ON.match(line)
+        listed = "¤" in last and bool(_ITEM.match(this) or this.startswith("¤"))
+        apart = ended or (listed and not _GOES_ON.match(this) and not _CUT_OFF.search(last))
+        out.append(f"; {line}" if apart else line)
+    return " ".join(out)
+
+
 def read(text: str) -> list[Amount]:
     """Every amount of money in the employee's text, with what it is for. An amount without
     a currency is returned without one: it is asked about, never dropped or guessed."""
@@ -588,7 +683,9 @@ def read(text: str) -> list[Amount]:
     # those named by the words before them, then the others.
     first = {m.start("money") for m in _LABELLED.finditer(text)}
     out: list[tuple[int, Amount]] = []
+    last, last_end, opens = None, 0, False
     for ((start, end), value, currency), (before, after, mark) in zip(found, pieces, strict=True):
+        between, last_end = text[last_end:start], end
         named_pounds = bool(re.search(r"pound|جنيه", text[start:end], re.I))
         if not currency and not named_pounds and not _is_money(before, after):
             continue
@@ -599,8 +696,26 @@ def read(text: str) -> list[Amount]:
             unit = every["unit"] or every["slash"] or _LY.get((every["ly"] or "").lower())
             label = f"{label} {every['per'] or every['ar'] or (f'per {unit}' if unit else 'each')}"
         role = _role(label, before, after, said)
+        ranged = bool(_RANGE.fullmatch(between)) or (opens and bool(_AND.fullmatch(between)))
+        opens = bool(_BETWEEN.search(before))
+        if last is not None and ranged and _generic(label) and last.role in ("cost", "part"):
+            top = "حتى" if ARABIC.search(last.label) else "up to"
+            label = "amount" if _generic(last.label) else f"{last.label} ({top})"
+            role = "unclear"
+            out[-1] = (out[-1][0], replace(last, role="part"))
+        elif last is not None and _OR_ELSE.fullmatch(between) and _generic(label):
+            label, role = last.label, last.role
+        elif (
+            last is not None
+            and role == "cost"
+            and ALL_OF_IT.search(plain(last.label))
+            and _PLUS.search(between)
+            and not _WITHIN.search(between)
+        ):
+            role = "extra"
         rank = 2 if not currency else 0 if start in first else 1
-        out.append((rank, Amount(label, value, currency or None, role)))
+        last = Amount(label, value, currency or None, role)
+        out.append((rank, last))
     return [amount for _, amount in sorted(out, key=lambda r: r[0])]
 
 
@@ -619,5 +734,6 @@ __all__ = [
     "one_form",
     "parse_money",
     "read",
+    "roof_or_limit",
     "typed_role",
 ]

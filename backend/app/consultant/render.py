@@ -466,6 +466,140 @@ def not_complete(parts: list[str], loose: list[str], *, over: bool) -> Pair:
     )
 
 
+# -- figures that contradict each other, and costs that are not options ---------------------------
+
+
+def _figure(label: str, amount: str) -> Pair:
+    """A figure by its name, or alone when it was given none."""
+
+    if not label:
+        return amount, amount
+    ar = "التكلفة الإجمالية" if label.lower() == "total cost" else f"«{label}»"
+    return f"{en(label)} ({amount})", f"{ar} ({amount})"
+
+
+Shown = tuple[str, str]  # (the name of a figure or "", the amount)
+
+
+def clash(kind: str, whole: Shown, others: list[Shown]) -> Pair:
+    """Why the figures given for one cost cannot all be right. ``kind``: other figures for
+    all of it, a part that is more than it, parts that do not all fit in it, or a cost that is
+    more than it and may be a part ("unsure")."""
+
+    total, total_ar = _figure(*whole)
+    shown = [_figure(*o) for o in others]
+    names, names_ar = _join([s for s, _ in shown], "en"), _join([s for _, s in shown], "ar")
+    if kind == "figures":
+        return (
+            f"Different figures are given for the same complete cost: {total} and {names}.",
+            f"ذُكرت أرقام مختلفة للتكلفة الكاملة نفسها: {total_ar} و{names_ar}.",
+        )
+    if kind == "part":
+        return (
+            f"{names} {'is' if len(others) == 1 else 'are each'} more than {total}, which should "
+            "cover the whole cost.",
+            f"{names_ar} أكبر من {total_ar} التي يُفترض أن تغطي التكلفة كلها.",
+        )
+    if kind == "unsure":
+        it, are = ("it is", "is") if len(others) == 1 else ("they are", "are each")
+        return (
+            f"{names} {are} more than {total}: if {it} for the same cost, the figures contradict "
+            "each other.",
+            f"{names_ar} أكبر من {total_ar}: إذا كانت تخص التكلفة نفسها فالأرقام تتعارض مع بعضها.",
+        )
+    return (
+        f"{names} cannot all be part of {total}.",
+        f"لا يمكن أن تكون {names_ar} كلها جزءًا من {total_ar}.",
+    )
+
+
+def disputed(option: str | None, *, sure: bool = True) -> Pair:
+    """What contradictory figures leave open for an option, or for a single step. ``sure``:
+    they are known to be about the same cost."""
+
+    if option is None and not sure:
+        return (
+            "So the cost of this step is not established and it is not shown to fit a budget. Say "
+            "what each figure is for.",
+            "لذلك لم تثبت تكلفة هذه الخطوة ولا يتبين أنها تقع ضمن أي ميزانية. وضّح ما يخصه كل رقم.",
+        )
+    if option is None:
+        return (
+            "These figures contradict each other, so the cost of this step is not established and "
+            "it is not shown to fit a budget. Confirm which figure is right.",
+            "هذه الأرقام تتعارض مع بعضها، لذلك لم تثبت تكلفة هذه الخطوة ولا يتبين أنها تقع ضمن أي "
+            "ميزانية. تأكد من الرقم الصحيح.",
+        )
+    if not sure:
+        return (
+            f"So the cost of {en(option)} is not established and no option is preferred. Say what "
+            "each figure is for before choosing.",
+            f"لذلك لم تثبت تكلفة «{option}» ولم يُفضَّل أي خيار. وضّح ما يخصه كل رقم قبل الاختيار.",
+        )
+    return (
+        f"These figures contradict each other, so the cost of {en(option)} is not established and "
+        "no option is preferred. Confirm which figure is right before choosing.",
+        f"هذه الأرقام تتعارض مع بعضها، لذلك لم تثبت تكلفة «{option}» ولم يُفضَّل أي خيار. تأكد من "
+        "الرقم الصحيح قبل الاختيار.",
+    )
+
+
+def over_lowest(budget_kind: str, amount: str) -> Pair:
+    limit, limit_ar = BUDGET_LABELS[budget_kind]
+    return (
+        f"Even on the lowest figure given, this step is over {limit} by {amount}. Do not commit "
+        "to it as costed; take it back to the budget owner or re-plan it.",
+        f"حتى بأقل رقم مذكور، تتجاوز هذه الخطوة {limit_ar} بمقدار {amount}. لا تلتزم بها بتكلفتها "
+        "الحالية؛ أعدها إلى صاحب صلاحية الميزانية أو أعد تخطيطها.",
+    )
+
+
+def part_over(label: str, budget_kind: str, amount: str) -> Pair:
+    limit, limit_ar = BUDGET_LABELS[budget_kind]
+    return (
+        f"{en(label)} alone is over {limit} by {amount}.",
+        f"تكلفة «{label}» وحدها تتجاوز {limit_ar} بمقدار {amount}.",
+    )
+
+
+def changed_part(part: str) -> Pair:
+    return (
+        f"Its total was given before the change to {en(part)}, so its complete cost after the "
+        "change is not known.",
+        f"ذُكرت تكلفته الإجمالية قبل التغيير في «{part}»، لذلك تكلفته الكاملة بعد التغيير غير "
+        "معروفة.",
+    )
+
+
+def not_options(labels: list[str]) -> Pair:
+    """Costs given for a choice whose options are not named: nothing is compared."""
+
+    if len(labels) < 2:
+        return (
+            "It is not clear what the options to choose between are, so nothing was compared and "
+            "nothing is preferred. Name the options and give the complete cost of each.",
+            "ليس واضحًا ما الخيارات المطلوب الاختيار بينها، لذلك لم تُجرَ أي مقارنة ولم يُفضَّل شيء. "
+            "اذكر الخيارات والتكلفة الكاملة لكل منها.",
+        )
+    names, names_ar = _join([en(n) for n in labels], "en"), _join([f"«{n}»" for n in labels], "ar")
+    return (
+        f"It is not clear that {names} are the options to choose between: they can all be costs "
+        "of the same one. They were not compared or added together, and none is preferred. Name "
+        "the options and give the complete cost of each.",
+        f"ليس واضحًا أن {names_ar} هي الخيارات المطلوب الاختيار بينها: قد تكون كلها تكاليف لخيار "
+        "واحد. لم تُقارن ولم تُجمع معًا، ولم يُفضَّل أي منها. اذكر الخيارات والتكلفة الكاملة لكل "
+        "منها.",
+    )
+
+
+def document_differs(option: str, yours: str, label: str, theirs: str) -> Pair:
+    return (
+        f"You gave {yours} for {en(option)}; the connected document gives {theirs} ({en(label)}). "
+        "Your figure is used.",
+        f"ذكرتَ {yours} لـ«{option}»، بينما تذكر الوثيقة المتصلة {theirs} («{label}»). استُخدم رقمك.",
+    )
+
+
 def no_limit(conflict: bool) -> Pair:
     if conflict:
         return (
@@ -834,7 +968,18 @@ def missing(key: str, **p: str) -> tuple[str, str]:
     """(English, Arabic) of one item of missing information."""
 
     n = p.get("name", "")
+    of, of_ar = (f"“{n}”", name(n)) if n else ("this decision", "هذا القرار")
     table = {
+        "cost_unsure": (
+            f"confirmation of the cost of {of}, and what each of these figures is for: "
+            f"{p.get('figures', '')}",
+            f"تأكيد تكلفة {of_ar} وما يخصه كل رقم من هذه الأرقام: {p.get('figures', '')}",
+        ),
+        "cost_conflict": (
+            f"confirmation of the cost of {of} (figures that contradict each other were given: "
+            f"{p.get('figures', '')})",
+            f"تأكيد تكلفة {of_ar} (ذُكرت أرقام متعارضة: {p.get('figures', '')})",
+        ),
         "budget": (
             "the approved budget or another spending limit",
             "الميزانية المعتمدة أو أي حد آخر للإنفاق",
