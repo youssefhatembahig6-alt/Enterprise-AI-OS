@@ -2471,6 +2471,36 @@ def _check_sentence(
     }
 
 
+def _title_words(title: str) -> set[str]:
+    return set(re.findall(r"\w+", title.casefold()))
+
+
+def with_record_names(sentences: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Sentences from several records of one kind ("Finance budget ...", "Legal budget ...")
+    say which record each is about. "Spend stayed within the allocation" next to "spend
+    exceeded the allocation" reads as a contradiction unless both name their record."""
+
+    titles = {
+        s["passage"]["source_id"]: re.sub(r"^\[[^\]]*\]\s*", "", s["passage"]["title"])
+        for s in sentences
+        if "passage" in s
+    }
+    named = []
+    for sentence in sentences:
+        own = titles.get(sentence["passage"]["source_id"]) if "passage" in sentence else None
+        apart: set[str] = set()
+        if own is not None and not sentence.get("calc"):
+            words = _title_words(own)
+            others = [w for t in titles.values() if (w := _title_words(t)) != words]
+            if kin := [w for w in others if len(words & w) >= 2]:
+                apart = words.difference(*kin)
+        if apart and not apart & _title_words(sentence["text"]):
+            named.append({**sentence, "text": f"{own}: {sentence['text']}"})
+        else:
+            named.append(sentence)
+    return named
+
+
 def merged_repeats(sentences: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The same verified sentence drafted once per source ("No verified renewal date." for
     each of two accounts) is said once, with every source that verified it: each further
@@ -3128,6 +3158,8 @@ class DocumentAnswerWorkflow(ReportWorkflow):
             {k: v for k, v in s.items() if k != "order"}
             for s in sorted([*verified, *worked], key=lambda s: s["order"])
         ]
+        if self.kind == "documents":
+            verified = with_record_names(verified)
         verified = merged_repeats(verified)
         verified = with_window_verdict(state["question"], verified)
         if self.kind == "documents":

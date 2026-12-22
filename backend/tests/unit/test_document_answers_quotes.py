@@ -145,3 +145,23 @@ def test_month_extremes_go_to_sales() -> None:
     for q in ["What was our best-performing month?", "Worst month?", "Which month was strongest?"]:
         assert route_chat(q, None).route == "report"
     assert route_chat("Which month was best for hiring?", None).route != "report"
+
+
+def test_sentences_from_records_of_one_kind_name_their_record() -> None:
+    from app.documents.answers import with_record_names
+
+    def said(text: str, source: str, title: str) -> dict[str, Any]:
+        return {"text": text, "passage": {"source_id": source, "title": title}}
+
+    shown = with_record_names(
+        [
+            said("Spend exceeded the allocation.", "s1", "[X/a/en] Finance budget FY2026"),
+            said("Legal stayed within the allocation.", "s2", "[X/b/en] Legal budget FY2026"),
+            said("Leave needs approval.", "s3", "Leave Policy"),
+        ]
+    )
+    assert [s["text"] for s in shown] == [
+        "Finance budget FY2026: Spend exceeded the allocation.",
+        "Legal stayed within the allocation.",
+        "Leave needs approval.",
+    ]
