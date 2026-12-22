@@ -334,7 +334,7 @@ def about(label: str, asked: str, labels: Iterable[str] = (), text: str = "") ->
     known = {w.low for w in held}
     chosen = asked_for(asked).split()  # "which plan": each plan has a name of its own
     choosing = {bare(chosen[0] if ARABIC.search(chosen[0]) else chosen[-1])} if chosen else set()
-    shared = False
+    shared = doubt = False
     for i, noun in enumerate(mine):
         spots = _nouns(noun, held)
         if not spots or any(same_word(noun.low, c) for c in choosing):
@@ -357,10 +357,10 @@ def about(label: str, asked: str, labels: Iterable[str] = (), text: str = "") ->
             if any(re.search(rf"\b(?:the|our|their|its) {re.escape(w.raw)}\b", text, re.I)
                    for w in extra if w.named):  # fmt: skip
                 return "other"
-            if any(
+            # "Cairo data centre": the next word can still tell that it is another one.
+            doubt = doubt or any(
                 w.named and not _common(w.low) and not _described(w, noun, which) for w in extra
-            ):
-                return "unclear"
+            )
             continue
         if all(_held(t.low, [w.low for w in own]) for t in theirs):
             # "Aswan East depot" may be another one than the depot in Aswan.
@@ -388,6 +388,8 @@ def about(label: str, asked: str, labels: Iterable[str] = (), text: str = "") ->
         return "other" if inside or not rest else "unclear"
     if shared and _elsewhere(mine, held):
         return "unknown"
+    if doubt:
+        return "unclear"
     return "asked" if shared else _unshared(mine, asked, held, others)
 
 

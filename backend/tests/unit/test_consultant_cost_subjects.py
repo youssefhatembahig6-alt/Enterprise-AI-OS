@@ -930,6 +930,20 @@ def test_a_long_repetitive_question_is_read_quickly(words: str) -> None:
     assert time.perf_counter() - began < 10
 
 
+@pytest.mark.parametrize("kind", ["data centre", "call centre", "pilot training centre"])
+@pytest.mark.parametrize("place", ["the {} in Mansoura", "the Mansoura {}"])
+def test_a_name_of_two_words_is_read_as_a_whole(kind: str, place: str) -> None:
+    ask = f"Do we go ahead with {place.format(kind)}?"
+    mine = f"Total {kind} cost: EUR 600,000."
+    other = f"Hurghada {kind}: EUR 900,000."
+    _, alone, _ = weigh(f"{ask} {mine}")
+    for given in (f"{mine} {other}", f"{other} {mine}"):
+        _, draft, _ = weigh(f"{ask} {given}")
+        assert results(draft) == results(alone) != set(), given
+    _, unsure, _ = weigh(f"Do we go ahead with a {kind}? {other}")
+    assert not results(unsure)
+
+
 # -- 7. an Arabic question that was translated wrongly ----------------------------------------------
 
 READ_WRONG = [
