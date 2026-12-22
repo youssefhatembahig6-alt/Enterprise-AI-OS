@@ -106,7 +106,7 @@ class ConsultState(TypedDict, total=False):
     inference_mode: str
     terminal: dict[str, Any] | None
     frame: Frame
-    typed: str  # an Arabic question as the employee wrote it
+    own_names: dict[str, str]  # costs of an Arabic question, as the employee named them
     clarify: str | None
     steps: list[tuple[str, str]]
     items: list[Item]
@@ -224,10 +224,14 @@ class ConsultantWorkflow(ReportWorkflow):
             raw = requests_store.load(conn, state["run_id"])
             company = conn.execute(text("SELECT name FROM tenants")).scalar_one_or_none()
             typed = ""
-            if state.get("arabic") and not (raw or {}).get("overrides"):
-                typed = requests_store.typed_question(conn, state["run_id"], state["user_id"])
+            if state.get("arabic"):
+                asked_in = requests_store.first_run(conn, state["run_id"])
+                typed = requests_store.typed_question(conn, asked_in, state["user_id"])
         extra = ConsultantInput.model_validate(raw) if raw else None
-        frame = read_frame(state["question"], extra, company=company)
+        frame = read_frame(state["question"], extra, company=company, typed=typed)
+        # A changed amount keeps the name that was written beside the first one.
+        given = read_frame(state["question"], None) if extra and extra.overrides else frame
+        own_names = briefs.own_names(given, typed)
         constrained = self.deps.settings.consultant_constrained_decoding
         schema: dict[str, Any] | None = FRAME_SCHEMA if constrained else None
         # The rules settle most questions; the model only helps with an unsettled one, and a
@@ -267,7 +271,7 @@ class ConsultantWorkflow(ReportWorkflow):
             "sources": list(frame.sources),
             "model_read": frame.model_read,
         }
-        return {"frame": frame, "clarify": clarify, "typed": typed}
+        return {"frame": frame, "clarify": clarify, "own_names": own_names}
 
     # -- plan and retrieve ------------------------------------------------------------------
 
@@ -759,7 +763,7 @@ class ConsultantWorkflow(ReportWorkflow):
         if not state.get("arabic") or not state.get("model_ok") or brief.get("status") == "clarify":
             return {}
         templates = state.get("templates") or {}
-        names = briefs.own_names(state["frame"], state.get("typed") or "")
+        names = state.get("own_names") or {}
         names = {n: ar for n, ar in names.items() if not guard.figures(ar) and "«" not in ar}
         names_en = [
             n

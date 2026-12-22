@@ -47,6 +47,14 @@ def parent(conn: Connection, run_id: UUID) -> UUID | None:
     ).scalar_one_or_none()
 
 
+def first_run(conn: Connection, run_id: UUID) -> UUID:
+    """The run in which the question was asked, for a brief that was calculated again."""
+
+    while (above := parent(conn, run_id)) is not None:
+        run_id = above
+    return run_id
+
+
 def typed_question(conn: Connection, run_id: UUID, user_id: UUID) -> str:
     """The question as its owner typed it. The run of an Arabic question holds its English
     reading (``app.chat.history``)."""
@@ -58,4 +66,4 @@ def typed_question(conn: Connection, run_id: UUID, user_id: UUID) -> str:
     return str(found or "")
 
 
-__all__ = ["load", "parent", "save", "typed_question"]
+__all__ = ["first_run", "load", "parent", "save", "typed_question"]

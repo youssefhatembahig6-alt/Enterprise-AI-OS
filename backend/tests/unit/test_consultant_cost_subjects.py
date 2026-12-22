@@ -928,3 +928,57 @@ def test_a_long_repetitive_question_is_read_quickly(words: str) -> None:
     began = time.perf_counter()
     together((words * 1000)[:8000], ["Safety plan", "Drainage plan", "خطة السلامة"])
     assert time.perf_counter() - began < 10
+
+
+# -- 7. an Arabic question that was translated wrongly ----------------------------------------------
+
+READ_WRONG = [
+    # (typed, its English reading, the options and whether each fits)
+    ("هل نفتح مستودع أسوان؟ مستودع القاهرة: 900,000 يورو.",
+     "Should we open the Aswan depot? Aswan depot: EUR 900,000.", {}),
+    ("هل نفتح مستودع أسوان أم نستأجر موقعًا؟ مستودع أسوان: 600,000 يورو. مستودع القاهرة: "
+     "900,000 يورو. إيجار الموقع: 650,000 يورو.",
+     "Should we open the Aswan depot or lease a site? Aswan depot: EUR 600,000. Aswan depot: EUR "
+     "900,000. Site lease: EUR 650,000.",
+     {"open the Aswan depot": "feasible", "lease a site": "infeasible"}),
+    # Two amounts of one size are told apart by their order.
+    ("هل نفتح مستودع أسوان أم نستأجر موقعًا؟ مستودع القاهرة: 650,000 يورو. إيجار الموقع: "
+     "650,000 يورو.",
+     "Should we open the Aswan depot or lease a site? Aswan depot: EUR 650,000. Site lease: EUR "
+     "650,000.",
+     {"open the Aswan depot": "unknown", "lease a site": "infeasible"}),
+    ("هل نفتح مستودع أسوان؟ نحتاج إلى 900,000 يورو لمستودع القاهرة.",
+     "Should we open the Aswan depot? We need EUR 900,000 for the depot.", {}),
+    # The other way round: the depot asked about, read as another one.
+    ("هل نفتح مستودع أسوان؟ مستودع أسوان: 900,000 يورو.",
+     "Should we open the Aswan depot? Luxor depot: EUR 900,000.", None),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(("typed_ar", "english", "options"), READ_WRONG)
+def test_the_employees_own_words_say_whose_cost_it_is(
+    typed_ar: str, english: str, options: dict[str, str] | None
+) -> None:
+    _, draft, brief = weigh(english, wrote=typed_ar)
+    if options is None:
+        assert draft.decision.action == "replan" and "260,000" in brief["recommendation"]["text"]
+        return
+    assert costs(draft) == options
+    assert "260,000" not in str(brief) and "contradict" not in brief["recommendation"]["text"]
+    assert draft.preferred == next((n for n, fits in options.items() if fits == "feasible"), None)
+
+
+def test_only_names_in_arabic_replace_the_english_ones() -> None:
+    """A name typed in Latin letters is the same in both, and an amount that the translation
+    changed is not matched."""
+
+    english = "Should we open the Aswan depot? Aswan depot: EUR 600,000."
+    for typed_ar in (
+        "هل نفتح مستودع أسوان؟ Aswan depot: EUR 600,000.",
+        "هل نفتح مستودع أسوان؟ مستودع القاهرة: 700,000 يورو.",
+        "",
+        english,
+    ):
+        frame, draft, _ = weigh(english, wrote=typed_ar)
+        assert [a.own for a in frame.money_assumptions()] == [""]
+        assert draft.decision.action == weigh(english)[1].decision.action

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from typing import Annotated, Any
@@ -25,6 +26,7 @@ from app.consultant.alternatives import asked_for
 from app.consultant.amounts import MONEY, parse_money
 from app.consultant.calc import dec
 from app.consultant.schemas import SOURCE_KEYS, ConsultantInput
+from app.consultant.words import ARABIC
 
 _NUM = r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?"
 PERCENT = re.compile(rf"(?P<n>{_NUM})\s?(?:%|percent\b|per cent\b)", re.I)
@@ -134,6 +136,7 @@ class Assumption:
     origin: str  # "question" or "input"
     change: str | None = None  # "increase" / "decrease" for what-if percentages
     role: amounts.Role = "cost"  # what an amount of money is for (``amounts``)
+    own: str = ""  # its name as the employee wrote it, when ``label`` is a translation of it
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -176,6 +179,7 @@ class Frame:
     clear: bool = True  # the rules settled the reading; the model is not needed for it
     in_words: bool = False  # an amount is written out in words, which is not guessed
     left_open: bool = False  # the employee says that the costs given are not all of them
+    typed: str = ""  # an Arabic question as the employee wrote it; ``question`` is translated
 
     @property
     def factual(self) -> bool:
@@ -283,11 +287,36 @@ def _dates_unread(text: str, asked: intent.Intent) -> bool:
     return dates.unread(intent.about_figures(text), asked.operation == "comparison")
 
 
+def _as_written(given: list[Assumption], typed: str) -> list[Assumption]:
+    """The costs with the names that the employee gave them in Arabic. A translation can name
+    another place, but it keeps the amounts: each one is found again by its amount, and by its
+    order when an amount is given more than once."""
+
+    written: dict[tuple[Decimal, str | None], list[str]] = {}
+    for g in amounts.read(typed):
+        written.setdefault((g.value, g.currency), []).append(g.label)
+    times = Counter((a.value, a.currency) for a in given if a.origin == "question")
+    names = {key: iter(found) for key, found in written.items() if len(found) == times[key]}
+    out = []
+    for a in given:
+        # A cost typed in the form was not translated.
+        own = (
+            a.label if a.origin == "input" else next(names.get((a.value, a.currency), iter(())), "")
+        )
+        out.append(replace(a, own=own) if a.unit == "money" and ARABIC.search(own) else a)
+    return out
+
+
 def read_frame(
-    question: str, extra: ConsultantInput | None, *, company: str | None = None
+    question: str,
+    extra: ConsultantInput | None,
+    *,
+    company: str | None = None,
+    typed: str = "",
 ) -> Frame:
     """``company``: the company's own name, so that "Meridian's sales" are not taken for
-    those of a customer or a region."""
+    those of a customer or a region. ``typed``: the Arabic question that ``question`` is the
+    English reading of, as the employee wrote it."""
 
     extra = extra or ConsultantInput()
     text = " ".join(question.split())
@@ -306,6 +335,9 @@ def read_frame(
     for item in extra.assumptions:
         role = amounts.typed_role(item.label) if item.unit == "money" else "cost"
         add(item.label, item.value, item.unit, item.currency, origin="input", role=role)
+    typed = " ".join(amounts.by_line(typed).split()) if ARABIC.search(typed) else ""
+    if typed:
+        assumptions = _as_written(assumptions, typed)
     if extra.overrides:
         assumptions = [
             replace(a, value=extra.overrides[a.id]) if a.id in extra.overrides else a
@@ -379,6 +411,7 @@ def read_frame(
         clear=asked.clear,
         in_words=asked.budgeted and amounts.in_words(text),
         left_open=asked.budgeted and amounts.left_open(text),
+        typed=typed,
     )
 
 

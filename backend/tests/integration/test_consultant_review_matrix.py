@@ -287,6 +287,32 @@ def test_another_office_alone_does_not_make_this_one_unaffordable(
     assert not brief["calculations"] and brief["missing"]
 
 
+def test_a_wrong_translation_does_not_change_whose_cost_it_is(env: Env, model: UseModel) -> None:
+    """Qwen3-8B read "مكتب جدة" as "Riyadh office". The employee's own words decide, also when
+    the brief is calculated again."""
+
+    model(evaluation.translator("Should we open an office in Riyadh? Riyadh office: $2,400,000."))
+    stream = env.consult(EXEC, "هل نفتح مكتب الرياض؟ مكتب جدة: 2,400,000 دولار.",
+                         consultant={"sources": ["documents", "policies"]})  # fmt: skip
+    token, run = env.token(EXEC), str(stream.run_id)
+    brief = brief_of(stream)
+    for value in ("2500000", "900000", None):
+        assert brief["recommendation"]["action"] == "facts_only"
+        assert not brief["calculations"] and brief["missing"]
+        lead = brief["arabic"]["recommendation/text"]
+        assert "«مكتب جدة»" in lead and "الميزانية المعتمدة" not in lead
+        if value:
+            r = env.client.post(
+                f"/api/v1/consultant/runs/{run}/recalculate",
+                json={"changes": [{"id": brief["assumptions"][0]["id"], "value": value}]},
+                headers=auth(token),
+            )
+            assert r.status_code == 202, r.text
+            run = r.json()["run_id"]
+            brief = brief_of(replay(env.client, token, run))
+            assert brief["assumptions"][0]["value"] == value
+
+
 @pytest.mark.parametrize("sources", [["documents", "policies"], EVERY])
 @pytest.mark.parametrize(
     "said",

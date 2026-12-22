@@ -30,8 +30,11 @@ EVERY = [*SOURCE_KEYS, *live.CONNECTOR_KEYS]
 FACTUAL = {"figure", "ranking", "comparison", "explanation", "source_summary"}
 
 
-def read(question: str, **extra: Any) -> Frame:
-    return read_frame(question, ConsultantInput.model_validate({"sources": EVERY, **extra}))
+def read(question: str, *, wrote: str = "", **extra: Any) -> Frame:
+    """``wrote``: the Arabic question that ``question`` is the English reading of."""
+
+    given = ConsultantInput.model_validate({"sources": EVERY, **extra})
+    return read_frame(question, given, typed=wrote)
 
 
 def reply(*alternatives: str, **more: Any) -> dict[str, Any]:

@@ -491,8 +491,16 @@ def _costs(frame: Frame) -> _Costs:
     asked = " ; ".join((main_question(frame.question), *frame.alternatives))
     labels, out = [a.label for a in given], _Costs()
     rows = {"asked": out.own, "unclear": out.unclear, "unknown": out.unknown, "other": out.other}
+    # The employee's own words say whose cost it is, not their translation.
+    options = [n for n in frame.alternatives if _arabic(n)]
+    written = " ; ".join((main_question(frame.typed), *options)), [a.own or a.label for a in given]
     for a in given:
-        rows[about(a.label, asked, labels, frame.question)].append(a)
+        whose = (
+            about(a.own, *written, frame.typed)
+            if a.own and frame.typed
+            else about(a.label, asked, labels, frame.question)
+        )
+        rows[whose].append(a)
     return out
 
 
