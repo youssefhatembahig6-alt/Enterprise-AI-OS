@@ -565,6 +565,15 @@ PERHAPS = [
     "A single plan will not satisfy the inspector.",
     "Both plans are in the work programme.",
     "Our promise to residents was both plans.",
+    "Each plan is a step towards opening.",
+    "The drainage plan picks up where the safety plan ends.",
+    "Both plans are for the same upgrade.",
+    "It is not enough to do one plan.",
+    "The site stays closed as long as either plan is unfinished.",
+    "The tender is for both plans.",
+    "The safety plan would be wasted without the drainage plan.",
+    "One plan by itself is worth nothing.",
+    "We cannot finish the depot with only one plan.",
 ]
 PERHAPS_AR = [
     "نحن بحاجة إلى الخطتين معًا.",
@@ -596,6 +605,11 @@ PERHAPS_AR = [
     "الخطتان مرتبطتان.",
     "الدعم يغطي الخطتين أو لا شيء.",
     "سيتم تنفيذ الخطتين.",
+    "المنحة مرتبطة بالخطتين.",
+    "الخطتان شرط للقرض.",
+    "لا يكفي تنفيذ خطة واحدة.",
+    "يجب دفع تكلفة الخطتين من هذه الميزانية.",
+    "الخطتان متطلب قانوني.",
 ]
 
 
@@ -669,6 +683,12 @@ CHOOSING = [
     "There is money for one plan.",
     "The safety plan is popular with staff, while the drainage plan is popular with customers.",
     "The two plans are not linked.",
+    "The two plans arrived last week.",
+    "Both plans are a good fit.",
+    "Both plans are in the annex.",
+    "We can live with either plan.",
+    "Both plans are on the agenda for Monday.",
+    "We do not have the money for both plans.",
 ]
 
 
@@ -756,6 +776,10 @@ CHOOSING_AR = [
     "لست متأكدًا من الخطتين.",
     "لكل من الخطتين عيوب.",
     "الخطتان واقعيتان.",
+    "الخطتان على جدول أعمال الاثنين.",
+    "الخطتان مشروحتان في الصفحة الرابعة.",
+    "الخطتان حل معقول.",
+    "اقترح المهندس الخطتين.",
 ]
 
 
