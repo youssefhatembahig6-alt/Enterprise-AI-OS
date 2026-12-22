@@ -105,6 +105,8 @@ def headline(d: Decision, lang: str) -> str:
     """The recommendation, from the typed decision only."""
 
     ar = lang == "ar"
+    if d.leads:  # a factual answer or an unresolved policy: never "do not commit"
+        return " ".join(lead[1 if ar else 0] for lead in d.leads)
     budget = (
         (BUDGET_LABELS[d.budget_kind][1] if ar else BUDGET_LABELS[d.budget_kind][0])
         if d.budget_kind
@@ -227,6 +229,308 @@ def headline(d: Decision, lang: str) -> str:
     )
 
 
+# -- factual answers ---------------------------------------------------------------------------
+
+Pair = tuple[str, str]  # (English, Arabic) of one sentence
+SOURCES = {
+    "documents": ("the company documents", "مستندات الشركة"),
+    "policies": ("the policies", "السياسات"),
+    "sales_reports": ("the verified sales reports", "تقارير المبيعات الموثقة"),
+    "google_docs": ("your Google Docs", "مستندات Google"),
+    "odoo": ("Odoo", "Odoo"),
+    "jira": ("Jira", "Jira"),
+    "slack": ("Slack", "Slack"),
+    "web_search": ("the web search", "البحث على الويب"),
+}
+
+
+def _count_ar(n: int, one: str, two: str, few: str, many: str) -> str:
+    if n == 1:
+        return one
+    if n == 2:
+        return two
+    return f"{n} {few}" if 3 <= n % 100 <= 10 else f"{n} {many}"
+
+
+def _days_ar(n: int) -> str:
+    return _count_ar(n, "يوم واحد", "يومان", "أيام", "يومًا")
+
+
+def open_amounts(parts: list[tuple[str, int]], days: int) -> Pair:
+    """Open invoice amounts, one per currency and never added together."""
+
+    en = _join([f"{shown} on {n} invoice{'s' if n != 1 else ''}" for shown, n in parts], "en")
+    ar = _join(
+        [
+            f"{shown} على {_count_ar(n, 'فاتورة واحدة', 'فاتورتين', 'فواتير', 'فاتورة')}"
+            for shown, n in parts
+        ],
+        "ar",
+    )
+    apart = " The currencies are not added together." if len(parts) > 1 else ""
+    apart_ar = " لا تُجمع العملات معًا." if len(parts) > 1 else ""
+    return (
+        f"Still open in Odoo: {en} (posted customer invoices dated in the last {days} days)."
+        + apart,
+        f"المبالغ المفتوحة في Odoo: {ar} (فواتير العملاء المرحّلة خلال آخر {days} يومًا)." + apart_ar,
+    )
+
+
+def nothing_open(days: int) -> Pair:
+    return (
+        f"Odoo shows no open amount on posted customer invoices dated in the last {days} days.",
+        f"لا يُظهر Odoo أي مبلغ مفتوح على فواتير العملاء المرحّلة خلال آخر {days} يومًا.",
+    )
+
+
+def by_days_overdue(ranked: list[tuple[str, int]], overdue: int) -> Pair:
+    en = _join([f"{n} ({d} day{'s' if d != 1 else ''})" for n, d in ranked], "en")
+    ar = _join([f"{n} ({_days_ar(d)})" for n, d in ranked], "ar")
+    more = overdue > len(ranked)
+    return (
+        f"Ranked by days overdue, longest first: {en}."
+        + (f" {overdue} invoices are overdue in all." if more else ""),
+        f"الترتيب حسب أيام التأخير، الأطول أولًا: {ar}."
+        + (f" إجمالي الفواتير المتأخرة {overdue}." if more else ""),
+    )
+
+
+def overdue_count(n: int) -> Pair:
+    one = n == 1
+    return (
+        f"{n} customer invoice{'' if one else 's'} in Odoo {'is' if one else 'are'} past the due "
+        "date.",
+        f"عدد فواتير العملاء المتأخرة عن موعد استحقاقها في Odoo: {n}.",
+    )
+
+
+NOTHING_OVERDUE: Pair = (
+    "None of the customer invoices read from Odoo is past its due date.",
+    "لا توجد فاتورة عملاء مقروءة من Odoo تجاوزت تاريخ استحقاقها.",
+)
+ODOO_PART: Pair = (
+    "Odoo returned only part of the records, so no total or order is stated.",
+    "أعاد Odoo جزءًا فقط من السجلات، لذلك لا يُذكر إجمالي أو ترتيب.",
+)
+WHAT_NOT_WHY: Pair = (
+    "The verified figures show what changed, not why. Investigate the drivers before acting on "
+    "the trend.",
+    "تُظهر الأرقام الموثقة ما الذي تغيّر وليس سببه. ابحث في الأسباب قبل التصرف بناءً على هذا الاتجاه.",
+)
+CAUSE_ONLY_IF_STATED: Pair = (
+    "What the sources record is quoted below. Treat something as the cause only where a source "
+    "states it.",
+    "ما تسجّله المصادر مقتبس أدناه. لا تعتبر أمرًا ما سببًا إلا إذا ذكر ذلك أحد المصادر.",
+)
+QUOTED_BELOW: Pair = (
+    "What was found on this is quoted below, word for word; nothing was added up or ranked.",
+    "ما وُجد بهذا الشأن مقتبس أدناه حرفيًا؛ لم يُجمع أو يُرتَّب شيء.",
+)
+NOTHING_FOUND: Pair = (
+    "Nothing in the sources read answers this question.",
+    "لا يوجد في المصادر التي قُرئت ما يجيب عن هذا السؤال.",
+)
+
+
+def net_sales(values: list[tuple[str, str]]) -> Pair:
+    en = _join([f"{shown} in {period}" for period, shown in values], "en")
+    ar = _join([f"{shown} في {period}" for period, shown in values], "ar")
+    return (f"Verified net sales: {en}.", f"صافي المبيعات الموثّق: {ar}.")
+
+
+def net_sales_change(first: Pair, second: Pair, change: str, way: str) -> Pair:
+    """``first`` and ``second``: (period, amount shown). ``way``: up, down or flat."""
+
+    en = {"up": f"rose by {change}", "down": f"fell by {change}", "flat": "did not change"}[way]
+    ar = {"up": f"ارتفع بنسبة {change}", "down": f"انخفض بنسبة {change}", "flat": "لم يتغير"}[way]
+    return (
+        f"Net sales {en}, from {first[1]} in {first[0]} to {second[1]} in {second[0]}.",
+        f"صافي المبيعات {ar}، من {first[1]} في {first[0]} إلى {second[1]} في {second[0]}.",
+    )
+
+
+def jira_state(open_: int, late: int, partial: bool) -> Pair:
+    seen, seen_ar = ("At least ", "على الأقل ") if partial else ("", "")
+    s = "" if open_ == 1 else "s"
+    verb = "is" if late == 1 else "are"
+    return (
+        f"Jira: {seen}{open_} open issue{s} in the projects you can see; {late} {verb} past "
+        "the due date.",
+        f"Jira: {seen_ar}{_count_ar(open_, 'مهمة مفتوحة واحدة', 'مهمتان مفتوحتان', 'مهام مفتوحة', 'مهمة مفتوحة')}"  # noqa: E501
+        f" في المشاريع التي يمكنك رؤيتها؛ المتأخر منها عن موعد الاستحقاق: {late}.",
+    )
+
+
+def slack_read(n: int) -> Pair:
+    return (
+        f"Slack: {n} message{'s' if n != 1 else ''} from the last 7 days "
+        f"{'were' if n != 1 else 'was'} read and {'are' if n != 1 else 'is'} listed in the "
+        "evidence. They are conversation, not decisions or approvals.",
+        f"Slack: قُرئت {_count_ar(n, 'رسالة واحدة', 'رسالتان', 'رسائل', 'رسالة')} من آخر 7 أيام "
+        "وهي مدرجة ضمن الأدلة. هذه محادثات وليست قرارات أو موافقات.",
+    )
+
+
+def docs_read(n: int) -> Pair:
+    return (
+        f"Google Docs: {n} passage{'s' if n != 1 else ''} read, listed in the evidence.",
+        f"Google Docs: قُرئ {_count_ar(n, 'مقطع واحد', 'مقطعان', 'مقاطع', 'مقطعًا')}، "
+        "وهي مدرجة ضمن الأدلة.",
+    )
+
+
+def unavailable(source: str) -> Pair:
+    """Never says why (off, denied, disconnected or busy): that is access-sensitive."""
+
+    en_, ar_ = SOURCES[source]
+    return (
+        f"{en_[:1].upper()}{en_[1:]} could not be read for this question, so nothing from "
+        "there is reported.",
+        f"تعذّرت قراءة {ar_} لهذا السؤال، لذلك لا يُذكر شيء من هناك.",
+    )
+
+
+def not_selected(source: str) -> Pair:
+    en_, ar_ = SOURCES[source]
+    return (
+        f"The question names {en_}, which is not among the sources selected for it, so it was "
+        "not read.",
+        f"يذكر السؤال {ar_}، وهو غير مختار ضمن مصادر هذا السؤال، لذلك لم يُقرأ.",
+    )
+
+
+def no_match(source: str) -> Pair:
+    en_, ar_ = SOURCES[source]
+    return (f"No match for this was found in {en_}.", f"لم يُعثر على ما يطابق هذا في {ar_}.")
+
+
+GAPS: dict[str, tuple[Pair, Pair]] = {
+    # key: (the sentence, the missing item)
+    "grouped_sales": (
+        (
+            "This brief cannot rank customers, products or regions by sales yet, so no order "
+            "is given.",
+            "لا يستطيع هذا الموجز بعد ترتيب العملاء أو المنتجات أو المناطق حسب المبيعات، لذلك "
+            "لا يُذكر ترتيب.",
+        ),
+        (
+            "a verified sales ranking (not calculated in decision briefs yet)",
+            "ترتيب موثّق للمبيعات (لا يُحسب في موجز القرار بعد)",
+        ),
+    ),
+    "register_receivables": (
+        (
+            "The amounts outstanding in the company's own sales records are not calculated in "
+            "decision briefs yet.",
+            "المبالغ غير المسددة في سجلات مبيعات الشركة لا تُحسب في موجز القرار بعد.",
+        ),
+        (
+            "the amounts outstanding in the company's sales records (not calculated in decision "
+            "briefs yet)",
+            "المبالغ غير المسددة في سجلات مبيعات الشركة (لا تُحسب في موجز القرار بعد)",
+        ),
+    ),
+    "share": (
+        (
+            "The percentage you asked for is not calculated in decision briefs yet.",
+            "النسبة التي طلبتها لا تُحسب في موجز القرار بعد.",
+        ),
+        (
+            "the percentage asked for (not calculated in decision briefs yet)",
+            "النسبة المطلوبة (لا تُحسب في موجز القرار بعد)",
+        ),
+    ),
+    "settled": (
+        (
+            "The invoiced and settled totals are not calculated in decision briefs yet; an open "
+            "amount is neither revenue nor money received.",
+            "إجمالي المبالغ المفوترة والمسددة لا يُحسب في موجز القرار بعد؛ المبلغ المفتوح ليس "
+            "إيرادًا ولا نقدًا محصّلًا.",
+        ),
+        (
+            "the invoiced and settled totals (not calculated in decision briefs yet)",
+            "إجمالي المبالغ المفوترة والمسددة (لا يُحسب في موجز القرار بعد)",
+        ),
+    ),
+    "overdue_amount": (
+        (
+            "The overdue part on its own is not added up in decision briefs yet; the open amount "
+            "includes invoices that are not due.",
+            "لا يُجمع الجزء المتأخر وحده في موجز القرار بعد؛ المبلغ المفتوح يشمل فواتير لم يحن "
+            "موعد استحقاقها.",
+        ),
+        (
+            "the overdue amount on its own (not calculated in decision briefs yet)",
+            "المبلغ المتأخر وحده (لا يُحسب في موجز القرار بعد)",
+        ),
+    ),
+    "odoo_orders": (
+        (
+            "Sales orders in Odoo are not counted, added up or ranked in decision briefs yet.",
+            "أوامر البيع في Odoo لا تُعد ولا تُجمع ولا تُرتَّب في موجز القرار بعد.",
+        ),
+        (
+            "a verified figure for the Odoo sales orders (not calculated in decision briefs yet)",
+            "رقم موثّق لأوامر البيع في Odoo (لا يُحسب في موجز القرار بعد)",
+        ),
+    ),
+    "target": (
+        (
+            "Actual sales are not compared with a target in decision briefs yet.",
+            "لا تُقارن المبيعات الفعلية بالمستهدف في موجز القرار بعد.",
+        ),
+        (
+            "an approved sales target for the period and the comparable actual sales",
+            "مستهدف مبيعات معتمد للفترة والمبيعات الفعلية المقابلة له",
+        ),
+    ),
+    "periods": (
+        (
+            "The sales for the dates you named could not be read as asked, and no other period "
+            "was used in their place.",
+            "تعذّرت قراءة مبيعات التواريخ التي ذكرتها كما طُلبت، ولم تُستخدم أي فترة أخرى بدلًا منها.",
+        ),
+        (
+            "verified sales for exactly the dates asked (each month or quarter with its year)",
+            "مبيعات موثقة للتواريخ المطلوبة تحديدًا (كل شهر أو ربع مع سنته)",
+        ),
+    ),
+}
+
+
+def start_with(record: str, days: int) -> Pair:
+    return (
+        f"Start with invoice {record}, the longest overdue ({days} day{'s' if days != 1 else ''}); "
+        "confirm the open amount and the contact in Odoo first.",
+        f"ابدأ بالفاتورة {record}، الأطول تأخيرًا ({_days_ar(days)})؛ تأكد أولًا من المبلغ المفتوح "
+        "وجهة الاتصال في Odoo.",
+    )
+
+
+DEFAULT_PERIODS: Pair = (
+    "The question names no dates, so the last two complete quarters of the sales data are used.",
+    "لا يذكر السؤال تواريخ، لذلك استُخدم آخر ربعين مكتملين في بيانات المبيعات.",
+)
+
+
+def policy_lead(found: bool) -> Pair:
+    """A policy question with no fixed yes or no: unresolved, and who settles it."""
+
+    if found:
+        return (
+            "Unresolved: the policy text found is quoted below, but no fixed rule reads a yes or "
+            "no from it. Confirm how it applies with the policy owner.",
+            "غير محسوم: نص السياسة الذي وُجد مقتبس أدناه، لكن لا توجد قاعدة ثابتة تستخرج منه "
+            "إجابة بنعم أو لا. تأكد من كيفية تطبيقه مع مالك السياسة.",
+        )
+    return (
+        "Unresolved: no applicable policy was found in the sources read, so this is neither "
+        "allowed nor refused here. Ask the policy owner.",
+        "غير محسوم: لم يُعثر على سياسة تنطبق في المصادر التي قُرئت، لذلك لا يُعد ذلك مسموحًا ولا "
+        "مرفوضًا هنا. اسأل مالك السياسة.",
+    )
+
+
 # -- rule statements ---------------------------------------------------------------------------
 
 
@@ -247,6 +551,16 @@ def missing(key: str, **p: str) -> tuple[str, str]:
         "options": (
             "the options being considered and the cost of each",
             "الخيارات المطروحة وتكلفة كل منها",
+        ),
+        "step_cost": (
+            "the expected cost of this decision",
+            "التكلفة المتوقعة لهذا القرار",
+        ),
+        "option_evidence": (f"evidence about “{n}”", f"أدلة بشأن {name(n)}"),
+        "evidence": ("evidence about this question", "أدلة بشأن هذا السؤال"),
+        "policy_reading": (
+            "how the policy found applies to this request",
+            "كيفية تطبيق السياسة التي وُجدت على هذا الطلب",
         ),
         "policy": (
             "the company policy that applies to this decision",
@@ -457,6 +771,7 @@ def conflict(key: str, **p: str) -> tuple[str, str]:
 
 __all__ = [
     "BUDGET_LABELS",
+    "GAPS",
     "MISSING_CHANGES",
     "calc_ar",
     "conflict",

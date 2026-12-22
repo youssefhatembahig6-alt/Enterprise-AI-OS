@@ -1,11 +1,13 @@
-"""Stage 1: understand the decision.
+"""Stage 1: understand the question.
 
 Fixed rules read the English question (an Arabic one is translated first, with its
-numbers checked) and the optional structured input into a ``Frame``: decision type,
-alternatives, constraints, horizon, the figures the employee supplied (assumptions) and
-what evidence the decision needs. The model may add an objective, alternatives and search
-topics, but never a number: every figure comes from the employee's own words or input,
-parsed here with ``Decimal``.
+numbers checked) and the optional structured input into a ``Frame``: the business category
+(``decision_type``), what is asked (``operation`` and its secondary requests, ``intent``),
+alternatives, constraints, horizon, the figures the employee supplied (assumptions), which
+sources can answer and what evidence is needed. The model may add an objective and search
+topics and, for a choice whose options the rules could not read, options in the employee's
+own words. It never sets the operation and never adds a number: every figure comes from the
+employee's own words or input, parsed here with ``Decimal``.
 """
 
 from __future__ import annotations
@@ -18,8 +20,10 @@ from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
+from app.consultant import intent
 from app.consultant.calc import dec
 from app.consultant.schemas import SOURCE_KEYS, ConsultantInput
+from app.reporting.router import extract_periods
 
 _SCALE = {"k": Decimal(1000), "thousand": Decimal(1000), "m": Decimal(10**6),
           "million": Decimal(10**6), "mn": Decimal(10**6), "b": Decimal(10**9),
@@ -83,10 +87,6 @@ TYPES: tuple[tuple[str, re.Pattern[str]], ...] = (
         r"\b(deliver\w*|operation\w*|process|risks?|bottleneck|objectives?|improve)\b", re.I)),
 )  # fmt: skip
 _COMPARE = re.compile(r"\b(compare|versus|vs\.?|what happens if|what if|scenario)\b", re.I)
-_OPTIONS = re.compile(
-    r"\b(?:should|shall|can|do)\s+(?:we|the company|[A-Z][\w&.-]{1,30})\s+(?P<body>[^?]{6,240})",
-    re.I,
-)
 _LABELLED = re.compile(
     rf"(?P<label>[A-Za-z][A-Za-z ()/&-]{{2,60}}?)\s*(?::|=|costs?|would cost|is|at|of)\s*"
     rf"(?P<money>(?:(?:{_CODES})\s?|[$€£]\s?)(?:{_NUM}){_SCALE_RE}"
@@ -194,6 +194,20 @@ class Frame:
     multi_year: bool = False
     needs: tuple[str, ...] = field(default_factory=tuple)
     model_read: bool = False
+    # What is asked, by the rules only (``intent``); never set or changed by the model.
+    operation: str = "scenario"
+    also: tuple[str, ...] = ()
+    evidence: tuple[str, ...] = SOURCE_KEYS  # the sources that can answer it
+    named: tuple[str, ...] = ()  # the sources the question names
+    gaps: tuple[str, ...] = ()  # what it needs that the brief does not calculate yet
+    budgeted: bool = True  # commits money: a budget and each option's cost matter
+    clear: bool = True  # the rules settled the reading; the model is not needed for it
+
+    @property
+    def factual(self) -> bool:
+        """Answered with facts, not weighed as options."""
+
+        return self.operation in intent.FACT_OPERATIONS
 
     def money_assumptions(self) -> list[Assumption]:
         return [a for a in self.assumptions if a.unit == "money" and a.change is None]
@@ -263,19 +277,6 @@ def _assumptions_from_text(text: str) -> list[tuple[str, Decimal, str, str | Non
     return out
 
 
-def _alternatives(text: str) -> list[str]:
-    m = _OPTIONS.search(text)
-    if not m:
-        return []
-    body = re.split(r"[.;]\s", m.group("body"))[0]
-    parts = [
-        p.strip(" ,") for p in re.split(r",(?!\d)\s*(?:or\s+)?|\s+or\s+", body) if p.strip(" ,")
-    ]
-    if len(parts) < 2:
-        return []
-    return [p[:120] for p in parts[:5]]
-
-
 def topics(text: str) -> list[str]:
     words = re.findall(r"[A-Za-z][A-Za-z-]{2,}", text)
     seen: dict[str, None] = {}
@@ -302,10 +303,16 @@ def _type(text: str) -> str:
     return "strategic"
 
 
-def _needs(kind: str, text: str, alternatives: list[str], has_costs: bool) -> list[str]:
-    """What the decision needs before an option can be preferred."""
+def _needs(
+    kind: str, text: str, alternatives: list[str], has_costs: bool, asked: intent.Intent
+) -> list[str]:
+    """What the question needs before it can be answered: for a decision that commits
+    money its budget and costs, for another decision evidence on each option, for a
+    factual question nothing here (``findings.conclude`` checks its sources)."""
 
-    if kind == "policy":
+    if asked.operation in intent.FACT_OPERATIONS or asked.operation == "clarify":
+        return []
+    if kind == "policy" or asked.operation == "policy_check":
         required = ["applicable company policy"]
         if re.search(r"\b(?:discounts?|free months?)\b", text, re.I):
             required.append("cost and margin of the deal")
@@ -313,7 +320,9 @@ def _needs(kind: str, text: str, alternatives: list[str], has_costs: bool) -> li
     if kind == "historical":
         return ["verified sales figures for the periods compared"]
     needs = []
-    if _INVEST.search(text) and not alternatives:
+    if not asked.budgeted:
+        needs.append("evidence on each option")
+    elif _INVEST.search(text) and not alternatives:
         needs += ["expected revenue", "total costs", "market demand", "available budget"]
     elif kind in ("financial", "strategic"):
         needs += ["approved budget or constraint", "cost of each option"]
@@ -322,6 +331,18 @@ def _needs(kind: str, text: str, alternatives: list[str], has_costs: bool) -> li
     if kind == "operational":
         needs += ["current performance measures", "known risks or issues"]
     return needs
+
+
+def _dates_unread(text: str, asked: intent.Intent) -> bool:
+    """Whether a factual question names dates that cannot be read as the sales periods it
+    asks for (a month without its year, one span where two sides are compared). Those are
+    reported as not calculated: other periods are never put in their place."""
+
+    if asked.operation not in intent.FACT_OPERATIONS or "sales_reports" not in asked.evidence:
+        return False
+    found = len(extract_periods(text))
+    enough = found >= 2 or (found == 1 and asked.operation != "comparison")
+    return not enough and (found > 0 or intent.names_dates(text))
 
 
 def read_frame(question: str, extra: ConsultantInput | None) -> Frame:
@@ -349,8 +370,15 @@ def read_frame(question: str, extra: ConsultantInput | None) -> Frame:
             replace(a, value=extra.overrides[a.id]) if a.id in extra.overrides else a
             for a in assumptions
         ]
-    alternatives = list(extra.alternatives) or _alternatives(text)
+    alternatives = list(extra.alternatives) or intent.read_options(text)
     kind = _type(text)
+    asked = intent.read_intent(
+        text,
+        kind,
+        alternatives,
+        given=len(extra.alternatives),
+        priced=any(a.unit == "money" or a.change is not None for a in assumptions),
+    )
     percent = None
     if kind == "policy" and (m := PERCENT.search(text)):
         percent = dec(m.group("n").replace(",", ""))
@@ -369,10 +397,10 @@ def read_frame(question: str, extra: ConsultantInput | None) -> Frame:
     has_costs = any(a.unit == "money" and a.label != "proposed investment" for a in assumptions)
     # The decision itself: the first question. The figures after it are assumptions, listed
     # (and changed on recalculation) separately, so they are not repeated here.
-    asked = text[: text.index("?") + 1] if "?" in text else text
+    first = text[: text.index("?") + 1] if "?" in text else text
     return Frame(
         question=text,
-        objective=asked if len(asked) <= 200 else asked[:197] + "...",
+        objective=first if len(first) <= 200 else first[:197] + "...",
         decision_type=kind,
         compare=bool(_COMPARE.search(text)) or len(alternatives) >= 2,
         alternatives=tuple(alternatives),
@@ -385,7 +413,14 @@ def read_frame(question: str, extra: ConsultantInput | None) -> Frame:
         free_months=free,
         term_months=term,
         multi_year=multi,
-        needs=tuple(_needs(kind, text, alternatives, has_costs)),
+        needs=tuple(_needs(kind, text, alternatives, has_costs, asked)),
+        operation=asked.operation,
+        also=asked.also,
+        evidence=asked.evidence,
+        named=asked.named,
+        gaps=asked.gaps + (("periods",) if _dates_unread(text, asked) else ()),
+        budgeted=asked.budgeted,
+        clear=asked.clear,
     )
 
 
@@ -454,8 +489,10 @@ FRAME_SCHEMA: dict[str, Any] = {
 
 def merge_model_frame(frame: Frame, raw: Any) -> tuple[Frame, list[str]]:
     """Keep only what passes: the whole reply must match ``FrameReply``; then no digits
-    anywhere, alternatives grounded in the question, short search topics. Returns the
-    merged frame and the reasons for what was dropped. Never raises on model output."""
+    anywhere, short search topics, and alternatives only for a choice whose options the
+    rules could not read, through the rules' own gate (``intent.grounded_options``). The
+    operation, its sources and its needs are never changed. Returns the merged frame and
+    the reasons for what was dropped. Never raises on model output."""
 
     if not isinstance(raw, dict) or not raw:
         return frame, ["empty"]
@@ -471,12 +508,11 @@ def merge_model_frame(frame: Frame, raw: Any) -> tuple[Frame, list[str]]:
         objective = frame.objective
         dropped.append("objective")
     alternatives = list(frame.alternatives)
-    if not alternatives:
-        for item in reply.alternatives:
-            if 2 < len(item) <= 120 and not _DIGIT.search(item) and _overlaps(item, frame.question):
-                alternatives.append(" ".join(item.split()))
-            else:
-                dropped.append("alternative")
+    if not alternatives and frame.operation == "choice":
+        alternatives, refused = intent.grounded_options(reply.alternatives, frame.question)
+        dropped += ["alternative"] * refused
+    elif not alternatives:
+        dropped += ["alternative"] * len(reply.alternatives)
     searches = [
         " ".join(s.split()) for s in reply.searches if 2 < len(s) <= 60 and not _DIGIT.search(s)
     ][:4]
@@ -506,7 +542,7 @@ def clarification(frame: Frame) -> str | None:
         and frame.free_months is None
     ):
         return "What discount are you considering (a percentage or a number of free months)?"
-    if len(topics(frame.question)) < 2 and not frame.assumptions:
+    if frame.operation == "clarify":
         return (
             "Which decision should I analyse? Name the initiative or the options you are weighing."
         )

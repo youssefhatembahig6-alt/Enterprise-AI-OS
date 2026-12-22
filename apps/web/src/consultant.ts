@@ -221,10 +221,25 @@ export type DecisionAction =
   | "gather"
   | "facts_only";
 
+/** What the question asked for. Only "choice" and "scenario" weigh options. */
+export type BriefOperation =
+  | "figure"
+  | "ranking"
+  | "comparison"
+  | "policy_check"
+  | "choice"
+  | "explanation"
+  | "scenario"
+  | "source_summary"
+  | "clarify";
+
 export interface DecisionBrief {
   status: BriefStatus;
   objective: string;
   decision_type: string;
+  /** Absent from older briefs, which then read as recommendations. */
+  operation?: BriefOperation | null;
+  also?: string[];
   as_of: string;
   language: "en" | "ar";
   recommendation: {
@@ -264,6 +279,28 @@ const STATUS: Record<BriefStatus, { en: string; ar: string; tone: "ok" | "warn" 
 export function statusLabel(status: BriefStatus, ar = false): { text: string; tone: string } {
   const s = STATUS[status];
   return { text: ar ? s.ar : s.en, tone: s.tone };
+}
+
+const FACTUAL: readonly (BriefOperation | null | undefined)[] = [
+  "figure",
+  "ranking",
+  "comparison",
+  "explanation",
+  "source_summary",
+];
+
+/** The badge of a whole brief. A total, a ranking or a summary is an answer, not a
+ * "conditional recommendation", and a policy no rule settles is unresolved. */
+export function briefLabel(
+  brief: Pick<DecisionBrief, "status" | "operation" | "recommendation">,
+  ar = false,
+): { text: string; tone: string } {
+  if (brief.status === "conditional") {
+    if (FACTUAL.includes(brief.operation)) return { text: ar ? "النتائج" : "Findings", tone: "acc" };
+    if (brief.operation === "policy_check" && brief.recommendation?.action === "facts_only")
+      return { text: ar ? "غير محسوم" : "Unresolved", tone: "warn" };
+  }
+  return statusLabel(brief.status, ar);
 }
 
 const KINDS: Record<StatementKind, { en: string; ar: string }> = {

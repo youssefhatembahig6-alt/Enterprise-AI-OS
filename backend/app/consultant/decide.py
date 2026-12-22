@@ -128,6 +128,10 @@ class Decision:
     unknown: tuple[str, ...] = ()  # options whose feasibility is unknown
     pause: str | None = None  # a deferral option, never preferred without its cost
     policy_who: str | None = None
+    operation: str | None = None  # what was asked, by the rules (``intent.Operation``)
+    # The answer to a factual question, as (English, Arabic) sentences the rules wrote from
+    # calculations and coverage; empty for a decision (``render.headline``).
+    leads: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass
@@ -148,6 +152,7 @@ class Draft:
     policy: Stmt | None = None
     conflicts: list[Conflict] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    verified: tuple[str, ...] = ()  # amounts of the verified query a lead may state
 
     @property
     def status(self) -> str:
@@ -428,16 +433,27 @@ def _tier_for(items: list[Item], percent: Decimal, multi_year: bool) -> tuple[It
 
 # -- options --------------------------------------------------------------------------------
 
+# "Cost per account executive per year": a rate, never an option of its own.
+_RATE = re.compile(
+    r"\b(?:per|each|apiece|annual|monthly|yearly|hourly|salary|wage|rate|unit (?:cost|price))\b",
+    re.I,
+)
+
 
 def _cost_inputs(frame: Frame, names: list[str]) -> tuple[dict[str, calc.Input], list[str]]:
     """Attach each costed assumption to the alternative it names. A word shared by several
     assumption labels ("expansion") counts less than one only this label has ("phased"),
-    and each alternative takes at most one cost."""
+    and each alternative takes at most one cost. A label with no word in common is read by
+    its plain meaning ("Full plan" -> "proceed as planned"). A figure that names no
+    alternative is an option of its own only when the question gave none. A rate is neither
+    an option nor the whole cost of one."""
 
     priced = [
         a
         for a in frame.money_assumptions()
-        if "budget" not in a.label.lower() and a.label not in ("proposed investment", "amount")
+        if "budget" not in a.label.lower()
+        and a.label not in ("proposed investment", "amount")
+        and not _RATE.search(a.label)
     ]
     seen: dict[str, int] = {}
     for a in priced:
@@ -458,11 +474,25 @@ def _cost_inputs(frame: Frame, names: list[str]) -> tuple[dict[str, calc.Input],
             continue
         taken[aid] = name
         used.add(name)
+    for a in priced:
+        if a.id in taken or _NEGATED_OPTION.search(a.label):
+            continue
+        meaning = _concepts(a.label)
+        same = [
+            n
+            for n in names
+            if n not in used and not _NEGATED_OPTION.search(n) and meaning & _concepts(n)
+        ]
+        if len(same) == 1:
+            taken[a.id] = same[0]
+            used.add(same[0])
     costs: dict[str, calc.Input] = {}
     extra: list[str] = []
     for a in priced:
         target = taken.get(a.id)
         if target is None:
+            if names:
+                continue  # stays the employee's figure; it is not an alternative
             target = a.label
             extra.append(a.label)
         costs[target] = _input(a)
@@ -541,6 +571,53 @@ class _Missing:
         return en in self.en
 
 
+def _findings(
+    frame: Frame, items: list[Item], conflicts: list[Conflict], sales: list[SalesFact]
+) -> Draft:
+    """The draft of a factual question: its facts and what is missing, and no options, no
+    budget and no preference. ``findings.conclude`` writes its lead once every source has
+    been read."""
+
+    facts = [Stmt(i.shown, "verified_fact", [i.id]) for i in items if not _RISK.search(i.shown)]
+    facts = facts[:8] + [Stmt(s.text, "verified_fact", [s.evidence_id]) for s in sales]
+    risks = [Stmt(i.shown, "verified_fact", [i.id]) for i in items if _RISK.search(i.shown)][:4]
+    missing = _Missing()
+    if "sales_reports" in frame.evidence and not frame.gaps and not sales:
+        missing.add("sales")
+    causal = frame.operation == "explanation" or {"advice", "explanation"} & set(frame.also)
+    if sales and causal:
+        missing.add("causes")
+    for a in frame.assumptions:
+        if a.change is None:
+            shown = calc.show(a.value, a.unit, a.currency)  # type: ignore[arg-type]
+            risks.append(_stmt(render.your_figure(a.label, shown), "user_assumption", [a.id]))
+    for c in conflicts:
+        risks.append(Stmt(c.text, "rule_judgment", list(c.evidence_ids), ar=c.ar))
+    found = bool(items or sales)
+    action: Action = "investigate" if sales and causal else "facts_only" if found else "gather"
+    return Draft(
+        decision=Decision(
+            status="conditional" if found else "insufficient_evidence",
+            action=action,
+            operation=frame.operation,
+        ),
+        options=[],
+        calculations=[],
+        facts=facts,
+        risks=risks,
+        counterarguments=[],
+        missing=missing.en,
+        missing_ar=missing.ar,
+        next_steps=[],
+        reconsider_if=[],
+        verified=tuple(
+            calc.show(value, "money", currency)
+            for s in sales[:1]
+            for value, currency in s.values.values()
+        ),
+    )
+
+
 def decide(  # noqa: PLR0915 - one pass over the decision rules
     frame: Frame,
     items: list[Item],
@@ -550,8 +627,13 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
     estimates: list[calc.Input] | None = None,
 ) -> Draft:
     """``estimates``: option costs read from a selected business document (Google Docs),
-    each citing its table row. The employee's own figures for an option come first."""
+    each citing its table row. The employee's own figures for an option come first.
 
+    A factual question (a total, a ranking, a summary) is answered with its facts and never
+    reaches the investment rules below."""
+
+    if frame.factual:
+        return _findings(frame, items, conflicts, sales)
     today = today or datetime.now(UTC).date()
     calcs: list[calc.Calculation] = []
 
@@ -577,13 +659,13 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
     names = list(frame.alternatives)
     costs, extra = _cost_inputs(frame, names)
     names += [e for e in extra if e not in names]
-    if estimates:
+    if estimates and frame.budgeted:
         found, more = _estimate_costs([n for n in names if n not in costs], estimates)
         costs.update(found)
         names += [m for m in more if m not in names]
     options = [OptionDraft(n, costs.get(n), defer=bool(_DEFER.search(n))) for n in names]
 
-    choice = choose_budget(frame, items, today)
+    choice = choose_budget(frame, items, today) if frame.budgeted else BudgetChoice()
     notes += choice.notes
     found_conflicts += choice.conflicts
     budget, hypothetical = choice.binding, choice.hypothetical
@@ -625,6 +707,14 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
 
     # -- hard constraints first: three-state feasibility -------------------------------------
     for option in options:
+        if option.cost is None and not frame.budgeted:
+            # A word every option has ("agreement") does not show evidence on this one.
+            own = _words(option.name) - {
+                w for o in options if o is not option for w in _words(o.name)
+            }
+            if not any(own & _words(i.shown + " " + i.title) for i in items):
+                missing.add("option_evidence", name=option.name)
+            continue
         if option.cost is None:
             option.tradeoffs.append(
                 Stmt(
@@ -697,6 +787,7 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
 
     # -- policy rules -------------------------------------------------------------------------
     policy: Stmt | None = None
+    asks_policy = frame.decision_type == "policy" or frame.operation == "policy_check"
     policy_who: str | None = None
     permitted: bool | None = None
     percent = frame.discount_pct
@@ -729,8 +820,10 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
                 counter.append(_stmt(render.not_permitted(who), "verified_fact", refs))
         else:
             missing.add("tier")
-    elif frame.decision_type == "policy":
+    elif asks_policy and percent is not None:
         missing.add("policy")
+    # A policy was found but no fixed rule reads a yes or no from it: unresolved, not absent.
+    quoted = [i for i in items if i.source_type == "policy"] if asks_policy else []
 
     # -- what the decision still needs --------------------------------------------------------
     have_text = (
@@ -744,15 +837,18 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
                 missing.add("which_budget" if choice.conflict else "budget")
         elif need == "cost of each option":
             if not options:
-                missing.add("options")
+                missing.add("options" if frame.operation == "choice" else "step_cost")
             for o in options:
                 if o.cost is None:
                     missing.add("option_cost", name=o.name)
         elif need == "costed alternatives":
             continue
+        elif need == "evidence on each option":
+            if not options and not items:
+                missing.add("evidence")
         elif need == "applicable company policy":
             if policy is None:
-                missing.add("policy")
+                missing.add("policy_reading" if quoted else "policy")
         elif need == "cost and margin of the deal":
             if not re.search(r"\b(margin|cost)\b", have_text):
                 missing.add("margin")
@@ -766,7 +862,8 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
         elif need in _NEEDS_KEYS and not re.search(need.split()[0][:5], have_text):
             missing.add(need)
     if (
-        frame.decision_type in ("strategic", "financial")
+        frame.budgeted
+        and frame.decision_type in ("strategic", "financial")
         and options
         and "expected revenue" not in frame.needs
         and not re.search(r"\b(revenue|benefit|return|profit)\b", have_text)
@@ -789,7 +886,8 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
     evidence_count = len(items) + len(sales)
     nothing = evidence_count == 0 and not frame.money_assumptions() and policy is None
     blind = any(n in missing for n in ("expected revenue", "total costs", "market demand"))
-    if nothing or blind or (frame.decision_type == "policy" and policy is None):
+    unresolved = asks_policy and policy is None
+    if nothing or blind or (unresolved and (not quoted or percent is not None)):
         status = "insufficient_evidence"
     else:
         status = "conditional"
@@ -857,6 +955,10 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
         unknown=tuple(o.name for o in unknown),
         pause=next((o.name for o in unknown if o.defer), None) if action == "replan" else None,
         policy_who=policy_who,
+        operation=frame.operation,
+        leads=(render.policy_lead(bool(quoted) and status == "conditional"),)
+        if unresolved and percent is None
+        else (),
     )
     return Draft(
         decision=decision,

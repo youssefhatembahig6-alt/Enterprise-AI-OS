@@ -49,7 +49,16 @@ from app.consultant import judge as jd
 from app.consultant import store as requests_store
 from app.consultant.calc import Input, percent_change
 from app.consultant.decide import Draft, SalesFact, decide
-from app.consultant.evidence import Conflict, Item, from_passages, reconcile, title_subject
+from app.consultant.evidence import (
+    Conflict,
+    Item,
+    from_passages,
+    prices_subject,
+    reconcile,
+    title_subject,
+)
+from app.consultant.findings import SALES_GAPS, conclude
+from app.consultant.intent import asks_budget
 from app.consultant.schemas import ConsultantInput
 from app.consultant.understand import (
     FRAME_SCHEMA,
@@ -87,7 +96,6 @@ logger = logging.getLogger("eaios.consultant")
 
 FRAME_MAX_TOKENS = 250
 PUBLISHED_LABEL = "Published the decision brief"
-_POLICY_WORDS = ("policy", "approval", "discount", "allowed", "permitted", "rule")
 
 
 class ConsultState(TypedDict, total=False):
@@ -114,6 +122,7 @@ class ConsultState(TypedDict, total=False):
     names: dict[str, str]
     arabic: bool
     model_ok: bool
+    default_periods: bool
     # The sales analysis reuses the report workflow's helpers, which read these.
     profile: Any
     dataset: dict[str, Any]
@@ -216,7 +225,10 @@ class ConsultantWorkflow(ReportWorkflow):
         frame = read_frame(state["question"], extra)
         constrained = self.deps.settings.consultant_constrained_decoding
         schema: dict[str, Any] | None = FRAME_SCHEMA if constrained else None
-        while state.get("model_ok"):
+        # The rules settle most questions; the model only helps with an unsettled one, and a
+        # clarifying question depends on nothing it could add.
+        clarify = clarification(frame)
+        while state.get("model_ok") and clarify is None and not frame.clear:
             try:
                 result = self.deps.model.chat(
                     frame_messages(frame),
@@ -242,18 +254,26 @@ class ConsultantWorkflow(ReportWorkflow):
         stats = self._stats_for(state)
         stats["frame"] = {
             "decision_type": frame.decision_type,
+            "operation": frame.operation,
+            "also": list(frame.also),
+            "clear": frame.clear,
             "alternatives": len(frame.alternatives),
             "assumptions": len(frame.assumptions),
             "sources": list(frame.sources),
             "model_read": frame.model_read,
         }
-        return {"frame": frame, "clarify": clarification(frame)}
+        return {"frame": frame, "clarify": clarify}
 
     # -- plan and retrieve ------------------------------------------------------------------
 
     def c_plan(self, state: ConsultState) -> dict[str, Any]:
         """The server's capability registry: which existing services may answer which part.
-        Only registered reads with fixed arguments; nothing the model names is executed."""
+        Only registered reads with fixed arguments; nothing the model names is executed.
+
+        A source is read when the question's operation needs it (``frame.evidence``), the
+        employee selected it and its pack is on; each read then checks access itself. A
+        source the question does not need stays ``not_requested``; one it needs that the
+        brief cannot use yet is ``unavailable``, whoever asks, and named as missing."""
 
         if state.get("clarify"):
             return {"steps": [], "coverage": {}}
@@ -264,37 +284,40 @@ class ConsultantWorkflow(ReportWorkflow):
         coverage: dict[str, str] = {}
         topics = " ".join(frame.topics[:8])
         docs_on = "documents" in enabled
-        if "documents" in frame.sources:
+        needed = set(frame.evidence)
+        if "documents" in frame.sources and "documents" in needed:
             if docs_on and self.documents is not None:
                 steps.append(("documents", frame.question))
             coverage["documents"] = "none" if docs_on else "unavailable"
         else:
             coverage["documents"] = "not_requested"
-        policy_like = frame.decision_type == "policy" or any(
-            w in frame.question.lower() for w in _POLICY_WORDS
-        )
-        if "policies" in frame.sources and policy_like:
+        if "policies" in frame.sources and "policies" in needed:
             if docs_on and self.documents is not None:
                 steps.append(("policies", f"{topics} policy approval rules"))
             coverage["policies"] = "none" if docs_on else "unavailable"
         else:
             coverage["policies"] = "not_requested"
-        sales_like = frame.decision_type == "historical"
-        if "sales_reports" in frame.sources and sales_like:
-            if "sales_reports" in enabled and self.deps.executor is not None:
+        if "sales_reports" in frame.sources and "sales_reports" in needed:
+            if SALES_GAPS & set(frame.gaps):
+                coverage["sales_reports"] = "unavailable"
+            elif "sales_reports" in enabled and self.deps.executor is not None:
                 steps.append(("sales", frame.question))
                 coverage["sales_reports"] = "none"
             else:
                 coverage["sales_reports"] = "unavailable"
         else:
             coverage["sales_reports"] = "not_requested"
-        chosen = tuple(k for k in live.CONNECTOR_KEYS if k in frame.sources)
+        chosen = tuple(k for k in live.CONNECTOR_KEYS if k in frame.sources and k in needed)
         if chosen:
             # Read live only when the employee selected them; each read re-checks access.
             steps.append(("connectors", ",".join(chosen)))
         for key in live.CONNECTOR_KEYS:
             coverage[key] = "unavailable" if key in chosen else "not_requested"
-        self._stats_for(state)["plan"] = [kind for kind, _ in steps]
+        self._stats_for(state)["plan"] = {
+            "steps": [kind for kind, _ in steps],
+            "connectors": list(chosen),
+            "gaps": list(frame.gaps),
+        }
         return {"steps": steps, "coverage": coverage}
 
     def _documents(self, state: ConsultState, query: str) -> list[dict[str, Any]]:
@@ -328,12 +351,13 @@ class ConsultantWorkflow(ReportWorkflow):
             found = document_heads(conn, pairs)
         return {str(k): v for k, v in found.items()}
 
-    def c_retrieve(self, state: ConsultState) -> dict[str, Any]:
+    def c_retrieve(self, state: ConsultState) -> dict[str, Any]:  # noqa: PLR0915 - one read per step
         frame = state["frame"]
         coverage = dict(state.get("coverage") or {})
         items: list[Item] = []
         sales: list[SalesFact] = []
         sql: list[briefs.SqlEvidence] = []
+        default_periods = False
         with self._tx(state) as conn:
             epoch, company = conn.execute(text("SELECT policy_epoch, name FROM tenants")).one()
         epoch = int(epoch)
@@ -347,7 +371,7 @@ class ConsultantWorkflow(ReportWorkflow):
                 step = Step.CONSULT_POLICIES if kind == "policies" else Step.CONSULT_EVIDENCE
                 started = time.monotonic()
                 passages = self._documents(state, query)
-                if kind == "documents" and frame.decision_type in ("financial", "strategic"):
+                if kind == "documents" and (frame.budgeted or asks_budget(frame.question)):
                     related = [
                         p
                         for p in passages
@@ -385,6 +409,7 @@ class ConsultantWorkflow(ReportWorkflow):
                     return got
                 sales, sql = got["sales"], got["sql"]
                 coverage["sales_reports"] = got["coverage"]
+                default_periods = bool(got.get("default_periods"))
                 self._status(state, Step.CONSULT_EVIDENCE, "completed")
         for n, item in enumerate(items, start=1):
             item.id = f"e{n}"
@@ -392,6 +417,10 @@ class ConsultantWorkflow(ReportWorkflow):
         for n, (fact, ev) in enumerate(zip(sales, sql, strict=True), start=1):
             fact.evidence_id = ev.id = f"e{base + n}"
         external = self._connectors(state, now, len(items) + len(sales))
+        priced = {
+            i.id for i in external.items if prices_subject(i.title, list(frame.topics), ignore)
+        }
+        external.costs = [c for c in external.costs if c.ref in priced]
         for provider, state_word in external.coverage.items():
             if provider in coverage:
                 coverage[provider] = state_word
@@ -409,6 +438,7 @@ class ConsultantWorkflow(ReportWorkflow):
             "sql": sql,
             "coverage": coverage,
             "external": external,
+            "default_periods": default_periods,
         }
 
     def _connectors(self, state: ConsultState, now: datetime, start: int) -> live.Gathered:
@@ -439,6 +469,7 @@ class ConsultantWorkflow(ReportWorkflow):
             calc_start=0,
             cancelled=lambda: self._is_cancelled(state),
             web=web,
+            decision=not state["frame"].factual,
         )
         self._timing(state, "retrieve_connectors", time.monotonic() - started)
         self._status(state, Step.CONSULT_EVIDENCE, "completed")
@@ -447,9 +478,10 @@ class ConsultantWorkflow(ReportWorkflow):
     def _sales(
         self, state: ConsultState, frame: Frame, now: datetime, epoch: int, start: int
     ) -> dict[str, Any]:
-        """Verified sales figures for the periods the question names (or the last two
-        quarters the data covers), through the report workflow's own plan, SQL checks,
-        authorization and evidence rows."""
+        """Verified sales figures for the periods the question names (or, when it names
+        none, the last two quarters the data covers), through the report workflow's own
+        plan, SQL checks, authorization and evidence rows. A factual question that names one
+        period reads that period; a decision keeps the two quarters as its background."""
 
         with self._tx(state) as conn:
             profile = runs.load_profile(conn, SUPPORTED_REPORT)
@@ -470,8 +502,15 @@ class ConsultantWorkflow(ReportWorkflow):
             return {"sales": [], "sql": [], "coverage": "none"}
         dataset["data_end"] = dataset["reference_date"]
         end = dataset["reference_date"]
-        periods = [p for p in extract_periods(frame.question) if p.start <= end]
-        if len(periods) < 2:
+        asked = extract_periods(frame.question)
+        periods = [p for p in asked if p.start <= end]
+        if frame.factual and asked and len(periods) < min(len(asked), 2):
+            # A period after the data: no figures for it, never another period's instead.
+            return {"sales": [], "sql": [], "coverage": "none"}
+        default = not asked
+        if len(periods) == 1 and frame.factual:
+            labels = [periods[0].label]
+        elif len(periods) < 2:
             year, quarter = end.year, (end.month - 1) // 3 + 1
             last = an.read_period(f"Q{quarter} {year}")
             if last is not None and last.end > end:
@@ -516,8 +555,17 @@ class ConsultantWorkflow(ReportWorkflow):
                     f"dataset.query at policy epoch {epoch}",
                 )
             )
-        self._stats_for(state)["sales"] = {"periods": labels, "data_end": str(end)}
-        return {"sales": sales, "sql": sql, "coverage": "complete" if sales else "none"}
+        self._stats_for(state)["sales"] = {
+            "periods": labels,
+            "asked": [p.label for p in asked],
+            "data_end": str(end),
+        }
+        return {
+            "sales": sales,
+            "sql": sql,
+            "coverage": "complete" if sales else "none",
+            "default_periods": default,
+        }
 
     # -- analyse, judge, review -------------------------------------------------------------
 
@@ -549,6 +597,15 @@ class ConsultantWorkflow(ReportWorkflow):
                     label_ar=f"تغيّر صافي المبيعات من {first} إلى {second}: {sign}{change.shown()}",
                 )
             )
+        conclude(
+            draft,
+            frame,
+            sales,
+            external,
+            state.get("coverage") or {},
+            today,
+            default_periods=bool(state.get("default_periods")),
+        )
         self._status(state, Step.CONSULT_COMPARE, "completed")
         self._status(state, Step.CONSULT_CALCULATE, "completed")
         self._stats_for(state)["rules"] = {
@@ -566,7 +623,11 @@ class ConsultantWorkflow(ReportWorkflow):
         against the strict schema and the text guard, with one repair; else no model text.
         A malformed reply is a counted rejection, never an exception."""
 
-        if state.get("clarify") or not state.get("model_ok"):
+        if (
+            state.get("clarify")
+            or not state.get("model_ok")
+            or not jd.worth_explaining(state["frame"], state["draft"])
+        ):
             self._status(state, Step.CONSULT_REVIEW, "completed")
             return {"judgment": None}
         frame, items, draft = state["frame"], state["items"], state["draft"]
@@ -689,10 +750,13 @@ class ConsultantWorkflow(ReportWorkflow):
             return {}
         templates = state.get("templates") or {}
         names_en = briefs.translatable_names(state["draft"], state["frame"], templates)
-        model_paths = {"objective": brief["objective"], **(state.get("model_paths") or {})}
-        texts = [*names_en, *model_paths.values()]
-        if not texts:
+        written = state.get("model_paths") or {}
+        if not names_en and not written:
+            # Every sentence is the rules' own Arabic already, and the reader sees the
+            # question as it was asked in place of its English objective.
             return {}
+        model_paths = {"objective": brief["objective"], **written}
+        texts = [*names_en, *model_paths.values()]
         arabic = to_arabic(
             self.deps.model,
             [t[:1500] for t in texts],

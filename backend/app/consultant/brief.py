@@ -26,6 +26,8 @@ from app.consultant import authority as auth
 from app.consultant import guard, render
 from app.consultant.decide import Draft, SalesFact, Stmt
 from app.consultant.evidence import Conflict, Item
+from app.consultant.findings import shown_amounts
+from app.consultant.intent import FACT_OPERATIONS
 from app.consultant.judge import Judgment
 from app.consultant.schemas import Brief
 from app.consultant.understand import MONEY, Frame
@@ -270,6 +272,8 @@ def compose(
         "status": d.status,
         "objective": frame.objective,
         "decision_type": frame.decision_type,
+        "operation": frame.operation,
+        "also": list(frame.also),
         "as_of": as_of,
         "language": language,
         "recommendation": {
@@ -348,6 +352,10 @@ def check_brief(  # noqa: PLR0915 - one pass over every decision-critical part
     rec = brief.get("recommendation") or {}
     if brief.get("status") != d.status:
         problems.append("status differs from the decision")
+    if brief.get("operation") != d.operation:
+        problems.append("operation differs from the decision")
+    if d.operation in FACT_OPERATIONS and (brief.get("options") or d.preferred):
+        problems.append("a factual answer weighs no options")
     if rec.get("action") != d.action:
         problems.append("action differs from the decision")
     if rec.get("text") != cap(render.headline(d, "en")):
@@ -402,6 +410,8 @@ def check_brief(  # noqa: PLR0915 - one pass over every decision-critical part
                 problems.append(f"{o['name']}'s budget calculation uses other inputs")
         if o.get("preferred") and src.feasibility != "feasible":
             problems.append(f"{o['name']} is preferred but not feasible")
+    if d.leads and any(b not in known for b in d.basis):
+        problems.append("the answer cites something that is not in the brief")
     if want:
         if len(d.basis) != 3 or any(b not in known for b in d.basis):
             problems.append("the preference has no complete evidence basis")
@@ -419,9 +429,7 @@ def check_brief(  # noqa: PLR0915 - one pass over every decision-critical part
                 or "scenario" in c.notes
             ):
                 problems.append("the preference's basis does not show it fits the budget")
-    allowed_money = {c.shown() for c in draft.calculations} | {
-        i.money() for c in draft.calculations for i in c.inputs if i.unit == "money"
-    }
+    allowed_money = shown_amounts(draft)
     for shown in _money_in(rec.get("text", "")):
         if shown not in allowed_money:
             problems.append(f"amount {shown} in the recommendation is not a calculation's")
@@ -494,6 +502,8 @@ def clarify_brief(frame: Frame, question: str, as_of: str, language: str) -> dic
             "status": "clarify",
             "objective": frame.objective,
             "decision_type": frame.decision_type,
+            "operation": frame.operation,
+            "also": list(frame.also),
             "as_of": as_of,
             "language": language,
             "recommendation": None,

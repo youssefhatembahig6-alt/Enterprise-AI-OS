@@ -28,6 +28,7 @@ still run on every reply.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Annotated, Any, Literal
@@ -104,6 +105,19 @@ class Judgment:
         return out + self.risks + self.counterarguments + self.next_steps
 
 
+_OPTION_TALK = re.compile(r"\b(?:options?|alternatives?)\b|خيار|بديل|بدائل", re.I)
+
+
+def worth_explaining(frame: Frame, draft: Draft) -> bool:
+    """Whether a model explanation can add something: always for a decision; for a factual
+    question only when it also asks why or what to do, and something was found."""
+
+    if not frame.factual:
+        return True
+    causal = frame.operation == "explanation" or bool({"advice", "explanation"} & set(frame.also))
+    return causal and draft.status != "insufficient_evidence"
+
+
 def valid_ids(frame: Frame, items: list[Item], draft: Draft) -> list[str]:
     cited = {i for s in draft.facts for i in s.evidence_ids}
     shown = [i.id for i in items if i.id in cited][:MAX_FACTS]
@@ -116,6 +130,7 @@ def data_block(frame: Frame, items: list[Item], draft: Draft) -> str:
     quotes = {i.id: i.shown[:MAX_QUOTE] for i in items}
     data = {
         "question": frame.objective,
+        "asked_for": frame.operation,
         "decision": {
             "status": d.status,
             "action": d.action,
@@ -261,6 +276,8 @@ def check_explanation(
         found = guard.model_text_problems(
             note.text, option=option, options=names, measures=measures
         )
+        if not names and _OPTION_TALK.search(note.text):
+            found.append("the question weighs no options; do not mention options")
         if found:
             dropped.extend(found)
             return None
@@ -299,4 +316,5 @@ __all__ = [
     "parse_object",
     "response_schema",
     "valid_ids",
+    "worth_explaining",
 ]
