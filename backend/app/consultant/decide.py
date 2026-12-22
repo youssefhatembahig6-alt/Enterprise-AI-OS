@@ -688,7 +688,7 @@ def _named_options(frame: Frame) -> list[str]:
         return []  # a model that reads two names as options does not make them compete
     # "Both" can also be said of two costs of one option.
     others = [a for a in _supplied(frame) if not any(_shared(a.label, n) for n in names)]
-    held = _joint(frame, names, by_name=bool(others) or len(names) > 2)
+    held = _joint(frame, names, by_name=bool(others))
     return [] if len(held) >= 2 else names
 
 

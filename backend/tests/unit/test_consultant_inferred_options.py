@@ -213,6 +213,9 @@ ALLOWED = [
     "The board has asked us to choose one.",
     "Any one of them would do.",
     "Pick the better one.",
+    "Please pick one.",
+    "We have to settle on a single plan.",
+    "We need one of them, not both.",
     "Both plans have strong supporters, but we can choose only one.",
     "The depot opens in May, so we need just one of them.",
     "The board met on Monday. We will fund only one of them.",
@@ -264,10 +267,11 @@ def test_a_choice_that_is_only_part_of_what_is_said(said: str, around: str) -> N
         "We cannot do both plans together.",
         "We cannot do both at the same time.",
         "لا يمكننا تنفيذ الخطتين معًا.",
+        "الميزانية لا تكفي لواحد.",
     ],
 )
 def test_what_can_mean_one_in_particular_or_one_after_the_other(said: str) -> None:
-    arabic = said.startswith("لا")
+    arabic = not said.isascii()
     typed = ASK_AR + said + COSTS_AR if arabic else ""
     asks(*weigh(PLAIN if arabic else ASK + said + COSTS, wrote=typed)[1:])
 
@@ -412,6 +416,46 @@ def test_named_alternatives_that_the_employee_denies(said: str, rows: Any) -> No
         assert not worked_out(draft) & {"remaining_budget", "savings"}
 
 
+THREE = COSTS + " Signage plan: EUR 690,000."
+OR_THREE = "Should we choose the safety plan, the drainage plan or the signage plan?"
+FORM_THREE: dict[str, Any] = {"alternatives": ["Safety plan", "Drainage plan", "Signage plan"]}
+
+
+@FORECAST
+@pytest.mark.parametrize(
+    "said",
+    [
+        "We need all three.",
+        "They are not alternatives.",
+        "None of them may be dropped.",
+        "The lease obliges us to carry out all three.",
+        "We cannot select only one of them.",
+        "We need the safety plan, the drainage plan and the signage plan.",
+    ],
+)
+def test_three_named_alternatives_that_the_employee_denies(said: str, rows: Any) -> None:
+    for text, form in (
+        (f"{OR_THREE} {said}{THREE}", {}),
+        (f"What should we do? {said}{THREE}", FORM_THREE),
+        (f"{ASK}{said}{THREE}", {}),
+    ):
+        _, draft, _ = weigh(text, *rows, **form)
+        assert draft.options == [] and draft.decision.preferred is None, costs(draft)
+        assert not worked_out(draft) & {"remaining_budget", "savings"}
+
+
+@pytest.mark.parametrize(
+    "said", ["", "We need one of them, not all three.", "We cannot afford all three."]
+)
+def test_three_alternatives_that_compete(said: str) -> None:
+    for text, form in (
+        (f"{OR_THREE} {said}{THREE}", {}),
+        (f"What should we do? {said}{THREE}", FORM_THREE),
+        (f"{ASK}{said}{THREE}", {}),
+    ):
+        prefers(weigh(text, **form)[1], "rainage plan", "390,000")
+
+
 @pytest.mark.parametrize(
     "said",
     [
@@ -453,6 +497,8 @@ ALLOWED_AR = [
     "هي بدائل نحتاج إلى واحد منها فقط.",
     "لدينا ما يكفي لواحدة فقط.",
     "لن نمول سوى واحدة منهما.",
+    "سنمول واحدا منهما فقط.",
+    "الميزانية تكفي لواحد فقط.",
 ]
 
 

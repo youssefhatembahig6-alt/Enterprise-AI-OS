@@ -133,8 +133,8 @@ _CAN = (
 _DO = (
     r"(?:choose|pick|select|do|take|fund|finance|buy|purchase|build|open|afford|approve|accept|"
     r"adopt|carry out|implement|pay for|go (?:with|for|ahead with)|proceed with|invest in|"
-    r"commit to|sign|live with|have (?:the |enough )?(?:(?:money|budget|room|funds|staff|time|"
-    r"space) )?for)"
+    r"commit to|sign|live with|settle (?:on|for)|decide on|"
+    r"have (?:the |enough )?(?:(?:money|budget|room|funds|staff|time|space) )?for)"
 )
 _DONE = (
     r"(?:chosen|picked|selected|done|taken|funded|financed|bought|built|opened|approved|accepted|"
@@ -144,15 +144,17 @@ _NOT = (
     r"(?:cannot|can't|can not|could not|couldn't|will not|won't|would not|do not|don't|does not|"
     r"doesn't|must not|should not|are not (?:going|able) to)"
 )
-_BOTH = rf"(?:(?:both|all)(?: (?:of )?{_THESE}| {_N})?|the two(?: {_N})?)"
+_BOTH = (
+    rf"(?:(?:both|all(?: (?:two|three|four|five))?)(?: (?:of )?{_THESE}| {_N})?|the two(?: {_N})?)"
+)
 _ENOUGH = (
     r"(?:is|will be|would be) (?:enough|sufficient|plenty|fine|acceptable|ok(?:ay)?|"
     r"all (?:that )?we need)(?: (?:for|with) us)?"
 )
 _CHOICE = (
     # "We can only afford one plan", "choose one of them", "we will fund either plan"
-    rf"(?:{_WHO} )?(?:{_CAN} )*(?:{_DO}|needs?|wants?) (?:only |just )?{_PICK}"
-    r"(?:,? (?:but )?not both| and (?:drop|skip|leave|reject|shelve|cancel) the others?)?"
+    rf"(?:please )?(?:{_WHO} )?(?:{_CAN} )*(?:{_DO}|needs?|wants?) (?:only |just )?{_PICK}"
+    rf"(?:,? (?:but )?not {_BOTH}| and (?:drop|skip|leave|reject|shelve|cancel) the others?)?"
     rf"|(?:please )?(?:recommend|suggest|name|help us (?:to )?(?:choose|pick|select)) "
     rf"(?:(?:me|us) )?{_PICK}"
     r"|(?:the|our) (?:budget|money|funds?) (?:only )?(?:covers?|allows?(?: for)?|is enough for) "
@@ -187,7 +189,7 @@ _CHOICE = (
 )
 _KIND_AR = r"(?:خطه|خيار|مشروع|موقع|عرض|مستودع|بند|بديل)"
 _ONE_AR = (
-    rf"(?:{_KIND_AR} )?(?:واحده?|احد(?:ي|اهما|هما|اها|ها|هم)?)"  # noqa: RUF001
+    rf"(?:{_KIND_AR} )?(?:واحده?|واحدا|احد(?:ي|اهما|هما|اها|ها|هم)?)"  # noqa: RUF001
     r"(?: (?:فقط|منهما|منها|منهم|من (?:الاثنين|الاثنتين|كلها|هذه)|الاثنين|لا غير))*"
 )
 _PICK_AR = rf"(?:{_ONE_AR}|(?:اي (?:(?:{_KIND_AR}|واحده?|من) ?)*(?:منهما|منها|الاثنين)?))"
@@ -203,7 +205,8 @@ _CHOICE_AR = (
     rf"{_CAN_AR}(?:{_DO_AR} |نحتاج (?:الي )?|نريد |يلزمنا |اختر |اختاروا )(?:فقط )?{_PICK_AR}"
     rf"(?:،? و?ليس {_BOTH_AR}(?: معا)?)?"
     rf"|(?:يكفينا|يكفي|تكفينا|تكفي) (?:{_DO_AR} )?{_ONE_AR}"
-    rf"|(?:لدينا|عندنا) ما يكفي (?:فقط )?ل{_ONE_AR}|ميزانيتنا (?:لا )?تكفي (?:الا )?ل{_ONE_AR}"
+    rf"|(?:لدينا|عندنا) ما يكفي (?:فقط )?ل{_ONE_AR}"
+    rf"|(?:ميزانيتنا|الميزانيه) (?:تكفي|لا تكفي الا) ل{_ONE_AR}"
     rf"|(?:لن|لا) (?:{_DO_AR}|نحتاج(?: الي)?|نريد) (?:سوي|الا|غير) {_ONE_AR}"
     rf"|{_PICK_AR} ?(?:تكفي|يكفي|كافيه|كاف|كافي)"
     r"|(?:الاثنان|الاثنين|هما|هي|كلاهما|هذه) (?:بدائل|بديلان|بديلتان|(?:بديلان |خياران )?"
