@@ -30,7 +30,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Literal
 
-from app.consultant import amounts, calc, guard, render
+from app.consultant import amounts, calc, guard, render, said
 from app.consultant import authority as auth
 from app.consultant.alternatives import (
     CONTAINER,
@@ -43,7 +43,6 @@ from app.consultant.alternatives import (
     competing,
     reads_as_plan,
     revisions,
-    said_of_all,
     together,
 )
 from app.consultant.evidence import Conflict, Item, effective_day
@@ -659,7 +658,7 @@ def _labelled_options(frame: Frame) -> Choice:
         labels,
         _names_all_of,
         lambda names: _joint(frame, names),
-        lambda names: any(said_of_all(text, own) for text, own in _read_twice(frame, names)),
+        lambda names: any(said.of_all(text, own) for text, own in _read_twice(frame, names)),
     )
 
 

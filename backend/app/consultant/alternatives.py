@@ -164,48 +164,48 @@ def _joined(question: str, labels: list[str]) -> list[str]:
 # -- what is needed together, and what is one thing ------------------------------------------------
 
 _SAID = re.compile(r"(?<=[.!?؟;])\s+|\n")
-_NAME = r"§\d+"
+NAME = r"§\d+"
 _ALSO = r"(?:(?:both|all|each|also|equally|just|only|simply|really|together|now|still|معا) ){0,4}"
 _JOINED = (
     r"(?:(?: ?, ?(?:and |و ?)?| (?:and|plus|&|as well as|along with|together with|و) ?)"
-    rf"{_ALSO}{_NAME})"
+    rf"{_ALSO}{NAME})"
 )
-_GROUP = rf"{_NAME}{_JOINED}+"
+GROUP = rf"{NAME}{_JOINED}+"
 _SORT = (
     r"(?: (?:plans?|items?|costs?|works?|parts?|elements?|things?|jobs?|pieces?|options?|"
     r"proposals?|figures?|amounts?|expenses?|projects?))?"
 )
 _COUNT = r"(?:two|three|four|five)"
-_EVERY = (
+EVERY = (
     rf"(?:(?:them |these |those )?(?:both|all(?: {_COUNT})?)"
     rf"(?: (?:of )?(?:them|these|those|the)(?: {_COUNT})?)?{_SORT}"
     rf"|(?:each|every)(?: single)?(?: one| option)?(?: of (?:them|these|those|the)(?: {_COUNT})?"
     rf"{_SORT})?)"
 )
-_PAIR = rf"(?:the|these|those) {_COUNT}(?! of){_SORT}"
+PAIR = rf"(?:the|these|those) {_COUNT}(?! of){_SORT}"
 # ``together`` writes "both plans" and "each plan" in Arabic as these ("الاثنين", "كل منهما").
-_EVERY_AR = (
+EVERY_AR = (
     r"(?:كلاهما|كليهما|كلتاهما|كلتيهما|كل منهما|كلها|جميعها|جميعهم|كلهم|(?:(?:كلا|كلتا|كلي|كلتي) )?"
     r"(?:الاثنان|الاثنين|الاثنتان|الاثنتين|البندان|البندين)(?: معا)?)"
 )
 _THEY = (
-    rf"(?:{_EVERY}|(?:these|they|those|the (?:two|three|four))(?! of)"
+    rf"(?:{EVERY}|(?:these|they|those|the (?:two|three|four))(?! of)"
     rf"(?: two| three| four)?{_SORT})"
 )
-_THEY_AR = rf"(?:{_EVERY_AR}|هذه|هذان|هاتان|هما|هي)"
-_WHO = rf"(?:(?:both |all )?(?:{_GROUP}|{_NAME}){_SORT}|{_THEY}|{_THEY_AR})"
-_MANY = rf"(?:(?:both |all )?(?:of )?:? ?{_GROUP}|{_EVERY}|(?:كل من )?{_GROUP}|{_EVERY_AR})"
+_THEY_AR = rf"(?:{EVERY_AR}|هذه|هذان|هاتان|هما|هي)"
+_WHO = rf"(?:(?:both |all )?(?:{GROUP}|{NAME}){_SORT}|{_THEY}|{_THEY_AR})"
+_MANY = rf"(?:(?:both |all )?(?:of )?:? ?{GROUP}|{EVERY}|(?:كل من )?{GROUP}|{EVERY_AR})"
 # After "both" on its own: "both speed and quality" is about something else.
-_STUDY = r"compar|consider|review|evaluat|assess|weigh|stud|discuss|analy|approv"
-_STUDY_AR = r"مقارن|دراس|تقييم|مراجع|مناقش|تحليل|تسعير|موافق|اختيار"
+STUDY = r"compar|consider|review|evaluat|assess|weigh|stud|discuss|analy|approv"
+STUDY_AR = r"مقارن|دراس|تقييم|مراجع|مناقش|تحليل|تسعير|موافق|اختيار"
 _ENDS = (
     r"(?= ?(?:[.,;:!?؟()،¤]|$)| (?:eventually|anyway|now|too|together|at once|"
-    rf"for(?! (?:\w+ ){{0,2}}?(?:{_STUDY}))|in|by|because|"
+    rf"for(?! (?:\w+ ){{0,2}}?(?:{STUDY}))|in|by|because|"
     r"since|so|as|this|and we|regardless|معا|في|لان|حتي|قبل|من اجل|كي)\b"
     r"| to (?:open|run|operate|finish|complete|launch|start|make|get)\b"
-    rf"| ل(?!ل?(?:{_STUDY_AR}))\w{{3,}})"
+    rf"| ل(?!ل?(?:{STUDY_AR}))\w{{3,}})"
 )
-_WEIGHED = rf"(?!(?:{_STUDY}|look|pric|cost|ask|check|sign|quot|not\b|never\b)\w*)"
+_WEIGHED = rf"(?!(?:{STUDY}|look|pric|cost|ask|check|sign|quot|not\b|never\b)\w*)"
 # What is done with a plan, said of "the two plans": they can also be chosen between or ranked.
 _DO = (
     r"(?:implement|do|build|fund|finance|deliver|complete|carry out|execute|undertake|adopt|"
@@ -221,7 +221,7 @@ _ONE_PLAN = (
     r"package|scheme|design|job|whole|option|proposal|same one)"
 )
 _ONE_PLAN_AR = r"(?:ال)?(?:خطه|مشروع|حزمه|تصميم|مقترح|عمل)"
-_NEEDED = (
+NEEDED = (
     r"(?:required|needed|necessary|essential|mandatory|compulsory|obligatory|indispensable|"
     r"non-negotiable|unavoidable|a must|must-haves?|vital|imperative|not optional|"
     r"(?:(?:a|an|the|our) )?(?:\w+ )?(?:requirements?|prerequisites?|preconditions?|obligations?|"
@@ -243,15 +243,15 @@ _IS = (
     r"remains?|regarded as|seen as|treated as|absolutely|\w+ally) ){0,5}"
 )
 # "Required to have an inspection" is about each of them, not about doing both.
-_FOR_ITSELF = (
+FOR_ITSELF = (
     r"(?! (?:(?:\w+ ){0,3}?to (?:have|get|be|pass|meet|include|show)|for each|only|if|unless)\b)"
 )
-_NEEDED_AR = r"(?:مطلوب|ضروري|لازم|الزامي|اجباري|اساسي|واجب|حتمي)\w*"
+NEEDED_AR = r"(?:مطلوب|ضروري|لازم|الزامي|اجباري|اساسي|واجب|حتمي)\w*"
 # Who needs it can stand between the verb and what is needed ("يحتاج المشروع إلى ...").
 _NEEDS_AR = (
     r"(?<!\w)(?:س?[نيت]حتاج|[يت]تطلب|[يت]ستلزم|[يت]ستدعي|[يت]شترط|[يت]لزم\w{0,3}|نريد|لا بد من|"
     r"لا غني عن|يجب|ينبغي|يتعين|علينا|سوف|سننفذ|(?:ب|في )?(?:ال)?(?:حاجه|احتياج))"
-    rf"(?: (?!{_STUDY_AR}|[نيت]?(?:ختار|قارن|درس|قيم|راجع|ناقش|قرر|حدد)|قرار|راي|بين|احد|واحد|اي\b|"
+    rf"(?: (?!{STUDY_AR}|[نيت]?(?:ختار|قارن|درس|قيم|راجع|ناقش|قرر|حدد)|قرار|راي|بين|احد|واحد|اي\b|"
     r"من\b|عن\b|لا\b|سعر|معلوم|تفاصيل)\w+){0,3}?"
 )
 _TOGETHER = tuple(
@@ -260,36 +260,36 @@ _TOGETHER = tuple(
         # "We need both the safety plan and the drainage plan", "we must do both"
         r"\b(?:needs?|requires?|want|must have|have to have|insists? on|depends? on|"
         rf"rel(?:y|ies) on|calls? for|demands?) (?:(?:to {_WEIGHED}\w+ )?(?:for )?{_MANY}"
-        rf"|(?:to {_DO} )?{_PAIR}){_ENDS}",
+        rf"|(?:to {_DO} )?{PAIR}){_ENDS}",
         # "We are obliged to do both", "it is necessary to implement the two plans"
-        rf"\b(?:{_NEEDED}|{_BOUND_TO}|no (?:choice|option|alternative) but) "
+        rf"\b(?:{NEEDED}|{_BOUND_TO}|no (?:choice|option|alternative) but) "
         r"(?:for (?:\w+ ){1,2})?"
-        rf"(?:to|that (?:\w+ ){{1,2}}?)\s*(?:{_WEIGHED}\w+ (?:out |with )?{_MANY}|{_DO} {_PAIR})"
+        rf"(?:to|that (?:\w+ ){{1,2}}?)\s*(?:{_WEIGHED}\w+ (?:out |with )?{_MANY}|{_DO} {PAIR})"
         rf"{_ENDS}",
         r"\b(?:must|will|shall|have to|has to|need to|needs to|going to|are|plan to|intend to) "
         rf"(?:(?:all )?{_WEIGHED}(?:be )?\w+ (?:for |in |on |out |with |ahead with )?{_MANY}"
-        rf"|{_DO} {_PAIR}){_ENDS}",
+        rf"|{_DO} {PAIR}){_ENDS}",
         # "It cannot open without both", "... unless both are done", "the one depends on the other"
-        rf"\b{_NEVER} (?:\w+ ){{1,5}}?(?:without (?:{_MANY}|{_PAIR}){_ENDS}"
-        rf"|(?:unless|until|before) (?:{_MANY}|{_PAIR}) (?:are|is|have|has|get)\b)",
-        rf"{_NAME} (?:(?:{_NEVER} (?:\w+ ){{1,3}}?without)|depends? on|rel(?:y|ies) on|needs?|"
-        rf"requires?) {_NAME}",
+        rf"\b{_NEVER} (?:\w+ ){{1,5}}?(?:without (?:{_MANY}|{PAIR}){_ENDS}"
+        rf"|(?:unless|until|before) (?:{_MANY}|{PAIR}) (?:are|is|have|has|get)\b)",
+        rf"{NAME} (?:(?:{_NEVER} (?:\w+ ){{1,3}}?without)|depends? on|rel(?:y|ies) on|needs?|"
+        rf"requires?) {NAME}",
         rf"{_NEEDS_AR} {_MANY}{_ENDS}",
         # "نحتاجهما" and "نحتاج إليهما" (we need them both), "من الضروري تنفيذ الخطتين"
         rf"(?<!\w)س?[نيت](?:حتاج|تطلب|ستلزم|ريد|نفذ)\w{{0,2}}(?:هما| اليهما){_ENDS}",
-        rf"(?<!\w)(?:(?:ال)?{_NEEDED_AR}|(?:ملزم|مجبر|مضطر)\w*) (?:ان )?(?!{_STUDY_AR})\w+ "
+        rf"(?<!\w)(?:(?:ال)?{NEEDED_AR}|(?:ملزم|مجبر|مضطر)\w*) (?:ان )?(?!{STUDY_AR})\w+ "
         rf"{_MANY}{_ENDS}",
         rf"(?<!\w)(?:لا|لن|ليس)(?: \w+){{1,5}}? (?:بدون|دون|من غير|الا ب|الا مع) ?{_MANY}{_ENDS}",
         # "Both are required", "the safety plan is mandatory"
-        rf"{_WHO} {_IS}{_NEEDED}\b{_FOR_ITSELF}",
+        rf"{_WHO} {_IS}{NEEDED}\b{FOR_ITSELF}",
         rf"{_WHO} (?:must|have to|has to|need to|needs to) {_ALSO}(?:be {_WEIGHED}\w+|"
         r"go ahead|proceed|happen|go in|come first)",
-        rf"{_WHO} (?:معا )?{_NEEDED_AR}",
+        rf"{_WHO} (?:معا )?{NEEDED_AR}",
         # "These are the components of a single plan", "they make up one plan"
         rf"{_WHO} (?:are|is|were|form|make up|make|represent) {_ALSO}"
         rf"(?:(?:the|two|three|four|different|necessary|main|cost|a|an) )*{_PIECES}"
         rf"(?: ?(?:[.,;:!?()]|$)| (?:of|in|to|within) (?!{_MANY_THINGS}\b)(?:[\w'-]+ ){{0,5}}?"
-        rf"(?:{_ONE_PLAN}\b|{_NAME}))",
+        rf"(?:{_ONE_PLAN}\b|{NAME}))",
         rf"{_WHO} {_ALSO}(?:are |is )?{_ALSO}(?:included in|covered by|belong to|make up|make|form|"
         rf"constitute|fall under|sit within) (?:one|a single|the same|the|this|our|that) (?:\w+ )"
         rf"{{0,3}}?{_ONE_PLAN}\b",
@@ -302,9 +302,9 @@ _TOGETHER = tuple(
         r"(?<!each )(?<!every )(?<!both )\b(?:one|a single|the same|the|this|our|that|any|"
         rf"whichever) (?:[\w'-]+ ){{0,3}}?{_ONE_PLAN} (?:(?:will|would|must|should|has to|also|"
         r"already) )*(?:includes?|contains?|covers?|consists? of|comprises?|combines?|is made up "
-        rf"of|needs?|requires?|has|have) (?:{_MANY}{_ENDS}|{_NAME})",
+        rf"of|needs?|requires?|has|have) (?:{_MANY}{_ENDS}|{NAME})",
         rf"(?<!\w){_ONE_PLAN_AR}(?: \w+){{0,3}}? (?:س?[تي]شمل|س?[تي]تضمن|س?[تي]ضم|[تي]تكون من|"
-        rf"[تي]غطي) (?:{_MANY}{_ENDS}|{_NAME})",
+        rf"[تي]غطي) (?:{_MANY}{_ENDS}|{NAME})",
     )
 )
 # Said of all of them, with or without their names.
@@ -333,137 +333,28 @@ _LINKED = re.compile(
     r"لا (?:\w+ ){1,3}?(?:احدهما|احداهما) (?:من )?(?:دون|بدون) الاخر\w*)(?!\w)"
 )
 _REVISED = re.compile(
-    rf"{_NAME} (?:(?:now|has|have|was|is|been|will|then) )*(?:(?:replace[sd]?|supersede[sd]?|"
+    rf"{NAME} (?:(?:now|has|have|was|is|been|will|then) )*(?:(?:replace[sd]?|supersede[sd]?|"
     r"update[sd]?|revise[sd]?|corrects?|corrected|changed)(?: (?:by|with|to|into))?|(?:a|an|the) "
     r"(?:later |new |newer |latest )?(?:revision|update|(?:revised |updated |newer |new |later )?"
-    rf"version|correction) (?:of|to)) {_NAME}"
+    rf"version|correction) (?:of|to)) {NAME}"
     rf"|{_WHO} (?:are|is) (?:(?:the|two|three|just|only|both|different) )*(?:revisions?|drafts?|"
     r"estimates?|figures?|updates?) (?:of|for) (?:the same|one|a single)\b"
-    rf"|{_NAME} (?:تحل محل|يحل محل|(?:هي |هو )?(?:نسخه معدله|تعديل|تحديث) (?:من|ل)) ?{_NAME}"
+    rf"|{NAME} (?:تحل محل|يحل محل|(?:هي |هو )?(?:نسخه معدله|تعديل|تحديث) (?:من|ل)) ?{NAME}"
 )
 # "The Orlop plan includes the safety plan": only what is inside it is no option.
 _HOLDS = re.compile(
-    rf"{_NAME} (?:(?:will|would|also|already|itself) )*(?:includes?|contains?|covers?|consists? of|"
-    rf"comprises?|incorporates?|تشمل|يشمل|تتضمن|يتضمن) (?:both )?(?P<inside>{_GROUP}|{_NAME})"
-    rf"|(?P<part>{_GROUP}|{_NAME}) (?:(?:is|are|هي|هو) )?(?:(?:already|a|جزء) )*"
-    rf"(?:part of|parts of|included in|covered by|component of|components of|من) {_NAME}"
+    rf"{NAME} (?:(?:will|would|also|already|itself) )*(?:includes?|contains?|covers?|consists? of|"
+    rf"comprises?|incorporates?|تشمل|يشمل|تتضمن|يتضمن) (?:both )?(?P<inside>{GROUP}|{NAME})"
+    rf"|(?P<part>{GROUP}|{NAME}) (?:(?:is|are|هي|هو) )?(?:(?:already|a|جزء) )*"
+    rf"(?:part of|parts of|included in|covered by|component of|components of|من) {NAME}"
 )
-_DENIED = re.compile(
+DENIED = re.compile(
     r"(?:\b(?:not|never|no|nor|cannot|can't|don't|doesn't|didn't|won't|needn't|isn't|aren't|"
     r"wouldn't|than|instead of|unless|if|whether|without|neither|none)|"
     r"(?<!\w)(?:لا|لن|ليس|ليست|لم|بدون|اذا|هل))"
     r"(?: [\w']+){0,3} $|"
     r"\b(?:do|does|must|should|can|could|would) (?:we|i|they|it|(?:the|our) \w+) (?:\w+ )?$"
 )
-
-
-# What is done with a plan by someone who only looks at it, and words that say that one is taken.
-_LOOKS = re.compile(
-    r"(?:un|re|pre)?(?:compar|consider|review|evaluat|assess|weigh|stud|discuss|analy|examin|"
-    r"inspect|investigat|explor|look|pric|cost|quot|estimat|check|ask|see|saw|seen|show|view|visit|"
-    r"receiv|get|got|present|prepar|submit|sen[dt]|describ|explain|attach|list|lik|prefer|rank|"
-    r"rat|read|know|knew|understand|mention|propos|suggest|offer|draft|design|wr[io]t|sketch|test|"
-    r"audit|summar|bett|best|think|thought|call|name|find|found|judg|approv|tender|about|than|not)\w*"
-    r"|(?:\w+ly|and|or|but|that|as|so|if|while|since|because|although|though|when|once|are|is|were|"
-    r"was|both|day|month|between|among|which|of)"
-    r"|\w{0,3}(?:قارن|درس|دراس|راجع|ناقش|نقاش|قيم|قييم|حلل|تحليل|سعر|تسعير|تكلف|كلف|ستلم|تلق|قدم|"
-    r"تقديم|اعد|عرض|طلب|راي|روي|فضل|عجب|شاهد|قرا|ارسل|ختيار|ختار|فحص|وافق|شهر|وصف|طلع)\w{0,3}"
-    r"|(?:بين|احد\w*|واحد\w*|اي|يوم|صباح|مساء|قبل|بعد|حتي|منذ|ان|هل|عن|حول|اسم|عدد|لكن|لان)"
-)
-_ONE_OF = re.compile(
-    r"\b(?:choos\w*|cho[os]e\w*|(?<!no )choices?|pick\w*|select\w*|compar\w*|either|rivals?|"
-    r"compet\w*|(?<!no )alternatives?|instead|(?:only|just) one|one or|or|not both|skip|"
-    r"deci\w+ (?:on|between|about)|(?:before|for) (?:\w+ )?(?:deci\w+|judg\w+)|"
-    rf"(?:for|under) (?:\w+ )?(?:{_STUDY})\w*)\b|"
-    r"(?<!\w)(?:واحد\w*|احد\w*|بديل\w*|بدائل|متنافس\w*|\w{0,2}(?:ختار|ختيار)|او|ام|"
-    r"(?:قبل|بشان|حول) (?:ال)?قرار)(?!\w)"
-)
-_WITH = (
-    r"(?:to|on|upon|for|with|by|at|in|into|from|of|about|over|out|"
-    r"الي|علي|في|من|عن|مع)"
-)
-_RESTS = re.compile(
-    r"(?:commit|depend|rel[iy]|hing|rest|insist|call|need|requir|proceed|ahead|go|going|press|"
-    r"bound|tied|condition|contingent|agree|sign|based|work)\w*|"
-    r"\w{0,3}(?:حاج|حتاج|عتمد|توقف|قوم|لتزم|ملزم|صر|شترط|رتبط|تكون|تالف|تعاقد|تفق|تفاق|مضي|بدا)\w{0,3}"
-)
-_ALL_OF = rf"(?:(?:both |all )?(?:of )?{_GROUP}|{_EVERY}|{_PAIR}|{_EVERY_AR})"
-# In Arabic only the forms that something is done to: in "تستغرق الخطتان" they do it. The one who
-# does it can stand in between ("اعد المقاول الخطتين").
-_DONE_TO = re.compile(
-    rf"(?P<what>[\w']+)(?P<by> {_WITH})? "
-    rf"(?:(?:both |all )?(?:of )?{_GROUP}|{_EVERY}|{_PAIR})"
-    # "We need both speed and quality" is about something else.
-    rf"(?:{_ENDS}|(?<!\bboth)(?<!\ball)(?<!\beach)(?<!\bevery)(?<!\bthe)(?![\w§]))"
-    rf"|(?P<what_ar>\w+)(?: ال\w+)??(?P<by_ar> {_WITH})? "
-    r"(?:كليهما|كلتيهما|(?:(?:كلا|كلتا|كلي|كلتي) )?(?:الاثنين|الاثنتين))(?!\w)"
-)
-_DONE = (
-    rf"(?!(?:un|re|pre)?(?:{_STUDY}|look|pric|cost|quot|check|ask|estimat|submitt|present|sent|base|"
-    r"interest|limit|call|nam|need)\w*)(?:\w+ed|complete|done|built|begun|paid|bought|made|"
-    r"undertaken|in place)\b"
-)
-# "Both are going ahead", "all of it is in scope", "insists that both be done", "once both are
-# complete"
-_UNDER_WAY = re.compile(
-    rf"{_WHO} (?:(?:listed|given|named|shown|above|below|here) )*{_IS}(?:going (?:ahead|to happen)|"
-    r"proceeding|under ?way|committed|agreed|contracted|in (?:the )?(?:scope|contract)|due|"
-    rf"happening|on order|signed|{_NEEDED})\b{_FOR_ITSELF}|{_WHO} لا (?:بد|مفر|غني)(?!\w)"
-    rf"|{_ALL_OF} (?:(?:will|shall|should|must|to|are to|have to) )?(?:be|get) {_DONE}"
-    rf"|\b(?:once|if|when|after|until|unless|before|as soon as|provided(?: that)?) {_ALL_OF} "
-    rf"(?:(?:are|is|have|has|been|be) )+{_DONE}"
-    rf"|\b(?:is|are) {_ALL_OF}(?= ?(?:[.;!]|$))"
-)
-# One needs the other, is no use without it, or follows it.
-_ONE_NEEDS = re.compile(
-    rf"{_NAME} (?:(?!(?:not|never)\b|\w+n't\b|لا )[\w']+ ){{0,6}}?(?:unless|until|only with|needs?|"
-    r"requires?|alongside|together with|then|followed by|before|after|يحتاج|تحتاج|ثم) "
-    rf"(?:[\w']+ ){{0,3}}?{_NAME}"
-    rf"|{_NAME} (?:(?!(?:can|could|may|works?|even|well|fine|يمكن|تعمل|يعمل) )[\w']+ ){{0,6}}?"
-    rf"(?:without|بدون|دون|من غير) (?:[\w']+ ){{0,3}}?{_NAME}"
-    rf"|{_NAME} (?:[\w']+ )?only (?:[\w']+ ){{1,4}}?(?:with|alongside|after|once|if) {_NAME}"
-)
-# "Dropping one of them is not possible", "skipping either would be illegal"
-_NONE_LEFT_OUT = re.compile(
-    r"\b(?:skip|drop|omit|leav|cut|remov|cancel|postpon|defer|delay|forgo)\w* (?:out )?"
-    r"(?:either|any|one|each|§\d+)\b.*\b(?:not|never|cannot|illegal|unlawful|impossible|unsafe|"
-    r"unacceptable|no option|against|breach\w*)\b"
-)
-_NOT = re.compile(r"\bnot\b|n't\b|(?<!\w)(?:لا(?! (?:بد|مفر|غني))|ليس)(?!\w)")
-# "There is no choice but to do both", "لا يسري الا بتنفيذ الخطتين" (is not valid unless ...)
-_ONLY_WAY = re.compile(
-    r"\bno (?:other )?(?:alternative|choice|option|way)\b|"
-    r"(?<!\w)(?:لا|لن|ليس|ما) (?:\w+ ){1,4}?(?:الا|سوي) "
-)
-_AGAINST = re.compile(
-    r"\b(?:wast\w+|unwise|foolish|pointless|unnecessar\w+|unafford\w+|impossible|overkill|redundant|"
-    r"excessive|too (?:much|expensive|costly))\b|(?<!\w)(?:مكلف جدا|اسراف|لا داعي)"
-)
-
-
-def said_of_all(text: str, labels: list[str]) -> bool:
-    """Whether the text says something of all the names that may mean that all of them are to be
-    done ("we have committed to both plans", "the licence covers the two plans"). ``together``
-    knows the plain ways to say it. In other words it is not certain, and the employee is asked,
-    unless they are only looked at ("we reviewed both plans") or described ("both are good")."""
-
-    for sentence in _marked_sentences(text, labels):
-        if _NONE_LEFT_OUT.search(sentence):
-            return True
-        if re.search(r"[?؟]", sentence) or _ONE_OF.search(sentence) or _AGAINST.search(sentence):
-            continue
-        said = _ONLY_WAY.sub("bound ", sentence)
-        found = [m for m in _UNDER_WAY.finditer(said) if not _NOT.search(m[0])]
-        found += _ONE_NEEDS.finditer(said)
-        for m in _DONE_TO.finditer(said):
-            does = m["what"] or m["what_ar"]
-            if re.fullmatch(rf"{_WITH}|§?\d+", does):
-                continue
-            if _RESTS.fullmatch(does) if m["by"] or m["by_ar"] else not _LOOKS.fullmatch(does):
-                found.append(m)
-        if any(not _DENIED.search(said[: m.start()]) for m in found):
-            return True
-    return False
 
 
 def _mentions(label: str) -> list[str]:
@@ -496,7 +387,7 @@ def _counted_arabic(noun: str, text: str) -> str:
     return re.sub(rf"(?<!\w)(?:كل|جميع|كافه) (?:هذه )?ال{many}(?:ات)?(?!\w)", "كلها", text)
 
 
-def _marked_sentences(text: str, labels: list[str]) -> list[str]:
+def marked_sentences(text: str, labels: list[str]) -> list[str]:
     """The sentences of the text with a number for each of the names in them."""
 
     low = plain(amounts.MONEY.sub(" ¤ ", amounts.one_form(text)))
@@ -504,7 +395,9 @@ def _marked_sentences(text: str, labels: list[str]) -> list[str]:
     # all of them, and is not the short name of one.
     kinds = {asked_for(text).split(" ")[-1], *(_split(label)[0] for label in labels)} - {""}
     known = "|".join(map(re.escape, kinds)) or "-"
-    low = re.sub(rf"\b(each|every|either|neither|no|one) (?:{known}|plan)\b", r"\1 option", low)
+    low = re.sub(
+        rf"\b(each|every|either|neither|no|one|single) (?:{known}|plan)\b", r"\1 option", low
+    )
     for noun in filter(ARABIC.search, {*kinds, "خطه"}):
         low = _counted_arabic(noun, low)
     ways = [(w, n) for n, label in enumerate(labels) for w in _mentions(label)]
@@ -527,18 +420,18 @@ def together(text: str, labels: list[str], *, by_name: bool = False) -> list[str
     and not by "both" or "these"."""
 
     found: set[int] = set()
-    for said in _marked_sentences(text, labels):
+    for said in marked_sentences(text, labels):
         named = {int(n) for n in re.findall(r"§(\d+)", said)}
         inside: set[int] = set()
         for m in _HOLDS.finditer(said):
-            if not _DENIED.search(said[: m.start()]):
+            if not DENIED.search(said[: m.start()]):
                 inside |= {int(n) for n in re.findall(r"\d+", m.group("inside") or m.group("part"))}
         if inside:
             found |= inside
             continue
         for pattern in (*_TOGETHER, _REVISED, _LINKED):
             for m in pattern.finditer(said):
-                if pattern is not _LINKED and _DENIED.search(said[: m.start()]):
+                if pattern is not _LINKED and DENIED.search(said[: m.start()]):
                     continue
                 own = {int(n) for n in re.findall(r"§(\d+)", m.group(0))}
                 if pattern is _LINKED and len(named) >= 2:
@@ -625,7 +518,7 @@ def competing(
     """The names, of the costs given, that are options to choose between: at least two, or
     none. ``covers(name, whole)``: whether a name adds nothing to what ``whole`` is about.
     ``needed``: those that the employee says are needed together (``together``); ``unclear``:
-    whether they may be (``said_of_all``)."""
+    whether they may be (``said.of_all``)."""
 
     labels = list({plain(label): label for label in reversed(labels)}.values())[::-1]
     held = needed(labels)
@@ -663,15 +556,25 @@ def _marked(label: str) -> bool:
 
 __all__ = [
     "CONTAINER",
+    "DENIED",
     "EARLIER",
     "ESTIMATE",
+    "EVERY",
+    "EVERY_AR",
+    "FOR_ITSELF",
+    "GROUP",
+    "NAME",
+    "NEEDED",
+    "NEEDED_AR",
     "ONE_SIDED",
+    "PAIR",
+    "STUDY",
     "VERSION",
     "Choice",
     "asked_for",
     "competing",
+    "marked_sentences",
     "reads_as_plan",
     "revisions",
-    "said_of_all",
     "together",
 ]

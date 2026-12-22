@@ -535,6 +535,36 @@ PERHAPS = [
     "Skipping either plan would be illegal.",
     "Dropping one plan is not possible.",
     "The scope of the project is both plans.",
+    "The tenant has a right to both plans.",
+    "The two plans are phases of a single rollout.",
+    "The drainage plan builds on the safety plan.",
+    "The two plans go live together.",
+    "The regulator will fine us if we miss either plan.",
+    "You cannot have one plan without the other.",
+    "Without both plans we lose the grant.",
+    "The safety plan and the drainage plan will be carried out in parallel.",
+    "We must not leave either plan undone.",
+    "The inspector wants to see both plans completed.",
+    "Completing one plan is not sufficient.",
+    "Both plans were agreed last year.",
+    "Neither plan works without the other.",
+    "The project fails unless both plans are done.",
+    "The grant pays only when both plans are complete.",
+    "We start with the safety plan and continue with the drainage plan.",
+    "It is both plans or nothing.",
+    "Doing just one plan leaves us in breach.",
+    "The two plans are a package.",
+    "The safety plan alone will not get us the permit.",
+    "Our client will accept nothing less than both plans.",
+    "The safety plan is stage one and the drainage plan is stage two.",
+    "Both plans appear in our contract with the owner.",
+    "The two plans stand or fall together.",
+    "The insurer pays only if we complete both plans.",
+    "Both plans are what the client paid for.",
+    "There is no opening without both plans.",
+    "A single plan will not satisfy the inspector.",
+    "Both plans are in the work programme.",
+    "Our promise to residents was both plans.",
 ]
 PERHAPS_AR = [
     "نحن بحاجة إلى الخطتين معًا.",
@@ -548,6 +578,24 @@ PERHAPS_AR = [
     "نعتزم إنجاز الخطتين هذا العام.",
     "خطة السلامة لا معنى لها دون خطة الصرف.",
     "كلاهما لا بد منه.",
+    "العمل على الخطتين يبدأ في مايو.",
+    "خطة الصرف تعتمد على خطة السلامة.",
+    "الخطتان مرحلتان من مشروع واحد.",
+    "نحن ماضون في الخطتين.",
+    "بدون الخطتين نخسر المنحة.",
+    "إنجاز خطة واحدة غير كاف.",
+    "المشروع يفشل إذا لم ننفذ الخطتين.",
+    "لا يمكن الفصل بين الخطتين.",
+    "الخطتان حزمة واحدة.",
+    "خطة السلامة وحدها لا تكفي للحصول على الترخيص.",
+    "العميل لن يقبل بأقل من الخطتين.",
+    "خطة السلامة هي المرحلة الأولى وخطة الصرف هي المرحلة الثانية.",
+    "الخطتان مذكورتان في عقدنا مع المالك.",
+    "لا يسمح بترك أي منهما.",
+    "شركة التأمين تدفع فقط إذا أكملنا الخطتين.",
+    "الخطتان مرتبطتان.",
+    "الدعم يغطي الخطتين أو لا شيء.",
+    "سيتم تنفيذ الخطتين.",
 ]
 
 
@@ -603,6 +651,24 @@ CHOOSING = [
     "The safety plan can be done without the drainage plan.",
     "The safety plan does not depend on the drainage plan.",
     "One plan is all we need.",
+    "Funding both plans is out of the question.",
+    "Both plans have strong supporters.",
+    "The safety plan is faster than the drainage plan.",
+    "The two plans do the same job.",
+    "The two plans overlap.",
+    "Nobody wants both plans.",
+    "We could live without both plans.",
+    "We asked for clarification on both plans.",
+    "My colleagues disagree about the two plans.",
+    "The board wants one of the two plans.",
+    "The difference between the two plans is small.",
+    "Both plans remain valid until July.",
+    "The two plans exclude each other.",
+    "Both plans would last ten years.",
+    "The safety plan is the older of the two plans.",
+    "There is money for one plan.",
+    "The safety plan is popular with staff, while the drainage plan is popular with customers.",
+    "The two plans are not linked.",
 ]
 
 
@@ -678,6 +744,18 @@ CHOOSING_AR = [
     "اطلع المجلس على الخطتين.",
     "لا داعي لتنفيذ الخطتين.",
     "المجلس يريد رؤية الخطتين قبل القرار.",
+    "تمويل الخطتين غير وارد.",
+    "رتب المستشار الخطتين.",
+    "أريد توصية بشأن الخطتين.",
+    "خطة السلامة أكثر أمانًا من خطة الصرف.",
+    "خطة السلامة أبسط من خطة الصرف.",
+    "الموظفون يدعمون الخطتين.",
+    "زملائي مختلفون حول الخطتين.",
+    "أعد مهندسونا الخطتين.",
+    "حصلت الخطتان على عدد الأصوات نفسه.",
+    "لست متأكدًا من الخطتين.",
+    "لكل من الخطتين عيوب.",
+    "الخطتان واقعيتان.",
 ]
 
 
@@ -734,3 +812,12 @@ def test_the_arabic_is_read_quickly() -> None:
         together(text, names)
         weigh(PLAIN, wrote=ASK_AR + text + COSTS_AR)
         assert time.perf_counter() - start < 2.0, text[:20]
+
+
+@pytest.mark.parametrize("text", ["both plans " * 400, "we need one plan not " * 200,
+                                  "the safety plan then " * 200, "one " * 1500,
+                                  "no less than both plans or " * 150])  # fmt: skip
+def test_a_long_statement_is_read_quickly(text: str) -> None:
+    start = time.perf_counter()
+    weigh(ASK + text + COSTS)
+    assert time.perf_counter() - start < 2.0
