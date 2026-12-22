@@ -74,7 +74,7 @@ def parse_money(match: re.Match[str]) -> tuple[Decimal, str]:
 # -- one way of writing a figure -------------------------------------------------------------------
 
 # Arabic-Indic digits, and the Arabic thousands and decimal separators.
-_DIGITS = str.maketrans(
+DIGITS = str.maketrans(
     {**{chr(0x660 + n): str(n) for n in range(10)}, "\u066c": ",", "\u066b": "."}
 )
 _NO_SCALE = r"(?!\s?(?:k|m|mn|bn|b|thousand|million|billion)\b)"
@@ -122,7 +122,7 @@ def one_form(text: str) -> str:
     """The text with its figures written one way: Arabic digits, "700 000 EUR" and
     "700.000 EUR" are all read as seven hundred thousand, never as seven hundred or nothing."""
 
-    text = text.translate(_DIGITS)
+    text = text.translate(DIGITS)
     for pattern, scale in _SCALE_AR:
         text = pattern.sub(scale, text)
     text = _SPACED.sub(lambda m: re.sub(r"\s", ",", m.group(0)), text)
@@ -166,6 +166,7 @@ COST_WORD = cue(
     "تكلفه", "تكاليف", "كلفه", "اجمالي", "اجماليه", "كامله", "كلي", "كليه", "مجموع", "سعر",
     "ثمن", "قيمه", "مبلغ", "مشروع", "نفقه", "نفقات", "مصروف", "مصروفات", "مصاريف",
     "كلف", "كلفت", "يكلف", "تكلف", "سيكلف", "ستكلف", "كلفنا", "كلفتنا",
+    "يكلفنا", "تكلفنا", "سيكلفنا", "ستكلفنا",
 )  # fmt: skip
 ALL_OF_IT = cue(
     r"total|overall|whole|entire|(?:full|complete) (?:cost|price)|in all|all told|altogether|"
@@ -332,7 +333,7 @@ _LINK = re.compile(
     r"budgeted)(?:\s+(?:at|to be|to cost|to come to))?)?|costs?|costing|at|of|needs?|requires?|"
     r"takes?|totals?|equals?|(?:comes?|amounts?|runs?|adds? up)\s+to|quote[sd]?|charges?|"
     r"(?:estimated|quoted|priced) at)"
-    r"|(?:^|\s+)(?:هي|هو|تبلغ|يبلغ|ستبلغ|سيبلغ|بلغت|تكلف|يكلف|ستكلف|سيكلف|تحتاج|يحتاج|ستحتاج|سيحتاج|"
+    r"|(?:^|\s+)(?:هي|هو|تبلغ|يبلغ|ستبلغ|سيبلغ|بلغت|س?[تي]كلف(?:نا)?|تحتاج|يحتاج|ستحتاج|سيحتاج|"
     r"تتطلب|يتطلب|بقيم[ةه]|بمبلغ|بتكلف[ةه]|بسعر|بـ))\s*$",
     re.I,
 )
@@ -348,7 +349,7 @@ _LEAD_IN = _OPENERS | frozenset(
     "spend spending invest expect think believe reckon estimate estimated know want wish like get "
     "take takes afford be is are was total altogether overall all only just still please and or "
     "commit put set aside about around allocate going نحتاج سنحتاج ندفع سندفع ننفق سننفق نصرف "
-    "نستثمر سيكلف ستكلف يكلف تكلف سيتطلب يتطلب".split()
+    "نستثمر سيكلف ستكلف يكلف تكلف سيكلفنا ستكلفنا يكلفنا تكلفنا سيتطلب يتطلب".split()
 )
 _ARTICLES = frozenset(
     "and or the a an with what happens but then although though while whereas however yet".split()  # noqa: SIM905

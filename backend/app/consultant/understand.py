@@ -136,7 +136,8 @@ class Assumption:
     origin: str  # "question" or "input"
     change: str | None = None  # "increase" / "decrease" for what-if percentages
     role: amounts.Role = "cost"  # what an amount of money is for (``amounts``)
-    own: str = ""  # its name as the employee wrote it, when ``label`` is a translation of it
+    own: str = ""  # its Arabic name as the employee wrote it, when ``label`` is a translation
+    wrote: str = ""  # the same in whatever letters: the words beside it in the typed question
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -287,23 +288,34 @@ def _dates_unread(text: str, asked: intent.Intent) -> bool:
     return dates.unread(intent.about_figures(text), asked.operation == "comparison")
 
 
-def _as_written(given: list[Assumption], typed: str) -> list[Assumption]:
-    """The costs with the names that the employee gave them in Arabic. A translation can name
-    another place, but it keeps the amounts: each one is found again by its amount, and by its
-    order when an amount is given more than once."""
+_CHANGED_AR = re.compile(rf"(?P<n>{_NUM})\s?(?:%|٪|(?:في |ب)?ال(?:مئة|مائة))")
+# "(بتكلفة 590,000 يورو)": the name is what stands before the bracket.
+_ONLY_COST_AR = re.compile(r"\(\s*(?:بتكلفة|بسعر|بقيمة|بمبلغ|التكلفة|تكلفته|تكلفتها)\s*:?\s*(?=\w)")
+_CLAUSE = re.compile(r"[.!?؟;،]|,(?!\d)")
 
-    written: dict[tuple[Decimal, str | None], list[str]] = {}
-    for g in amounts.read(typed):
-        written.setdefault((g.value, g.currency), []).append(g.label)
-    times = Counter((a.value, a.currency) for a in given if a.origin == "question")
-    names = {key: iter(found) for key, found in written.items() if len(found) == times[key]}
+
+def _as_written(given: list[Assumption], typed: str) -> list[Assumption]:
+    """The figures with the names that the employee gave them. A translation can name another
+    place, but it keeps the amounts: each one is found again by its amount, and by its order
+    when an amount is given more than once."""
+
+    def key(a: Assumption | amounts.Amount) -> tuple[Any, ...]:
+        return a.value, getattr(a, "unit", "money"), a.currency
+
+    written: dict[tuple[Any, ...], list[str]] = {}
+    for g in amounts.read(_ONLY_COST_AR.sub("(", typed)):
+        written.setdefault(key(g), []).append(g.label)
+    for m in _CHANGED_AR.finditer(line := amounts.one_form(typed)):
+        said = f"{_CLAUSE.split(line[: m.start()])[-1]} {_CLAUSE.split(line[m.end() :])[0]}"
+        written.setdefault((dec(m.group("n")), "percent", None), []).append(said.strip())
+    times = Counter(key(a) for a in given if a.origin == "question")
+    names = {k: iter(found) for k, found in written.items() if len(found) == times[k]}
     out = []
     for a in given:
-        # A cost typed in the form was not translated.
-        own = (
-            a.label if a.origin == "input" else next(names.get((a.value, a.currency), iter(())), "")
-        )
-        out.append(replace(a, own=own) if a.unit == "money" and ARABIC.search(own) else a)
+        # A figure typed in the form was not translated.
+        name = a.label if a.origin == "input" else next(names.get(key(a), iter(())), "")
+        own = name if a.unit == "money" and ARABIC.search(name) else ""
+        out.append(replace(a, own=own, wrote=name))
     return out
 
 
@@ -336,13 +348,7 @@ def read_frame(
         role = amounts.typed_role(item.label) if item.unit == "money" else "cost"
         add(item.label, item.value, item.unit, item.currency, origin="input", role=role)
     typed = " ".join(amounts.by_line(typed).split()) if ARABIC.search(typed) else ""
-    if typed:
-        assumptions = _as_written(assumptions, typed)
-    if extra.overrides:
-        assumptions = [
-            replace(a, value=extra.overrides[a.id]) if a.id in extra.overrides else a
-            for a in assumptions
-        ]
+    typed = typed.translate(amounts.DIGITS)  # names hold them too
     costed = any(g.role != "other" for g in given) or any(
         a.unit == "money" and a.role != "other" for a in assumptions
     )
@@ -367,6 +373,16 @@ def read_frame(
             if not g.currency:
                 add(g.label, g.value, "money", None, origin="question", role=g.role)
         asked = meaning()
+    if typed:
+        assumptions = _as_written(assumptions, typed)
+    if any(ARABIC.search(n) for n in extra.alternatives):
+        # The options are in the employee's own words, so their costs are too.
+        assumptions = [replace(a, label=a.own) if a.own else a for a in assumptions]
+    if extra.overrides:
+        assumptions = [
+            replace(a, value=extra.overrides[a.id]) if a.id in extra.overrides else a
+            for a in assumptions
+        ]
     percent = None
     if kind == "policy" and (m := PERCENT.search(text)):
         percent = dec(m.group("n").replace(",", ""))

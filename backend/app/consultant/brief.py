@@ -25,7 +25,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from app.consultant import amounts, calc, guard, render
+from app.consultant import amounts, calc, guard, owners, render
 from app.consultant import authority as auth
 from app.consultant.decide import Draft, SalesFact, Stmt
 from app.consultant.evidence import Conflict, Item
@@ -578,6 +578,27 @@ def own_names(frame: Frame, typed: str) -> dict[str, str]:
     return {label: names.pop() for label, names in found.items() if len(names) == 1}
 
 
+def in_own_words(draft: Draft, frame: Frame, names: dict[str, str]) -> dict[str, str]:
+    """The employee's own words for the costs, and for the options they are for, where the Arabic
+    ``names`` have none or name something else than the employee wrote beside the amount."""
+
+    written = {a.id: a for a in frame.money_assumptions() if a.own}
+    labels = Counter(a.label for a in written.values())
+    of_option = {o.name: o.cost.ref for o in draft.options if o.cost and o.cost.ref in written}
+    listed_ar = owners.listed(frame.typed, len(draft.options))
+    fixed = {}
+    for english, ref in (*((a.label, a.id) for a in written.values()), *of_option.items()):
+        own = written[ref].own
+        others = [a.own for a in written.values() if a.id != ref]
+        if not ARABIC.search(english) and not (
+            english in names and owners.same_name(names[english], own, others)
+        ):
+            seat = owners.place(own, listed_ar) if english in of_option and listed_ar else None
+            if english in of_option or labels[english] == 1:
+                fixed[english] = own if seat is None else listed_ar[seat]
+    return fixed
+
+
 def translatable_names(draft: Draft, frame: Frame, templates: dict[str, str]) -> list[str]:
     """The employee's names that appear in the Arabic sentences, to translate (only). A name
     they wrote in Arabic stays as it is."""
@@ -605,6 +626,7 @@ __all__ = [
     "citations",
     "clarify_brief",
     "compose",
+    "in_own_words",
     "own_names",
     "path",
     "translatable_names",

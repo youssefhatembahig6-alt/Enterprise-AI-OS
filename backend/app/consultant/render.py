@@ -129,7 +129,8 @@ def headline(d: Decision, lang: str) -> str:
                 )
             return text
         text = (
-            f"{en(d.preferred)} is the only costed option within {budget}, so it is preferred"
+            f"{en(d.preferred)}{f' («{d.own}» in your words)' if d.own else ''} is the only costed "
+            f"option within {budget}, so it is preferred"
             + (", subject to the conditions below." if d.status != "recommend" else ".")
         )
         if unknown:
@@ -615,6 +616,20 @@ def needed_together(labels: list[str]) -> Pair:
     )
 
 
+def owner_unsure(amounts: list[str]) -> Pair:
+    """Amounts that the employee's own words and their English reading give to different options.
+    Only the amounts are said: the names beside them are what is in doubt."""
+
+    shown, shown_ar = _join(amounts, "en"), _join(amounts, "ar")
+    return (
+        f"It is not certain which option {shown} {'is' if len(amounts) == 1 else 'are'} for: your "
+        "words and their English reading do not match. Nothing was compared and no option is "
+        "preferred. Give each option with its complete cost.",
+        f"ليس مؤكدًا أي خيار يخصه {shown_ar}: كلماتك وقراءتها بالإنجليزية غير متطابقتين. لم تُجرَ أي "
+        "مقارنة ولم يُفضَّل أي خيار. اذكر كل خيار مع تكلفته الكاملة.",
+    )
+
+
 def read_as_options(labels: list[str]) -> Pair:
     """What was assumed when only the names of the costs show that they compete."""
 
@@ -1043,6 +1058,10 @@ def missing(key: str, **p: str) -> tuple[str, str]:
             "asked about",
             f"ما يخصه كل رقم من هذه الأرقام: {p.get('figures', '')}، وتكلفة ما سألت عنه",
         ),
+        "owner": (
+            f"which option each of these figures is for: {p.get('figures', '')}",
+            f"الخيار الذي يخصه كل رقم من هذه الأرقام: {p.get('figures', '')}",
+        ),
         "budget": (
             "the approved budget or another spending limit",
             "الميزانية المعتمدة أو أي حد آخر للإنفاق",
@@ -1133,6 +1152,10 @@ def your_figure(label: str, shown: str, about: str = "asked") -> tuple[str, str]
         "other": (
             " It is for something other than what you asked about, so it was not used.",
             " وهو يخص شيئًا غير ما سألت عنه، لذلك لم يُستخدم.",
+        ),
+        "unsure": (
+            " Which option it is for is not certain, so it was not used.",
+            " وليس مؤكدًا أي خيار يخصه، لذلك لم يُستخدم.",
         ),
     }.get(
         about,

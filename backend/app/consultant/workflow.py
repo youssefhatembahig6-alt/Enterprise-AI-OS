@@ -784,8 +784,9 @@ class ConsultantWorkflow(ReportWorkflow):
             lambda code: self._stat(state, "rejections", {"stage": "translate", "why": code}),
         )
         if arabic is None:
+            # What the employee wrote in Arabic needs no translation.
             self._stats_for(state)["arabic"] = "rules_only"
-            return {}
+            arabic, names_en, model_paths = [], [], {}
         for english, translated in zip(names_en, arabic[: len(names_en)], strict=True):
             ar = translated
             # A hiring phase and hiring in phases are different decisions.
@@ -795,6 +796,13 @@ class ConsultantWorkflow(ReportWorkflow):
                 self._stat(state, "rejections", {"stage": "translate_name"})
                 continue
             names[english] = ar
+        for english, ar in briefs.in_own_words(state["draft"], state["frame"], names).items():
+            if names.pop(english, None):  # the model named another place than the employee did
+                self._stat(state, "rejections", {"stage": "translate_name"})
+            if not guard.figures(ar) and "«" not in ar:
+                names[english] = ar
+        if not (arabic or names):
+            return {}
         model_ar: dict[str, str] = {}
         for (p, english), ar in zip(model_paths.items(), arabic[len(names_en) :], strict=True):
             bad = guard.translation_problems(english, ar) + [

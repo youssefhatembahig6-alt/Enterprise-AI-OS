@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
@@ -135,7 +135,7 @@ def data_block(frame: Frame, items: list[Item], draft: Draft) -> str:
             "status": d.status,
             "action": d.action,
             "preferred": d.preferred,
-            "stated_by_rules": render.headline(d, "en"),
+            "stated_by_rules": render.headline(replace(d, own=""), "en"),
         },
         "options": [
             {

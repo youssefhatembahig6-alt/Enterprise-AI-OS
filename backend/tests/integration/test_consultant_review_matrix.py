@@ -313,6 +313,107 @@ def test_a_wrong_translation_does_not_change_whose_cost_it_is(env: Env, model: U
             assert brief["assumptions"][0]["value"] == value
 
 
+TWO_AR = "هل نفتح مكتب الرياض أم مكتب جدة؟ مكتب الرياض: 1,700,000 دولار. مكتب جدة: 2,400,000 دولار."
+TWO = "Should we open the Riyadh office or the Jeddah office? {}: $1,700,000. {}: $2,400,000."
+
+
+@pytest.mark.parametrize("swapped", [True, False])
+def test_each_amount_stays_with_the_option_it_was_given_for(
+    env: Env, model: UseModel, swapped: bool
+) -> None:
+    """A translation that keeps the amounts and swaps their owners decides nothing, however
+    often the brief is calculated again; a faithful one keeps deciding for the right office."""
+
+    names = ("Riyadh office", "Jeddah office")
+    model(evaluation.translator(TWO.format(*(reversed(names) if swapped else names))))
+    stream = env.consult(EXEC, TWO_AR, consultant={"sources": ["documents", "policies"]})
+    token, run, brief = env.token(EXEC), str(stream.run_id), brief_of(stream)
+    for aid, value in (("a1", "1650000"), ("a2", "2500000"), ("a1", "1600000"), ("", "")):
+        answer, lead = brief["recommendation"], brief["arabic"]["recommendation/text"]
+        assert [a["id"] for a in brief["assumptions"]] == ["a1", "a2"]
+        if swapped:
+            assert answer["preferred_option"] is None and not brief["calculations"]
+            assert {o["feasibility"] for o in brief["options"]} <= {"unknown"}
+            assert "no option is preferred" in answer["text"] and "لم يُفضَّل أي" in lead
+            assert brief["missing"]
+        else:
+            assert answer["preferred_option"] == "Open the Riyadh office"
+            kinds = {c["kind"] for c in brief["calculations"]}
+            assert {"remaining_budget", "savings"} <= kinds
+            assert "مكتب الرياض" in lead and "جدة" not in lead
+        if aid:
+            r = env.client.post(
+                f"/api/v1/consultant/runs/{run}/recalculate",
+                json={"changes": [{"id": aid, "value": value}]},
+                headers=auth(token),
+            )
+            assert r.status_code == 202, r.text
+            run = r.json()["run_id"]
+            brief = brief_of(replay(env.client, token, run))
+            assert next(a for a in brief["assumptions"] if a["id"] == aid)["value"] == value
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["names another office", "says nothing"])
+def test_the_arabic_brief_names_the_option_the_employee_wrote(
+    env: Env, model: UseModel, fails: bool
+) -> None:
+    """The names are translated back by the model, which can also name another office."""
+
+    def answer(messages: list[dict[str, str]]) -> str:
+        said = messages[1]["content"]
+        body = json.loads(said) if said.startswith("{") else {}
+        if "sentences" not in body:
+            return json.dumps({"english": TWO.format("Riyadh office", "Jeddah office")})
+        if fails:
+            return "no"
+        swap = {"Riyadh": "جدة", "Jeddah": "الرياض"}
+        named = [next((ar for en, ar in swap.items() if en in s), "") for s in body["sentences"]]
+        return json.dumps({"arabic": [f"فتح مكتب {ar}" for ar in named]})
+
+    model(FakeModelClient({"translate": [answer] * 20}))
+    brief = brief_of(env.consult(EXEC, TWO_AR, consultant={"sources": ["documents", "policies"]}))
+    assert brief["recommendation"]["preferred_option"] == "Open the Riyadh office"
+    lead = brief["arabic"]["recommendation/text"]
+    assert "مكتب الرياض" in lead and "جدة" not in lead
+    names = [brief["arabic"][f"options/{n}/name"] for n in (0, 1)]
+    assert "الرياض" in names[0] and "جدة" in names[1]
+
+
+@pytest.mark.parametrize("sources", [["documents", "policies"], EVERY])
+@pytest.mark.parametrize(
+    ("said", "wrote"),
+    [
+        ("The project requires the two plans together. ", ""),
+        ("Each plan is compulsory. ", ""),
+        ("", "نحتاج إلى كلتا الخطتين معًا. "),
+        ("", "كل خطة إلزامية. "),
+    ],
+)
+def test_a_joint_need_is_kept_whoever_needs_it_and_in_translation(
+    env: Env, riyadh: Any, model: UseModel, sources: list[str], said: str, wrote: str
+) -> None:
+    english = (
+        f"Which Riyadh office plan should we choose? {said}Safety plan: $1,900,000. Drainage "
+        "plan: $1,100,000."
+    )
+    arabic = (
+        f"أي خطة لمكتب الرياض يجب أن نختار؟ {wrote}خطة السلامة: 1,900,000 دولار. خطة الصرف: "
+        "1,100,000 دولار."
+    )
+    model(evaluation.translator(english) if wrote else talkative())
+    asked = arabic if wrote else english
+    if sources == EVERY and not wrote:
+        brief = riyadh(asked, sources=sources, web_query=None, approve=None)
+    else:
+        brief = brief_of(env.consult(EXEC, asked, consultant={"sources": sources}))
+    answer = brief["recommendation"]
+    assert brief["options"] == [] and answer["preferred_option"] is None
+    assert "needed together" in answer["text"]
+    assert not {c["kind"] for c in brief["calculations"]} & {"remaining_budget", "savings"}
+    if wrote:
+        assert "مطلوبة معًا" in brief["arabic"]["recommendation/text"]
+
+
 @pytest.mark.parametrize("sources", [["documents", "policies"], EVERY])
 @pytest.mark.parametrize(
     "said",
