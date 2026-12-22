@@ -2,17 +2,30 @@
 
 import re
 
-_EXTERNAL = re.compile(
-    r"\b(?:reports?|spreadsheets?|workbooks?|files?|documents?|dashboards?|"
-    r"presentations?|memos?|statements?|pdf|xlsx?|csv|odoo|slack|jira|google sheets?|crm|erp)\b"
-    r"|تقرير|ملف|مستند",
+_NOUN = (
+    r"(?:reports?|spreadsheets?|workbooks?|files?|documents?|presentations?|memos?|statements?|"
+    r"pdf|xlsx?|csv|odoo|slack|jira|google sheets?|crm|erp)"
+)
+_EXTERNAL = re.compile(rf"\b(?:{_NOUN}|dashboards?)\b|تقرير|ملف|مستند", re.I)
+_ATTRIBUTION = re.compile(
+    r"\b(?:according to|as (?:reported|stated|shown|recorded) (?:by|in)|per the|"
+    r"confirmed (?:by|in)|match(?:es|ed)?|agrees? with|corroborat(?:ed|es)|aligns? with|"
+    r"consistent with|reconciles? with|both show)\b|وفقًا|بحسب|يتطابق",
     re.I,
 )
-_ATTRIBUTION = re.compile(
-    r"\b(?:according to|as (?:reported|stated|shown|recorded) (?:by|in)|"
-    r"per the|confirmed by|sources?|registers?|ledgers?|matches?|agrees? with|"
-    r"based on|corroborat(?:ed|es)|confirmed in|aligns? with|"
-    r"consistent with|reconciles? with|both show)\b|وفقًا|بحسب|يتطابق",
+# Up to five words naming the source, none of which starts another phrase.
+_NAME = (
+    r"(?:(?!(?:a|an|in|into|by|from|to|and|or|with|for|as|put|make|write|sales? from)\b)"
+    r"[\w'\u2019-]+ ){0,5}?"
+)
+_ASKED = re.compile(
+    rf"\b(?:according to|per|based on|shown in|stated in|reported in|from|in|against|versus|vs\.?|"
+    rf"compare|with|to|match(?:es)?|agrees? with) {_NAME}{_NOUN}\b"
+    rf"|\b{_NOUN} (?:says?|states?|shows?|reports?|confirms?|match(?:es)?|agrees?|reconciles?)\b"
+    rf"|\b(?:does|do|did|what does) {_NAME}{_NOUN} "
+    r"(?:say|state|show|report|confirm|match|agree|reconcile)\b"
+    r"|(?:بحسب|حسب|وفق\w*|يتطابق\w* مع|مع) (?:\w+ ){0,2}?\w*(?:تقرير|ملف|مستند)"
+    r"|في (?:ال|هذا )\w*(?:تقرير|ملف|مستند)",
     re.I,
 )
 
@@ -24,20 +37,7 @@ def unsupported_source(sentence: str) -> bool:
 
 
 def needs_other_source(question: str) -> bool:
-    # "Generate a report" requests output, not evidence from an existing file.
-    question = re.sub(
-        r"\b(?:write|make|show|create|generate|prepare|give me) (?:a |an )?(?:sales )?report\b",
-        "",
-        question,
-        flags=re.I,
-    )
-    return bool(
-        _EXTERNAL.search(question)
-        and re.search(
-            r"\b(?:according to|per|based on|from|in the|as shown|compare|versus|vs|"
-            r"against|matches?|agrees?|reconcile|consistent|says?|shows?|confirms?|register)\b"
-            r"|بحسب|وفق|يتطابق",
-            question,
-            re.I,
-        )
-    )
+    """Whether the question takes its figure from a named report or file. "Give me a report
+    from Q1 to Q3" and "put it in a document" ask for output, not for a source."""
+
+    return bool(_ASKED.search(question))
