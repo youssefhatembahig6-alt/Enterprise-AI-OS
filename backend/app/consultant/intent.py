@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from typing import Literal, get_args
 
 from app.consultant import asked, dates
+from app.consultant.amounts import MONEY
 from app.consultant.words import arabic as _ar
 from app.consultant.words import cue as _cue
 from app.consultant.words import plain
@@ -214,6 +215,16 @@ _STEP = re.compile(
     rf"go ahead|proceed|expand|hire|open|invest|continue|launch|postpone|need to|have to))|"
     rf"(?i:is it (?:worth|wise|time|better|a good idea))|(?i:do we (?:need|have) to))\s+"
     rf"(?P<body>[^?؟]{{2,400}})"
+)
+# "Will we open the office with USD 1,950,000?" asks for a decision, and is how "do we open"
+# often comes back from Arabic. Without a cost it asks what is planned.
+_COSTED_STEP = re.compile(
+    rf"^(?:(?i:and|so|then|now)\s+)*(?:(?i:will|would)\s+{_WE}|"
+    rf"(?i:are|is)\s+{_WE}\s+(?i:going\s+)?(?i:to))\s+"
+    r"(?![^?؟]*\b(?i:on time|in time|on schedule|late)\b)"
+    r"(?P<body>(?i:go ahead|proceed|expand|hire|recruit|open|invest|continue|launch|postpone|delay|"
+    r"build|buy|purchase|acquire|lease|rent|install|upgrade|establish|set up|start|enter)\b"
+    r"[^?؟]{2,400})"
 )
 _STEP_AR = re.compile(
     r"^(?:و|ف)?(?:هل\s+(?:(?:ينبغي|يجب|علينا|المفروض|من الافضل|يمكننا|نستطيع|الافضل)\s+(?:ان\s+)?|"
@@ -459,6 +470,12 @@ _BETWEEN = re.compile(
 )
 
 
+def _step(main: str, text: str) -> re.Match[str] | None:
+    """The step that ``main``, the first question of ``text``, asks about."""
+
+    return _STEP.search(main) or (_COSTED_STEP.search(main) if MONEY.search(text) else None)
+
+
 def read_options(text: str) -> list[str]:
     """The competing options the question itself names, or none. A reason, a trailing
     request, an amount, a date or an assumption is not an option."""
@@ -467,7 +484,7 @@ def read_options(text: str) -> list[str]:
     if m := _BETWEEN.search(main):
         found = [" ".join(_REQUEST.sub("", _REASON.sub(" ", m.group(g))).split()) for g in "ab"]
         return distinct(_shared_noun(found)) if all(_is_option(p) for p in found) else []
-    if m := _STEP.search(main):
+    if m := _step(main, text):
         if parts := _split(m.group("body")):
             return distinct(parts)
         return []
@@ -826,7 +843,7 @@ def read_intent(
 
     main, text = main_question(question), " ".join(question.split())
     low_main, low = plain(main), plain(text)
-    step = bool(_STEP.search(main) or _STEP_AR.search(low_main))
+    step = bool(_step(main, text) or _STEP_AR.search(low_main))
     operation, clear = _operation(low_main, low, kind, max(len(options), given), step)
     if operation in FACT_OPERATIONS and (given or (priced and step)):
         operation = "scenario"

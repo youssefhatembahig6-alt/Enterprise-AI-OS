@@ -506,6 +506,49 @@ def test_a_choice_between_whole_costs_is_still_decided(
     assert (draft.decision.action, draft.preferred) == ("select", expected)
 
 
+@pytest.mark.parametrize(
+    ("question", "action", "states"),
+    [
+        # What the model makes of the Arabic "do we open ..., for ...?" (real Qwen3-8B).
+        ("Will we open the Aswan depot with EUR 700,000?", "replan", []),
+        ("Would we open the Aswan depot for EUR 700,000?", "replan", []),
+        ("Are we going to open the Aswan depot for EUR 700,000?", "replan", []),
+        ("Will we build the Aswan depot? Construction will cost EUR 700,000.", "replan", []),
+        ("Will we open the Aswan depot or lease a site? Depot construction: EUR 600,000. "
+         "Equipment: EUR 210,000. Site lease: EUR 650,000.", "facts_only",
+         ["unknown", "infeasible"]),
+        ("Will we open the Aswan depot or lease a site? Depot: EUR 600,000. Site lease: EUR "
+         "650,000.", "select", ["feasible", "infeasible"]),
+    ],
+)  # fmt: skip
+def test_a_step_that_comes_with_its_cost_is_a_decision(
+    question: str, action: str, states: list[str]
+) -> None:
+    for rows in ((), PLANS):
+        frame, draft = weigh(question, *rows)
+        assert frame.operation == ("choice" if states else "scenario")
+        assert draft.decision.action == action
+        assert [o.feasibility for o in draft.options] == states
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Will we open the Aswan depot?",
+        "Will we open the Aswan depot on time? It costs EUR 700,000.",
+        "Will we exceed the EUR 640,000 budget?",
+        "Will we collect the EUR 90,000 from Boyd-Williams?",
+        "Would we be paid EUR 90,000?",
+        "Did we open the Aswan depot for EUR 700,000?",
+        "When will we open the Aswan depot for EUR 700,000?",
+        "Why will we open the Aswan depot for EUR 700,000?",
+    ],
+)
+def test_a_question_about_what_happens_stays_factual(question: str) -> None:
+    frame, draft = weigh(question, *PLANS)
+    assert frame.factual and not draft.options and draft.preferred is None
+
+
 DISCOUNT = "Should we offer a 15% discount on a one-year contract or run a campaign?"
 
 
