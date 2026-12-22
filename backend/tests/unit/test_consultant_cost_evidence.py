@@ -34,9 +34,10 @@ Case = tuple[str, dict[str, Any]]
 
 
 def weigh(question: str, *rows: tuple[str, str], says: tuple[str, ...] = (), budget: bool = True,
-          **extra: Any) -> tuple[Frame, Draft, dict[str, Any]]:  # fmt: skip
+          explicit: bool = True, **extra: Any) -> tuple[Frame, Draft, dict[str, Any]]:  # fmt: skip
     """The decision and its brief as published. ``rows``: the plans of a connected forecast.
-    ``says``: options that a model's reply puts forward."""
+    ``says``: options that a model's reply puts forward. ``explicit``: the forecast calls its plans
+    options, and does not only give what each costs."""
 
     frame = read(question, **extra)
     if says:
@@ -48,7 +49,8 @@ def weigh(question: str, *rows: tuple[str, str], says: tuple[str, ...] = (), bud
         shown = f"{label} | {int(value):,}"
         items.append(Item(f"e{n}", "google_docs", "Forecast", shown, shown,
                           retrieved_at=NOW.isoformat()))  # fmt: skip
-        costs.append(calc.Input(label, Decimal(value), "money", "EUR", f"e{n}"))
+        costs.append(calc.Estimate(label, Decimal(value), "money", "EUR", f"e{n}",
+                                   explicit=explicit))  # fmt: skip
     asked = {a.currency for a in frame.money_assumptions() if a.currency}
     draft = decide(frame, items, reconcile(items, TODAY, asked), [], TODAY, costs)
     composed = briefs.compose(

@@ -594,11 +594,11 @@ def not_options(labels: list[str]) -> Pair:
     names, names_ar = _join([en(n) for n in labels], "en"), _join([f"«{n}»" for n in labels], "ar")
     return (
         f"It is not clear that {names} are the options to choose between: they can all be costs "
-        "of the same one. They were not compared or added together, and none is preferred. Name "
-        "the options and give the complete cost of each.",
+        "of the same one. They were not compared or added together, and none is preferred. Say "
+        "whether they are alternatives, of which you need only one, or costs of one decision.",
         f"ليس واضحًا أن {names_ar} هي الخيارات المطلوب الاختيار بينها: قد تكون كلها تكاليف لخيار "
-        "واحد. لم تُقارن ولم تُجمع معًا، ولم يُفضَّل أي منها. اذكر الخيارات والتكلفة الكاملة لكل "
-        "منها.",
+        "واحد. لم تُقارن ولم تُجمع معًا، ولم يُفضَّل أي منها. وضّح هل هي بدائل تحتاج إلى واحد منها "
+        "فقط، أم تكاليف لقرار واحد.",
     )
 
 

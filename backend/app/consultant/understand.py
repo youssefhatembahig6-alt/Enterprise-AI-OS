@@ -170,6 +170,7 @@ class Frame:
     multi_year: bool = False
     needs: tuple[str, ...] = field(default_factory=tuple)
     model_read: bool = False
+    suggested: bool = False  # the alternatives are the model's reading of the question
     # What is asked, by the rules only (``intent``); never set or changed by the model.
     operation: str = "scenario"
     also: tuple[str, ...] = ()
@@ -180,6 +181,7 @@ class Frame:
     clear: bool = True  # the rules settled the reading; the model is not needed for it
     in_words: bool = False  # an amount is written out in words, which is not guessed
     left_open: bool = False  # the employee says that the costs given are not all of them
+    limits: tuple[str, ...] = ()  # the constraints that the employee gave in the form
     typed: str = ""  # an Arabic question as the employee wrote it; ``question`` is translated
 
     @property
@@ -409,6 +411,7 @@ def read_frame(
         compare=bool(_COMPARE.search(text)) or len(alternatives) >= 2,
         alternatives=tuple(alternatives),
         constraints=tuple(extra.constraints),
+        limits=tuple(extra.constraints),
         horizon=horizon,
         assumptions=tuple(assumptions),
         sources=sources,
@@ -547,6 +550,7 @@ def merge_model_frame(frame: Frame, raw: Any) -> tuple[Frame, list[str]]:
         frame,
         objective=objective,
         alternatives=tuple(alternatives[:5]),
+        suggested=bool(alternatives) and not frame.alternatives,
         constraints=tuple(dict.fromkeys(constraints))[:6],
         topics=tuple(dict.fromkeys([*searches, *frame.topics]))[:12],
         compare=frame.compare or len(alternatives) >= 2,

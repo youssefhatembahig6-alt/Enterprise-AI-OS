@@ -459,6 +459,8 @@ COSTS = " Safety plan: EUR 680,000. Drainage plan: EUR 390,000."
 ASK_AR = "أي خطة لمستودع أسوان يجب أن نختار؟ "
 COSTS_AR = " خطة السلامة: 680,000 يورو. خطة الصرف: 390,000 يورو."
 PLAIN = ASK + COSTS.strip()
+OR = "Should we choose the safety plan or the drainage plan? "
+OR_AR = "هل نختار خطة السلامة أم خطة الصرف؟ "
 
 NEED = ["The project requires", "The company needs", "We need", "The permit demands",
         "Our insurer insists on", "The depot depends on"]  # fmt: skip
@@ -642,10 +644,24 @@ CHOOSING = [
     "The project does not require the two plans.",
     "The project doesn't need both plans.",
     "We do not have to implement both plans.",
+    "The company has to choose between the two plans.",
+    "Either plan can be left out.",
+    "One plan is enough.",
+    "There is no need for both plans.",
+    "One plan is all we need.",
+    "The board wants one of the two plans.",
+    "The two plans exclude each other.",
+    "There is money for one plan.",
+    "We can live with either plan.",
+    "We do not have the money for both plans.",
+    "The two plans replace each other.",
+]
+# These describe the plans, or weigh them, and do not say that one may be taken without the other.
+# When only the names of the costs show the options, that is asked about; named options stay.
+WEIGHED = [
     "We need to compare the two plans.",
     "The board requires the two plans for review.",
     "We need the two plans compared.",
-    "The company has to choose between the two plans.",
     "We must decide on the two plans by Friday.",
     "Each plan is a complete solution.",
     "Each plan is optional.",
@@ -654,10 +670,8 @@ CHOOSING = [
     "Each plan is required to pass a safety review.",
     "The two plans are being evaluated.",
     "The two plans were costed by the same contractor.",
-    "Either plan can be left out.",
     "Do we need both plans?",
     "Does the project require the two plans?",
-    "One plan is enough.",
     "Each can be done without the other.",
     "Each plan is needed only if we skip the other.",
     "If we needed both plans, we would ask for more money.",
@@ -665,7 +679,6 @@ CHOOSING = [
     "The board wants to see both plans before deciding.",
     "The company requires a comparison of the two plans.",
     "Both plans meet the requirements.",
-    "There is no need for both plans.",
     "Both plans look promising.",
     "The contractor prepared both plans.",
     "We received both plans on Monday.",
@@ -674,7 +687,6 @@ CHOOSING = [
     "It would be wasteful to do both plans.",
     "The safety plan can be done without the drainage plan.",
     "The safety plan does not depend on the drainage plan.",
-    "One plan is all we need.",
     "Funding both plans is out of the question.",
     "Both plans have strong supporters.",
     "The safety plan is faster than the drainage plan.",
@@ -684,24 +696,18 @@ CHOOSING = [
     "We could live without both plans.",
     "We asked for clarification on both plans.",
     "My colleagues disagree about the two plans.",
-    "The board wants one of the two plans.",
     "The difference between the two plans is small.",
     "Both plans remain valid until July.",
-    "The two plans exclude each other.",
     "Both plans would last ten years.",
     "The safety plan is the older of the two plans.",
-    "There is money for one plan.",
     "The safety plan is popular with staff, while the drainage plan is popular with customers.",
     "The two plans are not linked.",
     "The two plans arrived last week.",
     "Both plans are a good fit.",
     "Both plans are in the annex.",
-    "We can live with either plan.",
     "Both plans are on the agenda for Monday.",
-    "We do not have the money for both plans.",
     "Each plan has its own manager.",
     "We have some remarks on both plans.",
-    "The two plans replace each other.",
     "The two plans are the result of a study.",
     "Both plans are within our skills.",
     "The two plans give the same result.",
@@ -712,6 +718,18 @@ CHOOSING = [
 def test_what_is_only_weighed_stays_a_choice(said: str) -> None:
     _, draft, _ = weigh(ASK + said + COSTS)
     prefers(draft, "Drainage plan", "390,000")
+
+
+@pytest.mark.parametrize("said", WEIGHED)
+def test_what_is_only_weighed_does_not_make_a_choice(said: str) -> None:
+    _, draft, brief = weigh(ASK + said + COSTS)
+    assert draft.options == [] and draft.decision.preferred is None, costs(draft)
+    assert not worked_out(draft) & {"remaining_budget", "savings", "what_if"}
+    assert "whether they are alternatives" in brief["recommendation"]["text"]
+    # The same words beside named options, or beside options that the form names.
+    prefers(weigh(OR + said + COSTS)[1], "rainage plan", "390,000")
+    form = {"alternatives": ["Safety plan", "Drainage plan"]}
+    prefers(weigh(f"What should we do?{COSTS} {said}", **form)[1], "rainage plan", "390,000")
 
 
 @pytest.mark.parametrize("said", ["The project requires the two depots together.",
@@ -765,20 +783,22 @@ CHOOSING_AR = [
     "نحتاج إلى واحدة منهما وليس كلتيهما.",
     "لا نحتاج إلى كلتا الخطتين.",
     "المشروع لا يتطلب الخطتين معًا.",
-    "نحتاج إلى مقارنة الخطتين.",
-    "كل خطة حل كامل.",
     "يجب أن نختار بين الخطتين.",
     "أي خطة منهما تكفي.",
     "ليس من الضروري تنفيذ الخطتين.",
     "لا نستطيع تمويل الخطتين معًا.",
-    "كلاهما مقبول.",
     "يكفي تنفيذ واحدة منهما.",
+    "لا داعي لتنفيذ الخطتين.",
+]
+WEIGHED_AR = [
+    "نحتاج إلى مقارنة الخطتين.",
+    "كل خطة حل كامل.",
+    "كلاهما مقبول.",
     "هل نحتاج إلى الخطتين؟",
     "أعد المقاول الخطتين.",
     "استلمنا الخطتين يوم الاثنين.",
     "تستغرق كل خطة ثلاثة أشهر.",
     "اطلع المجلس على الخطتين.",
-    "لا داعي لتنفيذ الخطتين.",
     "المجلس يريد رؤية الخطتين قبل القرار.",
     "تمويل الخطتين غير وارد.",
     "رتب المستشار الخطتين.",
@@ -827,6 +847,14 @@ def test_a_joint_need_that_the_translation_lost(said: str, rows: Any) -> None:
 def test_an_arabic_choice_stays_one(said: str) -> None:
     _, draft, _ = weigh(PLAIN, wrote=ASK_AR + said + COSTS_AR)
     prefers(draft, "Drainage plan", "390,000")
+
+
+@pytest.mark.parametrize("said", WEIGHED_AR)
+def test_an_arabic_description_does_not_make_a_choice(said: str) -> None:
+    _, draft, brief = weigh(PLAIN, wrote=ASK_AR + said + COSTS_AR)
+    assert draft.options == [] and draft.decision.preferred is None, costs(draft)
+    assert "بدائل" in brief["ar"]
+    prefers(weigh(OR + COSTS, wrote=OR_AR + said + COSTS_AR)[1], "rainage plan", "390,000")
 
 
 def test_a_joint_need_that_only_the_translation_has() -> None:

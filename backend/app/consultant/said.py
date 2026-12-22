@@ -1,384 +1,314 @@
-"""Whether something that the employee says of all the costs may mean that all are to be done.
+"""What the employee says beside the question and its figures, when only the names of the costs
+show what could be chosen (``alternatives``).
 
-``alternatives.together`` knows the plain ways to say that costs are needed together. There is
-always another one ("the tenant has a right to both plans", "the two plans go live in June"), and
-a choice between two things that are both needed is a wrong answer. So a sentence about all of
-them leaves the choice standing only when it is clear that it
-
-* weighs them or takes one ("compare the two plans", "only one is needed"),
-* denies or rejects doing all ("we cannot afford both"),
-* tells what somebody thought, made or asked of them ("we reviewed both plans"), or
-* describes them ("both plans are good", "each plan takes two months").
-
-Anything else is asked about."""
+There is always another way to say that two things are both needed, and choosing between them is
+then a wrong answer. So a joint need is not looked for here. Costs compete only while nothing else
+is said, or when the employee says in so many words that one may be taken without the others
+(``one``). Whatever else is said, understood or not, is asked about (``other``)."""
 
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 
-from app.consultant.alternatives import (
-    DENIED,
-    EVERY,
-    EVERY_AR,
-    FOR_ITSELF,
-    GROUP,
-    NAME,
-    NEEDED,
-    NEEDED_AR,
-    PAIR,
-    STUDY,
-    marked_sentences,
-)
-from app.consultant.words import ARABIC
+from app.consultant.alternatives import GROUP, NEEDED, NEEDED_AR, Told, marked_sentences
+from app.consultant.intent import main_question
+from app.consultant.words import bare, leftover, plain
 
-_ALL_OF = rf"(?:(?:both |all |the )*(?:{GROUP}|{EVERY}|{PAIR}|{EVERY_AR}))"
-# One is taken, or they are weighed.
-_ONE_OF = re.compile(
-    r"\b(?:one of|choos\w*|cho[os]e\w*|(?<!no )choices?|pick(?!s? up\b)\w*|select\w*|compar\w*|"
-    r"(?:can|could|may|with|happy|fine|free) (?:\w+ ){0,3}?either|rivals?|"
-    r"either (?:\w+ )?(?:would|will|is|can|could)\b(?! (?:not|un))|"
-    r"compet\w*|(?<!no )alternatives?|instead|(?:only|just) one|one or|or|not both|skip|"
-    r"one option is (?:all|enough|plenty)|for (?:only |just )?one(?: option)?|"
-    r"deci\w+ (?:on|between|about)|(?:before|for) (?:\w+ )?(?:deci\w+|judg\w+)|"
-    rf"(?:for|under) (?:\w+ )?(?:{STUDY})\w*)\b|"
-    r"(?<!\w)(?:(?<!مشروع )(?<!برنامج )(?<!عقد )(?<!حزمه )واحد\w*|احد(?!\w* ال?اخر)\w*|"
-    r"بديل\w*|بدائل|متنافس\w*|"
-    r"\w{0,2}(?:ختار|ختيار)|او|ام|(?:قبل|بشان|حول) (?:ال)?قرار)(?!\w)"
-)
-_AGAINST = re.compile(
-    r"\b(?:wast\w+|unwise|foolish|pointless|unnecessar\w+|unafford\w+|impossible|overkill|"
-    r"redundant|excessive|too (?:much|expensive|costly)|out of the question|unrealistic|"
-    r"impractical|not (?:possible|feasible|realistic|affordable|viable|an option)|"
-    r"(?:not|n't) have (?:\w+ )?(?:room|money|budget|funds?|time|space|capacity|staff)|"
-    r"no (?:room|money|budget|time|space|capacity|reason|point|need)|beyond (?:us|our|the))\b|"
-    r"(?<!\w)(?:مكلف جدا|اسراف|لا داعي|مستحيل|غير (?:وارد|ممكن|مقبول|معقول|منطقي|مطروح|ضروري|"
-    r"لازم)\w*)"
-)
-# "Dropping one of them is not possible", "we are fined if we miss either"
-_NONE_LEFT_OUT = re.compile(
-    r"\b(?:skip|drop|omit|leav|cut|remov|cancel|postpon|defer|delay|forgo)\w* (?:out )?"
-    r"(?:either|any|one|each|an? (?:option|plan|proposal|project)|§\d+)\b.*\b(?:"
-    r"not|never|cannot|illegal|unlawful|impossible|unsafe|"
-    r"unacceptable|no option|against|breach\w*)\b"
-    r"|\bif (?:we|you|they) (?:skip|miss|drop|omit|leave out|cut|cancel|postpone) "
-    r"(?:either|any|one)\b"
-    r"|\bone (?:option )?without the other\b"
-    r"|\b(?:neither|no|not|never|cannot)\b.*\bwithout the other\b"
-    r"|\bor (?:nothing|none|neither|not at all)\b|(?<!\w)او لا شي"
-    r"|\b(?:leav|skip|drop|omit|miss)\w* (?:out )?(?:either|any|one)\b.* would "
-    r"(?:stop|block|prevent|delay|void|invalidate|close|sink|end)\b"
-    r"|§\d+ first\b.*§\d+ (?:second|next|after|later|last)\b|§\d+ اولا(?!\w).*§\d+"
-    # "They depend on each other", "we will pay the cost of both"
-    r"|(?<!\w)[يت](?:عتمد|كمل|توقف)\w* (?:\w+ ){0,2}?(?:بعض|الاخر)\w*"
-    r"|(?<!لا )(?<!لن )(?<!لم )(?<!\w)(?:س|سوف )?[نيت](?:دفع|غطي|مول|سدد) (?:تكلف|كلف|قيمه|ثمن)\w*"
-    r"|\beither option (?:is|remains?|stays?) (?:un\w+|not|missing|incomplete)\b"
-    r"|(?:\b(?:not|never|cannot)|n't)\b.*\bwith (?:only|just) one\b"
-    r"|\bone option (?:by itself|alone|on its own)\b"
-    r"(?!.*\b(?:enough|sufficient|fine|works?|solves?|do)\b)"
-    rf"|\b(?:must|ha(?:ve|s) to|needs? to) (?:\w+ )?(?:pay|paid|cover|fund|financ)\w*\b.*{_ALL_OF}"
-    r"|(?<!\w)(?:يجب|علينا|لا بد) (?:\w+ )?(?:دفع|تغطيه|تمويل|سداد)(?!\w)"
-    r"|\bnot (?:enough|sufficient)\b.*\bone\b|(?<!\w)لا [يت]كفي .*واحد"
-    # "The walls alone will not get the permit", "just one leaves us in breach"
-    r"|§\d+ (?:alone|by itself|on its own) (?:\w+ )?(?:not|cannot|never)\b"
-    r"|§\d+ وحد\w+ (?:لا|لن|ليس\w*|غير)(?!\w)"
-    r"|\b(?:only|just) one\b.*\b(?:breach|illegal|unlawful|fail\w*|fine|"
-    r"penalt\w+|los(?:e|es|ing)|"
-    r"not (?:enough|sufficient|satisfy|meet)|insufficient|incomplete)\b"
-    r"|(?<!\w)(?:لا|لن|ليس\w*|ممنوع|يمنع|غير) (?:\w+ ){0,2}?[بل]?(?:ال)?(?:ترك|استبعاد|الغاء|"
-    r"حذف|تجاهل|تاجيل|تخطي|اهمال|اسقاط)\w*"
-    r"|\b(?:one|single) option (?:\w+ )?(?:(?:will|would|does|do|is|can|could) not|cannot|\w+n't)\b"
-    r"|(?<!\w)واحد\w* (?:لا|لن|ليس\w*)(?!\w)"
-    # "It takes nothing less than both", "they stand or fall together"
-    rf"|\b(?:nothing|not|no|never) (?:\w+ )?(?:less|short|other) (?:than|of) {_ALL_OF}"
-    rf"|(?<!\w)(?:لا|لن) (?:\w+ )?باقل من {_ALL_OF}"
-    r"|\b(?:stand|fall|belong|go|come|hang) (?:or \w+ )?together\b"
-    # "The walls plan is stage one": a stage of something larger
-    r"|§\d+ (?:(?:is|will be|forms?|makes up|هي|هو) )?(?:the |our |a )?"
-    r"(?:first |second |last |other )?"
-    r"(?:stage|phase|step|half|part|ال(?:مرحله|خطوه|جزء|نصف))(?!\w)"
-    # "It fails unless both are done", "they cannot be separated"
-    rf"|\bunless (?:we |they |you )?(?:\w+ )?{_ALL_OF}"
-    rf"|(?<!\w)(?:الا|اذا لم|ما لم)(?: اذا| ان)? \w+ {_ALL_OF}"
-    r"|\b(?:not|never|cannot) (?:be )?(?:separat|split|decoupl|unbundl)\w*"
-    r"|(?<!\w)(?:لا|لن) (?:\w+ )?(?:ال)?(?:فصل|تفصل|يفصل|تجز)\w*"
-    # "We must not leave either undone", "one of them is not enough"
-    r"|\b(?:not|never|cannot)\b.* (?:either|any|one)\b.* (?:undone|out|unfinished|incomplete)\b"
-    r"|(?<!\w)واحد\w* (?:فقط )?(?:لا (?:تكفي|يكفي)|غير كاف\w*|ليس\w* كاف\w*)"
-)
-# "There is no choice but to do both", "لا يسري الا بتنفيذ الخطتين" (is not valid unless ...)
-_ONLY_WAY = re.compile(
-    r"\bonly (?:if|when|once|after|with)\b|(?<!\w)(?:فقط (?:اذا|عند|بعد|مع)|الا اذا)(?!\w)|"
-    r"\bno (?:other )?(?:alternative|choice|option|way)\b|"
-    r"(?<!\w)(?:لا|لن|ليس|ما) (?:\w+ ){1,4}?(?:الا|سوي) "
-)
+# -- what is known to add nothing ------------------------------------------------------------------
 
-# What somebody thinks, makes, asks or knows of a plan without doing it.
-_LOOKS = re.compile(
-    r"(?:un|re|pre|short)?(?:compar|consider|review|evaluat|assess|weigh|stud|discuss|analy|"
-    r"examin|inspect|investigat|explor|look|pric|cost|quot|estimat|check|ask|see|saw|seen|show|"
-    r"view|visit|receiv|get|got|present|prepar|submit|sen[dt]|describ|explain|attach|list|lik|"
-    r"prefer|rank|rat|read|know|knew|understand|mention|propos|suggest|offer|draft|design|"
-    r"wr[io]t|sketch|test|audit|summar|bett|best|think|thought|call|name|find|found|judg|approv|"
-    r"tender|clarif|recommend|advi[cs]|opinion|feedback|remark|comment|note|observation|report|detail|informat|question|doubt|concern|"
-    r"differen|advantage|benefit|risk|problem|happy|satisf|pleased|familiar|interest|contact|"
-    r"author|manager|support|back|favou?r|quer|contractor|supplier|vendor|afford|reject|oppos)\w*"
-    r"|\w{0,3}(?:قارن|درس|دراس|راجع|ناقش|نقاش|قيم|قييم|حلل|تحليل|سعر|تسعير|تكلف|كلف|ستلم|تلق|قدم|"
-    r"تقديم|اعد|عرض|طلب|راي|روي|فضل|عجب|شاهد|قرا|ارسل|ختيار|ختار|فحص|وافق|وصف|طلع|وصي|نصح|نصيح|"
-    r"رتب(?!ط)|صنف|راض|سعيد|فكر|علم|عرف|سال|فهم|رفض|عارض|صمم|دعم|وصل|حصل|تاكد|كتب|قترح|حمس|لاحظ|اعداد)\w{0,3}"
+
+def _words(text: str) -> frozenset[str]:
+    return frozenset(text.split())
+
+
+# A sentence that only gives a figure: these words, the names of the costs and an amount.
+_FIGURE = _words(
+    "the an of is are was were at for in on to by our us we have has it and with while whereas "
+    "based given cost costs costed costing price priced prices amount amounts total totals overall "
+    "whole complete full estimate estimates estimated expected quoted about around approximately "
+    "roughly nearly will would be come comes vat tax taxes including excluding incl excl per year "
+    "years yearly annually month monthly budget budgeted investment outlay approved official "
+    "available currently figure figures million thousand eur usd gbp egp sar aed euro euros "
+    "dollars pounds "
+    "تكلفه تكلفتها تكلفته تكاليف تكلف يكلف تكلفنا يكلفنا ستكلف سيكلف ستكلفنا سيكلفنا كلفه سعر "
+    "سعرها سعره اجمالي اجماليه مبلغ قيمه قدرها قدره تبلغ يبلغ حوالي نحو تقريبا هي هو من في علي الي "
+    "اما بينما بناء ميزانيه ميزانيتنا معتمده لدينا سنويا شهريا شامل شامله ضريبه مليون الف "
+    "يورو دولار جنيه ريال درهم كامله كلي كليه مقدره متوقعه"
 )
-# Words that no verb or noun of the sentence is, and that open a clause.
-_OPENS = re.compile(
-    r"(?:\w+ly|and|or|but|that|as|so|if|while|since|because|although|though|when|whereas|are|is|"
-    r"were|was|both|between|among|which|of|than|day|month|on|in|by|today|now|then|please|"
-    r"بين|يوم|صباح|مساء|ان|هل|لكن|لان|بينما|و|ثم|اي|عدد|اسم)"
+_NEEDS_MONEY = re.compile(
+    r"(?<=§\d) (?:needs|requires)(?= (?:an? \w+ of )?(?:about |around )?¤)|"
+    r"(?<!\w)[يت](?:حتاج|تطلب)(?= (?:الي )?(?:(?:حوالي|نحو) )?¤)"
 )
-_SAYS = re.compile(r"(?:think|thought|believ|know|knew|sa[iy]|hope|expect|feel|felt|assum)\w*")
-_WITH = (
-    r"(?:to|on|upon|for|with|by|at|in|into|from|of|about|over|out|"
-    r"الي|علي|في|من|عن|مع|بشان|حول|بخصوص|قبل|بعد)"
+_REQUEST = re.compile(
+    r"(?:(?:and|also|please|then|hi|hello|kindly|و|من فضلك|لو سمحت) ?)*(?:why|explain(?: why)?|"
+    r"thanks?|thank you|(?:give|tell|show) (?:me |us )?(?:the |your )?(?:reasons?|why)|"
+    r"what (?:are|is) the (?:main |key )?(?:risks?|reasons?|benefits?)|"
+    r"what (?:do|would) you (?:recommend|advise|suggest|think)|(?:help|advise|tell) (?:us|me)|"
+    r"(?:compare|weigh|rank|evaluate|assess) (?:them|both|these|the|two|three|all|of|options| )+|"
+    r"ولماذا|لماذا|وليه|ليه|اشرح(?: السبب)?|شكرا|ما (?:هي )?(?:المخاطر|الاسباب)|"
+    r"(?:ساعد|انصح|اخبر)(?:نا|ني)|قارن (?:بين )?(?:هما|الاثنين|كلها))?[ .!?؟]*"
 )
-_BARE = r"(?<!\bboth)(?<!\ball)(?<!\beach)(?<!\bevery)(?<!\bthe)"
-# "All the time" and "both speed and quality" are about something else.
-_ALONE = (
-    r"(?= ?(?:[^\w§ ]|$)| (?:are|is|were|was|will|would|can|could|may|might|shall|should|must|has|"
-    r"have|had|need|to|in|by|for|at|on|from|before|after|now|too|together|this|next|because|"
-    r"since|so|as|be|and|or|if|when|\w+ly)\b)"
+# What a question may hold besides asking: a reason, a condition, or a word for all of them.
+_CLAUSE = re.compile(
+    r"[,،;:()\u2013\u2014]|\s-\s|\b(?:given|since|because|as|if|when|whenever|while|although|"
+    r"though|but|that|who|whose|knowing|seeing|considering|provided|assuming|even|where|until|"
+    r"unless|so|whereas|after|before|once|despite|and(?= (?:why|we|it|they|both|all|not|is|are)))\b"
+    r"|(?<!\w)(?:علما|لان|لانه|لاننا|بما|حيث|اذا|مع|رغم|لكن|التي|الذي|بينما|عندما|طالما|"
+    r"و(?=لماذا|نحن|كل|هما|لا|هل))"
 )
+_IF_ANY = re.compile(r",? if (?:any|either)\b")
+_ASKS = re.compile(
+    r"\b(?:which|what|how|should|shall|do|does|is|are|can|could|would|will|recommend|advise|"
+    r"suggest|choose|pick|select|decide)\b|(?<!\w)(?:اي|ايه|ايهما|ايهم|ايها|هل|ما|ماذا|\w?ختار\w*|"
+    r"\w?ختيار)(?!\w)"
+)
+_WHICH_OF = re.compile(
+    r"\bwhich (?:one )?of (?:these|those|them|the)(?: (?:two|three|four|five))?\b|"
+    r"(?<!\w)اي (?:من )?(?:هذه |هاتين |هذين )?(?:الاثنين|كلها)(?!\w)"
+)
+_PLACE = re.compile(r"(?:for|in|at|regarding|concerning|about|as for|بخصوص|بالنسبه ل\w*|في|ل\w+)\b")
 _ALL = re.compile(
-    rf"(?<!\w)(?:(?:both |all )?(?:of )?{GROUP}|{EVERY}|{PAIR}|(?:these|they|those))"
-    rf"(?:{_BARE}(?<!\bthese)(?<!\bthose)(?![\w§])|{_ALONE})"
-)
-# "الاثنين" is also Monday.
-_DONE_AR = (
-    r"(?<!اعمال )(?<!اجتماع )(?<!يوم )"
-    r"(?:كليهما|كلتيهما|(?:(?:كلا|كلتا|كلي|كلتي) )?(?:الاثنين|الاثنتين))(?!\w)"
-)
-_DOER_AR = r"(?:كلاهما|كلتاهما|كل منهما|كلها|جميعها|(?:(?:كلا|كلتا) )?(?:الاثنان|الاثنتان))(?!\w)"
-
-_AUX = re.compile(
-    r"(?:are|is|were|was|be|been|being|have|has|had|will|would|can|could|may|might|shall|should|"
-    r"must|do|does|did|to|going(?= to)|both|all|each|also|just|already|now|still|very|quite|too|so|"
-    r"rather|pretty|more|less|most|about|around|here|above|below|listed|given|named|shown|"
-    r"\w+ly) "
-)
-_BINDS = re.compile(
-    rf"(?:(?:a|an|one|a single) (?:\w+ )?(?:package|bundle|unit|pair|set|whole)\b|"
-    rf"{NEEDED}|written in(?:to)?|crucial|critical|key|central|"
-    r"fundamental|integral|inevitable|binding|"
-    r"contractual|statutory|inseparable|interdependent|complementary|due|a given|under ?way|"
-    r"in (?:the |our )?(?:\w+ )?(?:scope|contract|progress|pipeline|lease|programme|works)|"
-    r"on (?:the critical path|order))\b" + FOR_ITSELF
-)
-_TELLS = re.compile(
-    r"(?:the same\b|have|has|had|cost|take|took|last|seem|appear|sound|fit|suit|meet|met|satisf|"
-    r"solv|serv|overlap|coincid|conflict|clash|exclud|replac|giv|produc|arriv|dat(?:e|es)\b|remain|stay|expir|"
-    r"come (?:with|from|in|to)|came|includ|differ|var[yi]|us(?:e|es)\b|sav|carr|fac|shar|score|"
-    r"requir|need|help|improv|reduc|increas|address|cover|exceed|fall|look|work|perform|aim|"
-    r"allow|provid|leav|promis|appeal|convinc|pend|miss|compet|wait|impress|worr)\w*"
-)
-_TELLS_AR = re.compile(
-    r"س?[يت](?:ستغرق|كلف|بدو|ناسب|حل|شبه|ختلف|حتاج|تطلب|حسن|وفر|حقق|قلل|خدم|تميز|تشابه|ستوفي|ملك)\w*"
-)
-# Adjectives that look like something done or going on.
-_LIKE = (
-    r"(?:(?:promis|appeal|interest|convinc|pend|miss|compet|wait|impress|worr|demand)\w*ing|"
-    r"(?:interest|worr|locat|limit|intend|expect|relat|bas|detail|need)\w*ed)\b"
-)
-_DONE = r"(?:\w+ed|done|built|begun|paid|bought|made|undertaken|run|put|set|kept)"
-_PIECE = r"\w+s (?:of|under|in|within|to) (?!(?:good|poor|high|low|similar|different|equal)\b)\w+"
-# What obliges: "both plans are in our contract"
-_IN_TERMS = re.compile(
-    r"\b(?:in|under|by|of|into) (?:the |our |its |a |this )?(?:\w+ )?(?:contract|lease|licen[cs]e|"
-    r"permit|agreement|law|rules|regulations|terms|conditions|requirements)\b"
-    r"|(?<!\w)(?:في|من|ضمن|بموجب|حسب) (?:ال)?(?:عقد|رخص|ترخيص|اتفاق|قانون|شروط|متطلبات|لوائح)\w*"
-)
-_BINDS_AR = re.compile(
-    r"(?:هما |هي )?(?:خطو|مرحل|جزا|نصف|شرط|ركيز|اساس|متطلب|مرتبط|مترابط|متلازم|متكامل|مكمل|مدرج|"
-    r"مشمول|ملزم|مشروط|مشترط|مقرر|"
-    r"مستحق|حزمه|وحده واحده)\w*"
-)
-# What an Arabic sentence says of both: an adjective ("سهلتان") or "it has" ("لهما") describes;
-# a noun ("شرط", "متطلب") has to be a plain description.
-_ADJ_AR = re.compile(
-    r"\w{3,}(?:ان|تا|ين|ات|\u0647)|(?:ل|لدي|عند|علي|في|ب)(?:\u0647|\u0647\u0627|هما)"
-)
-_IS_AR = re.compile(
-    r"(?<!\w)(?:و?(?:ال|لل|ل|ب)?(?:حل|خيار|اعداد|بديل|فكره|تصميم|تقدير|سعر|تكلف|جود|مخاطر|حجم|ملف|مجلد|ملحق|"
-    r"مرفق|قائمه|جدول|تقرير|مستند|وثيق|شرك|مورد|مقاول|مهندس|موعد|مده|وقت|جدا|جيد|سيئ|ممتاز|معقول|"
-    r"مناسب|قوي|ضعيف|كبير|صغير|رخيص|غالي|مختلف|متشابه|متقارب|متساوي|تماما|تقريبا|نفس|موقع|مساح|"
-    r"مطروح|طاول|صفح|اعمال)\w*|"
-    r"\u0627\w{2,3} (?:\w+ )?من|غير|ليس\w*|لا|لم|لن)(?!\w)"
-)
-_GIVEN = re.compile(r"\b(?:if|when|once|after|until|unless|before|as soon as|provided|that)$")
-_PIECE_AR = re.compile(
-    r"(?:هما |هي )?\w+ (?:(?:من|في) )?(?:نفس )?ل?(?:مشروع|خطه|برنامج|عقد|حزمه)(?!\w)"
-)
-_APART = re.compile(
-    r"\b(?:and|while|whereas|but|though|than|unlike|like|similar\w*|resembl\w*|differ\w*|same|equal\w*|"
-    r"beats?|outperform\w*|against|versus|close|near|replac\w*|revis\w*|version|update\w*)\b|[,;:]|"
-    r"(?<!\w)(?:و|بينما|لكن|اما|مثل|تشبه|يشبه|(?:\u0627\w{2,3}|\w*(?:رخص|غلي|سرع|فضل|كبر|صغر|قل|كثر|حسن|شد))"
-    r"(?: \w+)? من)(?!\w)"
-)
-_NEXT = re.compile(
-    r"\b(?:then|next|afterwards|continu\w+|proceed\w*|mov(?:e|es|ing) (?:on )?to|follow\w*)\b|"
-    r"(?<!\w)(?:ثم|بعدها|ننتقل|يليها|تليها|يليه)(?!\w)"
-)
-_WITHOUT = re.compile(r"\bwithout\b|(?<!\w)(?:بدون|دون|من غير)(?!\w)")
-_NOT = re.compile(
-    r"\b(?:not|never|neither|nor|cannot)\b|n't\b|"
-    r"(?<!\w)(?:لا(?! (?:بد|مفر|غني))|ليس\w*|لن|لم)(?!\w)"
+    r"\b(?:both|all|each|every\w*|either|neither|none|no|not|never|nothing|nobody|cannot|\w+n't|"
+    r"pair|lot|set|whole|entire\w*|together|jointly|package|bundle|two|three|four|five|without|"
+    rf"mandate\w*|oblig\w*|{NEEDED})\b|(?<!\w)(?:كل\w*|جميع\w*|كاف\w*|معا|الاثن\w+|لا|لن|ليس\w*|"
+    rf"بدون|دون|حزمه|{NEEDED_AR})(?!\w)"
 )
 
 
-# "Both are a good fit", "both are in the annex"; "each is a step towards opening" is not clear.
-_IS_A = re.compile(
-    r"(?:an?|the|our|one|in|on|at|under|within|of|from|for|by|with) (?!same\b)"
-    r"(?!.*\b(?:solutions?|skills?|reach|abilit\w+|results?|outcomes?|fit|match|ideas?|compromise|improvement|alternatives?|options?|rivals?|"
-    r"designs?|drafts?|estimates?|quotes?|prices?(?! of)|costs?(?! of)|qualit\w+|risks?|size|range|"
-    r"files?|folders?|agenda|annex|appendix|attach\w*|e?mails?|"
-    r"(?<!to-do )(?:short ?)?lists?|table|documents?|reports?|pages?|"
-    r"good|great|bad|poor|big|small|high|low|similar|different|equal|sensible|reasonable|strong|"
-    r"weak|safe|risky|cheap\w*|expensive|firms?|suppliers?|contractors?|architects?|mind|"
-    r"consideration|discussion|review|doubt|use|line|favou?r)\b)"
-)
-# "The inspector wants to see both plans completed"
-_FINISHED = re.compile(
-    r"\s*(?:(?:are|is|be|being|been|\w+ly) )*(?:done|completed?|finished|"
-    r"delivered|built|implemented|installed|carried out|"
-    r"running|through|in place|executed|operational|up and running)\b"
-)
-_ACT_AR = re.compile(
-    "[وفبل]?(?:تنفيذ|انجاز|اكمال|انهاء|اتمام|اجراء|تسليم|بناء|شراء|دفع|تمويل|التزام)"
-)
-_DOER = re.compile(r"ال\w{3,}|\w{3,}(?:ون|ين|ات|ار|ي|و)نا")
+def _only_figures(sentence: str, known: frozenset[str]) -> bool:
+    """ "The safety plan costs ¤ and the drainage plan ¤": every name has its own amount."""
+
+    sentence = _NEEDS_MONEY.sub(" ", sentence)
+    names, sums = len(re.findall(r"§\d+", sentence)), sentence.count("¤")
+    return 0 < sums >= names and not leftover(sentence, known)
 
 
-def _describes(rest: str) -> bool:
-    """Whether what follows "both plans" tells what they are like, and not that they are done."""
+def _only_asks(question: str, known: frozenset[str]) -> bool:
+    """Whether a question only asks what to choose, for what."""
 
-    said, helpers = rest.strip(), set()
-    while m := _AUX.match(f"{said} "):
-        helpers.add(m[0].strip())
-        said = said[m.end() :].strip()
-    if not said or not re.match(r"\w", said):
-        return True
-    if _BINDS.match(said) or _IN_TERMS.search(said):
-        return False
-    if {"have", "has", "had"} & helpers and "to" not in helpers and "been" not in helpers:
-        return True  # "both have strong supporters"
-    # "Both are required to have an inspection", "each is made up of three parts"
-    if _NOT.search(rest) or _LOOKS.match(said) or re.match(rf"{NEEDED}\b|made (?:up )?of\b", said):
-        return True
-    may = bool(helpers & {"would", "can", "could", "may", "might"})
-    if helpers & {"are", "is", "were", "was", "be", "been", "being"}:
-        doing = re.match(rf"(?!{_LIKE})(?:{_DONE}|\w+ing)\b", said)
-        asks = doing or re.match(_PIECE, said) or re.match(r"(?:part of|what)\b", said)
-        return may or not (asks or _IS_A.match(said))
-    return may or bool(_TELLS.match(said))
-
-
-def _describes_ar(before: str, rest: str) -> bool:
-    said, verb = rest.strip(), (before.split() or [""])[-1]
-    if re.match(rf"(?:هما |هي )?(?:{NEEDED_AR}|لا (?:بد|مفر|غني))", said):
-        return False
-    if _BINDS_AR.match(said) or _PIECE_AR.match(said) or _IN_TERMS.search(said):
-        return False
-    if re.fullmatch(r"س?[يت]\w{2,}", verb):  # the verb comes first: "ستبدا الخطتان"
-        return bool(_TELLS_AR.fullmatch(verb) or _LOOKS.fullmatch(verb))
-    first = (said.split() or [""])[0]
-    if _TELLS_AR.fullmatch(first) or _LOOKS.fullmatch(first):
-        return True
-    if re.fullmatch(r"س[يت]\w{2,}", first):
-        return False
-    alone = len(said.split()) < 2
-    return alone or bool(_ADJ_AR.fullmatch(first) or _IS_AR.search(said))
-
-
-def _done_to(before: str) -> bool | None:
-    """Whether the words before "both plans" do something with them ("we signed for ..."), or
-    only look at them; None when nothing before them is about them. The one who does it can
-    stand in between in Arabic ("اعد المقاول الخطتين")."""
-
-    if m := re.search(rf"^(.*?)(?:{_WITHOUT.pattern})$", before):
-        # "Without both we lose the grant", "there is no opening without both"
-        return not m[1].strip() or bool(re.search(rf"{_NOT.pattern}|\bno\b", m[1]))
-    m = re.search(rf"([\w']+)(?: {_WITH})?$", before)
-    if not m:
-        return None
-    does = m[1]
-    # "The older of the two", "nobody wants both"
-    if re.search(
-        r"(?:^| )(?:\w+(?:er|est)|best|worst|one|each|any|which|neither|none) of$", before
-    ):
-        return False
-    if re.search(r"\b(?:nobody|no ?one|none)\b|(?<!\w)لا احد(?!\w)", before):
-        return False
-    if re.search(r"(?:^| )لكل(?: من)?$| (?:about|between|حول|بشان|بخصوص|عن|بين)$", before):
-        return False
-    if _DOER.fullmatch(does):
-        does = (before[: m.start()].split() or [does])[-1]
-    if _OPENS.fullmatch(does) or _SAYS.fullmatch(does) or re.fullmatch(r"§?\d+", does):
-        return None
-    words = before.split()
-    acts = not ARABIC.search(does) or _ACT_AR.match(does)  # "طلب تنفيذ الخطتين"
-    if not acts and len(words) > 1 and _LOOKS.fullmatch(words[-2]):
-        return False  # the one who looked stands in between: "راجع مهندس الخطتين"
-    return not (DENIED.search(f"{before} ") or _LOOKS.fullmatch(does))
-
-
-def _follows(between: str) -> bool:
-    """Whether one plan needs, enables or follows the other: "the roof plan ... the walls plan"."""
-
-    if _WITHOUT.search(between):
-        alone = re.search(
-            r"\b(?:can|could|may|works?|even|well|fine)\b|(?<!\w)[يت](?:مكن|عمل)", between
-        )
-        return bool(_NOT.search(between) or "only" in between or not alone)
-    if _NEXT.search(between) or re.search(r"\bif\b.*(?:\bnot\b|n't\b)", between):
-        return True
-    # "The walls plan cannot start until the roof plan is finished"
-    if _NOT.search(between) and re.search(r"\b(?:until|unless|before)\b|(?<!\w)قبل(?!\w)", between):
-        return True
-    if _APART.search(between) or _NOT.search(between):
-        return False
-    return bool(between.strip())
-
-
-def of_all(text: str, labels: list[str]) -> bool:
-    """Whether the text says something of all the names that may mean that all of them are to be
-    done, and is not plainly a look at them, a description or a refusal."""
-
-    for sentence in marked_sentences(text, labels):
-        if _NONE_LEFT_OUT.search(sentence):
-            return True
-        against = _AGAINST.search(sentence) and not _WITHOUT.search(sentence)
-        if re.search(r"[?؟¤]", sentence) or _ONE_OF.search(sentence) or against:
+    asked = False
+    for clause in _CLAUSE.split(_IF_ANY.sub("", _WHICH_OF.sub("which ", question))):
+        part = clause.strip(" .!?؟")
+        if _REQUEST.fullmatch(part) or not leftover(part, known):
             continue
-        said = _ONLY_WAY.sub("bound ", sentence)
-        for m in _ALL.finditer(said):
-            before, rest = said[: m.start()].rstrip(), said[m.end() :]
-            done = _done_to(before)
-            if _FINISHED.match(rest) and (_GIVEN.search(before) or not DENIED.search(f"{before} ")):
-                done = True
-            if done is None and not DENIED.search(f"{before} "):
-                is_all = re.search(r"\w (?:is|are|was|were)(?: for)?$", before) and not re.match(
-                    r"\s*\w", rest
-                )
-                done = bool(is_all) or not _describes(rest)
-            if done:
-                return True
-        for m in re.finditer(_DONE_AR, said):
-            before = said[: m.start()].rstrip()
-            if _done_to(before) or (not before and not _describes_ar("", said[m.end() :])):
-                return True
-        for m in re.finditer(_DOER_AR, said):
-            before, rest = said[: m.start()], said[m.end() :]
-            if not (_NOT.search(before) or _describes_ar(before, rest)):
-                return True
-        for m in re.finditer(rf"{NAME} (?P<between>[^§]*?) ?(?={NAME})", said):
-            if not re.search(GROUP, said) and _follows(m["between"]):
-                return True
-    return False
+        if _ALL.search(part):
+            return False
+        if not asked and _ASKS.search(part):
+            asked = True
+        elif not (_PLACE.match(part) and len(part.split()) < 6):
+            return False
+    return True
 
 
-__all__ = ["of_all"]
+# -- what says that one is chosen ------------------------------------------------------------------
+
+# A whole sentence is read, word for word: "we cannot select just one of these plans" holds "select
+# just one of these plans", and says the opposite. So does "we can do one of them this month": what
+# is not known here ("this month", "first", "the insurer wants") leaves it open.
+_N = (
+    r"(?:options?|plans?|ones|projects?|proposals?|offers?|sites?|items?|things?|schemes?|"
+    r"alternatives?|suppliers?)"
+)
+_THESE = (
+    rf"(?:them|(?:these|those|the|our)(?: (?:two|three|four|five))?(?: {_N})?|§\d+(?:,? and §\d+)+)"
+)
+_ONE = (
+    r"(?:(?:only|just|exactly|at most|no more than) )?(?:one|a single one|a single option|"
+    rf"the (?:best|better|right) (?:one|option))(?: option)?(?: of {_THESE})?(?: only)?"
+)
+_ANY = rf"(?:either|any(?: one)?(?= of))(?: one| option)?(?: of {_THESE})?"
+_OR = r"(?:either )?§\d+(?:,? §\d+)*,? or §\d+"
+_PICK = rf"(?:{_ONE}|{_ANY}|{_OR}|one option or the other|one or the other)"
+# Who decides. What a law or an insurer wants "one of" can be one of them in particular.
+_WHO = (
+    r"(?:we|i|you|management|(?:the|our) (?:board|company|management|team|project|client|owner|"
+    r"committee|manager|director|department))"
+)
+_CAN = (
+    r"(?:can|could|may|must|should|shall|will|would|only|just|simply|have to|has to|need to|"
+    r"needs to|want to|wants to|would like to|(?:are|is) (?:going|able|free|allowed) to|"
+    r"intends? to|plans? to|have decided to|(?:has |have )?(?:asked|told|wants|allows) us to)"
+)
+_DO = (
+    r"(?:choose|pick|select|do|take|fund|finance|buy|purchase|build|open|afford|approve|accept|"
+    r"adopt|carry out|implement|pay for|go (?:with|for|ahead with)|proceed with|invest in|"
+    r"commit to|sign|live with|have (?:the |enough )?(?:(?:money|budget|room|funds|staff|time|"
+    r"space) )?for)"
+)
+_DONE = (
+    r"(?:chosen|picked|selected|done|taken|funded|financed|bought|built|opened|approved|accepted|"
+    r"adopted|carried out|implemented)"
+)
+_NOT = (
+    r"(?:cannot|can't|can not|could not|couldn't|will not|won't|would not|do not|don't|does not|"
+    r"doesn't|must not|should not|are not (?:going|able) to)"
+)
+_BOTH = rf"(?:(?:both|all)(?: (?:of )?{_THESE}| {_N})?|the two(?: {_N})?)"
+_ENOUGH = (
+    r"(?:is|will be|would be) (?:enough|sufficient|plenty|fine|acceptable|ok(?:ay)?|"
+    r"all (?:that )?we need)(?: (?:for|with) us)?"
+)
+_CHOICE = (
+    # "We can only afford one plan", "choose one of them", "we will fund either plan"
+    rf"(?:{_WHO} )?(?:{_CAN} )*(?:{_DO}|needs?|wants?) (?:only |just )?{_PICK}"
+    r"(?:,? (?:but )?not both| and (?:drop|skip|leave|reject|shelve|cancel) the others?)?"
+    rf"|(?:please )?(?:recommend|suggest|name|help us (?:to )?(?:choose|pick|select)) "
+    rf"(?:(?:me|us) )?{_PICK}"
+    r"|(?:the|our) (?:budget|money|funds?) (?:only )?(?:covers?|allows?(?: for)?|is enough for) "
+    rf"(?:only |just )?{_ONE}"
+    # "Only one of them will be built", "one plan is enough", "either would do"
+    rf"|(?:only|just) one(?: option)?(?: of {_THESE})? (?:(?:can|will|may|should|is to|would) "
+    rf"(?:be {_DONE}|go ahead|proceed|win)|is (?:needed|necessary|possible|affordable))"
+    rf"|one(?: option)?(?: of {_THESE})? will be (?:chosen|picked|selected)"
+    rf"|(?:{_ONE}|{_ANY}) (?:{_ENOUGH}|(?:will|would) (?:do|suffice|work))"
+    rf"|{_ANY} (?:can|may|could) be (?:left out|dropped|skipped|omitted)"
+    r"|(?:only|just) one(?: option)?(?:,? please)?"
+    # "They are alternatives", "it is one or the other", "our options are ... and ..."
+    rf"|(?:{_THESE}|they|both(?: options)?) (?:are|is) (?:mutually exclusive|(?:the |our |two )?"
+    rf"(?:alternatives|rivals|(?:competing|alternative|rival|the only|our) {_N}))"
+    r"(?: (?:to|of) (?:each other|one another))?"
+    rf"|(?:{_THESE}|they) (?:compete|(?:exclude|replace|rule out|compete with) (?:each other|"
+    r"one another))"
+    rf"|(?:it (?:is|will be) )?(?:{_OR}|(?:either )?one(?: option)? or the other)"
+    r"(?:,? (?:but )?not both)?"
+    r"|(?:our|the) (?:options|alternatives|choices) are (?:either )?§\d+(?:,? §\d+)*,? (?:and|or) "
+    r"§\d+"
+    # "We have to choose between the two plans"
+    rf"|(?:(?:{_WHO} )?(?:{_CAN} )*(?:choose|pick|select|decide)|we are (?:choosing|deciding|torn)|"
+    rf"(?:it is a|(?:our|the)) choice(?: is)?) between (?:{_THESE}|{GROUP})"
+    rf"|we are weighing (?:up )?(?:{GROUP}|§\d+ (?:or|against|versus) §\d+)"
+    # "We do not need both", "we cannot afford both plans"
+    rf"|{_WHO} {_NOT} (?:(?:have|need|want|wish|intend|plan) to )?(?:{_DO}|need|want|require) "
+    rf"{_BOTH}"
+    rf"|(?:there is no need|it is not (?:necessary|required)) (?:for|to {_DO}) {_BOTH}"
+    rf"|there is (?:only )?(?:money|budget|room|funding|space|time) for {_ONE}"
+    r"|(?:but )?not both"
+)
+_KIND_AR = r"(?:خطه|خيار|مشروع|موقع|عرض|مستودع|بند|بديل)"
+_ONE_AR = (
+    rf"(?:{_KIND_AR} )?(?:واحده?|احد(?:ي|اهما|هما|اها|ها|هم)?)"  # noqa: RUF001
+    r"(?: (?:فقط|منهما|منها|منهم|من (?:الاثنين|الاثنتين|كلها|هذه)|الاثنين|لا غير))*"
+)
+_PICK_AR = rf"(?:{_ONE_AR}|(?:اي (?:(?:{_KIND_AR}|واحده?|من) ?)*(?:منهما|منها|الاثنين)?))"
+_PAY_AR = r"(?:تمويل|شراء|تحمل|دفع|ن(?:مول|شتري|تحمل|دفع))"
+_DO_AR = (
+    rf"(?:(?:س|سوف )?(?:{_PAY_AR}|ن(?:ختار|نفذ|بني|فتح|عتمد|اخذ))|اختيار|تنفيذ|بناء|فتح|اعتماد)"
+)
+_CAN_AR = (
+    r"(?:(?:نحن|يجب|ينبغي|علينا|يمكننا|يمكن|نستطيع|نريد|نود|نحتاج|فقط|ان|الي|علي|قررنا|نقدر) )*"
+)
+_BOTH_AR = r"(?:(?:كلا|كلتا|كلي|كلتي) )?(?:الاثنين|كليهما|كلتيهما)"
+_CHOICE_AR = (
+    rf"{_CAN_AR}(?:{_DO_AR} |نحتاج (?:الي )?|نريد |يلزمنا |اختر |اختاروا )(?:فقط )?{_PICK_AR}"
+    rf"(?:،? و?ليس {_BOTH_AR}(?: معا)?)?"
+    rf"|(?:يكفينا|يكفي|تكفينا|تكفي) (?:{_DO_AR} )?{_ONE_AR}"
+    rf"|(?:لدينا|عندنا) ما يكفي (?:فقط )?ل{_ONE_AR}|ميزانيتنا (?:لا )?تكفي (?:الا )?ل{_ONE_AR}"
+    rf"|(?:لن|لا) (?:{_DO_AR}|نحتاج(?: الي)?|نريد) (?:سوي|الا|غير) {_ONE_AR}"
+    rf"|{_PICK_AR} ?(?:تكفي|يكفي|كافيه|كاف|كافي)"
+    r"|(?:الاثنان|الاثنين|هما|هي|كلاهما|هذه) (?:بدائل|بديلان|بديلتان|(?:بديلان |خياران )?"
+    r"(?:متنافسان|متنافستان))"
+    rf"|{_CAN_AR}(?:اختيار|نختار|نقرر|نفاضل) بين (?:الاثنين|كلها|هما|§\d+ و ?§\d+)"
+    rf"|{_CAN_AR}(?:{_DO_AR} )?(?:اما )?§\d+ (?:او|واما|ام) §\d+"
+    # "معا" (together) can mean "at the same time", except of a need or a payment.
+    rf"|(?:لا|لن) (?:نستطيع|يمكننا|نقدر|نريد|ننوي)(?: ان| علي)? (?:{_PAY_AR} {_BOTH_AR}(?: معا)?"
+    rf"|{_DO_AR} {_BOTH_AR})"
+    rf"|(?:(?:ال\w+ )?لا (?:نحتاج|نريد|[يت](?:تطلب|حتاج|ستلزم))(?: الي)?(?: تنفيذ)?|(?:ليس من "
+    rf"الضروري|ليس ضروريا|لا (?:داعي|ضروره|حاجه)) (?:الي |ل)?{_DO_AR}) {_BOTH_AR}(?: معا)?"
+)
+_STATES = re.compile(
+    r"(?:(?P<before>.*?)(?:,|\s) ?(?:but|so|therefore|hence|لذلك|لذا|لكن|ولكن) )?"
+    rf"(?:{_CHOICE}|{_CHOICE_AR})(?:,? (?:and |of which |و ?)?(?:{_CHOICE}|{_CHOICE_AR}))?"
+    r"(?:,? (?:because|since|لان\w*) (?P<after>.*))?"
+)
+_SHORT = ((re.compile(r"\bit's\b"), "it is"), (re.compile(r"(?<=\w)'re\b"), " are"),
+          (re.compile(r"(?<=\w)'ll\b"), " will"), (re.compile(r"(?<=\w)'ve\b"), " have"),
+          (re.compile(r"(?<=\w)'d\b"), " would"))  # fmt: skip
+_PRICED = re.compile(r"(?: (?:at|for|costs?|ب)| ?[:(])? ?¤ ?\)?")
+# "We need one plan for the Aswan depot": what a choice is for, at the end of the sentence.
+_FOR = re.compile(
+    r" (?:(?:for|in|at|في) (?P<what>(?:[^\W\d_]+ ?){1,5})"
+    r"|(?P<to>ل[^\W\d_]{3,}(?: [^\W\d_]+){0,3}))(?P<end>[ .!]*)$"
+)
+_TO_CHOOSE = re.compile(
+    rf"(?:{_WHO} )?(?:{_CAN} )*(?:choose|pick|select|recommend|suggest|compare) "
+    rf"(?:an?|one|the) {_N}"
+    rf"|{_CAN_AR}(?:اختيار|نختار) {_KIND_AR}"
+)
+# Beside a clear choice, what takes it back: a duty or a "not" anywhere, and anything that is
+# said of the plans afterwards ("we need only one of them. The other one follows next year").
+_DENIES = re.compile(
+    r"\b(?:not|never|no|neither|nor|nothing|nobody|cannot|\w+n't|without|if|unless|until|whether|however|"
+    r"although|though|actually|still|insist\w*|demand\w*|forb\w+|prohibit\w*|oblig\w*|bound|"
+    r"bind\w*|forced?|compel\w*|illegal|unlawful|everything|lot|pair|set|package|bundle|together|"
+    rf"jointly|wrong|impossible|refus\w*|{NEEDED})\b"
+    r"|\b(?:must|needs?|ha(?:ve|s) to|requir\w+|wants?)\b.*(?:§|\b(?:options?|them|both|all|each|"
+    r"two|three|these|those|either|one)\b)"
+    r"|\b(?:when|once|after|only)\b.*(?:\b(?:both|all|each)\b|§\d+ and §)"
+    r"|(?<!\w)(?:لا|لن|ليس\w*|لم|غير|بدون|دون|الا|اذا|لكن|ولكن|معا|ممنوع|يمنع|ملزم\w*|كل|كلها|جميع\w*|"
+    rf"يجب|علينا|{NEEDED_AR})(?!\w)"
+)
+
+_OF_THEM = re.compile(
+    r"§|\b(?:them|they|these|those|one|ones|first|second|third|last|others?|rest|remaining)\b"
+    r"|(?<!\w)(?:هما|هي|هم|هذه|هذان|هاتان|الاخري|الاخر|الاولي|الاول|الثانيه|الثاني|الباقي\w*|"
+    r"\w+(?:هما|يهما))(?!\w)"
+)
+
+
+def _for_what(sentence: str, subject: set[str]) -> str:
+    """The sentence without what it is for: the thing that the question is about, or anything when
+    the sentence only says that a choice is to be made."""
+
+    if m := _FOR.search(sentence):
+        what, before = m["what"] or m["to"], sentence[: m.start()]
+        about_it = {bare(w) for w in what.split()} <= subject
+        if about_it or (_TO_CHOOSE.fullmatch(before) and not _ALL.search(what)):
+            return before + m["end"]
+    return sentence
+
+
+def _stated(sentence: str) -> re.Match[str] | None:
+    """The sentence when all of it says that one is to be chosen."""
+
+    said = " ".join(_PRICED.sub(" ", sentence).split())
+    for short, long in _SHORT:
+        said = short.sub(long, said)
+    return _STATES.fullmatch(said.strip(" .!;،,"))
+
+
+def about(text: str, names: list[str], figures: Iterable[str]) -> Told:
+    """What the text says beside its question and its figures. ``names``: the costs that could be
+    options, as this text writes them; ``figures``: the names of all amounts given."""
+
+    def says_more(name: str) -> bool:
+        """ "Safety plan (mandatory)", "safety plan that nobody may skip"."""
+        words = " ".join(w for w in re.findall(r"\w+", plain(name)) if w not in _FIGURE)
+        return bool(_ALL.search(plain(name)) or _CLAUSE.search(words))
+
+    if any(map(says_more, names)):
+        return Told("other")
+    labels = [plain(f) for f in figures if not says_more(f)]
+    known = _FIGURE | leftover(" ".join(labels), _FIGURE)
+    subject = {bare(w) for w in plain(main_question(text)).strip(" ?؟.").split()}
+    asked, chosen, others, doubt = False, [], [], False
+    for whole in marked_sentences(text, names):
+        sentence = _for_what(whole, subject)
+        if _REQUEST.fullmatch(sentence) or _only_figures(sentence, known):
+            continue
+        if not asked and _ASKS.search(sentence) and re.search(r"[?؟]", sentence):
+            asked = True
+            if not _only_asks(sentence, known):
+                others.append(sentence)
+        elif m := _stated(sentence):
+            chosen.append(sentence)
+            others += [part for part in (m["before"], m["after"]) if part]
+        elif not _TO_CHOOSE.fullmatch(sentence.strip(" .!")):
+            others.append(sentence)
+            doubt |= bool(chosen and (_OF_THEM.search(sentence) or _ALL.search(sentence)))
+    if chosen and not (doubt or any(_DENIES.search(s) for s in others)):
+        return Told("one", tuple(chosen))
+    return Told("other" if others or chosen else "nothing")
+
+
+__all__ = ["about"]

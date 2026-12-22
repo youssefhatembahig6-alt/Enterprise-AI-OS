@@ -92,7 +92,15 @@ def _estimates(records: list[dict[str, Any]]) -> list[calc.Estimate]:
                     continue
                 value = calc.dec(amount.replace(",", ""))
                 estimates.append(
-                    calc.Estimate(label, value, "money", match[1].upper(), ref, compared=listed)
+                    calc.Estimate(
+                        label,
+                        value,
+                        "money",
+                        match[1].upper(),
+                        ref,
+                        compared=listed,
+                        explicit=listed and headers[0].lower() != "plan",
+                    )
                 )
     return estimates
 

@@ -540,6 +540,11 @@ APART = [
     "We need only one of them.",
     "We do not need both.",
     "We cannot afford both.",
+    "لا نحتاج إلى كليهما.",
+    "يكفي واحد منهما.",
+]
+# Nor do these, but they do not say that one may be taken without the other either.
+BESIDE = [
     "Do we need both?",
     "These are two independent proposals.",
     "These are not parts of one plan; they are separate proposals.",
@@ -552,8 +557,6 @@ APART = [
     "The Orlop plan is cheaper but a permit is required.",
     "We need a decision and a start date.",
     "Both are required to have an inspection.",
-    "لا نحتاج إلى كليهما.",
-    "يكفي واحد منهما.",
 ]
 
 
@@ -569,6 +572,18 @@ def test_a_real_choice_between_plans_is_still_made(said: str) -> None:
         assert results(draft) == {"60000.00", "430000.00", "490000.00"}
 
 
+@pytest.mark.parametrize("said", BESIDE)
+def test_plans_known_only_from_their_costs_are_asked_about(said: str) -> None:
+    given = "Brindle plan: EUR 700,000. Orlop plan: EUR 210,000."
+    _, draft, brief = weigh(f"{WHICH} {given} {said}")
+    assert draft.options == [] and draft.preferred is None and "savings" not in worked_out(draft)
+    assert "whether they are alternatives" in brief["recommendation"]["text"]
+    # The same words beside a choice that the question names.
+    _, draft, _ = weigh(f"Should we choose the Brindle plan or the Orlop plan? {given} {said}")
+    assert draft.preferred is not None and "Orlop plan" in draft.preferred
+    assert results(draft) == {"60000.00", "430000.00", "490000.00"}
+
+
 def test_typed_options_are_the_employees_own() -> None:
     _, draft, _ = weigh(WHICH, alternatives=["Safety plan", "Drainage plan"],
                         assumptions=typed(("Safety plan", "670000"), ("Drainage plan", "410000"))
@@ -579,10 +594,15 @@ def test_typed_options_are_the_employees_own() -> None:
 def test_only_the_ones_named_are_needed_together() -> None:
     given = ("Safety plan: EUR 90,000. Drainage plan: EUR 80,000. Brindle plan: EUR 700,000. Orlop "
              "plan: EUR 210,000.")  # fmt: skip
-    _, draft, _ = weigh(f"{WHICH} We need both the safety plan and the drainage plan. {given}")
-    assert list(costs(draft)) == ["Brindle plan", "Orlop plan"]
-    # What else is needed may come on top of either, so neither is shown to fit.
-    assert costs(draft) == {"Brindle plan": "infeasible", "Orlop plan": "unknown"}
+    need = "We need both the safety plan and the drainage plan."
+    _, draft, brief = weigh(f"{WHICH} {need} {given}")
+    # Nothing says that the other two compete, so none of the four is an option.
+    assert draft.options == [] and draft.preferred is None
+    lead = brief["recommendation"]["text"]
+    assert "“Safety plan” and “Drainage plan” are needed together" in lead
+    assert "“Brindle plan” is over the approved budget by EUR 60,000" in lead
+    _, draft, _ = weigh(f"Should we choose the Brindle plan or the Orlop plan? {need} {given}")
+    assert list(costs(draft).values()) == ["infeasible", "feasible"]
 
 
 @pytest.mark.parametrize(
@@ -843,9 +863,13 @@ def test_typed_options_that_are_both_needed_are_asked_about() -> None:
 
 
 def test_a_plan_inside_another_is_not_an_option_beside_it() -> None:
-    _, draft, _ = weigh(f"{WHICH} The Orlop plan includes the safety plan. Orlop plan: EUR "
-                        "600,000. Safety plan: EUR 200,000. Brindle plan: EUR 700,000.")  # fmt: skip
-    assert list(costs(draft)) == ["Orlop plan", "Brindle plan"] and draft.preferred is None
+    rest = ("The Orlop plan includes the safety plan. Orlop plan: EUR 600,000. Safety plan: EUR "
+            "200,000. Brindle plan: EUR 700,000.")  # fmt: skip
+    _, draft, brief = weigh(f"{WHICH} {rest}")
+    assert draft.options == [] and draft.preferred is None
+    assert "whether they are alternatives" in brief["recommendation"]["text"]
+    _, draft, _ = weigh(f"Should we choose the Orlop plan or the Brindle plan? {rest}")
+    assert costs(draft) == {"choose the Orlop plan": "feasible", "the Brindle plan": "infeasible"}
 
 
 MORE_KINDS = {

@@ -414,6 +414,80 @@ def test_a_joint_need_is_kept_whoever_needs_it_and_in_translation(
         assert "مطلوبة معًا" in brief["arabic"]["recommendation/text"]
 
 
+DENIED = [
+    ("We cannot select just one of these plans. ", ""),
+    ("We have no discretion to drop either plan. ", ""),
+    ("The regulator wants the lot. ", ""),
+    ("Both plans have strong supporters. ", ""),
+    # What the translation leaves out, or turns around.
+    ("", "لا يمكننا اختيار خطة واحدة فقط من هاتين الخطتين. "),
+    ("We need only one of them. ", "ليس لدينا صلاحية لإسقاط أي من الخطتين. "),
+]
+
+
+@pytest.mark.parametrize("sources", [["documents", "policies"], EVERY], ids=["documents", "every"])
+@pytest.mark.parametrize(("said", "wrote"), DENIED)
+def test_plans_known_only_from_their_costs_are_asked_about(
+    env: Env, riyadh: Any, model: UseModel, sources: list[str], said: str, wrote: str
+) -> None:
+    """Also when the model suggests them as options, and after every recalculation."""
+
+    english = (
+        f"Which Riyadh office plan should we choose? {said}Safety plan: $1,900,000. Drainage "
+        "plan: $1,100,000."
+    )
+    arabic = (
+        f"أي خطة لمكتب الرياض يجب أن نختار؟ {wrote}خطة السلامة: 1,900,000 دولار. خطة الصرف: "
+        "1,100,000 دولار."
+    )
+    model(evaluation.translator(english) if wrote else talkative())
+    asked = arabic if wrote else english
+    token = env.token(EXEC)
+    stream = env.consult(EXEC, asked, consultant={"sources": ["documents", "policies"]})
+    run, brief = str(stream.run_id), brief_of(stream)
+    if sources == EVERY and not wrote:
+        brief = riyadh(asked, sources=sources, web_query=None, approve=None)
+    for aid, value in (("a1", "1600000"), ("a2", "1000000"), ("", "")):
+        answer = brief["recommendation"]
+        assert brief["options"] == [] and answer["preferred_option"] is None
+        assert "none is preferred" in answer["text"] and brief["missing"]
+        assert not {c["kind"] for c in brief["calculations"]} & {"remaining_budget", "savings"}
+        if wrote:
+            assert "لم يُفضَّل" in brief["arabic"]["recommendation/text"]
+        if aid:
+            r = env.client.post(
+                f"/api/v1/consultant/runs/{run}/recalculate",
+                json={"changes": [{"id": aid, "value": value}]},
+                headers=auth(token),
+            )
+            assert r.status_code == 202, r.text
+            run = r.json()["run_id"]
+            brief = brief_of(replay(env.client, token, run))
+
+
+@pytest.mark.parametrize(
+    ("asked", "form"),
+    [
+        ("Which Riyadh office plan should we choose? We need only one of them.", {}),
+        ("Which Riyadh office plan should we choose?", {}),
+        ("Should we choose the safety plan or the drainage plan for the Riyadh office? Both plans "
+         "have strong supporters.", {}),
+        ("What should we do about the Riyadh office? Both plans have strong supporters.",
+         {"alternatives": ["Safety plan", "Drainage plan"]}),
+    ],
+    ids=["one of them", "nothing else", "named in the question", "named in the form"],
+)  # fmt: skip
+def test_a_choice_that_is_stated_is_still_answered(
+    env: Env, model: UseModel, asked: str, form: dict[str, Any]
+) -> None:
+    model(talkative())
+    body = {"sources": ["documents", "policies"], **form}
+    question = f"{asked} Safety plan: $1,900,000. Drainage plan: $1,100,000."
+    brief = brief_of(env.consult(EXEC, question, consultant=body))
+    assert "rainage plan" in brief["recommendation"]["preferred_option"]
+    assert {"remaining_budget", "savings"} <= {c["kind"] for c in brief["calculations"]}
+
+
 @pytest.mark.parametrize("sources", [["documents", "policies"], EVERY])
 @pytest.mark.parametrize(
     "said",

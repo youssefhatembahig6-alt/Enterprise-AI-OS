@@ -39,6 +39,7 @@ from app.consultant.alternatives import (
     ONE_SIDED,
     VERSION,
     Choice,
+    Told,
     asked_for,
     competing,
     reads_as_plan,
@@ -658,8 +659,22 @@ def _labelled_options(frame: Frame) -> Choice:
         labels,
         _names_all_of,
         lambda names: _joint(frame, names),
-        lambda names: any(said.of_all(text, own) for text, own in _read_twice(frame, names)),
+        lambda names: _told(frame, names),
     )
+
+
+def _told(frame: Frame, names: list[str]) -> Told:
+    """What the employee says beside the question and its figures, about costs that only their
+    names show as options. In a translated question both texts have to leave the choice open: a
+    translation can lose a restriction, or turn it around."""
+
+    figures = [n for a in frame.assumptions for n in (a.label, a.own, a.wrote)]
+    limits = "".join(f" {c.strip(' .')}." for c in frame.limits)
+    read = [said.about(text + limits, own, figures) for text, own in _read_twice(frame, names)]
+    choice = tuple(s for r in read for s in r.choice)
+    if any(r.kind == "other" for r in read):
+        return Told("other")
+    return Told("one" if choice else "nothing", choice)
 
 
 def _named_options(frame: Frame) -> list[str]:
@@ -669,6 +684,8 @@ def _named_options(frame: Frame) -> list[str]:
     names = list(frame.alternatives)
     if len(names) < 2:
         return names
+    if frame.suggested and _told(frame, names).kind == "other":
+        return []  # a model that reads two names as options does not make them compete
     # "Both" can also be said of two costs of one option.
     others = [a for a in _supplied(frame) if not any(_shared(a.label, n) for n in names)]
     held = _joint(frame, names, by_name=bool(others) or len(names) > 2)
@@ -1666,6 +1683,12 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
             plans = []
         held = _joint(frame, plans)
         plans = [n for n in plans if n not in held]
+        # Their names show no more than those of costs that the employee gives.
+        explicit = all(
+            getattr(c, "explicit", True) for n, cost in more if n in plans for c in cost.claims
+        )
+        if not explicit and _told(frame, plans).kind == "other":
+            plans = []
         if not (supplied.own or supplied.doubtful()) and (names or len(plans) >= 2):
             given.options.update({n: cost for n, cost in more if n in plans})
             names += plans
@@ -2011,7 +2034,12 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
     if (parts or apart) and not (options or unsure or asks_policy) and status == "conditional":
         joint = _joint(frame, [p.name for p in parts])
         action, leads, basis_of_step = _step_answer(
-            parts, own_step, choice, calcs, frame.operation == "choice", joint
+            parts,
+            own_step,
+            choice,
+            calcs,
+            frame.operation == "choice" or choice_read.unclear,
+            joint,
         )
         # Why a cost that was given is not in the answer.
         for rows, sure in ((supplied.other, True), (to_place, False)):
