@@ -26,10 +26,11 @@ from __future__ import annotations
 import difflib
 import hashlib
 import json
+import math
 import operator
 import re
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from itertools import combinations
@@ -202,37 +203,49 @@ def significant_terms(text_: str) -> set[str]:
     }
 
 
-# A retrieval hit can be on topic while the quoted sentence answers a
-# different question. Do not count a shared year, a title or filler as support.
-_INTENTS = (
-    (r"deadlines?", r"deadline|due (?:by|on|date)|no later than|must .* by"),
-    (r"risks?|threats?", r"risk|exposure|threat|vulnerab|uncertain"),
-    (r"less active|inactive|declining activity", r"inactiv|declin|less active|last order|churn"),
-    (r"financial (?:position|health)", r"balance sheet|assets|liabilities|liquidity|cash flow"),
-    (r"bottlenecks?", r"bottleneck|block|constraint|delay"),
-    (r"delayed|behind schedule", r"delay|behind schedule|overdue|slip"),
-    (r"priorities", r"priorit|objective|goal"),
-    (r"cfo", r"chief financial officer|cfo"),
-    (r"wfh|work from home|من البيت", r"remote|home|عن بعد|المنزل"),
-)
+# A quote can be exact and still answer another question. The answer as a whole is compared
+# with the question by meaning. The limits come from the 21 December audit answers: the
+# relevant ones score 0.49 or more, and unrelated ones that share a word score below 0.45.
+RELEVANT_SCORE = 0.50
+RELEVANT_SCORE_SHARED_TERM = 0.45
+_ABBREVIATIONS = ((re.compile(r"\bwfh\b", re.I), "work from home"),)
 _GENERIC_QUESTION_TERMS = significant_terms(
     "company important current please give tell show biggest information data"
 )
 
 
-def addresses_question(question: str, sentence: dict[str, Any]) -> bool:
-    """Require evidence of the requested topic in the answer or its exact span."""
-    answer = f"{sentence['text']} {sentence.get('quote', '')}"
-    words = {w for w in significant_terms(question) - _GENERIC_QUESTION_TERMS if not w.isdigit()}
-    for part in question_parts(question) or [question]:
-        requested = [a for q, a in _INTENTS if re.search(rf"\b(?:{q})\b", part, re.I)]
-        if requested:
-            if any(re.search(a, answer, re.I) for a in requested):
-                return True
-            continue
-        if words & significant_terms(part) & significant_terms(answer):
-            return True
-    return False
+def cosine(a: Sequence[float], b: Sequence[float]) -> float:
+    size = math.hypot(*a) * math.hypot(*b)
+    return sum(x * y for x, y in zip(a, b, strict=True)) / size if size else 0.0
+
+
+def topic_terms(question: str) -> set[str]:
+    terms = significant_terms(question) - _GENERIC_QUESTION_TERMS
+    return {t for t in terms if not t.isdigit()}
+
+
+def addresses_question(
+    question: str,
+    sentences: Sequence[dict[str, Any]],
+    by_id: dict[str, dict[str, Any]],
+    similarity: Callable[[str, list[str]], list[float]] | None,
+) -> bool:
+    """Whether checked sentences answer the question asked. Without ``similarity`` (the
+    test double has no meaning to compare) only shared topic terms are examined."""
+
+    for pattern, words in _ABBREVIATIONS:
+        question = pattern.sub(words, question)
+    terms = topic_terms(question)
+    found = significant_terms(" ".join(f"{s['text']} {s.get('quote') or ''}" for s in sentences))
+    shared = bool(terms & found)
+    if similarity is None:
+        return shared or not terms
+    texts = []
+    for sentence in sentences:
+        titles = {by_id[c]["title"] for c in sentence.get("cites") or [] if c in by_id}
+        texts += [sentence["text"], f"{', '.join(sorted(titles))}: {sentence['text']}"]
+    limit = RELEVANT_SCORE_SHARED_TERM if shared else RELEVANT_SCORE
+    return max(similarity(question, texts), default=0.0) >= limit
 
 
 def lexical_keep(question: str, passage: str) -> bool:
@@ -2945,6 +2958,18 @@ class DocumentAnswerWorkflow(ReportWorkflow):
         self._status(state, Step.ANSWER_DRAFTING, "completed", attempt=attempt)
         return {"answer_attempt": attempt, "sentences": sentences, "answer_feedback": []}
 
+    def _similarity(self, state: DocState) -> Callable[[str, list[str]], list[float]] | None:
+        if state.get("inference_mode") == ModelMode.FAKE.value:
+            return None
+
+        def scores(question: str, texts: list[str]) -> list[float]:
+            asked, *found = self.deps.model.embed_text(
+                [question, *texts], cancel=self._token(state)
+            )
+            return [cosine(asked.dense, f.dense) for f in found]
+
+        return scores
+
     def verify(self, state: DocState) -> dict[str, Any]:  # noqa: PLR0915 - one checking pass
         by_id = {p["source_id"]: p for p in state["passages"]}
         feedback: list[str] = []
@@ -2993,14 +3018,23 @@ class DocumentAnswerWorkflow(ReportWorkflow):
                     held.append({**checked, "order": index})
                     continue
                 verified.append({**checked, "order": index})
-        if self.kind == "documents":
-            for candidates in (verified, worked, held):
-                for candidate in candidates.copy():
-                    if not addresses_question(state["question"], candidate):
-                        candidates.remove(candidate)
-                        feedback.append(
-                            f"sentence {candidate['order']}: does not answer the question"
-                        )
+        if self.kind == "documents" and (drafts := [*verified, *worked, *held]):
+            try:
+                relevant = addresses_question(
+                    state["question"], drafts, by_id, self._similarity(state)
+                )
+            except InferenceCancelled:
+                raise
+            except ModelError as exc:
+                self._stat(state, "model_errors", f"relevance:{exc.code}")
+                return {
+                    "terminal": self._abstain(
+                        AbstentionCode.VERIFICATION_FAILED, "checker_unavailable"
+                    )
+                }
+            if not relevant:
+                self._stat(state, "rejections", "answer:does not answer the question")
+                return {"terminal": self._abstain(AbstentionCode.NO_SOURCES, "off_topic_answer")}
         if worked:
             self._stat(state, "worked_out", len(worked))
         if held:

@@ -2,6 +2,8 @@
 
 from typing import Any
 
+import pytest
+
 from app.documents.answers import _located, wrong_verdict
 
 _HANDOVER = (
@@ -83,19 +85,58 @@ def test_claim_cannot_credit_a_different_report() -> None:
     assert _quote_problem("According to the sales report, sales were USD 100.", "Sales?", line, p)
 
 
-def test_unrelated_verbatim_quote_is_not_checked() -> None:
+@pytest.mark.parametrize(
+    ("question", "line", "score", "shown"),
+    [
+        # Scores as BGE-M3 gave them for these kinds of pairs (21 December audit answers).
+        ("What is our financial position?", "The vacancy has no closing date.", 0.43, False),
+        ("Which deadlines are near?", "Every head boy. Economic force land.", 0.43, False),
+        ("Which customers are less active?", "49 orders came from 27 customers.", 0.42, False),
+        ("How can I book time off?", "Leave requires manager approval.", 0.60, True),
+        ("Who heads the finance team?", "The finance lead is Mona Adel.", 0.47, True),
+        ("wfh limit?", "Staff may work from home 3 days per week.", 0.47, True),
+    ],
+)
+def test_a_verbatim_quote_must_also_answer_the_question(
+    question: str, line: str, score: float, shown: bool
+) -> None:
     from tests.unit.test_worked_answers import run_verify, source
 
-    for question, line in [
-        ("What is our financial position?", "The vacancy has no closing date."),
-        ("Which deadlines are approaching?", "Every head boy. Economic force she important land."),
-        ("Which customers are less active?", "Customer addresses are stored in the CRM."),
-        ("What are our financial risks?", "Our financial team approved the travel budget."),
-    ]:
-        texts, _, _ = run_verify(
-            question, [{"text": line, "quote": line, "cites": ["s1"]}], source(line)
-        )
-        assert not texts
+    texts, _, result = run_verify(
+        question,
+        [{"text": line, "quote": line, "cites": ["s1"]}],
+        source(line),
+        similarity=score,
+    )
+    assert bool(texts) is shown, result
+
+
+def test_a_relevant_answer_keeps_its_other_sentences() -> None:
+    from app.documents.answers import addresses_question
+
+    scores = {"Budget: USD 5.": 0.3, "Opened in May.": 0.7}
+    assert addresses_question(
+        "When did the office open?",
+        [{"text": t, "cites": []} for t in scores],
+        {},
+        lambda _, texts: [scores.get(t, 0.0) for t in texts],
+    )
+
+
+@pytest.mark.parametrize(
+    ("question", "title", "same"),
+    [
+        ("According to the report, what changed?", "Quarterly Sales Report Q3 2026", True),
+        ("What does it say in our handbook, from our handbook?", "Employee Handbook", True),
+        ("Sales according to the Q3 2026 sales report?", "Quarterly Sales Report Q3 2026", True),
+        ("Sales according to the annual report?", "Quarterly Sales Report Q3 2026", False),
+        ("Sales according to the Q2 2026 sales report?", "Quarterly Sales Report Q3 2026", False),
+    ],
+)
+def test_the_named_source_is_the_one_read(question: str, title: str, same: bool) -> None:
+    from app.documents.evidence import requested_source
+
+    assert requested_source(question, title) is same
 
 
 def test_month_extremes_go_to_sales() -> None:
