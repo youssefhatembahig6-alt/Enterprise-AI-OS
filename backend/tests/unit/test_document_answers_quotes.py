@@ -157,11 +157,13 @@ def test_sentences_from_records_of_one_kind_name_their_record() -> None:
         [
             said("Spend exceeded the allocation.", "s1", "[X/a/en] Finance budget FY2026"),
             said("Legal stayed within the allocation.", "s2", "[X/b/en] Legal budget FY2026"),
-            said("Leave needs approval.", "s3", "Leave Policy"),
+            said("Leave needs approval.", "s3", "Remote Work Policy"),
+            said("Six people came.", "s4", "Attendance and remote work in June"),
         ]
     )
     assert [s["text"] for s in shown] == [
         "Finance budget FY2026: Spend exceeded the allocation.",
         "Legal stayed within the allocation.",
         "Leave needs approval.",
+        "Six people came.",
     ]

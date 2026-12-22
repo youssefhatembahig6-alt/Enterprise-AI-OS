@@ -2492,7 +2492,7 @@ def with_record_names(sentences: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if own is not None and not sentence.get("calc"):
             words = _title_words(own)
             others = [w for t in titles.values() if (w := _title_words(t)) != words]
-            if kin := [w for w in others if len(words & w) >= 2]:
+            if kin := [w for w in others if len(words & w) > max(len(words), len(w)) / 2]:
                 apart = words.difference(*kin)
         if apart and not apart & _title_words(sentence["text"]):
             named.append({**sentence, "text": f"{own}: {sentence['text']}"})
