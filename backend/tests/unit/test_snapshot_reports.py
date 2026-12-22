@@ -7,7 +7,7 @@ import pytest
 
 from app.business_data.source import verify_vendored
 from app.reporting import analysis as an
-from app.reporting.snapshot import invoice_plan, limitation
+from app.reporting.snapshot import invoice_plan, limitation, month_extreme, receivables
 from app.reporting.sql_guard import validate_sql
 
 START = date(2024, 7, 1)
@@ -200,3 +200,44 @@ def test_invoice_queries_keep_the_requested_grain() -> None:
         for sql in an.compile_sql(p):
             validate_sql(sql)
     assert not invoice_plan("How much do we owe?", START, END)
+
+
+def test_unscoped_balance_reads_the_board_population() -> None:
+    from app.reporting.board_ledger import _INVOICES
+
+    p = invoice_plan("Total outstanding?", START, END)
+    assert p
+    board = _INVOICES.replace("%(as_of)s", f"DATE '{END}'")
+    population = board[board.index("FROM ") : board.index("GROUP BY")].split()
+    sql = an.compile_sql(p)[0].split("FROM ", 1)[1].split()
+    assert sql[: len(population) - 1] == population[1:]
+    assert sql[len(population) - 1 :] == ["AND", "i.status", "IN", "('OPEN',", "'OVERDUE')"]
+
+
+@pytest.mark.parametrize(
+    ("question", "dims", "top"),
+    [
+        ("Which customers owe us the most?", ("customer",), 5),
+        ("Top 3 customers by overdue amount", ("customer",), 3),
+        ("Overdue invoices by region", ("region",), None),
+        ("Total overdue in USD", (), None),
+    ],
+)
+def test_balances_ranked_and_split(question: str, dims: tuple[str, ...], top: int | None) -> None:
+    p = invoice_plan(question, START, END)
+    assert p and (p.dims, p.top) == (dims, top) and p.all_invoices
+    for sql in an.compile_sql(p):
+        validate_sql(sql)
+
+
+@pytest.mark.parametrize(
+    "question", ["outstanding orders", "outstanding achievements", "overdue tasks"]
+)
+def test_other_outstanding_things_are_not_invoices(question: str) -> None:
+    assert not receivables(question)
+
+
+def test_best_month_keeps_the_year_asked() -> None:
+    assert month_extreme("What was our best month?") == ("desc", None)
+    assert month_extreme("Weakest month in 2025?") == ("asc", 2025)
+    assert month_extreme("Which was the best month to take leave?") is None

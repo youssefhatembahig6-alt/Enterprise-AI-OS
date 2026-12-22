@@ -14,6 +14,8 @@ from app.actions.figure import render_figure
 from app.actions.pdf import build_html
 from app.reporting import analysis as an
 from app.reporting.analysis_prompts import check_messages, plan_messages, summary_messages
+from app.reporting.provenance import needs_other_source
+from app.reporting.router import names_time
 from app.reporting.sql_guard import validate_sql
 
 VOCAB = an.vocab_from(
@@ -612,8 +614,59 @@ def test_register_cannot_verify_another_source(claim: str) -> None:
     assert any("source" in problem for problem in problems)
 
 
-def test_distinguish_a_report_request_from_a_source_comparison() -> None:
-    from app.reporting.provenance import needs_other_source
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Compare the workbook against the order register.",
+        "Does the quarterly sales report match the register?",
+        "What does the Q3 report say about revenue?",
+        "Compare 2025 sales to the annual report.",
+        "Q3 2026 revenue in the quarterly sales report",
+        "What was revenue according to last year's statement?",
+        "Is our revenue the same as in the finance spreadsheet?",
+    ],
+)
+def test_a_figure_asked_from_another_source(question: str) -> None:
+    assert needs_other_source(question)
 
-    assert needs_other_source("Compare the workbook against the order register.")
-    assert not needs_other_source("Generate a sales report comparing Q1 and Q2.")
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Generate a sales report comparing Q1 and Q2.",
+        "I need a sales report from January 2026 to March 2026",
+        "Give me the monthly sales report for 2026 versus 2025",
+        "Compare Q1 and Q2 2026 in a report",
+        "What were net sales in Q2 2026 per region? Put it in a document",
+        "Generate a quarterly sales report from the register for Q2 2026",
+        "Net sales from the order register in Q2 2026",
+        "اعمل تقرير مبيعات عن الربع الثاني 2026",
+    ],
+)
+def test_a_report_asked_for_as_output(question: str) -> None:
+    assert not needs_other_source(question)
+
+
+@pytest.mark.parametrize(
+    ("question", "named"),
+    [
+        ("What were net sales in May?", True),
+        ("Net sales in ٢٠٢٦", True),
+        ("Sales so far this year", True),
+        ("مبيعات الربع الثاني", True),
+        ("Sales since the summer", True),
+        ("Net sales by month", False),
+        ("Sales by region from Egypt customers", False),
+        ("May I see net sales by region?", False),
+        ("Which customers generate the most revenue?", False),
+    ],
+)
+def test_only_a_question_without_a_time_means_all_data(question: str, named: bool) -> None:
+    assert names_time(question) is named
+
+
+def test_the_period_of_all_data_is_stated_even_when_the_draft_omits_it() -> None:
+    label = "July 2024 to September 2026"
+    scope = an.Fact(f"All available data: {label}.", "", (), (), (label,), (), "coverage")
+    assert an.required_facts([scope], ["EMEA sold the most."]) == [scope]
+    assert an.required_facts([scope], [f"EMEA sold the most in {label}."]) == []

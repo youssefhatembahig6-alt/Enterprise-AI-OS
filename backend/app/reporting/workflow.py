@@ -108,6 +108,7 @@ from app.reporting.router import (
     has_undated_days,
     has_unsupported_relative,
     latest_period,
+    names_time,
     route,
     span,
     unsupported_reason,
@@ -514,21 +515,32 @@ class ReportWorkflow:
 
     def _snapshot_route(self, state: RunState, reference: date) -> dict[str, Any] | None:
         question = state["question"]
-        if direction := snapshot.month_extreme(question):
+        if extreme := snapshot.month_extreme(question):
+            direction, year = extreme
             first = state["dataset"].get("first_date")
             if not first or not self.deps.executor:
                 return {"terminal": self._abstain(AbstentionCode.NO_ACCESSIBLE_DATA, "no_sales")}
+            period = day_period(first, reference)
+            if year:
+                whole_year = an.read_period(str(year))
+                if not whole_year or whole_year.end < first or whole_year.start > reference:
+                    return None  # the planner states which periods the data holds
+                period = whole_year
+                if whole_year.start < first or whole_year.end > reference:
+                    period = day_period(
+                        max(first, whole_year.start), min(reference, whole_year.end)
+                    )
             return self._direct_plan(
                 state,
                 an.Plan(
                     measures=("net_sales",),
                     dims=("month",),
-                    periods=(day_period(first, reference),),
+                    periods=(period,),
                     filters=(),
                     statuses=("FULFILLED",),
                     source="orders",
                     top=1,
-                    order="asc" if direction == "asc" else "desc",
+                    order=direction,
                     chart="table",
                 ),
             )
@@ -620,7 +632,8 @@ class ReportWorkflow:
             terminal = self._abstain(AbstentionCode.UNSUPPORTED_REQUEST, "unread_source")
             terminal["messages"] = (
                 "I did not read the requested external source. I cannot verify its figures "
-                "or compare them with the order register.",
+                "or compare them with the order register. For the register's own figure, ask "
+                "for net sales in that period.",
                 "لم أقرأ المصدر الخارجي المطلوب ولا يمكنني مقارنة أرقامه بسجل الطلبات.",
             )
             return {"terminal": terminal}
@@ -1340,16 +1353,13 @@ class ReportWorkflow:
             and question
             and not state.get("view")
             and not planned.invoice_snapshot
-            and not an._YEAR.search(question)
-            and not an._RELATIVE.search(question)
-            and not re.search(
-                r"\b(?:q[1-4]|h[12]|today|yesterday|first|next|since|until|from|between)\b|السابق|الحالي|الماضي",
-                question,
-                re.I,
-            )
-            and not has_undated_days(question)
+            and not names_time(question)
         ):
-            planned = replace(planned, periods=(day_period(first, reference),))
+            everything = (day_period(first, reference),)
+            if not planned.compared:
+                planned = replace(planned, periods=everything)
+            elif not planned.dims:
+                planned = replace(planned, periods=everything, dims=("quarter",), top=None)
         spanned = self._years_as_span(planned, first, reference, question)
         if spanned is not planned and cov.asks_full_year(question):
             # "Full-year actuals from 2024 to 2026": complete years are required, as for a
@@ -1896,7 +1906,7 @@ class ReportWorkflow:
                     f"كل البيانات: {planned.whole.label}.",
                     (),
                     (),
-                    (),
+                    (planned.whole.label,),
                     (),
                     "coverage",
                 )
@@ -2065,7 +2075,9 @@ class ReportWorkflow:
             for fact in asked:
                 ids = [built.cite_ids[c] for c in fact.cites if c in built.cite_ids]
                 item = {"text": fact.english, "citations": ids}
-                if fact.kind in ("partial", "customer_names"):
+                if fact.kind in ("partial", "customer_names") or (
+                    fact.kind == "coverage" and not fact.numbers
+                ):
                     narrative.insert(0, item)
                 else:
                     narrative.append(item)

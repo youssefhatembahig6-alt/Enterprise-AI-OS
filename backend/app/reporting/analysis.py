@@ -3792,6 +3792,8 @@ def required_facts(
     written = [w for sentence in summary for w in _written(sentence)]
 
     def stated(fact: Fact) -> bool:
+        if fact.kind == "coverage" and not fact.numbers:  # its only content is the period
+            return any(all(label in sentence for label in fact.labels) for sentence in summary)
         # In full: an asked-for figure rounded ("39.2%", "USD 39.0M") is not stated, so the
         # exact sentence is added.
         numbers = [n for n in fact.numbers if n != 0]

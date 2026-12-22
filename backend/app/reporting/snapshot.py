@@ -3,6 +3,7 @@
 import calendar
 import re
 from datetime import date
+from typing import Literal
 
 from app.reporting import analysis as an
 from app.reporting.contracts import Period
@@ -15,7 +16,9 @@ AGING = re.compile(
     re.I,
 )
 OUTSTANDING = re.compile(
-    r"\b(?:outstanding|receivables?|unpaid|owe[ds]?|owing)\b|المستحقة|غير المدفوعة", re.I
+    r"\b(?:outstanding(?! (?:orders?|work|items?|actions?|questions?|achievements?|"
+    r"performance|results?|service))|receivables?|unpaid|owe[ds]?|owing)\b|المستحقة|غير المدفوعة",
+    re.I,
 )
 
 
@@ -95,12 +98,18 @@ def invoice_plan(question: str, first: date, snapshot: date) -> an.Plan | None:
     # Refuse extra scopes rather than silently dropping a customer, date or status.
     text = re.sub(r"(?:haven['\u2019]t|have not) paid", "unpaid", text)
     # Only accept a ranking when both the entity and the ranking measure are clear.
-    leader = bool(
-        re.search(r"\b(?:highest|largest|biggest|most)\b", text)
-        and re.search(r"\b(?:customer|client)\b", text)
-    )
-    if leader:
-        text = re.sub(r"\b(?:which|has|highest|largest|biggest|most)\b", "", text)
+    ranked = re.search(r"\b(?:highest|largest|biggest|most|top(?: (\d{1,2}))?)\b", text)
+    leader = bool(ranked and re.search(r"\b(?:customers?|clients?)\b", text))
+    leaders = 1
+    if ranked and leader:
+        plural = re.search(r"\b(?:customers|clients)\b", text)
+        leaders = min(int(ranked[1] or 0) or (5 if plural else 1), an.MAX_TOP)
+        text = re.sub(
+            r"\b(?:which|has|have|by|highest|largest|biggest|most|top(?: \d{1,2})?)\b", "", text
+        )
+    split = None if leader else re.search(r"\b(?:by|per) (region|country)\b", text)
+    if split:
+        text = text.replace(split[0], "")
     breakdown = bool(_RECONCILE.search(text) or re.search(r"\b(?:percent(?:age)?|share)\b", text))
     if breakdown:
         text = re.sub(
@@ -111,7 +120,7 @@ def invoice_plan(question: str, first: date, snapshot: date) -> an.Plan | None:
     )
     if listing:
         text = re.sub(r"\b(?:which|list)\b", "", text)
-    if sum((leader, breakdown, listing)) > 1:
+    if sum((leader, breakdown, listing, bool(split))) > 1:
         return None
     remaining = re.sub(
         r"\b(?:how|many|much|what|was|were|are|is|there|the|a|of|at|on|as|for|and|in|all|"
@@ -120,7 +129,7 @@ def invoice_plan(question: str, first: date, snapshot: date) -> an.Plan | None:
         r"invoices?|invocies|bills?|overdue|past|due|unpaid|count|amount|value|total|number|"
         r"outstanding|accounts?|receivables?|owe[ds]?|owing|money|to|still|they|clients?|"
         r"المستحقة|غير|المدفوعة|علينا|لنا|"
-        r"late|sum|who|customers?|us|that|their|do|we|our|currently|now|balance|"
+        r"late|sum|usd|dollars?|who|customers?|us|that|their|do|we|our|currently|now|balance|"
         r"إجمالي|اجمالي|مجموع|ما|هو|فاتورة|فواتير|متأخرة|"
         r"show|give|me|snapshot|reference|date|marked|stored|labelled|labeled|flagged|"
         r"كم|عدد|الفواتير|المتأخرة|المفتوحة|قيمة|في|بتاريخ|حتى|المصنفة|عند|تاريخ|المرجع)\b",
@@ -137,18 +146,20 @@ def invoice_plan(question: str, first: date, snapshot: date) -> an.Plan | None:
     if listing:
         dims, top = ("invoice_number",), an.MAX_TOP
     elif leader:
-        dims, top = ("customer",), 1
+        dims, top = ("customer",), leaders
+    elif split:
+        dims = (split[1],)
     elif breakdown:
         dims = ("invoice_status",)
     return an.Plan(
-        measures=("invoiced", "orders") if top else ("orders", "invoiced"),
+        measures=("invoiced", "orders") if top or split else ("orders", "invoiced"),
         dims=dims,
         periods=(period,),
         filters=() if breakdown else (("invoice_status", labels),),
         statuses=FULFILLED,
         source="invoices",
         top=top,
-        order="desc" if top else None,
+        order="desc" if top or split else None,
         extras=("total_row",) if listing else (),
         chart="table",
         date_basis="issue_date",
@@ -287,9 +298,14 @@ def fiscal_total(question: str, first: date, last: date) -> an.Plan | None:
     )
 
 
-def month_extreme(question: str) -> str | None:
-    """Only infer net sales for an unqualified performance ranking."""
+def month_extreme(question: str) -> tuple[Literal["desc", "asc"], int | None] | None:
+    """The direction and the year, if one is named, of an unqualified ranking of months.
+    Only then is net sales understood."""
+
     text = question.casefold()
+    year = re.search(r"\b(?:in |of |for |during )?(20\d\d)\b", text)
+    if year:
+        text = text.replace(year[0], " ")
     match = re.search(r"\b(best|strongest|highest|worst|weakest|lowest)\b", text)
     if not match or not re.search(r"\bmonths?\b", text):
         return None
@@ -302,4 +318,7 @@ def month_extreme(question: str) -> str | None:
     )
     if re.search(r"\w", rest):
         return None
-    return "asc" if match[1] in ("worst", "weakest", "lowest") else "desc"
+    direction: Literal["desc", "asc"] = (
+        "asc" if match[1] in ("worst", "weakest", "lowest") else "desc"
+    )
+    return direction, int(year[1]) if year else None

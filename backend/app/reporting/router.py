@@ -427,6 +427,26 @@ def has_undated_days(text: str) -> bool:
     return any(m.period is None for m in day_mentions(_normalize_arabic_dates(text)))
 
 
+_TIME_WORDS = re.compile(
+    r"(?<!\d)(?:19|20)\d{2}(?!\d)|\bq\s?[1-4]\b|\bh[12]\b"
+    r"|\b(?:first|second|third|fourth|last|1st|2nd|3rd|4th) (?:quarter|half)\b"
+    r"|\b(?:last|this|latest|recent|recently|previous|prior|past|next|ago|so far|current|"
+    r"year[- ]to[- ]date|ytd|today|yesterday|tomorrow|since|until|"
+    r"summer|winter|spring|autumn|ramadan)\b"
+    rf"|\b(?!may\b)(?:{_MONTH_RE})\b"
+    r"|\b(?:in|of|for|during|since|until|to|and|by|through|before|after) may\b",
+    re.I,
+)
+_MAY = re.compile(r"(?<=\s)May\b")
+
+
+def names_time(text: str) -> bool:
+    """Whether the question names any time, even one that cannot be resolved ("in May")."""
+
+    text = _normalize_arabic_dates(text)
+    return bool(_TIME_WORDS.search(text) or _MAY.search(text) or has_undated_days(text))
+
+
 _TOPIC = re.compile(r"\b(sales|sold|sell|revenue|turnover|orders?|bookings?)\b", re.I)
 
 # Requests for a different definition or grain than the supported report.
