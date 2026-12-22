@@ -14,6 +14,8 @@ from app.actions.figure import render_figure
 from app.actions.pdf import build_html
 from app.reporting import analysis as an
 from app.reporting.analysis_prompts import check_messages, plan_messages, summary_messages
+from app.reporting.provenance import needs_other_source
+from app.reporting.router import names_time
 from app.reporting.sql_guard import validate_sql
 
 VOCAB = an.vocab_from(
@@ -144,7 +146,7 @@ def test_order_status_and_invoice_plans_count_the_right_orders() -> None:
         },
         "overdue invoices in 2025",
     )
-    assert overdue.source == "invoices" and overdue.statuses == ()
+    assert overdue.source == "invoices" and overdue.statuses == ("FULFILLED",)
 
 
 def test_customers_are_always_a_top_list_and_products_use_order_lines() -> None:
@@ -584,3 +586,87 @@ def test_top_products_with_nested_names_and_their_combined_share() -> None:
     assert an.check_summary(swapped, p, groups, totals, found)[0] != []
     wrong, _ = an.check_summary(["Platform 2 sold 35.50."], p, groups, totals, found)
     assert any("not the figure of Platform 2" in w for w in wrong), wrong
+
+
+def test_customer_ranking_keeps_unnamed_sales_only_in_totals() -> None:
+    p = plan({**TREND, "group_by": ["customer"], "measures": ["net_sales"], "top": 2})
+    grouped, totals = an.compile_sql(p)
+    for sql in (grouped, totals, an.customer_names_sql(p)):
+        validate_sql(sql)
+    assert "c.name <> 'Uploaded file'" in grouped.split("GROUP BY")[0]
+    assert "Uploaded file" not in totals
+    assert "placeholder_amount" in an.customer_names_sql(p)
+    fact = an.customer_names_fact(p, [5, 2, 3, Decimal("1234.56")], 2, "USD")
+    assert "USD 1,234.56" in fact.english and fact.required
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "According to the quarterly report, Q1 2026 revenue was USD 80,934,385.00.",
+        "The figures match the register.",
+        "The spreadsheet confirms sales of USD 80,934,385.00.",
+    ],
+)
+def test_register_cannot_verify_another_source(claim: str) -> None:
+    p, groups, totals = trend_result()
+    problems, _ = an.check_summary([claim], p, groups, totals, an.facts(p, groups, totals, "USD"))
+    assert any("source" in problem for problem in problems)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Compare the workbook against the order register.",
+        "Does the quarterly sales report match the register?",
+        "What does the Q3 report say about revenue?",
+        "Compare 2025 sales to the annual report.",
+        "Q3 2026 revenue in the quarterly sales report",
+        "What was revenue according to last year's statement?",
+        "Is our revenue the same as in the finance spreadsheet?",
+    ],
+)
+def test_a_figure_asked_from_another_source(question: str) -> None:
+    assert needs_other_source(question)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Generate a sales report comparing Q1 and Q2.",
+        "I need a sales report from January 2026 to March 2026",
+        "Give me the monthly sales report for 2026 versus 2025",
+        "Compare Q1 and Q2 2026 in a report",
+        "What were net sales in Q2 2026 per region? Put it in a document",
+        "Generate a quarterly sales report from the register for Q2 2026",
+        "Net sales from the order register in Q2 2026",
+        "اعمل تقرير مبيعات عن الربع الثاني 2026",
+    ],
+)
+def test_a_report_asked_for_as_output(question: str) -> None:
+    assert not needs_other_source(question)
+
+
+@pytest.mark.parametrize(
+    ("question", "named"),
+    [
+        ("What were net sales in May?", True),
+        ("Net sales in ٢٠٢٦", True),
+        ("Sales so far this year", True),
+        ("مبيعات الربع الثاني", True),
+        ("Sales since the summer", True),
+        ("Net sales by month", False),
+        ("Sales by region from Egypt customers", False),
+        ("May I see net sales by region?", False),
+        ("Which customers generate the most revenue?", False),
+    ],
+)
+def test_only_a_question_without_a_time_means_all_data(question: str, named: bool) -> None:
+    assert names_time(question) is named
+
+
+def test_the_period_of_all_data_is_stated_even_when_the_draft_omits_it() -> None:
+    label = "July 2024 to September 2026"
+    scope = an.Fact(f"All available data: {label}.", "", (), (), (label,), (), "coverage")
+    assert an.required_facts([scope], ["EMEA sold the most."]) == [scope]
+    assert an.required_facts([scope], [f"EMEA sold the most in {label}."]) == []

@@ -339,6 +339,7 @@ class TestSignedPublicationSafeguards:
             _stats_for=lambda state: {},
             _status=lambda *a, **k: None,
             _token=lambda state: None,
+            _similarity=lambda state: None,
         )
         stub._without_unconfirmed_verdicts = (
             lambda *a: DocumentAnswerWorkflow._without_unconfirmed_verdicts(stub, *a)

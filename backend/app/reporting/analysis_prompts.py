@@ -229,7 +229,7 @@ def plan_messages(
         'quarter or year for a trend); {"each": ["Q1 2025", "Q1 2026"]} to compare separate '
         'periods (no time split then); {"one": "2025"} for one period. Write periods as '
         '"Q1 2026", "March 2026", "2025", "H1 2026" or "3 Feb 2026 to 17 Mar 2026". When the '
-        f"question names no time, use the latest data: the data ends {_day(reference)}.\n"
+        f"question names no time, use all available data: the data ends {_day(reference)}.\n"
         + relative
         + 'A change or comparison between named periods ("compare Q1 2025 and Q1 2026", "Q2 vs '
         'Q3") uses "each" with only those periods; a total or trend across a continuous span '
@@ -269,7 +269,7 @@ def check_messages(question: str, plan: Plan, reference: date) -> list[dict[str,
         '"sales" and "revenue" mean net sales, and tax, gross sales and order counts are '
         "usual extras; only fulfilled orders count unless the question is about order "
         "status; for invoices the invoice status (such as overdue) is the filter that counts. "
-        "A question without a time may use the latest data. A split sorted by the figure "
+        "A question without a time must use all available data. A split sorted by the figure "
         "answers which one is highest or lowest and how far apart they are. The data has no "
         "weekly split, so a month split is right for it. The system always "
         "works out totals, each item's share of the total, changes, the highest and lowest "

@@ -48,7 +48,11 @@ test("CHANGE 5: warnings about unverified answers are kept and flagged as warnin
 
 test("CHANGE 5: the Checked chip appears only for genuinely verified answers", () => {
   assert.equal(isChecked(view({ label: "figures_verified_x" })), true);
-  assert.equal(isChecked(view({ label: "answer_quotes_verified_dev_checked" })), true);
+  const doc = { label: "answer_quotes_verified_dev_checked" };
+  assert.equal(isChecked(view(doc)), false);
+  assert.equal(isChecked(view({ ...doc, relevance: "question_matched" })), false);
+  assert.equal(isChecked(view({ ...doc, quotes: "exact_spans_of_cited_versions" })), false);
+  assert.equal(isChecked(view({ ...doc, quotes: "exact_spans_of_cited_versions", relevance: "question_matched" })), true);
   assert.equal(isChecked(view({ label: "general_model_reply_unverified" })), false, "General replies are not checked");
   assert.equal(isChecked(view({ label: "something_new" })), false);
   assert.equal(isChecked(view({ label: "figures_verified_x", narrative: "withheld" })), false);

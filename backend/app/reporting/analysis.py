@@ -29,8 +29,10 @@ from itertools import pairwise
 from typing import Any, Literal
 
 from app.reporting.contracts import Period
+from app.reporting.ledger_scope import FULFILLED, INVOICE_JOIN, invoice_population
 from app.reporting.line_coverage import lines_sql
 from app.reporting.prompts import MalformedOutput, _json_object, format_money
+from app.reporting.provenance import unsupported_source
 from app.reporting.router import day_period, span, written_period
 
 MAX_GROUPS = 36
@@ -333,19 +335,39 @@ class Plan:
     # at a time (no verified conversion rule), never added into one total.
     currency: str | None = None
     invoice_snapshot: date | None = None
-    past_due: bool = False
+    all_invoices: bool = False
     customer_region: bool = False
 
     def invoice_scope(self) -> tuple[str, str]:
         if not self.invoice_snapshot:
             return "", ""
-        en, ar = "Stored OVERDUE label", "التصنيف المسجل OVERDUE"
-        if self.past_due:
-            en, ar = "Unpaid and past due", "غير مدفوعة ومتأخرة"
-            if dict(self.filters).get("invoice_status") == ("OPEN",):
-                en, ar = "OPEN and past due", "مفتوحة ومتأخرة"
-        day = self.invoice_snapshot.isoformat()
-        return (f"{en} as of {day}, all order statuses", f"{ar} في {day}، جميع حالات الطلبات")
+        day = self.invoice_snapshot
+        scope = "all data" if self.all_invoices else "by issue date"
+        scope_ar = "كل البيانات" if self.all_invoices else "حسب تاريخ الإصدار"
+        return (
+            f"{self.invoice_label} as of {day.day} {day:%B %Y} ({day}), fulfilled orders, {scope}",
+            f"{self.invoice_label_ar} في {day}، الطلبات المنفذة، {scope_ar}",
+        )
+
+    @property
+    def invoice_label(self) -> str:
+        if self.dims == ("invoice_status",):
+            return "Invoice status"
+        return (
+            "Overdue"
+            if dict(self.filters).get("invoice_status") == ("OVERDUE",)
+            else "Outstanding (open and overdue)"
+        )
+
+    @property
+    def invoice_label_ar(self) -> str:
+        if self.dims == ("invoice_status",):
+            return "حالة الفواتير"
+        return (
+            "المتأخرة"
+            if dict(self.filters).get("invoice_status") == ("OVERDUE",)
+            else "المستحقة (المفتوحة والمتأخرة)"
+        )
 
     @property
     def compared(self) -> bool:
@@ -918,12 +940,14 @@ def read_plan(  # noqa: PLR0915 - one checking pass over the plan
     statuses: tuple[str, ...] = tuple(default_statuses)
     if "order_status" in filters:
         statuses = filters.pop("order_status")
-    elif "order_status" in dims or source == "invoices" or rates:
+    elif source == "invoices":
+        statuses = FULFILLED
+    elif "order_status" in dims or rates:
         statuses = ()
 
     date_basis: DateBasis = "order_date"
     by_issue = str(raw.get("date") or "").lower() in ("issue_date", "invoice_date", "issued")
-    if by_issue or _ISSUED.search(question):
+    if source == "invoices" or by_issue or _ISSUED.search(question):
         if source == "invoices":
             date_basis = "issue_date"
         elif _ISSUED.search(question):
@@ -1131,7 +1155,7 @@ def _from(plan: Plan) -> str:
             " JOIN reporting.sales_products p ON p.id = l.product_id"
         )
     elif plan.source == "invoices":
-        sql = "reporting.sales_invoices i JOIN reporting.sales_orders o ON o.id = i.order_id"
+        sql = INVOICE_JOIN
     else:
         sql = "reporting.sales_orders o"
     if "customers" in needs:
@@ -1148,14 +1172,15 @@ def _between(period: Period, column: str = "o.order_date") -> str:
 
 def _filters(plan: Plan) -> list[str]:
     clauses = []
-    if plan.past_due:
-        if plan.source != "invoices" or not plan.invoice_snapshot:
-            raise ValueError("Aging requires a dated invoice snapshot")
-        clauses.append(f"i.due_date < DATE '{plan.invoice_snapshot.isoformat()}'")
-    if plan.statuses:
+    if plan.invoice_snapshot:
+        if plan.source != "invoices" or plan.statuses != FULFILLED:
+            raise ValueError("Invalid invoice snapshot scope")
+        clauses.append(invoice_population(f"DATE '{plan.invoice_snapshot.isoformat()}'"))
+    elif plan.statuses:
         clauses.append(f"o.status IN ({', '.join(_literal(s) for s in plan.statuses)})")
     if plan.currency:
-        clauses.append(f"o.currency = {_literal(plan.currency)}")
+        currency_column = "i.currency" if plan.source == "invoices" else "o.currency"
+        clauses.append(f"{currency_column} = {_literal(plan.currency)}")
     for dim, values in plan.filters:
         field = "c.region" if plan.customer_region and dim == "region" else CATEGORY_DIMS[dim].sql
         clauses.append(f"{field} IN ({', '.join(_literal(v) for v in values)})")
@@ -1164,6 +1189,8 @@ def _filters(plan: Plan) -> list[str]:
 
 def _where(plan: Plan) -> str:
     column = plan.date_column
+    if plan.invoice_snapshot and plan.all_invoices:
+        return " AND ".join(_filters(plan))
     if plan.compared:
         parts = [" OR ".join(f"({_between(p, column)})" for p in plan.periods)]
         clauses = [f"({parts[0]})"]
@@ -1174,6 +1201,8 @@ def _where(plan: Plan) -> str:
 
 def _dim_sql(plan: Plan, dim: str) -> str:
     column = plan.date_column
+    if dim == "invoice_number" and plan.invoice_snapshot:
+        return "i.invoice_number"
     if dim == "period":
         whens = " ".join(
             f"WHEN {_between(p, column)} THEN {_literal(p.label)}" for p in plan.periods
@@ -1217,6 +1246,8 @@ def _rollup_sql(plan: Plan) -> tuple[str, str]:
         return totals, totals
     selects = [f"{_dim_sql(plan, d)} AS {d}" for d in keys] + measures
     grouped = f"{head}{', '.join(selects)} FROM {outer}"
+    if "customer" in keys and plan.top and not ordered_by_derived(plan):
+        grouped += f" WHERE c.name <> {_literal(PLACEHOLDER_CUSTOMER)}"
     grouped += f" GROUP BY {', '.join(str(i + 1) for i in range(len(keys)))}"
     return grouped, totals
 
@@ -1275,6 +1306,8 @@ def compile_sql(plan: Plan) -> tuple[str, str]:
             return each, totals
     selects = [f"{_dim_sql(plan, d)} AS {d}" for d in keys] + measures
     grouped = f"SELECT {', '.join(selects)} FROM {source} WHERE {where}"  # noqa: S608
+    if "customer" in keys and plan.top and not ordered_by_derived(plan):
+        grouped += f" AND c.name <> {_literal(PLACEHOLDER_CUSTOMER)}"
     grouped += f" GROUP BY {', '.join(str(i + 1) for i in range(len(keys)))}"
     if plan.top and not ordered_by_derived(plan):
         first = DERIVED[plan.measures[0]][0] if plan.measures[0] in DERIVED else plan.measures[0]
@@ -1398,8 +1431,12 @@ def read_groups(
         rows = rows or [zeros]
     totals = dict(zip(plan.queried(), (_decimal(v) for v in total_rows[0]), strict=True))
     nothing = not keys and all(not v for v in total_rows[0])  # an ungrouped total of no order
-    if not zero_ok and (
-        not rows or nothing or (not keys and totals.get("orders", Decimal(1)) == 0)
+    # A top list may be empty even when the totals include unnamed orders.
+    unnamed_only = "customer" in keys and plan.top and any(total_rows[0])
+    if (
+        not zero_ok
+        and not unnamed_only
+        and (not rows or nothing or (not keys and totals.get("orders", Decimal(1)) == 0))
     ):
         raise ResultRejected("no_matching_rows")
     groups: list[Group] = []
@@ -1416,6 +1453,12 @@ def read_groups(
         for key in plan.measures:
             if key in DERIVED and (found := _derive(key, values)) is not None:
                 values[key] = found
+        if (
+            plan.invoice_snapshot
+            and keys == ("invoice_status",)
+            and raw_keys[0] not in {"PAID", "OPEN", "OVERDUE"}
+        ):
+            raise ResultRejected("unknown_invoice_status")
         parts = tuple(_key_label(plan, d, v) for d, v in zip(keys, raw_keys, strict=True))
         label = " \u00b7 ".join(parts) if parts else plan.periods[0].label
         groups.append(Group(index, tuple(raw_keys), label, parts, values))
@@ -1427,6 +1470,10 @@ def read_groups(
         for key in plan.queried():
             if additive(plan, key) and sum(g.values[key] for g in groups) != totals[key]:
                 raise ResultRejected("groups_do_not_add_up")
+    if "customer" in keys:
+        # Unbounded queries must reconcile before removing unnamed groups.
+        index = keys.index("customer")
+        groups = [g for g in groups if g.keys[index] != PLACEHOLDER_CUSTOMER]
     if "dependent_rank" in plan.extras:
         _add_ranks(plan, groups)
     if ordered_by_derived(plan):
@@ -1703,6 +1750,45 @@ def _pp(value: Decimal) -> Decimal:
     return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
+def _ledger_facts(groups: Sequence[Group], totals: dict[str, Decimal], currency: str) -> list[Fact]:
+    """Reconciled status rows supply the denominator and both balance components."""
+    by_status = {g.keys[0]: g.values for g in groups}
+    late = by_status.get("OVERDUE", {})
+    paid = by_status.get("PAID", {}).get("invoiced", Decimal(0))
+    count = late.get("orders", Decimal(0))
+    amount = late.get("invoiced", Decimal(0))
+    whole, invoiced = totals["orders"], totals["invoiced"]
+    share = rate(count, whole)
+    if share is None:
+        return []
+    citations = tuple((i, k) for i in range(len(groups)) for k in ("orders", "invoiced"))
+    billed, settled, balance, overdue = (
+        display("money", v, currency) for v in (invoiced, paid, invoiced - paid, amount)
+    )
+    return [
+        Fact(
+            f"Overdue: {count:,} of {whole:,} invoices ({share}%), worth {overdue}.",
+            f"المتأخرة: {count:,} من {whole:,} فاتورة ({share}%) بقيمة {overdue}.",
+            (count, whole, amount),
+            (share,),
+            (),
+            citations,
+            "total",
+        ),
+        Fact(
+            f"Invoiced: {billed}. Marked paid: {settled}. Outstanding: {balance}. "
+            "A paid status does not establish when cash was received.",
+            f"الفواتير: {billed}. المسجلة كمدفوعة: {settled}. المستحق: {balance}. "
+            "حالة الدفع لا تثبت تاريخ التحصيل.",
+            (invoiced, paid, invoiced - paid),
+            (),
+            (),
+            citations,
+            "total",
+        ),
+    ]
+
+
 def facts(
     plan: Plan, groups: Sequence[Group], totals: dict[str, Decimal], currency: str
 ) -> list[Fact]:
@@ -1710,7 +1796,23 @@ def facts(
     Groups left out of the rankings (no region recorded, a zero denominator) keep their
     table rows, so the sentences about the others are cited past them."""
 
-    found = _facts(plan, groups, totals, currency)
+    if not groups and "customer" in plan.group_dims:
+        return []
+    if plan.invoice_snapshot and plan.dims == ("invoice_number",):
+        count = len(groups)
+        total = _total_row(plan, totals, currency)
+        found = [
+            replace(
+                total,
+                english=f"Showing the {count} largest invoices by face value. {total.english}",
+                arabic=f"نعرض أكبر {count} فاتورة حسب القيمة. {total.arabic}",
+                cites=((count, "orders"), (count, "invoiced")),
+            )
+        ]
+    elif plan.invoice_snapshot and plan.dims == ("invoice_status",):
+        found = _ledger_facts(groups, totals, currency)
+    else:
+        found = _facts(plan, groups, totals, currency)
     if plan.invoice_snapshot:
         en, ar = plan.invoice_scope()
         found = [
@@ -2748,6 +2850,8 @@ def check_summary(  # noqa: PLR0915 - one checking pass over the sentences
     highest = next((f for f in found if f.kind == "highest"), None)
     lowest = next((f for f in found if f.kind == "lowest"), None)
     for number, sentence in enumerate(sentences, start=1):
+        if unsupported_source(sentence):
+            problems.append(f"sentence {number}: source not in the query evidence")
         cited: list[tuple[int, str]] = []
         named = [g for g in groups if _names(sentence, g, aliases)] or [
             g  # "Business rose 7.9M": the series named without its periods
@@ -3622,17 +3726,22 @@ def customer_names_sql(plan: Plan) -> str:
     if " reporting.sales_customers c " not in f"{source} ":
         source += " JOIN reporting.sales_customers c ON c.id = o.customer_id"
     placeholder = _literal(PLACEHOLDER_CUSTOMER)
+    amount = {"lines": "l.line_total", "invoices": "i.amount"}.get(plan.source, "o.subtotal")
+    if plan.measures[0] == "gross_sales":
+        amount = "o.total"
     return (
         f"SELECT count(DISTINCT o.id) AS orders,"  # noqa: S608 - catalogue parts and _literal
         f" count(DISTINCT o.id) FILTER (WHERE c.name = {placeholder}) AS placeholder_orders,"
-        f" count(DISTINCT c.id) FILTER (WHERE c.name <> {placeholder}) AS named_customers"
+        f" count(DISTINCT c.id) FILTER (WHERE c.name <> {placeholder}) AS named_customers,"
+        f" sum({amount}) FILTER (WHERE c.name = {placeholder}) AS placeholder_amount"
         f" FROM {source} WHERE {_where(plan)}"
     )
 
 
-def customer_names_fact(plan: Plan, row: Sequence[Any], evidence_index: int) -> Fact:
+def customer_names_fact(plan: Plan, row: Sequence[Any], evidence_index: int, currency: str) -> Fact:
     orders, placeholder, named = (Decimal(str(v or 0)) for v in row[:3])
     where = plan.whole.label
+    amount = _decimal(row[3])
     if placeholder == 0:
         english = (
             f"Customer names: all {int(orders):,} orders in {where} name an actual customer "
@@ -3643,32 +3752,28 @@ def customer_names_fact(plan: Plan, row: Sequence[Any], evidence_index: int) -> 
             f"عميل فعلي ({_bdi(f'{int(named):,}')} عميل)، لذلك يتوفر تقسيم حسب العميل."
         )
     else:
-        rest = orders - placeholder
+        value = display("money", amount, currency)
+        basis = "Invoiced amount" if plan.source == "invoices" else "Net sales"
+        if plan.measures[0] == "gross_sales":
+            basis = "Gross sales"
         english = (
-            f"Customer names: {int(placeholder):,} of the {int(orders):,} orders in {where} are "
-            f"recorded under the placeholder customer “{PLACEHOLDER_CUSTOMER}”, which "
-            "is an unknown customer, not an actual name"
+            f"{basis} without a customer name: {value} across {int(placeholder):,} "
+            f"of {int(orders):,} orders in {where}. These sales are included in the total. "
             + (
-                ", so a month-by-month breakdown by named customer is not available for them."
-                if rest == 0
-                else f"; only the other {int(rest):,} orders name actual customers "
-                f"({int(named):,}), so a breakdown by named customer covers only those."
+                f"Only the {int(named):,} named customers can be ranked."
+                if named
+                else "No named customers can be ranked."
             )
         )
         arabic = (
-            f"أسماء العملاء: {_bdi(f'{int(placeholder):,}')} من {_bdi(f'{int(orders):,}')} طلبًا "
-            f"في {_bdi(where)} مسجلة باسم العميل البديل «{PLACEHOLDER_CUSTOMER}»، وهو عميل غير "
-            "معروف وليس اسمًا فعليًا"
-            + (
-                "، لذلك لا يتوفر تقسيم شهري حسب العملاء المسمّين لهذه الطلبات."
-                if rest == 0
-                else f"؛ وتحمل الطلبات الأخرى ({_bdi(f'{int(rest):,}')}) أسماء عملاء فعليين."
-            )
+            f"المبلغ بلا اسم عميل: {_bdi(value)} ضمن الإجمالي. "
+            f"عدد الطلبات بلا اسم عميل: {int(placeholder):,} من {int(orders):,}. "
+            f"عدد العملاء المسمّين: {int(named):,}."
         )
     return Fact(
         english,
         arabic,
-        (orders, placeholder, named, orders - placeholder),
+        (orders, placeholder, named, orders - placeholder, amount),
         (),
         (where,),
         (),
@@ -3687,6 +3792,8 @@ def required_facts(
     written = [w for sentence in summary for w in _written(sentence)]
 
     def stated(fact: Fact) -> bool:
+        if fact.kind == "coverage" and not fact.numbers:  # its only content is the period
+            return any(all(label in sentence for label in fact.labels) for sentence in summary)
         # In full: an asked-for figure rounded ("39.2%", "USD 39.0M") is not stated, so the
         # exact sentence is added.
         numbers = [n for n in fact.numbers if n != 0]

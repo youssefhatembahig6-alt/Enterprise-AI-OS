@@ -3,12 +3,34 @@
 import calendar
 import re
 from datetime import date
+from typing import Literal
 
 from app.reporting import analysis as an
 from app.reporting.contracts import Period
+from app.reporting.ledger_scope import FULFILLED
 from app.reporting.router import day_period, extract_periods
 
-AGING = re.compile(r"\b(?:overdue|past[ -]due)\b|متأخر|تجاوزت تاريخ الاستحقاق", re.I)
+AGING = re.compile(
+    r"\b(?:overdue|past (?:the )?due|past-due|late (?:bills?|invoices?)|"
+    r"invoices? (?:are )?late)\b|متأخر|تجاوزت تاريخ الاستحقاق",
+    re.I,
+)
+OUTSTANDING = re.compile(
+    r"\b(?:outstanding(?! (?:orders?|work|items?|actions?|questions?|achievements?|"
+    r"performance|results?|service))|receivables?|unpaid|owe[ds]?|owing)\b|المستحقة|غير المدفوعة",
+    re.I,
+)
+
+
+_RECONCILE = re.compile(r"\binvoiced\b.*\bcollected\b|\bcollected\b.*\binvoiced\b", re.I)
+
+
+def receivables(text: str) -> bool:
+    if re.search(r"\b(?:tasks?|tickets?|projects?|issues?|leave|loans?|payables?)\b", text, re.I):
+        return False
+    return bool(AGING.search(text) or OUTSTANDING.search(text) or _RECONCILE.search(text))
+
+
 HISTORY = re.compile(
     r"\b(?:cash (?:arrived|received|collected|reached|deposited|flow|inflow)|cash did|"
     r"collections received|"
@@ -38,7 +60,7 @@ def limitation(question: str) -> tuple[str, str] | None:
 def invoice_plan(question: str, first: date, snapshot: date) -> an.Plan | None:
     """Only answer supported scopes. An issue window is distinct from the aging date."""
     text = " ".join(question.lower().split())
-    if not AGING.search(text) or first > snapshot:
+    if not receivables(text) or first > snapshot:
         return None
     months = [
         "يناير",
@@ -64,7 +86,9 @@ def invoice_plan(question: str, first: date, snapshot: date) -> an.Plan | None:
     ):
         text = text.replace(spelling.lower(), "snapshot")
     period = day_period(first, snapshot)
-    issued = re.search(r"\bissued (?:in |during )?((?:q[1-4] )?20\d\d)\b", text)
+    issued = re.search(
+        r"\b(?:issued (?:in |during )?|in |during |for )((?:q[1-4] )?20\d\d)\b", text
+    )
     if issued:
         window = an.read_period(issued[1].upper())
         if not window or window.start < first or window.end > snapshot:
@@ -72,11 +96,41 @@ def invoice_plan(question: str, first: date, snapshot: date) -> an.Plan | None:
         period = window
         text = text.replace(issued[0], "")
     # Refuse extra scopes rather than silently dropping a customer, date or status.
+    text = re.sub(r"(?:haven['\u2019]t|have not) paid", "unpaid", text)
+    # Only accept a ranking when both the entity and the ranking measure are clear.
+    ranked = re.search(r"\b(?:highest|largest|biggest|most|top(?: (\d{1,2}))?)\b", text)
+    leader = bool(ranked and re.search(r"\b(?:customers?|clients?)\b", text))
+    leaders = 1
+    if ranked and leader:
+        plural = re.search(r"\b(?:customers|clients)\b", text)
+        leaders = min(int(ranked[1] or 0) or (5 if plural else 1), an.MAX_TOP)
+        text = re.sub(
+            r"\b(?:which|has|have|by|highest|largest|biggest|most|top(?: \d{1,2})?)\b", "", text
+        )
+    split = None if leader else re.search(r"\b(?:by|per) (region|country)\b", text)
+    if split:
+        text = text.replace(split[0], "")
+    breakdown = bool(_RECONCILE.search(text) or re.search(r"\b(?:percent(?:age)?|share)\b", text))
+    if breakdown:
+        text = re.sub(
+            r"\b(?:difference|between|invoiced|collected|revenue|percent(?:age)?|share)\b", "", text
+        )
+    listing = bool(
+        re.search(r"\b(?:which|list) (?:unpaid |overdue |outstanding )?invoices\b", text)
+    )
+    if listing:
+        text = re.sub(r"\b(?:which|list)\b", "", text)
+    if sum((leader, breakdown, listing, bool(split))) > 1:
+        return None
     remaining = re.sub(
         r"\b(?:how|many|much|what|was|were|are|is|there|the|a|of|at|on|as|for|and|in|all|"
-        r"order|statuses|status|underlying|include|showing|please|label|flag|with|"
+        r"fulfilled|orders?|status|underlying|include|showing|please|label|flag|with|"
         r"(?:do not substitute|rather than) (?:the )?order date(?: for the invoice issue date)?|"
-        r"invoices?|overdue|open|past|due|unpaid|count|amount|value|total|number|"
+        r"invoices?|invocies|bills?|overdue|past|due|unpaid|count|amount|value|total|number|"
+        r"outstanding|accounts?|receivables?|owe[ds]?|owing|money|to|still|they|clients?|"
+        r"المستحقة|غير|المدفوعة|علينا|لنا|"
+        r"late|sum|usd|dollars?|who|customers?|us|that|their|do|we|our|currently|now|balance|"
+        r"إجمالي|اجمالي|مجموع|ما|هو|فاتورة|فواتير|متأخرة|"
         r"show|give|me|snapshot|reference|date|marked|stored|labelled|labeled|flagged|"
         r"كم|عدد|الفواتير|المتأخرة|المفتوحة|قيمة|في|بتاريخ|حتى|المصنفة|عند|تاريخ|المرجع)\b",
         "",
@@ -84,26 +138,33 @@ def invoice_plan(question: str, first: date, snapshot: date) -> an.Plan | None:
     )
     if re.search(r"\w", remaining):
         return None
-    stored = bool(
-        re.search(r"\b(marked|stored|labelled|labeled|flagged|label|flag)\b|المصنفة", text)
-    )
-    opened = bool(re.search(r"\bopen\b|المفتوحة", text))
-    if stored and (opened or ("overdue" not in text and "المصنفة" not in text)):
+    if re.search(r"\b(?:we (?:still )?owe|owe (?:them|customers?))\b", text):
         return None
-    labels = ("OVERDUE",) if stored else ("OPEN",) if opened else ("OPEN", "OVERDUE")
+    labels = ("OVERDUE",) if AGING.search(text) else ("OPEN", "OVERDUE")
+    dims: tuple[str, ...] = ()
+    top = None
+    if listing:
+        dims, top = ("invoice_number",), an.MAX_TOP
+    elif leader:
+        dims, top = ("customer",), leaders
+    elif split:
+        dims = (split[1],)
+    elif breakdown:
+        dims = ("invoice_status",)
     return an.Plan(
-        measures=("orders", "invoiced"),
-        dims=(),
+        measures=("invoiced", "orders") if top or split else ("orders", "invoiced"),
+        dims=dims,
         periods=(period,),
-        filters=(("invoice_status", labels),),
-        statuses=(),
+        filters=() if breakdown else (("invoice_status", labels),),
+        statuses=FULFILLED,
         source="invoices",
-        top=None,
-        order=None,
+        top=top,
+        order="desc" if top or split else None,
+        extras=("total_row",) if listing else (),
         chart="table",
         date_basis="issue_date",
         invoice_snapshot=snapshot,
-        past_due=not stored,
+        all_invoices=issued is None,
     )
 
 
@@ -235,3 +296,29 @@ def fiscal_total(question: str, first: date, last: date) -> an.Plan | None:
         order=None,
         chart="table",
     )
+
+
+def month_extreme(question: str) -> tuple[Literal["desc", "asc"], int | None] | None:
+    """The direction and the year, if one is named, of an unqualified ranking of months.
+    Only then is net sales understood."""
+
+    text = question.casefold()
+    year = re.search(r"\b(?:in |of |for |during )?(20\d\d)\b", text)
+    if year:
+        text = text.replace(year[0], " ")
+    match = re.search(r"\b(best|strongest|highest|worst|weakest|lowest)\b", text)
+    if not match or not re.search(r"\bmonths?\b", text):
+        return None
+    rest = re.sub(
+        r"\b(?:what|which|when|was|is|were|our|we|had|the|a|for|of|with|did|have|in|"
+        r"best|worst|strongest|weakest|highest|lowest|performing|performance|"
+        r"months?|sales|revenue|net|show|me|please|by|all|time|ever)\b",
+        "",
+        text,
+    )
+    if re.search(r"\w", rest):
+        return None
+    direction: Literal["desc", "asc"] = (
+        "asc" if match[1] in ("worst", "weakest", "lowest") else "desc"
+    )
+    return direction, int(year[1]) if year else None

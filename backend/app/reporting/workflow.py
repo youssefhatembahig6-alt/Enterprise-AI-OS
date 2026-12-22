@@ -102,11 +102,13 @@ from app.reporting.prompts import (
     router_messages,
     sql_messages,
 )
+from app.reporting.provenance import needs_other_source
 from app.reporting.router import (
     day_period,
     has_undated_days,
     has_unsupported_relative,
     latest_period,
+    names_time,
     route,
     span,
     unsupported_reason,
@@ -513,6 +515,35 @@ class ReportWorkflow:
 
     def _snapshot_route(self, state: RunState, reference: date) -> dict[str, Any] | None:
         question = state["question"]
+        if extreme := snapshot.month_extreme(question):
+            direction, year = extreme
+            first = state["dataset"].get("first_date")
+            if not first or not self.deps.executor:
+                return {"terminal": self._abstain(AbstentionCode.NO_ACCESSIBLE_DATA, "no_sales")}
+            period = day_period(first, reference)
+            if year:
+                whole_year = an.read_period(str(year))
+                if not whole_year or whole_year.end < first or whole_year.start > reference:
+                    return None  # the planner states which periods the data holds
+                period = whole_year
+                if whole_year.start < first or whole_year.end > reference:
+                    period = day_period(
+                        max(first, whole_year.start), min(reference, whole_year.end)
+                    )
+            return self._direct_plan(
+                state,
+                an.Plan(
+                    measures=("net_sales",),
+                    dims=("month",),
+                    periods=(period,),
+                    filters=(),
+                    statuses=("FULFILLED",),
+                    source="orders",
+                    top=1,
+                    order=direction,
+                    chart="table",
+                ),
+            )
         if snapshot.FAMILY_RANK.search(question):
             return {
                 "terminal": self._abstain(
@@ -566,7 +597,7 @@ class ReportWorkflow:
                 "حدد رمز منتج واحد أو عائلة منتجات وفترة متاحة لحساب صافي المبيعات.",
             )
             return {"terminal": terminal}
-        if snapshot.AGING.search(question):
+        if snapshot.receivables(question):
             dataset = state["dataset"]
             as_of = dataset.get("invoice_snapshot", reference)
             first = dataset.get("first_date")
@@ -580,7 +611,8 @@ class ReportWorkflow:
                 return self._direct_plan(state, invoice)
             terminal = self._abstain(AbstentionCode.CLARIFICATION_NEEDED, "aging_scope")
             terminal["messages"] = (
-                "Ask for invoices past due at the reference date, optionally by issue quarter. "
+                f"Invoice status as of {as_of.day} {as_of:%B %Y}. "
+                "Ask for overdue or outstanding totals, optionally by issue quarter. "
                 "Historical balances require payment history.",
                 "حدد الفواتير المتأخرة في التاريخ المرجعي. الأرصدة السابقة تتطلب سجل المدفوعات.",
             )
@@ -596,6 +628,15 @@ class ReportWorkflow:
                     AbstentionCode.UNSUPPORTED_REQUEST, "individual_order_identity"
                 )
             }
+        if needs_other_source(state["question"]):
+            terminal = self._abstain(AbstentionCode.UNSUPPORTED_REQUEST, "unread_source")
+            terminal["messages"] = (
+                "I did not read the requested external source. I cannot verify its figures "
+                "or compare them with the order register. For the register's own figure, ask "
+                "for net sales in that period.",
+                "لم أقرأ المصدر الخارجي المطلوب ولا يمكنني مقارنة أرقامه بسجل الطلبات.",
+            )
+            return {"terminal": terminal}
         if direct := self._snapshot_route(state, reference):
             return direct
         fixed = read_fixed(state["question"])
@@ -694,7 +735,7 @@ class ReportWorkflow:
         """Whether a dashboard question about customers meets orders that name none (uploaded
         files keep them under one placeholder, which is never reported as a customer)."""
 
-        if "customers" not in planned.measures and "customer" not in planned.dims:
+        if "customers" not in planned.measures:
             return False
         sql = validate_sql(an.customer_names_sql(planned))
         return int(self._query(state, sql.deparsed).rows[0][1] or 0) > 0
@@ -813,6 +854,12 @@ class ReportWorkflow:
     def _currencies(self, state: RunState, planned: an.Plan) -> list[tuple[str, int]]:
         """The currencies of the orders in the plan's periods (with how many orders)."""
 
+        if planned.invoice_snapshot:
+            sql = validate_sql(
+                "SELECT i.currency AS currency, count(*) AS orders"  # noqa: S608
+                f" FROM {an._from(planned)} WHERE {an._where(planned)} GROUP BY i.currency"
+            )
+            return [(str(r[0]), int(r[1])) for r in self._query(state, sql.deparsed).rows]
         days = " OR ".join(
             f"(o.order_date BETWEEN DATE '{p.start.isoformat()}' AND DATE '{p.end.isoformat()}')"
             for p in planned.periods
@@ -1299,6 +1346,20 @@ class ReportWorkflow:
         reference: date = state["dataset"]["reference_date"]
         first: date | None = state["dataset"].get("first_date")
         question = state.get("question", "")
+        # The model often fills a mandatory period with an arbitrary year. Keep
+        # the full accessible span unless the caller supplied a time or view.
+        if (
+            first
+            and question
+            and not state.get("view")
+            and not planned.invoice_snapshot
+            and not names_time(question)
+        ):
+            everything = (day_period(first, reference),)
+            if not planned.compared:
+                planned = replace(planned, periods=everything)
+            elif not planned.dims:
+                planned = replace(planned, periods=everything, dims=("quarter",), top=None)
         spanned = self._years_as_span(planned, first, reference, question)
         if spanned is not planned and cov.asks_full_year(question):
             # "Full-year actuals from 2024 to 2026": complete years are required, as for a
@@ -1761,7 +1822,7 @@ class ReportWorkflow:
             span_days = (planned.periods[0].end - planned.periods[0].start).days + 1
             extra.append(an.empty_days_fact(planned, empty, span_days))
         found[:0] = extra
-        if "customer_names" in planned.extras:
+        if "customer_names" in planned.extras or "customer" in planned.dims:
             names_sql = validate_sql(an.customer_names_sql(planned))
             try:
                 names = self._query(state, names_sql.deparsed)
@@ -1773,7 +1834,10 @@ class ReportWorkflow:
             if isinstance(evidence, dict) and "terminal" in evidence:
                 return evidence
             saved.append(evidence)
-            found.insert(0, an.customer_names_fact(planned, names.rows[0], len(saved) - 1))
+            if names.rows[0][1] or "customer_names" in planned.extras:
+                found.insert(
+                    0, an.customer_names_fact(planned, names.rows[0], len(saved) - 1, currency)
+                )
         return {
             "groups": groups,
             "totals": total,
@@ -1828,6 +1892,25 @@ class ReportWorkflow:
             except (QueryError, SqlRejected) as exc:
                 return self._fall_back(state, f"gaps_{getattr(exc, 'code', 'check')}")
             found.append(an.all_data_fact(planned, total, currency, empty))
+        if (
+            not ask
+            and not planned.invoice_snapshot
+            and not planned.uncovered
+            and not planned.compared
+            and planned.whole.start == state["dataset"].get("first_date")
+            and planned.whole.end == state["dataset"]["reference_date"]
+        ):
+            found.append(
+                an.Fact(
+                    f"All available data: {planned.whole.label}.",
+                    f"كل البيانات: {planned.whole.label}.",
+                    (),
+                    (),
+                    (planned.whole.label,),
+                    (),
+                    "coverage",
+                )
+            )
         if planned.uncovered:
             reference: date = state["dataset"]["reference_date"]
             found.append(an.partial_fact(planned, total, reference, currency))
@@ -1887,7 +1970,9 @@ class ReportWorkflow:
         groups, totals, found = data["groups"], data["totals"], state["facts"]
         if (
             planned.uncovered
+            or snapshot.month_extreme(state["question"])
             or snapshot.FISCAL.search(state["question"])
+            or any(f.kind == "customer_names" for f in found)
             or planned.invoice_snapshot
             or state.get("zero")
             or state.get("total_ask") is not None
@@ -1990,7 +2075,9 @@ class ReportWorkflow:
             for fact in asked:
                 ids = [built.cite_ids[c] for c in fact.cites if c in built.cite_ids]
                 item = {"text": fact.english, "citations": ids}
-                if fact.kind in ("partial", "customer_names"):
+                if fact.kind in ("partial", "customer_names") or (
+                    fact.kind == "coverage" and not fact.numbers
+                ):
                     narrative.insert(0, item)
                 else:
                     narrative.append(item)

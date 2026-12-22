@@ -267,6 +267,7 @@ def run_verify(
     sentences: list[dict[str, Any]],
     *sources: dict[str, Any],
     entailment: float = 0.97,
+    similarity: float | None = None,
 ) -> tuple[list[str], list[list[tuple[str, str]]], dict[str, Any]]:
     """``verify`` then ``build_answer`` with a checker double; returns the published texts,
     the pairs sent to the checker, and the verify result."""
@@ -289,6 +290,9 @@ def run_verify(
         _status=lambda *a, **k: None,
         _token=lambda state: None,
     )
+    scores = None if similarity is None else lambda _, texts: [similarity] * len(texts)
+    stub._similarity = lambda state: scores
+    stub._abstain = lambda code, reason: {"code": code, "reason": reason}
     stub._without_unconfirmed_verdicts = lambda *a: (
         DocumentAnswerWorkflow._without_unconfirmed_verdicts(stub, *a)
     )

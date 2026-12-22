@@ -166,7 +166,7 @@ def test_arabic_invoice_snapshot(
         assert reply.headers["x-handler"] == "report"
         assert reply.done["outcome"] == "published"
         [table] = [f.data for f in reply.of("token") if f.data["part"] == "table"]
-        assert "548" in table["arabic"] and "178,299,557.94" in table["arabic"]
+        assert "151" in table["arabic"] and "50,019,564.54" in table["arabic"]
         assert "2026-06-30" in table["arabic"]
 
 

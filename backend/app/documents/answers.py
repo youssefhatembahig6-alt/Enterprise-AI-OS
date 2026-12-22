@@ -26,10 +26,11 @@ from __future__ import annotations
 import difflib
 import hashlib
 import json
+import math
 import operator
 import re
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from itertools import combinations
@@ -200,6 +201,51 @@ def significant_terms(text_: str) -> set[str]:
         for t in _TERM.findall(text_)
         if (len(t) > 2 or t.upper() == "HR") and t.lower() not in STOPWORDS
     }
+
+
+# A quote can be exact and still answer another question. The answer as a whole is compared
+# with the question by meaning. The limits come from the 21 December audit answers: the
+# relevant ones score 0.49 or more, and unrelated ones that share a word score below 0.45.
+RELEVANT_SCORE = 0.50
+RELEVANT_SCORE_SHARED_TERM = 0.45
+_ABBREVIATIONS = ((re.compile(r"\bwfh\b", re.I), "work from home"),)
+_GENERIC_QUESTION_TERMS = significant_terms(
+    "company important current please give tell show biggest information data"
+)
+
+
+def cosine(a: Sequence[float], b: Sequence[float]) -> float:
+    size = math.hypot(*a) * math.hypot(*b)
+    return sum(x * y for x, y in zip(a, b, strict=True)) / size if size else 0.0
+
+
+def topic_terms(question: str) -> set[str]:
+    terms = significant_terms(question) - _GENERIC_QUESTION_TERMS
+    return {t for t in terms if not t.isdigit()}
+
+
+def addresses_question(
+    question: str,
+    sentences: Sequence[dict[str, Any]],
+    by_id: dict[str, dict[str, Any]],
+    similarity: Callable[[str, list[str]], list[float]] | None,
+) -> bool:
+    """Whether checked sentences answer the question asked. Without ``similarity`` (the
+    test double has no meaning to compare) only shared topic terms are examined."""
+
+    for pattern, words in _ABBREVIATIONS:
+        question = pattern.sub(words, question)
+    terms = topic_terms(question)
+    found = significant_terms(" ".join(f"{s['text']} {s.get('quote') or ''}" for s in sentences))
+    shared = bool(terms & found)
+    if similarity is None:
+        return shared or not terms
+    texts = []
+    for sentence in sentences:
+        titles = {by_id[c]["title"] for c in sentence.get("cites") or [] if c in by_id}
+        texts += [sentence["text"], f"{', '.join(sorted(titles))}: {sentence['text']}"]
+    limit = RELEVANT_SCORE_SHARED_TERM if shared else RELEVANT_SCORE
+    return max(similarity(question, texts), default=0.0) >= limit
 
 
 def lexical_keep(question: str, passage: str) -> bool:
@@ -2235,6 +2281,8 @@ def _subject_problem(claim: str, question: str, passage: dict[str, Any]) -> str 
 
 
 def _quote_problem(claim: str, question: str, quote: str, passage: dict[str, Any]) -> str | None:
+    if not evidence.requested_source(claim, passage["title"]):
+        return "the attributed source is not the cited document"
     if reason := _subject_problem(claim, question, passage):
         return reason
     if reconciliations.tax_mismatch(claim, quote):
@@ -2421,6 +2469,36 @@ def _check_sentence(
         "char_start": passage["char_start"] + start,
         "char_end": passage["char_start"] + end,
     }
+
+
+def _title_words(title: str) -> set[str]:
+    return set(re.findall(r"\w+", title.casefold()))
+
+
+def with_record_names(sentences: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Sentences from several records of one kind ("Finance budget ...", "Legal budget ...")
+    say which record each is about. "Spend stayed within the allocation" next to "spend
+    exceeded the allocation" reads as a contradiction unless both name their record."""
+
+    titles = {
+        s["passage"]["source_id"]: re.sub(r"^\[[^\]]*\]\s*", "", s["passage"]["title"])
+        for s in sentences
+        if "passage" in s
+    }
+    named = []
+    for sentence in sentences:
+        own = titles.get(sentence["passage"]["source_id"]) if "passage" in sentence else None
+        apart: set[str] = set()
+        if own is not None and not sentence.get("calc"):
+            words = _title_words(own)
+            others = [w for t in titles.values() if (w := _title_words(t)) != words]
+            if kin := [w for w in others if len(words & w) > max(len(words), len(w)) / 2]:
+                apart = words.difference(*kin)
+        if apart and not apart & _title_words(sentence["text"]):
+            named.append({**sentence, "text": f"{own}: {sentence['text']}"})
+        else:
+            named.append(sentence)
+    return named
 
 
 def merged_repeats(sentences: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -2756,6 +2834,17 @@ class DocumentAnswerWorkflow(ReportWorkflow):
         relevant = relevance_filter(
             settings.relevance_filter, settings.relevance_min_score, state["question"], passages
         )
+        if self.kind == "documents" and relevant:
+            relevant = [
+                p for p in relevant if evidence.requested_source(state["question"], p["title"])
+            ]
+            if not relevant:
+                terminal = self._abstain(AbstentionCode.NO_SOURCES, "unread_source")
+                terminal["messages"] = (
+                    "I did not read the requested source, so I cannot verify this.",
+                    "لم أقرأ المصدر المطلوب ولا يمكنني التحقق من ذلك.",
+                )
+                return {"terminal": terminal}
         if rerank:
             relevant = [
                 p
@@ -2899,6 +2988,18 @@ class DocumentAnswerWorkflow(ReportWorkflow):
         self._status(state, Step.ANSWER_DRAFTING, "completed", attempt=attempt)
         return {"answer_attempt": attempt, "sentences": sentences, "answer_feedback": []}
 
+    def _similarity(self, state: DocState) -> Callable[[str, list[str]], list[float]] | None:
+        if state.get("inference_mode") == ModelMode.FAKE.value:
+            return None
+
+        def scores(question: str, texts: list[str]) -> list[float]:
+            asked, *found = self.deps.model.embed_text(
+                [question, *texts], cancel=self._token(state)
+            )
+            return [cosine(asked.dense, f.dense) for f in found]
+
+        return scores
+
     def verify(self, state: DocState) -> dict[str, Any]:  # noqa: PLR0915 - one checking pass
         by_id = {p["source_id"]: p for p in state["passages"]}
         feedback: list[str] = []
@@ -2947,6 +3048,23 @@ class DocumentAnswerWorkflow(ReportWorkflow):
                     held.append({**checked, "order": index})
                     continue
                 verified.append({**checked, "order": index})
+        if self.kind == "documents" and (drafts := [*verified, *worked, *held]):
+            try:
+                relevant = addresses_question(
+                    state["question"], drafts, by_id, self._similarity(state)
+                )
+            except InferenceCancelled:
+                raise
+            except ModelError as exc:
+                self._stat(state, "model_errors", f"relevance:{exc.code}")
+                return {
+                    "terminal": self._abstain(
+                        AbstentionCode.VERIFICATION_FAILED, "checker_unavailable"
+                    )
+                }
+            if not relevant:
+                self._stat(state, "rejections", "answer:does not answer the question")
+                return {"terminal": self._abstain(AbstentionCode.NO_SOURCES, "off_topic_answer")}
         if worked:
             self._stat(state, "worked_out", len(worked))
         if held:
@@ -3040,6 +3158,8 @@ class DocumentAnswerWorkflow(ReportWorkflow):
             {k: v for k, v in s.items() if k != "order"}
             for s in sorted([*verified, *worked], key=lambda s: s["order"])
         ]
+        if self.kind == "documents":
+            verified = with_record_names(verified)
         verified = merged_repeats(verified)
         verified = with_window_verdict(state["question"], verified)
         if self.kind == "documents":
@@ -3203,6 +3323,8 @@ class DocumentAnswerWorkflow(ReportWorkflow):
             if mode != "fake"
             else None,
         }
+        if self.kind == "documents":
+            verification["relevance"] = "question_matched"
         if mode == "fake":
             verification["inference_label"] = FAKE_LABEL
         # Sentences with no quote: what the documents checked do not state or confirm.

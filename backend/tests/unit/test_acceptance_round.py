@@ -105,7 +105,7 @@ def test_plurals_and_invoice_wording() -> None:
         "Overdue invoices by customer in 2025, top 10",
     )
     words = overdue.describe()
-    assert words == "the top 10 customers by overdue invoice amount, 2025"
+    assert words == "the top 10 customers by overdue invoice amount, 2025 by invoice issue date"
 
 
 # -- summary checks -------------------------------------------------------------------------

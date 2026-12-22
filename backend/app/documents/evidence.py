@@ -34,6 +34,26 @@ def matches_field(question: str, context: str) -> bool:
     return not requested or any(field.search(context) for field in requested)
 
 
+_UNSPECIFIC = frozenset(
+    [
+        "the",
+        "our",
+        "your",
+        "my",
+        "this",
+        "that",
+        "a",
+        "an",
+        "of",
+        "latest",
+        "last",
+        "current",
+        "new",
+        "company",
+    ]
+)
+
+
 def requested_source(question: str, title: str) -> bool:
     """A named report cannot be replaced by a similar register or a different issue.
 
@@ -42,14 +62,17 @@ def requested_source(question: str, title: str) -> bool:
     """
     named = re.search(
         r"\b(?:according to|(?:stated|reported|listed|shown|published) in|from) "
-        r"the ((?:[\w-]+ ){1,5}?(?:report|register|statement|checklist|handbook))\b",
+        r"(?:the )?((?:[\w-]+ ){0,5}?(?:report|register|statement|checklist|handbook|"
+        r"spreadsheet|workbook|memo|dashboard))\b",
         question,
         re.I,
     )
     if not named:
         return True
     normalized = re.sub(r"[^\w]+", " ", title.casefold())
-    if re.sub(r"[^\w]+", " ", named[1].casefold()) not in normalized:
+    # "our handbook" names no particular one, so any handbook the user can read will do.
+    wanted = set(re.findall(r"\w+", named[1].casefold())) - _UNSPECIFIC
+    if not wanted <= set(normalized.split()):
         return False
     asked = set(re.findall(r"\b(?:q[1-4]|20\d\d)\b", question.casefold()))
     dated = set(re.findall(r"\b(?:q[1-4]|20\d\d)\b", normalized))

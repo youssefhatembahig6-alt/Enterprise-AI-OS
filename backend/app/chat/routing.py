@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Literal
 
 from app.legal.extract import question_clause_kinds
 from app.reporting import snapshot
+from app.reporting.provenance import needs_other_source
 from app.reporting.requirements import OrderRequest, asks_margin, classify_order
 from app.reporting.router import (
     _MONTH_RE,
@@ -306,9 +307,11 @@ def _company_handler(text: str, order: OrderRequest) -> tuple[Handler, str] | No
         # "Our gross margin on X in 2025": a figure the sales data cannot give (no costs);
         # the report says so instead of a document search that finds nothing.
         return "report", "margin_figures"
+    if snapshot.month_extreme(text):
+        return "report", "sales_data_terms"
     if snapshot.TERRITORY.fullmatch(text.strip()):
         return "report", "sales_data_terms"
-    if (snapshot.AGING.search(text) or snapshot.limitation(text)) and not (
+    if (snapshot.receivables(text) or snapshot.limitation(text)) and not (
         _WHY.search(text)
         or _SALES_POLICY.search(text)
         or re.search(r"\b(policy|memo|guide|commentary|document)\b", text, re.I)
@@ -408,6 +411,12 @@ def is_settled(question: str) -> bool:
 
     route = route_chat(question, None)
     if route.reason in ("empty", "greeting", "small_talk", "definition", "fiscal_sales"):
+        return True
+    if route.route == "report" and needs_other_source(question):
+        return True  # keep both sources together through routing
+    if route.reason == "sales_data_terms" and (
+        snapshot.receivables(question) or snapshot.month_extreme(question)
+    ):
         return True
     periods = extract_periods(question)
     if route.route != "report" or len(periods) != 1 or unsupported_reason(question):

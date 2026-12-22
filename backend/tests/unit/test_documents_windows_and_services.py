@@ -205,6 +205,7 @@ def run_verify(question: str, sentences: list[dict[str, Any]], *sources: dict[st
     stub._without_unconfirmed_verdicts = (
         lambda *a: DocumentAnswerWorkflow._without_unconfirmed_verdicts(stub, *a)
     )
+    stub._similarity = lambda state: None
     stub.citation = lambda *a: DocumentAnswerWorkflow.citation(stub, *a)
     stub.citation_fields = lambda *a: {}
     by_id = {s["source_id"]: s for s in sources}
