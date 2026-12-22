@@ -87,6 +87,56 @@ def test_the_plans_of_a_connected_document_do_not_replace_the_parts(
 
 
 @pytest.mark.parametrize(
+    ("question", "over"),
+    [
+        ("Should we open the Riyadh office? We need USD 1,950,000 for construction and USD "
+         "210,000 for equipment.", True),
+        ("Should we open the Riyadh office for USD 1,950,000?", True),
+        ("Should we open the Riyadh office? We need USD 1,200,000 for construction and USD "
+         "210,000 for equipment.", False),
+        ("Should we open the Riyadh office? Construction needs at least USD 1,200,000.", False),
+    ],
+)  # fmt: skip
+def test_the_plans_of_a_connected_document_never_replace_a_supplied_cost(
+    env: Env, riyadh: Any, model: UseModel, question: str, over: bool
+) -> None:
+    model(talkative())
+    brief = riyadh(question, sources=EVERY, web_query=None, approve=None)
+    answer = brief["recommendation"]
+    assert states(brief)["google_docs"] == "complete"
+    assert brief["options"] == [] and answer["preferred_option"] is None
+    assert "Phased plan" not in answer["text"]
+    assert answer["action"] == ("replan" if over else "facts_only")
+    assert ("USD 150,000" in answer["text"]) is over
+    if not over:
+        assert "within" not in answer["text"]
+        assert any("total cost" in m for m in brief["missing"])
+
+
+def test_a_part_of_a_cost_makes_no_option_affordable(
+    env: Env, riyadh: Any, model: UseModel
+) -> None:
+    """The office fits only if its equipment is left out, which the brief must not do."""
+
+    model(talkative())
+    brief = riyadh(
+        "Should we open the Riyadh office or lease a site? Office construction: USD 1,700,000. "
+        "Equipment: USD 210,000. Site lease: USD 1,850,000.",
+        sources=EVERY, web_query=None, approve=None,
+    )  # fmt: skip
+    office, lease = brief["options"]
+    assert (office["name"], lease["name"]) == ("Open the Riyadh office", "Lease a site")
+    assert (office["feasibility"], lease["feasibility"]) == ("unknown", "infeasible")
+    assert brief["recommendation"]["preferred_option"] is None
+    text = brief["recommendation"]["text"]
+    assert "complete cost of “Open the Riyadh office” is not known" in text
+    assert any("complete cost" in m for m in brief["missing"])
+    assert not any("leaves" in c["label"] for c in brief["calculations"])
+    raw = json.dumps(brief)
+    assert "1,910,000" not in raw and "2,120,000" not in raw  # nothing was added up
+
+
+@pytest.mark.parametrize(
     "question",
     [
         "How much did we spend on marketing?",

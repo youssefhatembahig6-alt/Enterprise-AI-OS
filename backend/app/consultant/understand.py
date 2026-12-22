@@ -20,35 +20,12 @@ from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
-from app.consultant import dates, intent
+from app.consultant import amounts, dates, intent
+from app.consultant.amounts import MONEY, parse_money
 from app.consultant.calc import dec
 from app.consultant.schemas import SOURCE_KEYS, ConsultantInput
 
-_SCALE = {"k": Decimal(1000), "thousand": Decimal(1000), "m": Decimal(10**6),
-          "million": Decimal(10**6), "mn": Decimal(10**6), "b": Decimal(10**9),
-          "bn": Decimal(10**9), "billion": Decimal(10**9)}  # fmt: skip
-_CODES = r"USD|EUR|GBP|EGP|SAR|AED|KWD|QAR"
-_SYMBOL = {"$": "USD", "€": "EUR", "£": "GBP"}
-# Currency names after an amount ("600,000 euros"), as an Arabic question reads once it is
-# translated to English. Plain "pounds" is left out: it does not say which pound.
-_NAMED = (
-    ("QAR", r"qatari\s+riyals?"),
-    ("KWD", r"kuwaiti\s+dinars?"),
-    ("AED", r"(?:uae\s+|emirati\s+)?dirhams?"),
-    ("SAR", r"(?:saudi\s+)?riyals?"),
-    ("EGP", r"egyptian\s+pounds?"),
-    ("GBP", r"pounds?\s+sterling"),
-    ("USD", r"(?:us\s+)?dollars?"),
-    ("EUR", r"euros?"),
-)
-_AFTER = _CODES + "|" + "|".join(pattern for _, pattern in _NAMED)
 _NUM = r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?"
-_SCALE_RE = r"(?:\s?(?:k|m|mn|bn|b|thousand|million|billion))?\b"
-MONEY = re.compile(
-    rf"(?:(?P<c1>{_CODES})\s?|(?P<sym>[$€£])\s?)(?P<n1>{_NUM})(?P<s1>{_SCALE_RE})"
-    rf"|(?P<n2>{_NUM})(?P<s2>{_SCALE_RE})\s?(?P<c2>{_AFTER})\b",
-    re.I,
-)
 PERCENT = re.compile(rf"(?P<n>{_NUM})\s?(?:%|percent\b|per cent\b)", re.I)
 _CHANGE = re.compile(
     r"\b(?P<what>[a-z][a-z /-]{2,40}?)\s+(?:costs?\s+)?(?:(?:is|are|were|was)\s+)?"
@@ -86,12 +63,6 @@ TYPES: tuple[tuple[str, re.Pattern[str]], ...] = (
         r"\b(deliver\w*|operation\w*|process|risks?|bottleneck|objectives?|improve)\b", re.I)),
 )  # fmt: skip
 _COMPARE = re.compile(r"\b(compare|versus|vs\.?|what happens if|what if|scenario)\b", re.I)
-_LABELLED = re.compile(
-    rf"(?P<label>[A-Za-z][A-Za-z ()/&-]{{2,60}}?)\s*(?::|=|costs?|would cost|is|at|of)\s*"
-    rf"(?P<money>(?:(?:{_CODES})\s?|[$€£]\s?)(?:{_NUM}){_SCALE_RE}"
-    rf"|(?:{_NUM}){_SCALE_RE}\s?(?:{_AFTER})\b)",
-    re.I,
-)
 _STOP = frozenset(
     (
         "the",
@@ -161,6 +132,7 @@ class Assumption:
     currency: str | None
     origin: str  # "question" or "input"
     change: str | None = None  # "increase" / "decrease" for what-if percentages
+    role: amounts.Role = "cost"  # what an amount of money is for (``amounts``)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -201,6 +173,8 @@ class Frame:
     gaps: tuple[str, ...] = ()  # what it needs that the brief does not calculate yet
     budgeted: bool = True  # commits money: a budget and each option's cost matter
     clear: bool = True  # the rules settled the reading; the model is not needed for it
+    in_words: bool = False  # an amount is written out in words, which is not guessed
+    left_open: bool = False  # the employee says that the costs given are not all of them
 
     @property
     def factual(self) -> bool:
@@ -213,24 +187,6 @@ class Frame:
 
     def changes(self) -> list[Assumption]:
         return [a for a in self.assumptions if a.change is not None]
-
-
-def _number(raw: str) -> Decimal:
-    return dec(raw.replace(",", ""))
-
-
-def parse_money(match: re.Match[str]) -> tuple[Decimal, str]:
-    currency = (match.group("c1") or match.group("c2") or "").upper()
-    if currency and not re.fullmatch(_CODES, currency):
-        currency = next(code for code, pattern in _NAMED if re.fullmatch(pattern, currency, re.I))
-    if not currency and match.group("sym"):
-        currency = _SYMBOL[match.group("sym")]
-    raw = match.group("n1") or match.group("n2")
-    scale = (match.group("s1") or match.group("s2") or "").strip().lower()
-    value = _number(raw) * _SCALE.get(scale, Decimal(1))
-    if value == value.to_integral_value():
-        value = value.quantize(Decimal(1))
-    return value, currency
 
 
 def _count(word: str) -> Decimal:
@@ -246,33 +202,15 @@ def _clean_label(label: str) -> str:
     return " ".join(words)[:80]
 
 
-def _assumptions_from_text(text: str) -> list[tuple[str, Decimal, str, str | None, str | None]]:
-    """(label, value, unit, currency, change) for every figure in the employee's text."""
+def _changes(text: str) -> list[tuple[str, Decimal, str]]:
+    """(what changes, percent, increase or decrease) of every what-if in the text."""
 
-    out: list[tuple[str, Decimal, str, str | None, str | None]] = []
-    used: list[tuple[int, int]] = []
-    for m in _LABELLED.finditer(text):
-        money_match = MONEY.search(m.group("money"))
-        if money_match is None:
-            continue
-        value, currency = parse_money(money_match)
-        label = _clean_label(m.group("label"))
-        if not label or label.lower() in _STOP:
-            label = "amount"
-        out.append((label, value, "money", currency or None, None))
-        used.append(m.span("money"))
-    for m in MONEY.finditer(text):
-        if any(a <= m.start() < b for a, b in used):
-            continue
-        value, currency = parse_money(m)
-        before = text[max(0, m.start() - 40) : m.start()]
-        label = "proposed investment" if _INVEST.search(before) else "amount"
-        out.append((label, value, "money", currency or None, None))
+    out: list[tuple[str, Decimal, str]] = []
     for m in _CHANGE.finditer(text):
         direction = m.group("dir").lower()
         down = any(w in direction for w in ("decreas", "fall", "fell", "drop", "cut", "down"))
         what = _clean_label(m.group("what"))
-        out.append((what, dec(m.group("n")), "percent", None, "decrease" if down else "increase"))
+        out.append((what, dec(m.group("n")), "decrease" if down else "increase"))
     return out
 
 
@@ -352,23 +290,21 @@ def read_frame(
 
     extra = extra or ConsultantInput()
     text = " ".join(question.split())
-    found = _assumptions_from_text(text)
+    given = amounts.read(text)
     assumptions: list[Assumption] = []
-    for label, value, unit, currency, change in found:
-        assumptions.append(
-            Assumption(f"a{len(assumptions) + 1}", label, value, unit, currency, "question", change)
-        )
+
+    def add(label: str, value: Decimal, unit: str, currency: str | None, **more: Any) -> None:
+        aid = f"a{len(assumptions) + 1}"
+        assumptions.append(Assumption(aid, label, value, unit, currency, **more))
+
+    for g in given:
+        if g.currency:
+            add(g.label, g.value, "money", g.currency, origin="question", role=g.role)
+    for label, percent_change, change in _changes(text):
+        add(label, percent_change, "percent", None, origin="question", change=change)
     for item in extra.assumptions:
-        assumptions.append(
-            Assumption(
-                f"a{len(assumptions) + 1}",
-                item.label,
-                item.value,
-                item.unit,
-                item.currency,
-                "input",
-            )
-        )
+        role = amounts.typed_role(item.label) if item.unit == "money" else "cost"
+        add(item.label, item.value, item.unit, item.currency, origin="input", role=role)
     if extra.overrides:
         assumptions = [
             replace(a, value=extra.overrides[a.id]) if a.id in extra.overrides else a
@@ -376,14 +312,24 @@ def read_frame(
         ]
     alternatives = list(extra.alternatives) or intent.read_options(text)
     kind = _type(text)
-    asked = intent.read_intent(
-        text,
-        kind,
-        alternatives,
-        given=len(extra.alternatives),
-        priced=any(a.unit == "money" or a.change is not None for a in assumptions),
-        own=(company,) if company else (),
-    )
+
+    def meaning() -> intent.Intent:
+        return intent.read_intent(
+            text,
+            kind,
+            alternatives,
+            given=len(extra.alternatives),
+            priced=any(a.unit == "money" or a.change is not None for a in assumptions),
+            own=(company,) if company else (),
+        )
+
+    asked = meaning()
+    # A number without a currency is an amount only in a decision, where it is asked about.
+    if asked.operation in intent.DECISIONS and any(not g.currency for g in given):
+        for g in given:
+            if not g.currency:
+                add(g.label, g.value, "money", None, origin="question", role=g.role)
+        asked = meaning()
     percent = None
     if kind == "policy" and (m := PERCENT.search(text)):
         percent = dec(m.group("n").replace(",", ""))
@@ -426,6 +372,8 @@ def read_frame(
         gaps=asked.gaps + (("periods",) if _dates_unread(text, asked) else ()),
         budgeted=asked.budgeted,
         clear=asked.clear,
+        in_words=asked.budgeted and amounts.in_words(text),
+        left_open=asked.budgeted and amounts.left_open(text),
     )
 
 
@@ -555,6 +503,11 @@ def clarification(frame: Frame) -> str | None:
     currencies = {a.currency for a in frame.money_assumptions() if a.currency}
     if any(a.currency is None for a in frame.money_assumptions()) and frame.money_assumptions():
         return "In which currency are the amounts you gave?"
+    if frame.in_words and not frame.factual:
+        return (
+            "Which amounts did you mean? Write each one in figures with its currency, for example "
+            "EUR 250,000."
+        )
     if len(currencies) > 1:
         return (
             "The amounts you gave are in different currencies. Which currency should the "

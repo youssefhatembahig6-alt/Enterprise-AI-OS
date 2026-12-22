@@ -377,11 +377,19 @@ def fits_alone(label: str, budget_kind: str, amount: str) -> Pair:
     )
 
 
-def parts_of_one(labels: list[str]) -> Pair:
-    """Costs given for one step: not options, and not a total."""
+def parts_of_one(labels: list[str], given: int) -> Pair:
+    """Costs given for one step: not options, and not a total. ``labels``: the names of
+    those that have one; ``given``: how many there are."""
 
+    if len(labels) < given or not labels:
+        return (
+            "The amounts given are not shown to be the whole cost of this step, and they were not "
+            "added together, so the total cost was not checked against a budget.",
+            "لا يتبين أن المبالغ المذكورة هي التكلفة الكاملة لهذه الخطوة، ولم تُجمع معًا، لذلك لم "
+            "تُقارن التكلفة الإجمالية بأي ميزانية.",
+        )
     names, names_ar = _join([en(n) for n in labels], "en"), _join([f"«{n}»" for n in labels], "ar")
-    if len(labels) == 1:
+    if given == 1:
         return (
             f"{names} is only one cost of this step, not an option. The total cost is not known, "
             "so it was not checked against a budget.",
@@ -393,6 +401,68 @@ def parts_of_one(labels: list[str]) -> Pair:
         "total cost was not checked against a budget.",
         f"{names_ar} تكاليف لهذه الخطوة نفسها وليست خيارات. لم تُجمع معًا، لذلك لم تُقارن التكلفة "
         "الإجمالية بأي ميزانية.",
+    )
+
+
+# -- options whose cost is not known to be complete ----------------------------------------------
+
+
+def option_fits(option: str, budget_kind: str) -> Pair:
+    limit, limit_ar = BUDGET_LABELS[budget_kind]
+    return (f"{en(option)} fits {limit}.", f"«{option}» يقع ضمن {limit_ar}.")
+
+
+def option_over(option: str, budget_kind: str, amount: str) -> Pair:
+    limit, limit_ar = BUDGET_LABELS[budget_kind]
+    return (
+        f"{en(option)} is over {limit} by {amount}.",
+        f"«{option}» يتجاوز {limit_ar} بمقدار {amount}.",
+    )
+
+
+def cost_not_complete(options: list[str]) -> Pair:
+    names, names_ar = (
+        _join([en(o) for o in options], "en"),
+        _join([f"«{o}»" for o in options], "ar"),
+    )
+    one = len(options) == 1
+    return (
+        f"The complete cost of {names} is not known, so {'it was' if one else 'they were'} not "
+        "checked against the budget and no option is preferred. Get the complete cost of each "
+        "option before choosing.",
+        f"التكلفة الكاملة لـ{names_ar} غير معروفة، لذلك لم تُقارن بالميزانية ولم يُفضَّل أي خيار. "
+        "احصل على التكلفة الكاملة لكل خيار قبل الاختيار.",
+    )
+
+
+def not_complete(parts: list[str], loose: list[str], *, over: bool) -> Pair:
+    """Why an option's cost is not taken as its whole cost. ``parts``: the costs given for
+    it; ``loose``: costs that may or may not belong to it."""
+
+    if parts:
+        names, names_ar = (
+            _join([en(n) for n in parts], "en"),
+            _join([f"«{n}»" for n in parts], "ar"),
+        )
+        why = f"{names} {'is' if len(parts) == 1 else 'are'} not shown to be its complete cost"
+        why_ar = f"لا يتبين أن {names_ar} هي تكلفته الكاملة"
+    elif loose:
+        names, names_ar = (
+            _join([en(n) for n in loose], "en"),
+            _join([f"«{n}»" for n in loose], "ar"),
+        )
+        why = (
+            f"It is not clear whether {names} {'is' if len(loose) == 1 else 'are'} part of its cost"
+        )
+        why_ar = f"ليس واضحًا ما إذا كانت {names_ar} جزءًا من تكلفته"
+    else:
+        why = "It is not clear whether the other amounts given are part of its cost"
+        why_ar = "ليس واضحًا ما إذا كانت المبالغ الأخرى المذكورة جزءًا من تكلفته"
+    if over:
+        return (f"{why}; the rest can only add to it.", f"{why_ar}؛ وأي تكلفة أخرى تزيده فقط.")
+    return (
+        f"{why}, so it was not checked against the budget. Nothing was added up.",
+        f"{why_ar}، لذلك لم تتم مقارنته بالميزانية. لم يُجمع أي شيء.",
     )
 
 
@@ -774,6 +844,10 @@ def missing(key: str, **p: str) -> tuple[str, str]:
             "أي ميزانية معتمدة تنطبق (الوثائق تذكر أرقامًا مختلفة)",
         ),
         "option_cost": (f"the cost (or saving) of “{n}”", f"تكلفة {name(n)} (أو ما توفره)"),
+        "whole_cost": (
+            f"the complete cost of “{n}” (the amounts given are not shown to cover all of it)",
+            f"التكلفة الكاملة لـ{name(n)} (لا يتبين أن المبالغ المذكورة تغطيها كلها)",
+        ),
         "options": (
             "the options being considered and the cost of each",
             "الخيارات المطروحة وتكلفة كل منها",

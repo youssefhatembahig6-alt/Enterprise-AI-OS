@@ -7,9 +7,11 @@ information), the option preferred and the evidence basis of that preference. Th
 never sets any of these; it may only explain them (``judge``), and every sentence that
 carries the decision is rendered from these typed values (``render``).
 
-Feasibility has three states. An option is ``feasible`` or ``infeasible`` only when its
-cost and the binding budget are both known in one currency; otherwise it is ``unknown``,
-and an unknown option is never preferred.
+Feasibility has three states. An option is ``feasible`` only when its whole cost and the
+binding budget are both known in one currency. It is ``infeasible`` when its cost, or a part
+of its cost, is over that budget: more parts never make it cheaper. Otherwise it is
+``unknown``. An unknown option is never preferred, and neither is the only one that fits
+while the employee's cost of another is incomplete.
 
 The binding budget is the official one found in the documents. When documents disagree,
 an approved figure beats a proposed one and a later effective date beats an earlier one;
@@ -27,10 +29,10 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Literal
 
+from app.consultant import amounts, calc, render
 from app.consultant import authority as auth
-from app.consultant import calc, render
 from app.consultant.evidence import Conflict, Item, effective_day
-from app.consultant.intent import distinct
+from app.consultant.intent import distinct, main_question
 from app.consultant.understand import Assumption, Frame
 from app.consultant.words import bare, cue, plain
 
@@ -48,6 +50,11 @@ Action = Literal[
 ]
 _STOP = frozenset(
     "the a an of to with and or our we project option plan cost costs".split()  # noqa: SIM905
+)
+# Small words that say nothing of what a cost is for.
+_SMALL = _STOP | frozenset(
+    "in on for at by is are be it its as this that from into now then will would also only "  # noqa: SIM905
+    "about up في من علي عن الي مع هذا هذه".split()
 )
 _DEFER = re.compile(r"\b(postpone|delay|defer|wait|pause|keep|status quo|do nothing|hold)\w*", re.I)
 _RISK = re.compile(
@@ -98,6 +105,8 @@ class OptionDraft:
     reason_calc: str | None = None  # the variance calculation behind the feasibility
     preferred: bool = False
     defer: bool = False
+    complete: bool = True  # its cost is known to be the whole one, or none was given
+    least: calc.Input | None = None  # an amount certainly spent on it, when it is not
     tradeoffs: list[Stmt] = field(default_factory=list)
 
     @property
@@ -438,37 +447,6 @@ def _tier_for(items: list[Item], percent: Decimal, multi_year: bool) -> tuple[It
 
 # -- options --------------------------------------------------------------------------------
 
-# "Cost per account executive per year": a rate, never an option of its own.
-_RATE = re.compile(
-    r"\b(?:per|each|apiece|annual|monthly|yearly|hourly|salary|wage|rate|unit (?:cost|price))\b",
-    re.I,
-)
-
-
-# A part of what one step costs ("equipment", "تكلفة البناء"), whatever the step is.
-_PART = cue(
-    r"construction|building|equipment|machin\w+|labou?r|materials?|furnitur\w+|fit[- ]?out|"
-    r"fitting|racking|licen[cs]\w+|permits?|training|install\w*|shipping|transport\w*|freight|"
-    r"salar\w+|wages?|payroll|staff\w*|recruit\w*|marketing|advertis\w+|rent|utilities|power|"
-    r"insurance|tax(?:es)?|customs|duties|maintenance|consult\w+|legal|contingency|software|"
-    r"hardware|land|design|fees?|deposits?|security|set-?up|commissions?|phase \w+|stage \w+",
-    "بناء", "انشاء", "انشاءات", "معدات", "اجهزه", "عماله", "مواد", "اثاث", "تجهيز", "تجهيزات",
-    "تراخيص", "تصاريح", "تدريب", "تركيب", "شحن", "نقل", "رواتب", "اجور", "تسويق", "ايجار",
-    "تامين", "ضرائب", "جمارك", "صيانه", "استشارات", "برمجيات", "ارض", "تصميم", "رسوم",
-)  # fmt: skip
-# Money a decision brings in, or that pays for it: never what it costs.
-_NOT_A_COST = cue(
-    r"revenues?|sales|income|turnover|profits?|margins?|benefits?|savings?|returns?|earnings|"
-    r"gains?|loans?|grants?|funding|financing|subsid(?:y|ies)|cash|limit|cap|threshold",
-    "ايراد", "ايرادات", "مبيعات", "دخل", "ربح", "ارباح", "عائد", "عوائد", "وفورات", "توفير",
-    "قرض", "منحه", "تمويل", "حد",
-)  # fmt: skip
-_COST_WORD = cue(
-    r"it|this|that|these|will|would|should|may|might|which|costs?|expenses?|price|total|overall|whole|full|complete|all-in|estimated|expected|"
-    r"investment|spend(?:ing)?|amount|value|project|the|of|for|and",
-    "تكلفه", "تكاليف", "كلفه", "اجمالي", "اجماليه", "كامله", "سعر", "قيمه", "مشروع",
-)  # fmt: skip
-_ALL_OF_IT = cue(r"total|overall|whole|all-in|full cost", "اجمالي", "اجماليه", "كامله")
 # Two versions of one thing: "Full plan" and "Phased plan", "Option A" and "Option B".
 _VERSION = cue(
     r"full|phased|staged|gradual|partial|complete|current|planned|original|reduced|limited|"
@@ -478,81 +456,207 @@ _VERSION = cue(
     "كامل", "كامله", "مرحلي", "مرحليه", "تدريجي", "تدريجيه", "جزئي", "جزئيه", "صغير", "كبير",
     "صغيره", "كبيره",
 )  # fmt: skip
+# What holds a whole choice: "Phased plan", "Option A", "the second offer".
+_CONTAINER = cue(
+    r"plans?|options?|alternatives?|scenarios?|proposals?|offers?|quotes?|quotations?|bids?|"
+    r"approach|choice|versions?|programmes?|programs?|projects?|initiative|expansion|"
+    r"roll-?out|launch|new|one",
+    "خطه", "خيار", "بديل", "عرض", "مقترح", "نسخه", "توسع", "جديد", "جديده",
+)  # fmt: skip
+
+
+# -- which cost belongs to what, and whether it is all of it -------------------------------------
+
+
+def _supplied(frame: Frame) -> list[Assumption]:
+    """Every cost the employee gave, however it was worded, and every amount whose purpose
+    they did not say. A budget, revenue or a loan is none of these (``amounts``)."""
+
+    return [a for a in frame.money_assumptions() if a.role != "other"]
+
+
+def _rate(a: Assumption) -> bool:
+    return bool(amounts.RATE.search(a.label))
 
 
 def _priced(frame: Frame) -> list[Assumption]:
-    return [
-        a
-        for a in frame.money_assumptions()
-        if "budget" not in a.label.lower()
-        and a.label not in ("proposed investment", "amount")
-        and not _RATE.search(a.label)
-        and not _NOT_A_COST.search(plain(a.label))
-    ]
+    """The supplied costs that are said to be costs, each paid once."""
+
+    return [a for a in _supplied(frame) if a.role != "unclear" and not _rate(a)]
 
 
 def _named_cost(label: str) -> bool:
     """Whether a label names something besides being a cost ("It will", "Total cost")."""
 
-    return bool(_COST_WORD.sub(" ", plain(label)).split())
+    return bool(amounts.COST_WORD.sub(" ", plain(label)).split())
+
+
+# The joining words that end what a step or an option is about ("open the depot, given ...").
+_BESIDE = re.compile(
+    r"[,،;:?؟(]|\b(?:with|including|given|despite|for|because|after|before|using|if|when|while|"
+    r"at|in order|so)\b|(?<!\w)(?:مع|بسبب|بعد|قبل|اذا)(?!\w)",
+    re.I,
+)
+_WE = re.compile(
+    r"^.*?\b(?:should|can|could|shall|would|will|must|may|do|if)\s+(?:we|i|they|it|the company)\s+|"
+    r"^\s*هل\s+",
+    re.I,
+)
+_BOTH = re.compile(r"\s+(?:and|plus|&)\s+|\s+و(?=\w{3})", re.I)
+_TOKEN = re.compile(r"[^\W_]{2,}|\d")
+_ENDING = re.compile(r"(?<=\w{3})(?:ings?|ed|es|s|e|ment|al|\u0627)$")
+# Two words for one thing to do, so that "Building" is the cost of "build a depot".
+_SAME = (
+    frozenset(("construction", "building", "build")), frozenset(("rent", "rental", "lease")),
+    frozenset(("staff", "recruitment", "recruiting", "hire", "salaries")),
+    frozenset(("بناء", "نبني", "انشاء")), frozenset(("ايجار", "نستاجر", "استئجار")),
+)  # fmt: skip
+
+
+_LETTERED = re.compile(r"\b(option|plan|scenario|alternative|offer|proposal|version) (\w)\b")
+
+
+def _low(text: str) -> str:
+    """``plain``, with "IT" kept apart from the pronoun and "plan A" from the article."""
+
+    return _LETTERED.sub(r"\1 \2\2\2", plain(re.sub(r"\bIT\b", "computers", text)))
+
+
+def _tokens(text: str) -> set[str]:
+    return {bare(w) for w in _TOKEN.findall(_low(text))} - _SMALL
+
+
+def _about(label: str) -> str:
+    """What a cost is for, without the words that only say it is a cost."""
+
+    return amounts.COST_WORD.sub(" ", _low(label))
+
+
+def _same_word(a: str, b: str) -> bool:
+    if a == b or (len(a) > 4 and a[:5] == b[:5]) or _ENDING.sub("", a) == _ENDING.sub("", b):
+        return True
+    return any({_ENDING.sub("", w) for w in group} >= {_ENDING.sub("", a), _ENDING.sub("", b)}
+               for group in _SAME)  # fmt: skip
+
+
+def _shared(label: str, name: str) -> set[str]:
+    """The words of ``label`` that ``name`` holds too."""
+
+    held = _tokens(name)
+    return {w for w in _tokens(_about(label)) if any(_same_word(w, h) for h in held)}
+
+
+def _is_part(label: str, whole: str) -> bool:
+    """Whether a cost is named after a part ("depot construction") of what ``whole`` is
+    about. "Equipment" is no part when the equipment itself is what would be bought."""
+
+    about = _tokens(_BESIDE.split(_WE.sub("", whole).strip())[0])
+    parts = [w for m in amounts.PART.finditer(_low(label)) for w in _tokens(m.group(0))]
+    return any(not any(_same_word(p, w) for w in about) for p in parts)
+
+
+def _names_all_of(label: str, whole: str) -> bool:
+    """Whether a cost is named after all of ``whole`` (an option or the step): a name that
+    adds nothing of its own, or a total. "Depot walls" adds something, so it does not show
+    that it is the cost of opening the depot."""
+
+    if _is_part(label, whole):
+        return False
+    own = _tokens(_CONTAINER.sub(" ", _VERSION.sub(" ", _about(label))))
+    held = _tokens(whole)
+    if any(not any(_same_word(w, h) for h in held) for w in own):
+        return False
+    if amounts.ALL_OF_IT.search(plain(label)) or not own:
+        return True
+    # "Depot" is not all of "open the depot and hire a team".
+    steps = _BOTH.split(_BESIDE.split(_WE.sub("", whole).strip())[0])
+    return all(_shared(label, step) for step in steps if _tokens(step))
 
 
 def _labelled_options(frame: Frame) -> list[str]:
     """The labels of the priced assumptions that are themselves the options, when neither
     the question nor the input names any. That needs a choice: the question asks which one
-    to take, or the labels are versions of one plan. The costs of one step ("construction",
-    "equipment") are never options, whatever they add up to."""
+    to take, or the labels are versions of what the question is about. The costs of one step
+    ("construction", "small vans" and "large vans") are never options, whatever they add up
+    to."""
 
-    labels = [a.label for a in _priced(frame) if not _NEGATED_OPTION.search(a.label)]
-    whole = [n for n in labels if not _PART.search(plain(n)) and _named_cost(n)]
+    labels = [a.label for a in _priced(frame) if a.role == "cost" and not _negated(a.label)]
+    whole = [n for n in labels if not amounts.PART.search(plain(n)) and _named_cost(n)]
     if frame.operation == "choice":
         return distinct(whole)
     versions: dict[str, list[str]] = {}
     for name in whole:
         low = plain(name)
-        if _VERSION.search(low):
+        if _VERSION.search(low) and _names_all_of(name, main_question(frame.question)):
             versions.setdefault(" ".join(_VERSION.sub(" ", low).split()), []).append(name)
     same = max(versions.values(), key=len, default=[])
     return same if len({plain(n) for n in same}) >= 2 else []
 
 
-def _step_costs(frame: Frame, options: list[str]) -> list[tuple[str, calc.Input, bool]]:
-    """(label, cost, whether it is the whole cost) of a single step: what the employee gave
-    when there is nothing to choose between. A cost is the whole one when it is called the
-    total, or when it is the only one and carries no name but the step's own."""
+@dataclass
+class _StepCost:
+    """One amount given for a single step."""
+
+    label: str
+    cost: calc.Input
+    whole: bool  # it is shown to be the whole cost of the step
+    known: bool  # it is said to be a cost, paid once: it can be over a budget
+
+
+def _step_costs(frame: Frame, options: list[str]) -> list[_StepCost]:
+    """What the employee gave when there is nothing to choose between. A cost is the whole
+    one when it is called the total, or when it is the only one and is named after nothing
+    but the step."""
 
     if options:
         return []
-    priced = _priced(frame)
-    step = _words(frame.objective)
+    given = _supplied(frame)
+    step = main_question(frame.question)
     out = []
-    for a in priced:
-        label = plain(a.label)
-        own = _words(_COST_WORD.sub(" ", label)) <= step and not _PART.search(label)
-        whole = own and (len(priced) == 1 or bool(_ALL_OF_IT.search(label)))
-        out.append((a.label, _input(a), whole))
+    for a in given:
+        known = a.role != "unclear" and not _rate(a)
+        own = known and a.role == "cost" and _names_all_of(a.label, step)
+        whole = own and (len(given) == 1 or bool(amounts.ALL_OF_IT.search(plain(a.label))))
+        whole = whole and not frame.left_open
+        out.append(_StepCost(a.label, _input(a), whole, known))
     return out
 
 
-def _cost_inputs(frame: Frame, names: list[str]) -> dict[str, calc.Input]:
-    """Attach each costed assumption to the alternative it names. A word shared by several
-    assumption labels ("expansion") counts less than one only this label has ("phased"),
-    and each alternative takes at most one cost. A label with no word in common is read by
-    its plain meaning ("Full plan" -> "proceed as planned"). A figure that names no
-    alternative stays the employee's figure; it never becomes one (``_labelled_options``).
-    An alternative whose cost is given in parts has no whole cost."""
+@dataclass
+class _OptionCost:
+    """What was given for one option."""
 
-    priced = _priced(frame)
+    value: calc.Input | None = None  # the figure named after the option itself
+    whole: bool = False  # it is shown to be the option's whole cost
+    least: calc.Input | None = None  # the largest amount that is certainly spent on it
+    parts: tuple[str, ...] = ()  # those not shown to be its whole cost
+
+
+@dataclass
+class _Given:
+    """The employee's costs, by the option each one is about."""
+
+    options: dict[str, _OptionCost] = field(default_factory=dict)
+    loose: tuple[str, ...] = ()  # costs no single option can be told from
+    rates: tuple[str, ...] = ()  # the same, for amounts paid per month, per hire ...
+    open: bool = False  # the employee says that something is not in the costs given
+
+
+def _placed(priced: list[Assumption], names: list[str]) -> dict[str, str]:
+    """Which alternative each costed assumption names, at most one each way. A word shared by
+    several labels ("expansion") counts less than one only this label has ("phased"). A label
+    with no word in common is read by its plain meaning ("Full plan" -> "proceed as
+    planned"). A figure that names no alternative stays the employee's figure; it never
+    becomes one (``_labelled_options``)."""
+
     seen: dict[str, int] = {}
     for a in priced:
-        for w in _words(a.label):
+        for w in _tokens(_about(a.label)):
             seen[w] = seen.get(w, 0) + 1
     pairs = []
     for a in priced:
         for name in names:
-            common = _words(a.label) & _words(name)
-            score = sum(1 / seen[w] for w in common)
-            if score:
+            if score := sum(1 / seen[w] for w in _shared(a.label, name)):
                 pairs.append((score, a.id, name))
     pairs.sort(key=lambda p: -p[0])
     taken = {a.id: n for a in priced for n in names if plain(a.label) == plain(n)}
@@ -563,7 +667,7 @@ def _cost_inputs(frame: Frame, names: list[str]) -> dict[str, calc.Input]:
         taken[aid] = name
         used.add(name)
     for a in priced:
-        if a.id in taken or _NEGATED_OPTION.search(a.label):
+        if a.id in taken or _negated(a.label):
             continue
         meaning = _concepts(a.label)
         same = [
@@ -574,12 +678,49 @@ def _cost_inputs(frame: Frame, names: list[str]) -> dict[str, calc.Input]:
         if len(same) == 1:
             taken[a.id] = same[0]
             used.add(same[0])
-    costs = {taken[a.id]: _input(a) for a in priced if a.id in taken}
-    for a in priced:
-        about = [n for n in names if _words(a.label) & _words(n)]
-        if a.id not in taken and len(about) == 1 and _PART.search(plain(a.label)):
-            costs.pop(about[0], None)  # "depot construction" and "depot equipment"
-    return costs
+    return taken
+
+
+def _given_costs(frame: Frame, names: list[str]) -> _Given:
+    """What the employee's own amounts show about the cost of each alternative.
+
+    An amount is the whole cost of an alternative only when it is called its total, or when
+    it is the one amount given for it, is named after nothing but the alternative, and no
+    other cost was given that may come on top. Nothing is added up: what is not shown to be
+    whole stays unknown, and is asked for."""
+
+    supplied = _supplied(frame)
+    priced = _priced(frame)
+    taken = _placed(priced, names)
+    rows: dict[str, list[Assumption]] = {}
+    loose: list[str] = []
+    rates: list[str] = []
+    for a in supplied:
+        about = [n for n in names if _shared(a.label, n)]
+        name = taken.get(a.id) or (about[0] if len(about) == 1 and a.role != "unclear" else None)
+        if name is not None:
+            rows.setdefault(name, []).append(a)
+        elif not (about and _negated(a.label)):
+            (rates if _rate(a) else loose).append(a.label)
+    out = _Given(loose=tuple(loose), rates=tuple(rates), open=frame.left_open and bool(supplied))
+    for name, given in rows.items():
+        named = [
+            a for a in given if a.role == "cost" and not _rate(a) and _names_all_of(a.label, name)
+        ]
+        totals = [a for a in named if amounts.ALL_OF_IT.search(plain(a.label))]
+        alone = len(given) == 1 and not loose and not rates
+        one = totals if len(totals) == 1 else named if len(named) == 1 else []
+        spent = [_input(a) for a in given if not _rate(a)]
+        whole = (len(totals) == 1 or (len(one) == 1 and alone)) and not frame.left_open
+        more = loose or rates or frame.left_open
+        unsure = [a for a in given if a not in named] or ([] if more else given)
+        out.options[name] = _OptionCost(
+            value=_input(one[0]) if one else None,
+            whole=whole,
+            least=max(spent, key=lambda i: i.value, default=None),
+            parts=() if whole else tuple(a.label for a in unsure),
+        )
+    return out
 
 
 # Plain words that name the same kind of option in a question and in a cost table.
@@ -595,6 +736,13 @@ _CONCEPTS = {
 _NEGATED_OPTION = re.compile(
     r"\b(?:without|not|no|never|avoid\w*|instead of|rather than|non|بدون|دون|لا|غير)\b", re.I
 )
+
+
+def _negated(label: str) -> bool:
+    """A cost of not doing something ("Without the expansion"). "Depot without equipment" is
+    a cost of the depot, and not all of it."""
+
+    return bool(_NEGATED_OPTION.match(label.strip()))
 
 
 def _concepts(text: str) -> set[str]:
@@ -718,11 +866,31 @@ _WORD = re.compile(r"[^\W\d_]{2,}")
 def _compared(labels: list[str]) -> list[str]:
     """The labels of a cost table that name something to choose."""
 
-    return [n for n in labels if _WORD.search(_NOT_AN_OPTION.sub(" ", plain(n)))]
+    return [
+        n
+        for n in labels
+        if _WORD.search(_NOT_AN_OPTION.sub(" ", plain(n))) and not amounts.PART.search(plain(n))
+    ]
+
+
+@dataclass
+class _StepDraft(OptionDraft):
+    """One amount given for a single step, checked like a cost and never an option."""
+
+    whole: bool = False
+    known: bool = True
+
+    @property
+    def title(self) -> str:
+        """Its name, or the amount itself when the employee gave it none."""
+
+        if _named_cost(self.name) or self.cost is None:
+            return self.name
+        return self.cost.money()
 
 
 def _step_answer(
-    parts: list[OptionDraft], whole: set[str], choice: BudgetChoice, calcs: list[calc.Calculation]
+    parts: list[_StepDraft], choice: BudgetChoice, calcs: list[calc.Calculation]
 ) -> tuple[Action, tuple[render.Pair, ...], tuple[str, ...]]:
     """What the costs of one step show about it: over the budget, within it, or not known
     because only parts were given. Nothing is preferred, since nothing is compared."""
@@ -732,25 +900,87 @@ def _step_answer(
             and p.reason_calc]  # fmt: skip
     fits = [(p, results[p.reason_calc]) for p in parts if p.feasibility == "feasible"
             and p.reason_calc]  # fmt: skip
+    # A total settles it; a part beside it adds nothing.
+    over = [(p, c) for p, c in over if p.whole] or over
+    in_parts = render.parts_of_one([p.name for p in parts if _named_cost(p.name)], len(parts))
     leads: tuple[render.Pair, ...]
     if choice.kind is None:
-        leads = () if whole else (render.parts_of_one([p.name for p in parts]),)
+        leads = () if any(p.whole for p in parts) else (in_parts,)
         return "unbudgeted", (*leads, render.no_limit(choice.conflict)), ()
+
+    def step(p: _StepDraft) -> str:
+        return "" if p.whole and not _named_cost(p.name) else p.title
+
     if over:
-        leads = tuple(
-            render.over_alone(
-                p.name if _named_cost(p.name) else "", choice.kind, c.shown(), p.name in whole
-            )
-            for p, c in over
-        )
+        leads = tuple(render.over_alone(step(p), choice.kind, c.shown(), p.whole) for p, c in over)
         return "replan", leads, tuple(c.id for _, c in over)
     if fits:
-        leads = tuple(
-            render.fits_alone(p.name if _named_cost(p.name) else "", choice.kind, c.shown())
-            for p, c in fits
-        )
+        leads = tuple(render.fits_alone(step(p), choice.kind, c.shown()) for p, c in fits)
         return "facts_only", leads, tuple(c.id for _, c in fits)
-    return "facts_only", (render.parts_of_one([p.name for p in parts]),), ()
+    return "facts_only", (in_parts,), ()
+
+
+def _option(name: str, cost: calc.Input | None, given: _Given) -> OptionDraft:
+    """An option with its cost. A cost that no option can be told from may come on top of
+    any of them, so then only a total is complete; a rate is background to the whole plans a
+    document costs, and not to the employee's own figures."""
+
+    own = given.options.get(name)
+    option = OptionDraft(name, cost, defer=bool(_DEFER.search(name)))
+    if own is not None:
+        option.complete, option.least = own.whole, own.least
+    elif given.loose or given.open:
+        option.complete, option.least = False, cost
+    return option
+
+
+def _check_incomplete(
+    option: OptionDraft, given: _Given, budget: calc.Input | None, calcs: list[calc.Calculation]
+) -> None:
+    """An option whose cost is not known to be complete. It is over the budget when what is
+    certainly spent on it already is; it is never shown to fit."""
+
+    own = given.options.get(option.name)
+    labels = [n for n in (own.parts if own else ()) if _named_cost(n)]
+    loose = [n for n in (*given.loose, *(given.rates if own else ())) if _named_cost(n)]
+    if option.least is not None and budget is not None:
+        try:
+            v = calc.variance(f"k{len(calcs) + 1}", option.least, budget)
+        except calc.CurrencyMismatch:
+            v = None
+        if v is not None and v.kind == "budget_variance":
+            calcs.append(v)
+            option.cost, option.feasibility = option.least, "infeasible"
+            option.reason, option.reason_calc = v.label, v.id
+            option.tradeoffs.append(
+                Stmt(v.label, "calculated", list(v.refs), [v.id], ar=render.calc_ar(v))
+            )
+    pair = render.not_complete(labels, loose, over=option.feasibility == "infeasible")
+    option.tradeoffs.append(_stmt(pair, "rule_judgment"))
+
+
+def _incomplete_answer(
+    fits: list[OptionDraft],
+    over: list[OptionDraft],
+    incomplete: list[OptionDraft],
+    choice: BudgetChoice,
+    calcs: list[calc.Calculation],
+) -> tuple[tuple[render.Pair, ...], tuple[str, ...]]:
+    """What is known when the cost of some options is not complete: no preference, not even
+    for the only one shown to fit, because another may cost less."""
+
+    results = {c.id: c for c in calcs}
+    leads = []
+    if choice.kind is not None:
+        leads += [render.option_fits(o.name, choice.kind) for o in fits]
+        leads += [
+            render.option_over(o.name, choice.kind, results[o.reason_calc].shown())
+            for o in over
+            if o.reason_calc
+        ]
+    leads.append(render.cost_not_complete([o.name for o in incomplete]))
+    basis = tuple(o.reason_calc for o in (*fits, *over) if o.reason_calc)
+    return tuple(leads), basis if choice.kind is not None else ()
 
 
 def decide(  # noqa: PLR0915 - one pass over the decision rules
@@ -792,20 +1022,22 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
 
     # -- options, costs and the budget --------------------------------------------------------
     names = list(frame.alternatives) or _labelled_options(frame)
-    costs = _cost_inputs(frame, names)
+    given = _given_costs(frame, names)
+    costs = {n: c.value for n, c in given.options.items()}
     if estimates and frame.budgeted:
+        # What the employee gave for an option is never replaced by a document's figure.
         found, more = _estimate_costs([n for n in names if n not in costs], estimates)
-        more = [m for m in more if m not in names]
-        # The plans of a document are compared only when the question leaves the cost open: a
-        # step that comes with its own costs is checked on those.
-        if names or (len(_compared(more)) >= 2 and not _step_costs(frame, names)):
-            costs.update(found)
-            names += _compared(more)
-    options = [OptionDraft(n, costs.get(n), defer=bool(_DEFER.search(n))) for n in names]
+        costs.update({n: e for n, e in found.items() if n in names and not _is_part(e.label, n)})
+        # The plans of a document become options only when the question leaves the cost open:
+        # a decision that comes with costs of its own is checked on those.
+        plans = _compared([m for m in more if m not in names])
+        if not _supplied(frame) and (names or len(plans) >= 2):
+            costs.update({n: found[n] for n in plans})
+            names += plans
+    options = [_option(n, costs.get(n), given) for n in names]
     # A single step's own costs are checked against the budget, never against each other.
     step = _step_costs(frame, names)
-    whole = {label for label, _, all_of_it in step if all_of_it}
-    parts = [OptionDraft(label, cost) for label, cost, _ in step]
+    parts = [_StepDraft(c.label, c.cost, whole=c.whole, known=c.known) for c in step]
 
     choice = choose_budget(frame, items, today) if frame.budgeted else BudgetChoice()
     notes += choice.notes
@@ -847,9 +1079,19 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
                 f"{option.name} (changed)", what_if.result, "money", option.cost.currency,
                 what_if.id,
             )  # fmt: skip
+            option.least = option.cost
 
     # -- hard constraints first: three-state feasibility -------------------------------------
     for option in options:
+        if not option.complete:
+            _check_incomplete(option, given, budget if choice.kind else None, calcs)
+            if option.feasibility == "infeasible" and choice.kind and option.reason_calc:
+                over_by = next(c for c in calcs if c.id == option.reason_calc)
+                pair = render.over_counter(option.name, choice.kind, over_by.shown())
+                counter.append(_stmt(pair, "calculated", list(over_by.refs), [over_by.id]))
+            elif frame.budgeted:
+                missing.add("whole_cost", name=option.name)
+            continue
         if option.cost is None and not frame.budgeted:
             # A word every option has ("agreement") does not show evidence on this one.
             own = _words(option.name) - {
@@ -901,7 +1143,7 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
                 )
             )
     for part in parts:
-        if part.cost is None or budget is None or choice.kind is None:
+        if part.cost is None or budget is None or choice.kind is None or not part.known:
             continue
         try:
             v = calc.variance(cid(), part.cost, budget)
@@ -909,21 +1151,23 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
             notes.append("currency_mismatch")
             continue
         over = v.kind == "budget_variance"
-        if not (over or part.name in whole):
+        if not (over or part.whole):
             continue  # what one part leaves of the budget says nothing about the step
         calcs.append(v)
         part.feasibility = "infeasible" if over else "feasible"
         part.reason_calc = v.id
         if over:
-            pair = render.over_counter(part.name, choice.kind, v.shown())
+            pair = render.over_counter(part.title, choice.kind, v.shown())
             counter.append(_stmt(pair, "calculated", list(v.refs), [v.id]))
         else:
-            pair = render.headroom(part.name, choice.kind, v.shown())
+            pair = render.headroom(part.title, choice.kind, v.shown())
             reconsider.append(_stmt(pair, "calculated", list(v.refs), [v.id]))
     costed = [o for o in options if o.cost is not None]
-    if len(costed) >= 2:
-        dearest = max(costed, key=lambda o: o.cost.value if o.cost else Decimal(0))
-        for option in costed:
+    # What one option saves compared with another takes the whole cost of both.
+    full = [o for o in costed if o.complete]
+    if len(full) >= 2:
+        dearest = max(full, key=lambda o: o.cost.value if o.cost else Decimal(0))
+        for option in full:
             if option is dearest or option.cost is None or dearest.cost is None:
                 continue
             try:
@@ -936,6 +1180,8 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
             try:
                 s = calc.variance(cid(), option.cost, hypothetical)
             except calc.CurrencyMismatch:
+                continue
+            if not option.complete and s.kind != "budget_variance":
                 continue
             s = calc.Calculation(**{**s.__dict__, "notes": (*s.notes, "scenario")})
             calcs.append(s)
@@ -999,7 +1245,7 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
             if budget is None:
                 missing.add("which_budget" if choice.conflict else "budget")
         elif need == "cost of each option":
-            if not options and not whole:
+            if not options and not any(p.whole for p in parts):
                 missing.add(
                     "options"
                     if frame.operation == "choice"
@@ -1008,7 +1254,7 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
                     else "step_cost"
                 )
             for o in options:
-                if o.cost is None:
+                if o.cost is None and o.complete:
                     missing.add("option_cost", name=o.name)
         elif need == "costed alternatives":
             continue
@@ -1026,7 +1272,8 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
                 missing.add("sales")
         elif need in ("expected revenue", "total costs", "market demand", "available budget"):
             key = need.split()[-1][:5]
-            if key not in have_text or (need == "available budget" and budget is None):
+            in_parts = need == "total costs" and parts and not any(p.whole for p in parts)
+            if key not in have_text or in_parts or (need == "available budget" and budget is None):
                 missing.add(need)
         elif need in _NEEDS_KEYS and not re.search(need.split()[0][:5], have_text):
             missing.add(need)
@@ -1052,6 +1299,7 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
     feasible = [o for o in options if o.feasibility == "feasible"]
     infeasible = [o for o in options if o.feasibility == "infeasible"]
     unknown = [o for o in options if o.feasibility == "unknown"]
+    incomplete = [o for o in unknown if not o.complete]
     evidence_count = len(items) + len(sales)
     nothing = evidence_count == 0 and not frame.money_assumptions() and policy is None
     blind = any(n in missing for n in ("expected revenue", "total costs", "market demand"))
@@ -1063,10 +1311,17 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
     preferred: OptionDraft | None = None
     basis: tuple[str, ...] = ()
     action: Action
+    leads: tuple[render.Pair, ...] = ()
+    basis_of_step: tuple[str, ...] = ()
     if status == "insufficient_evidence":
         action = "gather"
     elif costed and choice.kind is None:
         action = "unbudgeted"
+    elif incomplete and len(feasible) <= 1 and (feasible or infeasible or policy is None):
+        # Costs that are not known to be complete decide nothing, for or against an option.
+        # A policy is said beside them, and answers alone when they show nothing at all.
+        action = "facts_only"
+        leads, basis_of_step = _incomplete_answer(feasible, infeasible, incomplete, choice, calcs)
     elif len(feasible) == 1:
         only = feasible[0]
         needed = (
@@ -1098,10 +1353,8 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
         and str(preferred.cost.ref or "").startswith("e")
     ):
         status = "recommend"
-    leads: tuple[render.Pair, ...] = ()
-    basis_of_step: tuple[str, ...] = ()
     if parts and not options and status == "conditional" and not asks_policy:
-        action, leads, basis_of_step = _step_answer(parts, whole, choice, calcs)
+        action, leads, basis_of_step = _step_answer(parts, choice, calcs)
     if preferred is not None:
         preferred.preferred = True
     if missing.en and status == "conditional" and action in ("select", "compare"):

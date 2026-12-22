@@ -324,16 +324,22 @@ def test_a_rate_is_not_an_option() -> None:
 
 
 def test_a_figure_prices_the_option_it_means_and_adds_none() -> None:
-    _, _, draft = run(
+    ask = (
         "Should we proceed with Aswan as planned, phase the opening, or delay? Full plan: EUR "
-        "700,000. Phased plan: EUR 610,000. Office lease: EUR 9,000.",
-        [BUDGET],
+        "700,000. Phased plan: EUR 610,000."
     )
-    costs = {o.name: str(o.cost.value) if o.cost else None for o in draft.options}
-    assert costs == {
+    expected = {
         "proceed with Aswan as planned": "700000", "phase the opening": "610000", "delay": None,
     }  # fmt: skip
+    _, _, draft = run(ask, [BUDGET])
+    assert {o.name: str(o.cost.value) if o.cost else None for o in draft.options} == expected
     assert {"60000.00", "30000.00"} <= {str(c.as_dict()["result"]) for c in draft.calculations}
+    # A figure that names no option adds none. It may come on top of either plan, so the
+    # cheaper one is no longer shown to fit; the dearer one is over the budget regardless.
+    _, _, more = run(f"{ask} Office lease: EUR 9,000.", [BUDGET])
+    assert {o.name: str(o.cost.value) if o.cost else None for o in more.options} == expected
+    assert [o.feasibility for o in more.options] == ["infeasible", "unknown", "unknown"]
+    assert "30000.00" not in {str(c.as_dict()["result"]) for c in more.calculations}
 
 
 @pytest.mark.parametrize(
