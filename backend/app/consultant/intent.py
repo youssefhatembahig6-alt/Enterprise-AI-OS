@@ -17,8 +17,13 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal, get_args
+
+from app.consultant import asked, dates
+from app.consultant.words import arabic as _ar
+from app.consultant.words import cue as _cue
+from app.consultant.words import plain
 
 Operation = Literal[
     "figure",
@@ -37,31 +42,6 @@ OPERATIONS: tuple[str, ...] = get_args(Operation)
 FACT_OPERATIONS = frozenset({"figure", "ranking", "comparison", "explanation", "source_summary"})
 # Weighed as options or as one step.
 DECISIONS = frozenset({"choice", "scenario"})
-
-# The alef forms, alef maksura, teh marbuta and the typographic apostrophe.
-_ONE_SPELLING = str.maketrans(
-    {**dict.fromkeys("\u0623\u0625\u0622\u0671", "\u0627"), "\u0649": "\u064a",
-     "\u0629": "\u0647", "\u2019": "'"}
-)  # fmt: skip
-_MARKS = re.compile("[\u064b-\u0652\u0640]")
-
-
-def plain(text: str) -> str:
-    """Lower case, one space, and one spelling of the Arabic letters written several ways."""
-
-    text = _MARKS.sub("", text).translate(_ONE_SPELLING)
-    return " ".join(text.lower().split())
-
-
-def _ar(*words: str) -> str:
-    """Arabic words, with the prefixes that are written joined to them (و ف ب ل ك ال)."""
-
-    return r"(?<!\w)[وفبلك]{0,2}(?:ال|لل)?(?:" + "|".join(words) + r")(?!\w)"
-
-
-def _cue(english: str, *arabic: str) -> re.Pattern[str]:
-    return re.compile(rf"\b(?:{english})\b" + (f"|{_ar(*arabic)}" if arabic else ""), re.I)
-
 
 # -- words ------------------------------------------------------------------------------------
 
@@ -114,27 +94,35 @@ _ENTITY = (
     r"customers?|clients?|accounts?|debtors?|buyers?|products?|items?|skus?|regions?|"
     r"countr(?:y|ies)|markets?|invoices?|bills?|suppliers?|vendors?|departments?|orders?|"
     r"deals?|issues?|tickets?|tasks?|projects?|categor(?:y|ies)|services?|segments?|"
-    r"sellers?|reps?|branch(?:es)?|cit(?:y|ies)"
+    r"sellers?|reps?|branch(?:es)?|cit(?:y|ies)|balances?|expenses?|teams?|employees?"
 )
 _ENTITY_AR = (
     "عملاء", "عميل", "زبائن", "زباين", "منتجات", "منتج", "منتجاتنا", "عملائنا", "مناطق",
     "منطقه", "فواتير", "فاتوره", "اسواق", "سوق", "حسابات", "موردين", "اقسام", "طلبات",
-    "مهام", "مشاريع", "دول", "مدن", "فئات",
+    "مهام", "مشاريع", "دول", "مدن", "فئات", "ارصده", "مبالغ",
 )  # fmt: skip
-_SUPERLATIVE_AR = ("اهم", "اكبر", "اعلي", "اقل", "افضل", "اسوا", "اكثر", "اصغر", "ادني", "اضعف")
+_SUPERLATIVE_AR = ("اهم", "اكبر", "اعلي", "اقل", "افضل", "اسوا", "اكثر", "اصغر", "ادني", "اضعف",
+                   "اطول", "اقدم")  # fmt: skip
 _RANK = re.compile(
     # "our top three products", "the least successful product"
     rf"\b(?:top|bottom|(?<!at )(?:most|least)|highest|lowest|largest|biggest|smallest|best|worst|"
-    rf"strongest|weakest|leading|main|key|oldest|longest|fastest|slowest)[\s-]+"
+    rf"strongest|weakest|leading|main|key|oldest|newest|earliest|longest|fastest|slowest)[\s-]+"
     rf"(?:[\w'-]+\s+){{0,3}}(?:{_ENTITY})\b"
     # "which accounts deserve attention", "who should we call first"
     rf"|\b(?:who|whom|which|what)\b[^?.;]{{0,80}}?\b(?:first(?!\s+(?:quarter|half|time|week|"
     rf"month|year|of\b))|priorit\w+|attention|focus|(?<!at )(?:most|least)(?!\s+recent)|"
-    rf"highest|lowest|largest|biggest|smallest|top|strongest|weakest|worst|longest|"
+    rf"highest|lowest|largest|biggest|smallest|top|strongest|weakest|worst|longest|oldest|newest|"
     rf"best(?!\s+(?:decision|option|choice|course|way|approach|time|to\b)))\b"
+    rf"|\b(?:{_ENTITY})\s+(?:that|which|who)\b[^?.;]{{0,40}}?\b(?:(?<!at )(?:most|least)|"
+    rf"best|worst|fastest|slowest|highest|lowest|largest|biggest)\b"
+    rf"|\b(?:largest|biggest|highest|smallest|lowest|oldest|newest|longest|most \w+) first\b"
+    rf"|(?<!\w)(?:ال)?(?:{'|'.join(_SUPERLATIVE_AR)}) (?:اولا|فالاصغر|فالاقل)(?!\w)"
+    rf"|\bsort(?:ed|ing)?\b|\border(?:ed)? (?:(?:the|our|these|all) )?(?:[\w-]+ ){{1,3}}by\b"
+    rf"|\b(?:worst|slowest|best) payers?\b"
     rf"|\brank(?:ed|ing)?\b|\bin order of\b|\bprioriti[sz]e\s+(?:the|our|which)\b"
     rf"|(?<!\w)[وفبل]?(?:{'|'.join(_SUPERLATIVE_AR)})\s+(?:\w+\s+){{0,2}}"
     rf"(?:ال)?(?:{'|'.join(_ENTITY_AR)})(?!\w)"
+    rf"|(?<!\w)(?:ال)?(?:{'|'.join(_ENTITY_AR)})\s+(?:\w+\s+){{0,2}}(?:ال)?(?:{'|'.join(_SUPERLATIVE_AR)})(?!\w|\s+من(?!\w))"
     rf"|{_ar('رتب', 'ترتيب', 'اولويه', 'اولويات')}"
     rf"|(?<!\w)(?:بمن|من|مين|ما|ماذا|اي)\s[^؟?.]{{0,60}}(?:اولا|نبدا)(?!\w)",
     re.I,
@@ -145,7 +133,8 @@ _COMPARE = _cue(
     r"rise|rose|risen|rising|fall|falls|fell|fallen|falling|drop|dropped|dropping|improv(?:e|ed|ing)|"
     r"chang(?:e|ed|es|ing)|trends?|the same as|equal to|year[- ]on[- ]year|"
     r"quarter[- ]on[- ]quarter|month[- ]on[- ]month|(?:our|the)?\s*(?:\w+\s+){0,3}targets?|"
-    r"higher than|lower than|more than last|less than last|ahead of|behind (?:plan|budget)",
+    r"higher than|lower than|more than last|less than last|ahead of|behind (?:plan|budget)|"
+    r"(?:go|goes|going|gone|went) (?:up|down)|up or down",
     "قارن", "قارني", "مقارنه", "مقابل", "الفرق", "فرق", "زادت", "ازدادت", "ارتفعت", "ارتفاع",
     "انخفضت", "انخفاض", "نمت", "نمو", "تغير", "تغيرت", "تغيرات", "تراجعت", "المستهدف",
     "اهداف", "اهدافنا", "زياده",
@@ -154,9 +143,15 @@ _TARGET = _cue(r"targets?|goals?|quotas?", "المستهدف", "مستهدفات
 _FIGURE = _cue(
     r"how much|how many|totals?|balances?|percentages?|per ?cent|proportion|shares?|sum|"
     r"averages?|number of|count|amounts?|worth|"
-    r"what (?:is|are|was|were) (?:the|our|its) (?:\w+\s+){0,4}(?:budget|cost|costs|price|revenue|"
-    r"sales|value|margin|profit|headcount|limit|cap|spend|expenses?|outstanding)",
+    r"what (?:is|are|was|were) (?:the |our |its )?(?:[\w'-]+\s+){0,4}(?:budget|cost|costs|price|"
+    r"revenue|sales|value|margin|profit|headcount|limit|cap|spend|expenses?|outstanding|payroll|"
+    r"cash(?: (?:position|balance|flow))?|liquidity|runway)"
+    r"(?!\s+(?:risks?|issues?|problems?|plans?|polic\w+|teams?|strateg\w+|process\w*|training|"
+    r"challenges?)\b)|how (?:big|large|high) (?:is|are|was|were)|"
+    r"what (?:did|does|do|has|have|will|would) (?:[\w'-]+\s+){1,8}cost|"
+    r"how (?:did|do|does|were|was|are|is|have|has) (?:[\w'-]+\s+){0,5}(?:sales|revenues?|turnover)",
     "كم", "اجمالي", "مجموع", "نسبه", "عدد", "رصيد", "ارصده", "قيمه", "متوسط", "مبلغ", "مبالغ",
+    "ميزانيه", "ميزانيات", "هامش", "تكلفه", "تكاليف", "ارباح", "رصيدنا", "سيولتنا",
 )  # fmt: skip
 _SHARE = _cue(r"percentages?|per ?cent|proportion|shares?", "نسبه", "حصه")
 _SETTLED = _cue(
@@ -164,16 +159,22 @@ _SETTLED = _cue(
     "محصل", "المحصله", "المدفوع", "المدفوعه", "المقبوضات", "استرداد",
 )  # fmt: skip
 _UNPAID = _cue(
-    r"unpaid|outstanding|overdue|open amount|open (?:customer )?invoices?|owed?|owes|owing|"
+    r"unpaid|outstanding|overdue|open (?:\w+ )?(?:amounts?|balances?|invoices?)|"
+    r"(?:is|are|was|were|remains?|still) (?:still |currently )?open (?:in|on|from) odoo|"
+    r"how much (?:[\w-]+ ){0,4}open|owed?|owes|owing|"
     r"receivables?|late pay(?:ments?|ers?)|pa(?:y|ys|id|ying) late|past due|not (?:yet )?paid|"
     r"unsettled|collections?|debts?|(?:customers?|clients?|accounts?|invoices?|payments?) "
-    r"(?:is|are|were|was) late",
-    "متاخره", "متاخرات", "مستحق", "مستحقه", "مستحقات", "ديون", "تحصيل", "المفتوحه",
+    r"(?:is|are|were|was) late|debtors?|(?:worst|slowest|bad|poor|slow) payers?|"
+    r"(?:invoices?|payments?|amounts?|money|balances?) (?:is |are |now |still )?due(?! to\b)|"
+    r"(?:is|are|was|were|be) (?:still |now )?due from",
+    "متاخره", "متاخرات", "مستحق", "مستحقه", "مستحقات", "ديون", "تحصيل", "المفتوحه", "المفتوح",
+    "مديونيه", "مديونيات", "مدينين", "مدينون", "مدين", "يدين", "يدينون", "تدين",
+    "(?:مبلغ|رصيد|سداد|دفع) (?:ال)?متاخر", "(?:تاخرا|تاخير|تاخر) (?:في )?(?:ال)?(?:سداد|دفع)",
     "غير (?:ال)?(?:مسدد|مسدده|مدفوع|مدفوعه)",
 )  # fmt: skip
 _OVERDUE = _cue(
     r"overdue|past due|late (?:invoices?|pay(?:ments?|ers?))|pa(?:y|ys|id|ying) late",
-    "متاخره", "متاخرات",
+    "متاخره", "متاخرات", "(?:مبلغ|رصيد|سداد|دفع) (?:ال)?متاخر",
 )  # fmt: skip
 _COUNT = _cue(r"how many|number of|count", "كم عدد", "عدد")
 _ORDERS = _cue(r"(?<!in )orders?(?! (?:of|to)\b)", "طلبات", "طلبيات", "اوامر")
@@ -192,7 +193,9 @@ _SUMMARY = _cue(
 _CHOOSE = _cue(
     r"which (?:option|one|of (?:these|those|them|the (?:two|three)))|(?:choose|decide|pick|"
     r"select) (?:between|among|which)|(?:better|best) (?:option|choice)|better to|whether to|"
-    r"alternatives?|options?|riskier|safer|preferable",
+    r"alternatives?|options?|riskier|safer|preferable|"
+    r"(?:should|shall|do|would|must) (?:we|i|the company|management) (?:choose|pick|select|prefer|"
+    r"go (?:with|for))",
     "نختار", "اختيار", "خيار", "خيارات", "ايهما", "الافضل", "البدائل", "ام",
 )  # fmt: skip
 
@@ -207,7 +210,7 @@ _WE = rf"(?:we|i|us|the (?:company|business|board|team|management)|management|{_
 # "Should we ...", "Given the risks, should we ...", "Can NileTech ...": a step to decide.
 _STEP = re.compile(
     rf"(?:^|[,:;\u2013\u2014]\s*|\bwhether\s+)(?:(?i:and|so|then|now|please|also)\s+)*"
-    rf"(?:(?i:should|shall|must|ought)\s+{_WE}|(?i:can|could|do|does)\s+{_WE}\s+(?=(?i:afford|"
+    rf"(?:(?i:should|shall|must|ought)\s+{_WE}|(?i:can|could|do|does)\s+{_WE}(?=\s+(?i:afford|"
     rf"go ahead|proceed|expand|hire|open|invest|continue|launch|postpone|need to|have to))|"
     rf"(?i:is it (?:worth|wise|time|better|a good idea))|(?i:do we (?:need|have) to))\s+"
     rf"(?P<body>[^?؟]{{2,400}})"
@@ -233,12 +236,6 @@ _SALES = _cue(
     "مبيعات", "مبيعاتنا", "ايرادات", "منتجات", "منتج", "منتجاتنا", "عملاء", "عملائنا", "عميل",
     "مناطق", "منطقه", "طلبات", "بعنا",
 )  # fmt: skip
-_WHEN = _cue(
-    r"q[1-4]|h[12]|(?:19|20)\d\d|quarters?|months?|years?|january|february|march|april|june|"
-    r"july|august|september|october|november|december",
-    "يناير", "فبراير", "مارس", "ابريل", "مايو", "يونيو", "يوليو", "اغسطس", "سبتمبر", "اكتوبر",
-    "نوفمبر", "ديسمبر", "شهر", "ربع", "سنه", "عام",
-)  # fmt: skip
 _BUDGET = _cue(r"budget\w*", "ميزانيه", "الموازنه", "موازنه")
 _NAMED: dict[str, re.Pattern[str]] = {
     "odoo": _cue("odoo", "اودو"),
@@ -257,7 +254,38 @@ _NAMED: dict[str, re.Pattern[str]] = {
     ),
 }  # fmt: skip
 CONNECTORS = ("google_docs", "odoo", "jira", "slack", "web_search")
-_ISSUES = _cue(r"issues?|tickets?|sprints?|backlog", "تذاكر", "المشكلات المفتوحه")
+# Sales themselves, not only the customers or products they are about.
+_SALES_FIGURE = _cue(
+    r"sales|sold|revenues?|turnover", "مبيعات", "مبيعاتنا", "ايرادات", "ايراداتنا", "بعنا"
+)
+
+
+# Sales records, not only a word for whom or what they are about ("the product launch").
+_SALES_RECORD = _cue(
+    r"sales|sold|sells?|selling|revenues?|turnover|orders?|bookings?|buy(?:s|ing)?|bought",
+    "مبيعات", "مبيعاتنا", "ايرادات", "ايراداتنا", "طلبات", "بعنا",
+)  # fmt: skip
+# What a document lays down, not what a record adds up.
+_WRITTEN = _cue(
+    r"polic(?:y|ies)|terms|rules?|procedures?|guidelines?|conditions|clauses?|process",
+    "سياسه", "سياسات", "سياستنا", "سياساتنا", "شروط", "قواعد", "اجراءات", "بنود",
+)  # fmt: skip
+_PERFORMED = re.compile(
+    r"\bhow (?:did|do|are|have|has|is|was|were) (?:we|the (?:company|business)|business|things) "
+    r"(?:do|doing|done|perform\w*|go|going|far(?:e|ed|ing))\b"
+    r"|(?<!\w)كيف كان (?:ال)?(?:اداء|اداؤنا|ادائنا)|(?<!\w)كيف (?:ادينا|كان اداؤنا)"
+)
+
+_BEST_PERIOD = re.compile(
+    r"\b(?:best|worst|strongest|weakest|highest|lowest) (?:day|week|month|quarter|half|year)s?\b"
+)
+
+# Any of the business records or their work items.
+_RECORDS = re.compile(
+    "|".join(p.pattern for p in (_UNPAID, _INVOICE, _SETTLED, _SALES))
+    + r"|\b(?:issues?|tickets?|tasks)\b|تذاكر|مهام|مشكلات",
+    re.I,
+)
 
 
 @dataclass(frozen=True)
@@ -470,60 +498,41 @@ def grounded_options(proposed: Iterable[str], question: str) -> tuple[list[str],
 # -- reading ------------------------------------------------------------------------------------
 
 
-def _subjects(text: str) -> set[str]:
-    out = set()
-    if _UNPAID.search(text):
-        out.add("receivables")
-    if _INVOICE.search(text) or _SETTLED.search(text):
-        out.add("invoices")
-    if _SALES.search(text):
-        out.add("sales")
-    if _ISSUES.search(text):
-        out.add("issues")
-    return out
+# How a request is introduced, never what it asks for: "please show me", "can you list".
+_INTRO = re.compile(
+    r"^(?:(?:(?:please|kindly|hi|hello|ok(?:ay)?|so|and|now|also|then)[, ]+)"
+    r"|(?:(?:can|could|would|will) you (?:please |kindly |also )?)"
+    r"|(?:(?:i|we)(?: would|'d)? (?:want|need|like|wish)(?: you)?(?: to)? )"
+    r"|(?:let(?:'s| us| me) )|(?:help (?:me|us)(?: to)? )"
+    r"|(?:(?:show|give|tell|list|display|present|provide|get|find|fetch|see|view|know|identify|"
+    r"name|state|share|send|calculate|compute|work out|check|report)(?: (?:me|us|management|them|"
+    r"the (?:board|team|management|directors)))?(?: (?:with|about))? )"
+    r"|(?:(?:من فضلك|لو سمحت|رجاء|ارجو|ممكن|هل يمكنك|هل يمكن|اريد|نريد|عايز|عاوز)[، ]+(?:ان )?)"
+    r"|(?:(?:اعرض|اذكر|اعطني|اعطنا|اخبرني|اخبرنا|قل|هات|اظهر|قدم|بين|وضح)(?: (?:لي|لنا))? ))+"
+)
+_SUMMARISE = re.compile(
+    r"^(?:summari[sz]e|recap|sum up|outline|describe|brief (?:me|us|the)|"
+    r"(?:an? |the )?(?:[\w-]+ ){0,3}(?:summary|overview|brief(?:ing)?|recap|digest))\b"
+    r"|^(?:لخص|لخصي|تلخيص|(?:ال)?ملخص|موجز|نبذه)(?!\w)"
+)
+_SAYS = re.compile(r"^what (?:do|does|did) .{1,60}? say\b")
+_COUNTED = _cue(r"how much|how many", "كم")
+# An order among records ("the top five customers"), not only what matters ("the main risks").
+_SOFT_ORDER = re.compile(r"^(?:main|key|leading|most (?:important|relevant))\b")
+# Asks what the policy says, not whether one request passes it.
+_POLICY_TEXT = re.compile(
+    r"^(?:what (?:is|are) )?(?:the |our )?(?:[\w-]+ ){0,4}(?:polic(?:y|ies)|rules?|tiers?|limits?|"
+    r"thresholds?)\b|^(?:what (?:is|are) )?(?:the |our )?(?:maximum|max|highest|largest|most) |"
+    r"^(?:what|which) discounts?\b(?!.*\bshould\b)|"
+    r"^who (?:\w+ ){0,3}(?:approves?|signs?)\b.*discount"
+    r"|^how (?:much|large|big|high) (?:of )?(?:a )?discount|^explain\b|"
+    r"^(?:ما |ما هي |ما هو |اشرح )?(?:ال)?(?:سياسه|سياسات|سياستنا|قواعد|حدود)(?!\w)|"
+    r"^(?:ما|ما هو) (?:اقصي|اعلي|اكبر) "
+)
+_ANY_PERCENT = re.compile(r"\d\s?(?:%|٪|per ?cent)|free months?|(?:شهر|اشهر) مجان")
 
 
-def _operation(
-    main: str, text: str, kind: str, options: int, step: bool
-) -> tuple[str, bool]:  # (operation, whether the words settled it)
-    summary_first = re.match(
-        r"^(?:please |can you |could you )*(?:summari[sz]e|recap|list|show|give (?:me |us |"
-        r"management )?an? (?:\w+ ){0,3}(?:summary|overview|brief))\b"
-        r"|^what (?:do|does|did) .{1,60}? say\b|^(?:لخص|اعرض|اذكر)",
-        main,
-        re.I,
-    )
-    if options >= 2:
-        return "choice", True
-    if summary_first:
-        return "source_summary", True
-    if _WHY_FIRST.search(main):
-        return "explanation", True
-    if _WHAT_IF.search(main):
-        return "scenario", True
-    if (
-        (kind == "policy" and _POLICY.search(text))
-        or _PERMITTED.search(main)
-        or _STAFF_RULE.search(main)
-    ):
-        return "policy_check", True
-    # "Should we stop selling the least successful product?" first needs the product; a step
-    # that commits money stays a decision, whatever it also asks to be ranked.
-    if step and (_MONEY_STEP.search(text) or not _RANK.search(text)):
-        return "scenario", True
-    if _RANK.search(text if step else main):
-        return "ranking", True
-    if _COMPARE.search(main):
-        return "comparison", True
-    if _FIGURE.search(main):
-        return "figure", True
-    if _SUMMARY.search(main):
-        return "source_summary", True
-    if _CHOOSE.search(main):
-        return "choice", False
-    if _WHY.search(main):
-        return "explanation", True
-    # Nothing in the first question settled it: a cue in the rest of the text may.
+def _by_cue(text: str) -> str | None:
     for pattern, operation in (
         (_RANK, "ranking"),
         (_COMPARE, "comparison"),
@@ -531,30 +540,218 @@ def _operation(
         (_SUMMARY, "source_summary"),
     ):
         if pattern.search(text):
+            return operation
+    return None
+
+
+def _summarised(body: str) -> str:
+    """A summary, unless what it is asked to sum up is an order of records or an amount."""
+
+    if any(n in ("jira", "slack", "google_docs", "documents", "policies") for n in _named(body)):
+        return "source_summary"
+    order = _RANK.search(body)
+    if order and not _SOFT_ORDER.match(order.group(0)) and _RECORDS.search(body):
+        return "ranking"
+    return "figure" if _COUNTED.search(body) else "source_summary"
+
+
+def _operation(
+    main: str, text: str, kind: str, options: int, step: bool
+) -> tuple[str, bool]:  # (operation, whether the words settled it)
+    if options >= 2:
+        return "choice", True
+    body = _INTRO.sub("", main)
+    if _SAYS.match(body):
+        return "source_summary", True
+    if _SUMMARISE.match(body):
+        return _summarised(body), True
+    if _WHY_FIRST.search(body):
+        return "explanation", True
+    if _WHAT_IF.search(main):
+        return "scenario", True
+    if (
+        (kind == "policy" or _NAMED["policies"].search(body))
+        and not step
+        and _POLICY_TEXT.search(body)
+        and not _ANY_PERCENT.search(text)
+        and not _PERMITTED.search(body)
+    ):
+        return "source_summary", True
+    if (
+        (kind == "policy" and _POLICY.search(text))
+        or _PERMITTED.search(main)
+        or _STAFF_RULE.search(body)
+    ):
+        return "policy_check", True
+    # "Should we stop selling the least successful product?" first needs the product; a step
+    # that commits money stays a decision, whatever it also asks to be ranked.
+    if step and (_MONEY_STEP.search(text) or not _RANK.search(text)):
+        return "scenario", True
+    if step:
+        return "ranking", True
+    # The first request decides; what is asked after it is secondary.
+    for part in dict.fromkeys((asked.first_request(main), main)):
+        if operation := _by_cue(part):
+            if operation == "source_summary" and _CHOOSE.search(main):
+                break
             return operation, True
+    if _CHOOSE.search(main):
+        return "choice", False
+    if _WHY.search(main):
+        return "explanation", True
+    # Nothing in the first question settled it: a cue in the rest of the text may.
+    if operation := _by_cue(text):
+        return operation, True
     if _ADVICE.search(text) or _INTENDS.search(text):
         return "scenario", False
     return "source_summary", False
 
 
-def _owed_gaps(operation: str, text: str, subjects: set[str]) -> list[str]:
+def _named(text: str) -> tuple[str, ...]:
+    return tuple(k for k, p in _NAMED.items() if p.search(text))
+
+
+@dataclass
+class _Subjects:
+    """What the requests of a question are about, each read on its own. A request for a
+    measure no record here holds ("the budget of the receivables team") is only that."""
+
+    owed: list[str] = field(default_factory=list)  # the requests about customers' invoices
+    unpaid: bool = False  # ... about what is still open, not about what was settled
+    sales: list[str] = field(default_factory=list)
+    issues: list[str] = field(default_factory=list)
+    others: list[str] = field(default_factory=list)  # the measures (``asked.MEASURES``)
+
+
+def _subjects(text: str, operation: str = "figure") -> _Subjects:
+    numeric = operation in ("figure", "comparison", "ranking")
+    out = _Subjects()
+    for part in asked.clauses(text):
+        if not numeric and _WRITTEN.search(part):
+            continue
+        measure = asked.other_measure(part)
+        if measure:
+            out.others.append(measure)
+            continue
+        money = asked.money_words(part)
+        unpaid = bool(_UNPAID.search(money))
+        out.unpaid = out.unpaid or unpaid
+        if unpaid or _INVOICE.search(money) or _SETTLED.search(money):
+            out.owed.append(money)
+        elif (_SALES if numeric else _SALES_RECORD).search(money):
+            out.sales.append(part)
+        if asked.about_issues(part):
+            out.issues.append(part)
+    return out
+
+
+def _owed_gaps(
+    operation: str, text: str, about: _Subjects, question: str, own: tuple[str, ...]
+) -> list[str]:
     """What an answer from the open invoices alone leaves out."""
 
+    gaps: list[str] = []
+    ranked = operation == "ranking" or bool(_RANK.search(text))
+    if operation in ("figure", "comparison"):
+        plainly = [p for p in about.owed if not _RANK.search(p)]
+        if any(asked.owed_part(p, own) for p in plainly):
+            return ["owed_scope"]
+    elif asked.names_someone(question, own) or any(
+        asked.narrowed(p) or dates.beyond_today(p) if operation == "source_summary"
+        else asked.limited(p)
+        for p in about.owed
+    ):  # fmt: skip
+        return ["owed_scope"]
     if operation == "figure" and _SHARE.search(text):
-        return ["share"]
-    settled = _SETTLED.search(text) and "receivables" not in subjects
-    if operation in ("figure", "comparison") and settled:
-        return ["settled"]
-    if operation == "figure" and _OVERDUE.search(text) and not _COUNT.search(text):
-        return ["overdue_amount"]
-    return []
+        gaps.append("share")
+    elif operation in ("figure", "comparison") and _SETTLED.search(text) and not about.unpaid:
+        gaps.append("settled")
+    elif operation in ("figure", "comparison") and not about.unpaid:
+        return ["odoo_other"]  # every invoice, not only the open ones
+    elif operation in ("figure", "comparison") and asks_overdue(text) and not _COUNT.search(text):
+        gaps.append("overdue_amount")
+    if ranked:
+        gaps += asked.owed_order(question)[1]
+    return gaps
+
+
+def _sales_gaps(
+    operation: str, text: str, parts: list[str], question: str, own: tuple[str, ...]
+) -> list[str]:
+    """What the company's net sales and orders of a period leave out."""
+
+    gaps: list[str] = []
+    if operation == "ranking" or _RANK.search(text):
+        gaps.append("grouped_sales")
+    if operation == "ranking":
+        return gaps
+    if operation == "figure" and _SHARE.search(text):
+        gaps.append("share")
+    if operation == "source_summary":
+        partly = asked.names_someone(question, own) or any(asked.narrowed(p) for p in parts)
+    else:
+        partly = any(
+            asked.sales_part(p, own) for p in parts if not _RANK.search(p) and not _ADVICE.search(p)
+        )
+    return [*gaps, "sales_scope"] if partly else gaps
+
+
+def _from_records(
+    operation: str,
+    question: str,
+    about: _Subjects,
+    named: tuple[str, ...],
+    own: tuple[str, ...],
+    elsewhere: bool,
+) -> tuple[list[str], list[str]]:
+    """The invoices, sales and issues that hold what is asked, and what they leave out.
+    ``elsewhere``: the question names a source that holds none of them."""
+
+    text = plain(question)
+    gaps: list[str] = []
+    wanted = [n for n in named if n != "sales_reports"]
+    if about.others and not about.owed:
+        wanted = [n for n in wanted if n != "odoo"]
+    if about.owed and not elsewhere:
+        if "odoo" not in named:
+            wanted.append("odoo")
+        if "odoo" not in named or "sales_reports" in named:
+            wanted.append("sales_reports")
+            gaps.append("register_receivables")
+        gaps += _owed_gaps(operation, text, about, question, own)
+    # "Which customers owe the most" is not about sales, whatever customers buy.
+    if about.sales or (not about.owed and not about.others and "sales_reports" in named):
+        alone = not about.owed or any(_SALES_FIGURE.search(p) for p in about.sales)
+        if elsewhere or not alone:
+            pass
+        elif "odoo" not in named or "sales_reports" in named or about.owed:
+            wanted.append("sales_reports")
+            gaps += _sales_gaps(operation, text, about.sales, question, own)
+        elif _ORDERS.search(text):
+            gaps.append("odoo_orders")
+        elif operation in ("figure", "comparison", "ranking"):
+            gaps.append("odoo_other")
+    if about.issues and ("jira" in named or not named):
+        wanted.append("jira")
+        if operation == "ranking" and not about.owed:
+            gaps.append("ranking")
+        elif operation == "figure" and any(asked.issues_part(p) for p in about.issues):
+            gaps.append("issues_scope")
+    return wanted, gaps
 
 
 def _evidence(
-    operation: str, text: str, kind: str, subjects: set[str], named: tuple[str, ...]
+    operation: str,
+    question: str,
+    kind: str,
+    named: tuple[str, ...],
+    own: tuple[str, ...],
 ) -> tuple[list[str], list[str]]:
-    """(the sources that can answer, what would need a calculation this brief lacks)."""
+    """(the sources that can answer, what would need a calculation this brief lacks). A
+    source is not relevant because it was selected: an amount is only taken from a record
+    that holds the measure asked for."""
 
+    text = plain(question)
     gaps: list[str] = []
     if operation in DECISIONS:
         # A decision weighs all the evidence the employee selected.
@@ -567,40 +764,33 @@ def _evidence(
     if operation == "policy_check":
         live = [n for n in named if n in CONNECTORS]
         return ["policies", "documents", *live], gaps
-    wanted = [n for n in named if n != "sales_reports"]
-    owed = "receivables" in subjects or "invoices" in subjects
-    in_other_source = any(n in ("jira", "slack", "google_docs", "documents") for n in named)
-    if owed and not in_other_source:
-        if "odoo" not in named:
-            wanted.append("odoo")
-        if "odoo" not in named or "sales_reports" in named:
+    about = _subjects(text, operation)
+    numeric = operation in ("figure", "comparison", "ranking")
+    elsewhere = any(n in ("jira", "slack", "google_docs", "documents") for n in named)
+    wanted, gaps = _from_records(operation, question, about, named, own, elsewhere)
+    if not named and not wanted and not about.others:
+        # A period and nothing else ("how did we do last quarter"): the dated records.
+        best = _BEST_PERIOD.search(text)
+        dated = dates.named(question) and (operation == "comparison" or _PERFORMED.search(text))
+        rest = _BEST_PERIOD.sub(" ", _PERFORMED.sub(" ", text))
+        if (best or dated) and asked.general(rest, own):
             wanted.append("sales_reports")
-            gaps.append("register_receivables")
-        gaps += _owed_gaps(operation, text, subjects)
-    elif operation in FACT_OPERATIONS and "odoo" in named and _ORDERS.search(text):
-        gaps.append("odoo_orders")
-    elif ("sales" in subjects or "sales_reports" in named) and not in_other_source:
-        if "odoo" not in named or "sales_reports" in named:
-            wanted.append("sales_reports")
-            if operation == "ranking":
-                gaps.append("grouped_sales")
-            elif operation == "figure" and _SHARE.search(text):
-                gaps.append("share")
-    elif "issues" in subjects and not named:
-        wanted.append("jira")
-    elif not named and _WHEN.search(text) and operation == "comparison":
-        wanted.append("sales_reports")  # two periods and nothing else: the dated records
+            gaps += ["grouped_sales"] if best else []
+    if numeric:
+        gaps += about.others
     if "policies" in named:
         wanted.append("documents")  # a policy is a document
     if _TARGET.search(text) and operation == "comparison":
         wanted.append("documents")
         gaps.append("target")
-    if not wanted:
-        # No source is named and no structured record fits: the documents, and what the
-        # employee selected.
-        wanted = ["documents", *CONNECTORS]
-        if kind == "policy":
-            wanted.append("policies")
+    if numeric and wanted == ["odoo"] and not about.owed and not gaps:
+        gaps.append("ranking" if operation == "ranking" else "odoo_other")
+    if _DISCOUNT.search(text):
+        kind = "policy"
+    if not wanted or (about.others and not elsewhere):
+        wanted += _unrecorded(operation, kind, about, asked.general(text, own))
+        if numeric and not gaps:
+            gaps.append("ranking" if operation == "ranking" else "no_figure")
     if operation == "explanation" and "documents" not in wanted:
         wanted.append("documents")  # a cause is only ever read, never inferred
     if "web_search" not in wanted:
@@ -608,12 +798,31 @@ def _evidence(
     return wanted, gaps
 
 
+def _unrecorded(operation: str, kind: str, about: _Subjects, general: bool) -> list[str]:
+    """Where to look when no structured record holds what is asked: written sources."""
+
+    if kind == "policy":
+        return ["policies", "documents"]
+    if operation in ("figure", "comparison") or (operation == "ranking" and about.others):
+        return ["documents", "google_docs"]
+    if operation in ("source_summary", "ranking") and general and not about.others:
+        return ["documents", *CONNECTORS]  # "Summarize the current situation"
+    return ["documents", "google_docs", "jira", "slack"]
+
+
 def read_intent(
-    question: str, kind: str, options: list[str], *, given: int = 0, priced: bool = False
+    question: str,
+    kind: str,
+    options: list[str],
+    *,
+    given: int = 0,
+    priced: bool = False,
+    own: tuple[str, ...] = (),
 ) -> Intent:
     """``kind``: the business category. ``options``: those the question names. ``given``:
     how many options the employee typed separately. ``priced``: a figure of money, or a
-    percentage change, was supplied for this question."""
+    percentage change, was supplied for this question. ``own``: the company's name, which
+    never names a part of it."""
 
     main, text = main_question(question), " ".join(question.split())
     low_main, low = plain(main), plain(text)
@@ -621,17 +830,16 @@ def read_intent(
     operation, clear = _operation(low_main, low, kind, max(len(options), given), step)
     if operation in FACT_OPERATIONS and (given or (priced and step)):
         operation = "scenario"
-    named = tuple(k for k, p in _NAMED.items() if p.search(low))
-    subjects = _subjects(low)
+    named = _named(low)
     words = subject_words(question)
-    known = bool(subjects or named or _DISCOUNT.search(low))
+    known = bool(_RECORDS.search(low) or named or _DISCOUNT.search(low) or asked.other_measure(low))
     if not given and not priced:
         # "help", "Should we do it?" (nothing named) and "Riyadh office" (nothing asked).
         nothing_named = words < 2 and not (clear and known)
         nothing_asked = words < 3 and not known and not clear and operation == "source_summary"
         if nothing_named or nothing_asked:
             return Intent("clarify", named=named)
-    wanted, gaps = _evidence(operation, low, kind, subjects, named)
+    wanted, gaps = _evidence(operation, question, kind, named, own)
     also: list[str] = []
     if operation not in DECISIONS and (step or _ADVICE.search(low)):
         also.append("advice")
@@ -660,21 +868,53 @@ def asks_budget(question: str) -> bool:
 
 
 def asks_overdue(question: str) -> bool:
-    return bool(_OVERDUE.search(plain(question)))
+    """Whether it asks for overdue invoices; an overdue task is not one."""
+
+    return bool(_OVERDUE.search(asked.money_words(plain(question))))
 
 
-_DATES = _cue(
-    r"q[1-4]|h[12]|(?:19|20)\d\d|(?:first|second|third|fourth|last) (?:quarter|half) of|"
-    r"january|february|march|april|june|july|august|september|october|november|december",
-    "يناير", "فبراير", "مارس", "ابريل", "مايو", "يونيو", "يوليو", "اغسطس", "سبتمبر", "اكتوبر",
-    "نوفمبر", "ديسمبر", "الربع الاول", "الربع الثاني", "الربع الثالث", "الربع الرابع",
-)  # fmt: skip
+def asks_issues(question: str) -> bool:
+    """Whether it asks for open issues or tasks themselves."""
+
+    return asked.about_issues(plain(question))
 
 
-def names_dates(question: str) -> bool:
-    """Whether the question names a calendar month, quarter, half or year."""
+def asks_sales(question: str) -> bool:
+    """Whether one of its requests is for sales, not for what is unpaid."""
 
-    return bool(_DATES.search(plain(question)))
+    return any(_SALES_FIGURE.search(p) for p in _subjects(plain(question)).sales)
+
+
+_GIVEN = re.compile(
+    r"\b(?:given|after|based on|considering|because|since|now that|following|if)\b|"
+    r"(?<!\w)(?:بعد|بناء على|بناءً على|نظرا|لان|لأن)(?!\w)",
+    re.I,
+)
+
+
+def about_figures(question: str) -> str:
+    """The question without what it asks to do next, or the step it weighs: "next quarter"
+    in "what should we do next quarter" is no date of the sales it compares."""
+
+    kept = []
+    for part in asked.clauses(question):
+        low = plain(part)
+        if _ADVICE.search(low):
+            continue
+        if _STEP.search(part) or _STEP_AR.search(low):
+            given = _GIVEN.search(part)
+            if given is None:
+                continue
+            part = part[given.end() :]  # noqa: PLW2901 - the figures the step rests on
+        kept.append(part)
+    return ". ".join(kept)
+
+
+def asks_orders(question: str) -> bool:
+    """Whether the count of orders is asked for."""
+
+    text = plain(question)
+    return bool(_ORDERS.search(text) and _COUNT.search(text))
 
 
 def subject_words(text: str) -> int:
@@ -698,12 +938,15 @@ __all__ = [
     "Intent",
     "Operation",
     "Secondary",
+    "about_figures",
     "asks_budget",
+    "asks_issues",
+    "asks_orders",
     "asks_overdue",
+    "asks_sales",
     "distinct",
     "grounded_options",
     "main_question",
-    "names_dates",
     "plain",
     "read_intent",
     "read_options",

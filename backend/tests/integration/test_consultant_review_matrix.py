@@ -1,0 +1,214 @@
+"""The review's five findings through the real API: what is read, what is stored and what the
+employee is told (``tests/unit/test_consultant_review_matrix.py`` holds the wide matrix).
+
+The fixtures hold an approved USD 1,800,000 budget for the Riyadh project, two open Odoo
+invoices (USD 750 and EUR 500) and sales up to the middle of 2026.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import pytest
+
+from tests.integration import test_consultant as base
+from tests.integration import test_riyadh_evaluation as evaluation
+from tests.integration.document_support import auth
+from tests.integration.report_support import replay
+from tests.integration.test_consultant import (
+    EXEC,
+    FINANCE,
+    ODOO_POLICIES,
+    SALES,
+    Env,
+    brief_of,
+    run_stats,
+)
+from tests.integration.test_consultant_operations import (
+    EVERY,
+    Live,
+    UseModel,
+    purposes,
+    requested,
+    sent,
+    states,
+    talkative,
+)
+
+env = base.env
+live = base.live
+model = base.model
+riyadh = evaluation.riyadh
+
+PARTS = (
+    "Should we open the Riyadh office? Construction cost: USD 1,950,000. "
+    "Equipment cost: USD 210,000."
+)
+
+
+def test_the_parts_of_one_step_are_not_weighed_and_recalculate(env: Env, model: UseModel) -> None:
+    model(talkative())
+    stream = env.consult(EXEC, PARTS, consultant={"sources": ["documents", "policies"]})
+    first = brief_of(stream)
+    assert first["options"] == [] and first["recommendation"]["preferred_option"] is None
+    assert first["recommendation"]["action"] == "replan"
+    assert "Construction cost" in first["recommendation"]["text"]
+    assert "USD 150,000" in first["recommendation"]["text"]
+    assert "costed option" not in first["recommendation"]["text"]
+    token = env.token(EXEC)
+    part = next(a for a in first["assumptions"] if a["label"] == "Construction cost")
+    r = env.client.post(
+        f"/api/v1/consultant/runs/{stream.run_id}/recalculate",
+        json={"changes": [{"id": part["id"], "value": "1000000"}]},
+        headers=auth(token),
+    )
+    assert r.status_code == 202, r.text
+    second = brief_of(replay(env.client, token, r.json()["run_id"]))
+    assert second["options"] == [] and second["recommendation"]["preferred_option"] is None
+    assert second["recommendation"]["action"] == "facts_only"
+    assert "not added together" in second["recommendation"]["text"]
+    # The first brief is served again exactly as it was stored.
+    assert brief_of(replay(env.client, token, str(stream.run_id))) == first
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "How much did we spend on marketing?",
+        "What is the total budget for marketing?",
+        "How much did we spend on hiring?",
+        "How much do we owe our suppliers?",
+    ],
+)
+def test_another_measure_reads_no_connector_total(
+    env: Env, live: Live, model: UseModel, question: str
+) -> None:
+    live("odoo", ODOO_POLICIES, "1")
+    fake = talkative()
+    model(fake)
+    before = sent(env)
+    brief = brief_of(env.consult(FINANCE, question, consultant={"sources": EVERY}))
+    assert not requested(env, before) & {"odoo.fake.invalid", "slack.com"}
+    assert states(brief)["odoo"] == states(brief)["sales_reports"] == "not_requested"
+    raw = json.dumps(brief["recommendation"])
+    assert "USD 750" not in raw and "EUR 500" not in raw and "invoice" not in raw
+    assert brief["missing"] and brief["options"] == [] and not brief["calculations"]
+    assert purposes(fake) == []
+
+
+def test_outstanding_issues_are_read_from_jira(env: Env, riyadh: Any) -> None:
+    before = sent(env)
+    brief = riyadh("How many outstanding issues are there?", sources=EVERY, web_query=None,
+                   approve=None)  # fmt: skip
+    assert "Jira: 4 open issues" in brief["recommendation"]["text"]
+    assert {k for k, v in states(brief).items() if v != "not_requested"} == {"jira"}
+    assert "odoo.fake.invalid" not in requested(env, before)
+
+
+def test_an_order_by_amount_is_declined_with_the_invoices_read(env: Env, live: Live) -> None:
+    live("odoo", ODOO_POLICIES, "1")
+    question = "Which Odoo invoices have the largest open balances?"
+    stream = env.consult(FINANCE, question, consultant={"sources": EVERY})
+    brief = brief_of(stream)
+    assert brief["operation"] == "ranking"
+    assert run_stats(env, stream.run_id)["plan"]["gaps"] == ["owed_ranking"]
+    assert "not ranked by the amount owed" in brief["recommendation"]["text"]
+    assert "past its due date" not in brief["recommendation"]["text"]
+    assert any("by the amount owed" in m for m in brief["missing"])
+    # What a person may not read stays unread, whatever is declined.
+    hidden = brief_of(env.consult(SALES, question, consultant={"sources": EVERY}))
+    assert states(hidden)["odoo"] == "unavailable"
+    assert "INV/" not in json.dumps(hidden) and "750" not in json.dumps(hidden)
+
+
+@pytest.mark.parametrize(
+    ("question", "gap"),
+    [
+        ("Show me the top five products by sales.", "grouped_sales"),
+        ("How much were sales in May?", "periods"),
+        ("What were sales last month?", "periods"),
+        ("What were sales in the first quarter?", "periods"),
+        ("What were sales in Egypt in Q2 2026?", "sales_scope"),
+    ],
+)
+def test_what_is_not_calculated_runs_no_query(
+    env: Env, model: UseModel, question: str, gap: str
+) -> None:
+    fake = talkative()
+    model(fake)
+    stream = env.consult(FINANCE, question, consultant={"sources": EVERY})
+    brief = brief_of(stream)
+    stats = run_stats(env, stream.run_id)
+    assert stats["plan"] == {"steps": [], "connectors": [], "gaps": [gap]}
+    assert "sales" not in stats and not brief["evidence"] and not brief["calculations"]
+    assert states(brief)["sales_reports"] == "unavailable"
+    assert brief["status"] == "insufficient_evidence" and brief["missing"]
+    assert "Q1 2026" not in json.dumps(brief) and purposes(fake) == []
+
+
+def test_an_arabic_relative_date_is_not_replaced(env: Env, model: UseModel) -> None:
+    fake = evaluation.translator("How much were sales last month?")
+    model(fake)
+    stream = env.consult(FINANCE, "كم كانت المبيعات الشهر الماضي؟", consultant={"sources": EVERY})
+    brief = brief_of(stream)
+    assert run_stats(env, stream.run_id)["plan"]["gaps"] == ["periods"]
+    assert "لم تُستخدم أي فترة أخرى" in brief["arabic"]["recommendation/text"]
+    assert not brief["evidence"] and purposes(fake) == ["translate"]
+
+
+def test_undated_and_company_wide_sales_are_still_answered(env: Env) -> None:
+    total = brief_of(env.consult(FINANCE, "What were our total net sales?",
+                                 consultant={"sources": EVERY}))  # fmt: skip
+    assert total["recommendation"]["text"].startswith("Verified net sales:")
+    assert any("names no dates" in f["text"] for f in total["facts"])
+    # The company's own name is not a part of the company.
+    named = env.consult(FINANCE, "How much were NileTech's net sales in Q2 2026?",
+                        consultant={"sources": EVERY})  # fmt: skip
+    assert run_stats(env, named.run_id)["plan"]["gaps"] == []
+    text = brief_of(named)["recommendation"]["text"]
+    assert text.startswith("Verified net sales:") and "Q2 2026" in text and "Q1" not in text
+
+
+def test_orders_are_answered_with_orders(env: Env) -> None:
+    question = "How many orders did we get in Q2 2026?"
+    brief = brief_of(env.consult(FINANCE, question, consultant={"sources": EVERY}))
+    text = brief["recommendation"]["text"]
+    assert text.startswith("Verified orders:") and "Q2 2026" in text and "USD" not in text
+
+
+def test_a_first_request_is_answered_when_the_second_is_not_calculated(env: Env) -> None:
+    question = "What were sales in Q1 2026 and Q2 2026, and which product sold the most?"
+    stream = env.consult(FINANCE, question, consultant={"sources": EVERY})
+    brief = brief_of(stream)
+    assert (brief["operation"], brief["also"]) == ("figure", ["ranking"])
+    assert run_stats(env, stream.run_id)["plan"]["gaps"] == ["grouped_sales"]
+    text = brief["recommendation"]["text"]
+    assert "Verified net sales:" in text and "cannot rank customers, products" in text
+
+
+def test_a_discount_policy_is_summarised_without_a_proposed_discount(env: Env) -> None:
+    brief = brief_of(env.consult(SALES, "Summarize our discount policy.",
+                                 consultant={"sources": EVERY}))  # fmt: skip
+    assert brief["status"] == "conditional" and brief["clarification"] is None
+    assert brief["operation"] == "source_summary"
+    assert any(e["source_type"] == "policy" for e in brief["evidence"])
+
+
+def test_only_live_items_about_the_subject_are_evidence(env: Env, riyadh: Any) -> None:
+    """Jira and Slack return everything recent; a question about something else is neither
+    answered with it nor told to act on it."""
+
+    brief = riyadh("What did we decide about the Aswan depot?", sources=EVERY, web_query=None,
+                   approve=None)  # fmt: skip
+    raw = json.dumps(brief)
+    assert "NT-1" not in raw and "open issues" not in raw and "messages from the last" not in raw
+    read = states(brief)
+    assert read["jira"] == read["slack"] == read["google_docs"] == "none"
+    assert brief["status"] == "insufficient_evidence" and brief["missing"]
+    assert not [e for e in brief["evidence"] if "Riyadh" in str(e)]
+    assert states(brief)["odoo"] == "not_requested"
+    # Asked for by name, the same source is read in full.
+    named = riyadh("Summarize the latest Jira issues.", sources=EVERY, web_query=None,
+                   approve=None)  # fmt: skip
+    assert "Jira: 4 open issues in the projects you can see" in named["recommendation"]["text"]

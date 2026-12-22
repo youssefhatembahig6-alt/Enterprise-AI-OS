@@ -20,10 +20,9 @@ from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
-from app.consultant import intent
+from app.consultant import dates, intent
 from app.consultant.calc import dec
 from app.consultant.schemas import SOURCE_KEYS, ConsultantInput
-from app.reporting.router import extract_periods
 
 _SCALE = {"k": Decimal(1000), "thousand": Decimal(1000), "m": Decimal(10**6),
           "million": Decimal(10**6), "mn": Decimal(10**6), "b": Decimal(10**9),
@@ -334,18 +333,23 @@ def _needs(
 
 
 def _dates_unread(text: str, asked: intent.Intent) -> bool:
-    """Whether a factual question names dates that cannot be read as the sales periods it
-    asks for (a month without its year, one span where two sides are compared). Those are
-    reported as not calculated: other periods are never put in their place."""
+    """Whether the question names dates that cannot be read as the sales periods it asks
+    for (a month without its year, "last month", one side of a comparison). Those are
+    reported as not read: other periods are never put in their place."""
 
-    if asked.operation not in intent.FACT_OPERATIONS or "sales_reports" not in asked.evidence:
+    if "sales_reports" not in asked.evidence or (
+        "register_receivables" in asked.gaps and not intent.asks_sales(text)
+    ):
         return False
-    found = len(extract_periods(text))
-    enough = found >= 2 or (found == 1 and asked.operation != "comparison")
-    return not enough and (found > 0 or intent.names_dates(text))
+    return dates.unread(intent.about_figures(text), asked.operation == "comparison")
 
 
-def read_frame(question: str, extra: ConsultantInput | None) -> Frame:
+def read_frame(
+    question: str, extra: ConsultantInput | None, *, company: str | None = None
+) -> Frame:
+    """``company``: the company's own name, so that "Meridian's sales" are not taken for
+    those of a customer or a region."""
+
     extra = extra or ConsultantInput()
     text = " ".join(question.split())
     found = _assumptions_from_text(text)
@@ -378,6 +382,7 @@ def read_frame(question: str, extra: ConsultantInput | None) -> Frame:
         alternatives,
         given=len(extra.alternatives),
         priced=any(a.unit == "money" or a.change is not None for a in assumptions),
+        own=(company,) if company else (),
     )
     percent = None
     if kind == "policy" and (m := PERCENT.search(text)):
@@ -537,6 +542,7 @@ def clarification(frame: Frame) -> str | None:
 
     if (
         frame.decision_type == "policy"
+        and not frame.factual  # reading the policy needs no proposed discount
         and re.search(r"\bdiscount\b", frame.question, re.I)
         and frame.discount_pct is None
         and frame.free_months is None

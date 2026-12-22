@@ -338,6 +338,77 @@ def net_sales(values: list[tuple[str, str]]) -> Pair:
     return (f"Verified net sales: {en}.", f"صافي المبيعات الموثّق: {ar}.")
 
 
+def orders(values: list[tuple[str, str]]) -> Pair:
+    en = _join([f"{shown} in {period}" for period, shown in values], "en")
+    ar = _join([f"{shown} في {period}" for period, shown in values], "ar")
+    return (f"Verified orders: {en}.", f"عدد الطلبات الموثّق: {ar}.")
+
+
+# -- the cost of one step ------------------------------------------------------------------------
+
+
+def _step(label: str) -> tuple[str, str]:
+    """A cost by its name; one without a name is the step itself."""
+
+    return (en(label), f"«{label}»") if label else ("This step", "هذه الخطوة")
+
+
+def over_alone(label: str, budget_kind: str, amount: str, whole: bool) -> Pair:
+    """A cost of a single step that is over the budget by itself."""
+
+    limit, limit_ar = BUDGET_LABELS[budget_kind]
+    name, name_ar = _step(label)
+    return (
+        f"{name}{'' if whole else ' alone'} is over {limit} by {amount}. Do not commit to this "
+        "step as costed; take it back to the budget owner or re-plan it.",
+        f"تكلفة {name_ar}{'' if whole else ' وحدها'} تتجاوز {limit_ar} بمقدار {amount}. لا تلتزم "
+        "بهذه الخطوة بتكلفتها الحالية؛ أعدها إلى صاحب صلاحية الميزانية أو أعد تخطيطها.",
+    )
+
+
+def fits_alone(label: str, budget_kind: str, amount: str) -> Pair:
+    limit, limit_ar = BUDGET_LABELS[budget_kind]
+    name, name_ar = _step(label)
+    return (
+        f"{name} is within {limit}, with {amount} left. That shows the step is affordable, not "
+        "that it is worth doing; weigh the points below.",
+        f"تكلفة {name_ar} تقع ضمن {limit_ar}، ويتبقى {amount}. يوضح ذلك أن الخطوة ممكنة ماليًا، "
+        "وليس أنها مجدية؛ ادرس النقاط أدناه.",
+    )
+
+
+def parts_of_one(labels: list[str]) -> Pair:
+    """Costs given for one step: not options, and not a total."""
+
+    names, names_ar = _join([en(n) for n in labels], "en"), _join([f"«{n}»" for n in labels], "ar")
+    if len(labels) == 1:
+        return (
+            f"{names} is only one cost of this step, not an option. The total cost is not known, "
+            "so it was not checked against a budget.",
+            f"{names_ar} تكلفة واحدة فقط من تكاليف هذه الخطوة وليست خيارًا. التكلفة الإجمالية غير "
+            "معروفة، لذلك لم تُقارن بأي ميزانية.",
+        )
+    return (
+        f"{names} are costs of this one step, not options. They were not added together, so the "
+        "total cost was not checked against a budget.",
+        f"{names_ar} تكاليف لهذه الخطوة نفسها وليست خيارات. لم تُجمع معًا، لذلك لم تُقارن التكلفة "
+        "الإجمالية بأي ميزانية.",
+    )
+
+
+def no_limit(conflict: bool) -> Pair:
+    if conflict:
+        return (
+            "The evidence gives different approved budgets; confirm which one applies before "
+            "committing.",
+            "تذكر الأدلة ميزانيات معتمدة مختلفة؛ تأكد من الميزانية التي تنطبق قبل الالتزام.",
+        )
+    return (
+        "No approved budget was found; do not commit until the spending limit is confirmed.",
+        "لم يُعثر على ميزانية معتمدة؛ لا تلتزم حتى يتأكد حد الإنفاق.",
+    )
+
+
 def net_sales_change(first: Pair, second: Pair, change: str, way: str) -> Pair:
     """``first`` and ``second``: (period, amount shown). ``way``: up, down or flat."""
 
@@ -349,10 +420,19 @@ def net_sales_change(first: Pair, second: Pair, change: str, way: str) -> Pair:
     )
 
 
-def jira_state(open_: int, late: int, partial: bool) -> Pair:
+def jira_state(open_: int, late: int, partial: bool, narrowed: bool = False) -> Pair:
+    """``narrowed``: only the issues that mention the subject of the question are counted."""
+
     seen, seen_ar = ("At least ", "على الأقل ") if partial else ("", "")
     s = "" if open_ == 1 else "s"
     verb = "is" if late == 1 else "are"
+    if narrowed:
+        return (
+            f"Jira: {seen}{open_} open issue{s} {'mentions' if open_ == 1 else 'mention'} what you "
+            f"asked about; {late} {verb} past the due date.",
+            f"Jira: {seen_ar}{_count_ar(open_, 'مهمة مفتوحة واحدة', 'مهمتان مفتوحتان', 'مهام مفتوحة', 'مهمة مفتوحة')}"  # noqa: E501
+            f" تذكر ما سألت عنه؛ المتأخر منها عن موعد الاستحقاق: {late}.",
+        )
     return (
         f"Jira: {seen}{open_} open issue{s} in the projects you can see; {late} {verb} past "
         "the due date.",
@@ -361,7 +441,15 @@ def jira_state(open_: int, late: int, partial: bool) -> Pair:
     )
 
 
-def slack_read(n: int) -> Pair:
+def slack_read(n: int, narrowed: bool = False) -> Pair:
+    if narrowed:
+        return (
+            f"Slack: {n} message{'s' if n != 1 else ''} from the last 7 days "
+            f"{'mention' if n != 1 else 'mentions'} what you asked about; see the evidence. They "
+            "are conversation, not decisions or approvals.",
+            f"Slack: {_count_ar(n, 'رسالة واحدة', 'رسالتان', 'رسائل', 'رسالة')} من آخر 7 أيام تذكر "
+            "ما سألت عنه، وهي مدرجة ضمن الأدلة. هذه محادثات وليست قرارات أو موافقات.",
+        )
     return (
         f"Slack: {n} message{'s' if n != 1 else ''} from the last 7 days "
         f"{'were' if n != 1 else 'was'} read and {'are' if n != 1 else 'is'} listed in the "
@@ -474,6 +562,103 @@ GAPS: dict[str, tuple[Pair, Pair]] = {
             "رقم موثّق لأوامر البيع في Odoo (لا يُحسب في موجز القرار بعد)",
         ),
     ),
+    "odoo_other": (
+        (
+            "From Odoo, only the open customer invoices are added up in decision briefs, so the "
+            "figure you asked for is not given.",
+            "من Odoo، لا تُجمع في موجز القرار إلا فواتير العملاء المفتوحة، لذلك لا يُذكر الرقم الذي "
+            "طلبته.",
+        ),
+        (
+            "the figure you asked for from Odoo (not calculated in decision briefs yet)",
+            "الرقم المطلوب من Odoo (لا يُحسب في موجز القرار بعد)",
+        ),
+    ),
+    "owed_ranking": (
+        (
+            "Invoices and customers are not ranked by the amount owed in decision briefs yet, so "
+            "no order by amount is given.",
+            "لا تُرتَّب الفواتير أو العملاء حسب المبلغ المستحق في موجز القرار بعد، لذلك لا يُذكر "
+            "ترتيب حسب المبلغ.",
+        ),
+        (
+            "an order of the open invoices or customers by the amount owed (not calculated in "
+            "decision briefs yet)",
+            "ترتيب الفواتير المفتوحة أو العملاء حسب المبلغ المستحق (لا يُحسب في موجز القرار بعد)",
+        ),
+    ),
+    "owed_age": (
+        (
+            "This counts the days past the due date; the order by invoice date is not worked out "
+            "in decision briefs yet.",
+            "يحسب هذا الأيام بعد تاريخ الاستحقاق؛ الترتيب حسب تاريخ الفاتورة لا يُحسب في موجز "
+            "القرار بعد.",
+        ),
+        (
+            "the order of the invoices by invoice date (not calculated in decision briefs yet)",
+            "ترتيب الفواتير حسب تاريخ إصدارها (لا يُحسب في موجز القرار بعد)",
+        ),
+    ),
+    "owed_customers": (
+        (
+            "The invoices read from Odoo do not name the customer, so this is an order of "
+            "invoices, not of customers.",
+            "لا تذكر الفواتير المقروءة من Odoo اسم العميل، لذلك فهذا ترتيب للفواتير وليس للعملاء.",
+        ),
+        (
+            "an order of the customers (the invoices read from Odoo do not name them)",
+            "ترتيب العملاء (لا تذكر الفواتير المقروءة من Odoo أسماءهم)",
+        ),
+    ),
+    "owed_scope": (
+        (
+            "The open amounts read from Odoo cover every customer together, so the part you asked "
+            "for (one customer, a period or a limit) is not given.",
+            "المبالغ المفتوحة المقروءة من Odoo تشمل جميع العملاء معًا، لذلك لا يُذكر الجزء الذي "
+            "سألت عنه (عميل واحد أو فترة أو حد معين).",
+        ),
+        (
+            "the open amount for the customer, period or limit asked about (not calculated in "
+            "decision briefs yet)",
+            "المبلغ المفتوح للعميل أو الفترة أو الحد المطلوب (لا يُحسب في موجز القرار بعد)",
+        ),
+    ),
+    "sales_scope": (
+        (
+            "This brief states only the company's whole net sales and order count for a period, "
+            "so the part or the measure you asked for is not given.",
+            "لا يذكر هذا الموجز إلا إجمالي صافي مبيعات الشركة وعدد طلباتها عن فترة، لذلك لا يُذكر "
+            "الجزء أو المقياس الذي سألت عنه.",
+        ),
+        (
+            "verified sales for the part or the measure asked about (not calculated in decision "
+            "briefs yet)",
+            "مبيعات موثقة للجزء أو المقياس المطلوب (لا تُحسب في موجز القرار بعد)",
+        ),
+    ),
+    "issues_scope": (
+        (
+            "Only the open issues that Jira returned are counted in decision briefs, so the count "
+            "you asked for is not given.",
+            "لا تُعد في موجز القرار إلا المشكلات المفتوحة التي أعادها Jira، لذلك لا يُذكر العدد "
+            "الذي طلبته.",
+        ),
+        (
+            "the count of the Jira issues asked about (not calculated in decision briefs yet)",
+            "عدد مشكلات Jira المطلوبة (لا يُحسب في موجز القرار بعد)",
+        ),
+    ),
+    "ranking": (
+        (
+            "The order you asked for is not worked out in decision briefs yet, so nothing is "
+            "ranked.",
+            "الترتيب الذي طلبته لا يُحسب في موجز القرار بعد، لذلك لم يُرتَّب شيء.",
+        ),
+        (
+            "a verified order by what you asked for (not calculated in decision briefs yet)",
+            "ترتيب موثّق حسب ما طلبته (لا يُحسب في موجز القرار بعد)",
+        ),
+    ),
     "target": (
         (
             "Actual sales are not compared with a target in decision briefs yet.",
@@ -496,6 +681,47 @@ GAPS: dict[str, tuple[Pair, Pair]] = {
         ),
     ),
 }
+
+
+# What no sales or Odoo record here holds (``asked.MEASURES``).
+_MEASURES: dict[str, Pair] = {
+    "budget_figure": ("the budget you asked about", "الميزانية التي سألت عنها"),
+    "profit": ("the profit or margin you asked about", "الربح أو الهامش الذي سألت عنه"),
+    "spending": (
+        "the amount spent, or the cost, that you asked about",
+        "المبلغ المنفق أو التكلفة التي سألت عنها",
+    ),
+    "payables": (
+        "what the company owes to others (suppliers, lenders or staff)",
+        "ما على الشركة لغيرها (الموردين أو المقرضين أو الموظفين)",
+    ),
+    "people": ("the number of people you asked about", "عدد الأشخاص الذي سألت عنه"),
+    "cash": ("the cash or bank balance you asked about", "الرصيد النقدي أو البنكي الذي سألت عنه"),
+    "average": ("the average you asked for", "المتوسط الذي طلبته"),
+    "no_figure": ("the figure you asked for", "الرقم الذي طلبته"),
+}
+GAPS.update(
+    {
+        key: (
+            (
+                f"No verified figure was found for {en}. Other records are not used in its place.",
+                f"لم يُعثر على رقم موثّق بشأن {ar}، ولم تُستخدم سجلات أخرى بدلًا منه.",
+            ),
+            (f"a verified record of {en}", f"سجل موثّق بشأن {ar}"),
+        )
+        for key, (en, ar) in _MEASURES.items()
+    }
+)
+
+
+def stated(measure: str) -> Pair:
+    """A measure that a passage found does give, beside figures from other records."""
+
+    en_, ar_ = _MEASURES[measure]
+    return (
+        f"{en_[:1].upper()}{en_[1:]} is quoted below, word for word.",
+        f"{ar_}: مقتبس أدناه حرفيًا.",
+    )
 
 
 def start_with(record: str, days: int) -> Pair:
@@ -555,6 +781,10 @@ def missing(key: str, **p: str) -> tuple[str, str]:
         "step_cost": (
             "the expected cost of this decision",
             "التكلفة المتوقعة لهذا القرار",
+        ),
+        "total_cost": (
+            "the total cost of this decision (the amounts given were not added together)",
+            "التكلفة الإجمالية لهذا القرار (لم تُجمع المبالغ المذكورة معًا)",
         ),
         "option_evidence": (f"evidence about “{n}”", f"أدلة بشأن {name(n)}"),
         "evidence": ("evidence about this question", "أدلة بشأن هذا السؤال"),

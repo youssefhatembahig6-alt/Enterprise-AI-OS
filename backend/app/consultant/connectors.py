@@ -156,6 +156,7 @@ class Gathered:
     fake: bool = False
     web: tuple[str, str] | None = None  # approved query and its approval ID (PR 6)
     decision: bool = True  # options are weighed: say receivables are not a cost of theirs
+    narrowed: frozenset[str] = frozenset()  # sources of which only what is relevant was kept
 
 
 def _state(outcomes: list[str]) -> str:

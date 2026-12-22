@@ -14,15 +14,92 @@ from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 
-from app.consultant import calc, render
+from app.consultant import asked, calc, render
+from app.consultant.asked import MEASURES, owed_order, states_measure
 from app.consultant.connectors import CONNECTOR_KEYS, ODOO_WINDOW_DAYS, Gathered
 from app.consultant.decide import Draft, SalesFact, Stmt
 from app.consultant.evidence import Item
-from app.consultant.intent import asks_overdue
+from app.consultant.intent import asks_issues, asks_orders, asks_overdue, asks_sales
 from app.consultant.understand import Frame
 
 # These gaps concern the sales records, so an ungrouped or other-period query is not run.
-SALES_GAPS = frozenset({"grouped_sales", "register_receivables", "target", "periods"})
+SALES_GAPS = frozenset(
+    {"grouped_sales", "register_receivables", "target", "periods", "sales_scope"}
+)
+# With these the open invoices do not answer the question: their total is not stated.
+_NOT_THE_OPEN_TOTAL = frozenset({"odoo_orders", "odoo_other", "owed_scope"})
+_AFTER = (
+    "owed_customers",
+    "owed_age",
+    "register_receivables",
+)  # said after the figures they qualify
+
+
+def skips_sales(frame: Frame) -> bool:
+    """Whether the sales records cannot give what is asked of them, so no query is run. A
+    second request that is not calculated ("... and which product sold most") does not take
+    the first one's answer away."""
+
+    gaps = SALES_GAPS & set(frame.gaps)
+    if frame.operation != "ranking":
+        gaps -= {"grouped_sales"}
+    if asks_sales(frame.question):
+        gaps -= {"register_receivables"}
+    return bool(gaps)
+
+
+def _measured(frame: Frame, passages: tuple[Item, ...], external: Gathered) -> set[str]:
+    """The measures a passage found does state, with a number and about the same subject, or
+    that a priced table of a document about it gives (``Gathered.costs``)."""
+
+    items = [*passages, *external.items]
+    priced = bool(external.costs) and asked.asks_estimate(frame.question)
+    written = [i for i in items if i.source_type in ("document", "policy", "google_docs")]
+    return {
+        key
+        for key in set(frame.gaps) & set(MEASURES)
+        if (key == "spending" and priced)
+        or any(states_measure(key, frame.question, f"{i.title}: {i.shown}") for i in written)
+    }
+
+
+def on_subject(frame: Frame, found: Gathered) -> Gathered:
+    """What was found, without the Jira issues, Slack messages and Google Docs passages about
+    something else. These sources return what is recent or open whatever is asked, so for a
+    factual question that names neither them nor their issues, only what mentions its subject
+    is evidence. A decision weighs everything that was selected."""
+
+    if not frame.factual or asks_issues(frame.question):
+        return found
+    unnamed = {"jira", "slack", "google_docs"} - set(frame.named)
+    other = {
+        i.id
+        for i in found.items
+        if i.source_type in unnamed and not asked.on_subject(frame.question, f"{i.title} {i.quote}")
+    }
+    if not other:
+        return found
+    items = [i for i in found.items if i.id not in other]
+    kept = {i.source_type for i in items}
+    dropped = {i.source_type for i in found.items if i.id in other}
+    calculations = [c for c in found.calculations if not other & set(c.refs)]
+    calc_ids = {c.id for c in calculations}
+    return replace(
+        found,
+        items=items,
+        calculations=calculations,
+        signals=[
+            replace(s, refs=[r for r in s.refs if r not in other])
+            for s in found.signals
+            if set(s.calcs) <= calc_ids and (not s.refs or set(s.refs) - other)
+        ],
+        conflicts=[c for c in found.conflicts if not other & set(c[3])],
+        coverage={
+            k: "none" if v == "complete" and k in dropped - kept else v
+            for k, v in found.coverage.items()
+        },
+        narrowed=frozenset(dropped),
+    )
 
 
 class _Leads:
@@ -59,7 +136,11 @@ def _odoo(
     names = {i.id: i.facts.get("record", "") for i in invoices}
     in_scope = external.odoo_scope in ("invoices", "orders_and_invoices")
     totals = [c for c in draft.calculations if c.kind == "total"]
-    ranking = frame.operation == "ranking" or "ranking" in frame.also
+    ranking = (
+        (frame.operation == "ranking" or "ranking" in frame.also)
+        and "ranking" not in frame.gaps
+        and owed_order(frame.question)[0]
+    )
     if ranking or asks_overdue(frame.question):
         late = [
             c for c in draft.calculations if c.kind == "days_past_due" and set(c.refs) & set(names)
@@ -97,6 +178,11 @@ def _odoo(
 def _sales(out: _Leads, frame: Frame, draft: Draft, sales: list[SalesFact]) -> None:
     if not sales:
         return
+    if asks_orders(frame.question):
+        if counted := sales[0].orders:
+            shown_orders = [(period, f"{int(n):,}") for period, n in counted.items()]
+            out.found(render.orders(shown_orders), [sales[0].evidence_id])
+        return
     values = [
         (period, calc.show(value, "money", currency))
         for period, (value, currency) in sales[0].values.items()
@@ -115,7 +201,12 @@ def _sales(out: _Leads, frame: Frame, draft: Draft, sales: list[SalesFact]) -> N
 
 
 def _live(
-    out: _Leads, frame: Frame, external: Gathered, coverage: dict[str, str], today: date
+    out: _Leads,
+    frame: Frame,
+    external: Gathered,
+    coverage: dict[str, str],
+    today: date,
+    stated: bool,
 ) -> None:
     """What Jira, Slack and Google Docs returned. A figure asked of one source is not
     answered with the state of the others that were also searched for it."""
@@ -123,7 +214,11 @@ def _live(
     needed = [k for k in frame.evidence if k != "web_search"]
     wanted = set(needed)
     if frame.operation == "figure":
-        wanted = set(frame.named) if len(needed) > 1 else wanted
+        wanted = set(frame.named) | ({"jira"} & wanted) if len(needed) > 1 else wanted
+    if stated:
+        wanted.add("google_docs")
+    if "issues_scope" in frame.gaps:
+        wanted -= {"jira"}
     by_source = {
         k: [i for i in external.items if i.source_type == k and k in wanted]
         for k in ("jira", "slack", "google_docs")
@@ -132,11 +227,18 @@ def _live(
         still = [i for i in jira if i.facts.get("status_category") != "done"]
         late = [i for i in still if _past_due(i, today)]
         out.found(
-            render.jira_state(len(still), len(late), coverage.get("jira") == "partial"),
+            render.jira_state(
+                len(still),
+                len(late),
+                coverage.get("jira") == "partial",
+                "jira" in external.narrowed,
+            ),
             [i.id for i in still[:4]],
         )
     if slack := by_source["slack"]:
-        out.found(render.slack_read(len(slack)), [i.id for i in slack[:4]])
+        out.found(
+            render.slack_read(len(slack), "slack" in external.narrowed), [i.id for i in slack[:4]]
+        )
     if docs := by_source["google_docs"]:
         out.found(render.docs_read(len(docs)), [i.id for i in docs[:4]])
 
@@ -157,28 +259,34 @@ def conclude(
     out = _Leads()
     needed = [k for k in frame.evidence if k != "web_search"]
     selected = set(frame.sources)
+    stated = _measured(frame, draft.passages, external)
     gaps = [
         g
         for g in frame.gaps
+        if g not in stated
         # The company's own records matter only when they were selected.
-        if g not in SALES_GAPS or "sales_reports" in selected or not selected & set(CONNECTOR_KEYS)
+        and (
+            g not in SALES_GAPS or "sales_reports" in selected or not selected & set(CONNECTOR_KEYS)
+        )
     ]
-    for gap in (g for g in gaps if g != "register_receivables"):
+    for gap in (g for g in gaps if g not in _AFTER):
         out.add(render.GAPS[gap][0])
     read = coverage.get("odoo") in ("complete", "partial", "none")
-    if "odoo" in needed and read and "odoo_orders" not in gaps:
+    if "odoo" in needed and read and not _NOT_THE_OPEN_TOTAL & set(gaps):
         _odoo(out, frame, draft, external, coverage["odoo"], today)
     _sales(out, frame, draft, sales)
-    _live(out, frame, external, coverage, today)
-    if "register_receivables" in gaps:
-        out.add(render.GAPS["register_receivables"][0])
+    _live(out, frame, external, coverage, today, bool(stated))
+    if stated and out.answered:
+        out.said[:0] = [render.stated(key) for key in MEASURES if key in stated]
+    for gap in (g for g in _AFTER if g in gaps):
+        out.add(render.GAPS[gap][0])
     if frame.operation == "explanation" and draft.facts and not sales:
         out.found(render.CAUSE_ONLY_IF_STATED)
     elif draft.facts and not out.answered and (not out.said or gaps == ["target"]):
         out.found(render.QUOTED_BELOW)
     for source in needed:
         state = coverage.get(source)
-        if source == "sales_reports" and gaps:
+        if source == "sales_reports" and skips_sales(frame):
             continue  # said above
         wanted = source in frame.named or not out.answered
         if source not in selected:
@@ -190,8 +298,10 @@ def conclude(
             out.add(render.no_match(source))
     if not out.said:
         out.add(render.NOTHING_FOUND)
-    for gap in gaps:
-        en, ar = render.GAPS[gap][1]
+    lacking = [render.GAPS[gap][1] for gap in gaps]
+    if not (lacking or draft.missing or out.answered or draft.facts):
+        lacking = [render.missing("evidence")]
+    for en, ar in lacking:
         if en not in draft.missing:
             draft.missing.append(en)
             draft.missing_ar.append(ar)
@@ -220,4 +330,4 @@ def shown_amounts(draft: Draft) -> set[str]:
     )
 
 
-__all__ = ["SALES_GAPS", "conclude", "shown_amounts"]
+__all__ = ["conclude", "on_subject", "shown_amounts", "skips_sales"]

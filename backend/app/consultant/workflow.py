@@ -57,8 +57,8 @@ from app.consultant.evidence import (
     reconcile,
     title_subject,
 )
-from app.consultant.findings import SALES_GAPS, conclude
-from app.consultant.intent import asks_budget
+from app.consultant.findings import conclude, on_subject, skips_sales
+from app.consultant.intent import about_figures, asks_budget
 from app.consultant.schemas import ConsultantInput
 from app.consultant.understand import (
     FRAME_SCHEMA,
@@ -221,8 +221,9 @@ class ConsultantWorkflow(ReportWorkflow):
     def understand(self, state: ConsultState) -> dict[str, Any]:
         with self._tx(state) as conn:
             raw = requests_store.load(conn, state["run_id"])
+            company = conn.execute(text("SELECT name FROM tenants")).scalar_one_or_none()
         extra = ConsultantInput.model_validate(raw) if raw else None
-        frame = read_frame(state["question"], extra)
+        frame = read_frame(state["question"], extra, company=company)
         constrained = self.deps.settings.consultant_constrained_decoding
         schema: dict[str, Any] | None = FRAME_SCHEMA if constrained else None
         # The rules settle most questions; the model only helps with an unsettled one, and a
@@ -298,7 +299,7 @@ class ConsultantWorkflow(ReportWorkflow):
         else:
             coverage["policies"] = "not_requested"
         if "sales_reports" in frame.sources and "sales_reports" in needed:
-            if SALES_GAPS & set(frame.gaps):
+            if skips_sales(frame):
                 coverage["sales_reports"] = "unavailable"
             elif "sales_reports" in enabled and self.deps.executor is not None:
                 steps.append(("sales", frame.question))
@@ -421,6 +422,7 @@ class ConsultantWorkflow(ReportWorkflow):
             i.id for i in external.items if prices_subject(i.title, list(frame.topics), ignore)
         }
         external.costs = [c for c in external.costs if c.ref in priced]
+        external = on_subject(frame, external)
         for provider, state_word in external.coverage.items():
             if provider in coverage:
                 coverage[provider] = state_word
@@ -480,8 +482,7 @@ class ConsultantWorkflow(ReportWorkflow):
     ) -> dict[str, Any]:
         """Verified sales figures for the periods the question names (or, when it names
         none, the last two quarters the data covers), through the report workflow's own
-        plan, SQL checks, authorization and evidence rows. A factual question that names one
-        period reads that period; a decision keeps the two quarters as its background."""
+        plan, SQL checks, authorization and evidence rows."""
 
         with self._tx(state) as conn:
             profile = runs.load_profile(conn, SUPPORTED_REPORT)
@@ -502,13 +503,13 @@ class ConsultantWorkflow(ReportWorkflow):
             return {"sales": [], "sql": [], "coverage": "none"}
         dataset["data_end"] = dataset["reference_date"]
         end = dataset["reference_date"]
-        asked = extract_periods(frame.question)
+        asked = extract_periods(about_figures(frame.question))
         periods = [p for p in asked if p.start <= end]
-        if frame.factual and asked and len(periods) < min(len(asked), 2):
+        if len(periods) < min(len(asked), 2):
             # A period after the data: no figures for it, never another period's instead.
             return {"sales": [], "sql": [], "coverage": "none"}
         default = not asked
-        if len(periods) == 1 and frame.factual:
+        if len(periods) == 1:
             labels = [periods[0].label]
         elif len(periods) < 2:
             year, quarter = end.year, (end.month - 1) // 3 + 1
@@ -541,11 +542,14 @@ class ConsultantWorkflow(ReportWorkflow):
             for g in part["groups"]
             if "net_sales" in g.values
         }
+        orders = {
+            g.label: Decimal(g.values["orders"]) for g in part["groups"] if "orders" in g.values
+        }
         evidence_uuid = part["evidence"][0][0] if part["evidence"] else ""
         sales = []
         sql = []
         for fact in part["found"][:6]:
-            sales.append(SalesFact(fact.english, "", values))
+            sales.append(SalesFact(fact.english, "", values, orders))
             sql.append(
                 briefs.SqlEvidence(
                     "",

@@ -34,23 +34,29 @@ After validation and the access recheck, in this order: one `token` `{"part": "b
 
 ## What a question asks for
 
-Fixed rules (`app/consultant/intent.py`, English and Arabic) read one operation from the employee's words, apart from the business category in `decision_type`, plus secondary requests in `also` (advice, explanation, ranking, comparison, policy_check). The model never sets or changes it.
+Fixed rules (`app/consultant/intent.py`, English and Arabic) read one operation from the employee's words, apart from the business category in `decision_type`, plus secondary requests in `also` (advice, explanation, ranking, comparison, policy_check). The first request decides: an introduction ("show me", "list", "اعرض") is not a summary, and a later request ("… and who should we call first") does not change the first one. The model never sets or changes it.
 
 | `operation` | Reads, when selected and allowed | Leads with |
 |---|---|---|
-| `figure` | the structured source that holds the measure, else documents | value, unit and coverage |
-| `ranking` | overdue records or sales | the order and its criterion |
+| `figure` | the structured source that holds the measure asked for, else documents and Google Docs | value, unit and coverage, or that no verified figure was found |
+| `ranking` | overdue records or sales | the order and its criterion, or that this order is not worked out |
 | `comparison` | the sales periods, or the source named | both sides and the checked change |
 | `policy_check` | policies and documents | the approval tier, or that it is unresolved |
 | `choice` | all selected evidence; a budget only when money is committed | the option preferred, or the comparison |
 | `explanation` | the observation and the documents | the change, and that it is not a cause |
 | `scenario` | all selected evidence; a budget only when money is committed | bounded advice and what is missing |
-| `source_summary` | the sources named, else everything selected | what each source returned, or that it was unavailable |
+| `source_summary` | the sources named; for a subject, the written sources, Jira and Slack; for a general question, everything selected | what each source returned, or that it was unavailable |
 | `clarify` | nothing | one question |
 
-Options come only from a real choice in the question or from the structured `alternatives`. A reason, a trailing request ("and why"), a date, an amount, a quantity or a bare negation is not an option, and a figure per unit ("cost per hire") is an assumption, not an option. A cost table in a connected document prices options, or adds its own, only when the document's title names the subject of the question. When the rules see a choice but cannot read its options, the model may name at least two, each entirely in the question's own words.
+A source is not evidence because it was selected (`app/consultant/asked.py`). Open Odoo invoices answer only what customers owe the company, all of them together; sales records answer only the company's net sales and order count for a period; Jira answers questions about issues. A question about spending, a budget, profit, cash, staff numbers, an average or what the company owes others reads documents and Google Docs only, and is answered only by a passage that states that measure, with a number, for the same subject. For a factual question that names neither the source nor its issues, Jira issues, Slack messages and Google Docs passages that do not mention the subject are left out, and a source with nothing left has the state `none`. A decision still weighs every selected source.
 
-Not calculated in briefs yet, and then named in `missing` instead of being replaced by something else: a ranking or share of sales, amounts outstanding in the company's own sales records, a percentage of invoices, the overdue part of the open amount, invoiced against settled totals, figures for Odoo sales orders, sales against a target, and dates that cannot be read as the periods asked for.
+Invoices are ordered by days overdue only when the question asks for that, or for a plain priority ("who first"). An order by amount, by customer or in reverse is declined.
+
+Dates (`app/consultant/dates.py`): only a month, quarter, half or range written with its year is read, at most two of them. "In May", "last month", "the first quarter", "since Q1 2026" or a weekday is reported as not read, no query runs, and no other period is shown. A question without dates gets the last two quarters of the data, and says so.
+
+Options come only from a real choice in the question or from the structured `alternatives`. A reason, a trailing request ("and why"), a date, an amount, a quantity or a bare negation is not an option, and a figure per unit ("cost per hire") is an assumption, not an option. The costs of one step ("construction", "equipment") are never options either: each is checked against the budget by itself, a part over the budget is said, and otherwise the total cost is named as missing, because parts are not added up. Labels of priced assumptions are options only when a choice is asked for, or when they are versions of one plan ("Full plan", "Phased plan"). Revenue, savings, loans and grants are never costs. A cost table in a connected document prices options, or adds its own, only when the document's title names the subject of the question. When the rules see a choice but cannot read its options, the model may name at least two, each entirely in the question's own words.
+
+Not calculated in briefs yet, and then named in `missing` instead of being replaced by something else: a ranking or share of sales; sales of one customer, product or region, averages and units; amounts outstanding in the company's own sales records; an order of invoices or customers by amount or by invoice date; the open amount of one customer, a period or a limit; a percentage of invoices; the overdue part of the open amount; invoiced against settled totals; figures for Odoo sales orders; an order or a filtered count of Jira issues; sales against a target; and dates that cannot be read as the periods asked for.
 
 Model calls: none for a settled factual question without "why" or "what should we do"; one explanation otherwise; one more to read an unsettled question; at most one repair of the explanation. An Arabic brief adds one translation only when it has names or model sentences to translate.
 
