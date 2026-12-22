@@ -8,6 +8,7 @@ invoices (USD 750 and EUR 500) and sales up to the middle of 2026.
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 import pytest
@@ -246,7 +247,12 @@ def test_both_are_answered_the_same_way_in_arabic(
     assert brief["recommendation"]["preferred_option"] is None
     assert not any(o["feasibility"] == "feasible" for o in brief["options"])
     assert not {c["kind"] for c in brief["calculations"]} & {"remaining_budget", "savings"}
-    assert said in brief["arabic"]["recommendation/text"]
+    lead = brief["arabic"]["recommendation/text"]
+    assert said in lead
+    # The costs keep the names the employee wrote; only the names of options are translated.
+    named = re.findall(r"([^.؟:]+): [\d,]+ دولار", arabic.replace("؟", "."))
+    assert len(named) >= 2 and "بالعربية: Total" not in lead and "بالعربية: Walls" not in lead
+    assert sum(f"«{name.strip()}»" in lead for name in named) == 2, lead
 
 
 @pytest.mark.parametrize(

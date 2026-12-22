@@ -106,6 +106,7 @@ class ConsultState(TypedDict, total=False):
     inference_mode: str
     terminal: dict[str, Any] | None
     frame: Frame
+    typed: str  # an Arabic question as the employee wrote it
     clarify: str | None
     steps: list[tuple[str, str]]
     items: list[Item]
@@ -222,6 +223,9 @@ class ConsultantWorkflow(ReportWorkflow):
         with self._tx(state) as conn:
             raw = requests_store.load(conn, state["run_id"])
             company = conn.execute(text("SELECT name FROM tenants")).scalar_one_or_none()
+            typed = ""
+            if state.get("arabic") and not (raw or {}).get("overrides"):
+                typed = requests_store.typed_question(conn, state["run_id"], state["user_id"])
         extra = ConsultantInput.model_validate(raw) if raw else None
         frame = read_frame(state["question"], extra, company=company)
         constrained = self.deps.settings.consultant_constrained_decoding
@@ -263,7 +267,7 @@ class ConsultantWorkflow(ReportWorkflow):
             "sources": list(frame.sources),
             "model_read": frame.model_read,
         }
-        return {"frame": frame, "clarify": clarify}
+        return {"frame": frame, "clarify": clarify, "typed": typed}
 
     # -- plan and retrieve ------------------------------------------------------------------
 
@@ -755,9 +759,15 @@ class ConsultantWorkflow(ReportWorkflow):
         if not state.get("arabic") or not state.get("model_ok") or brief.get("status") == "clarify":
             return {}
         templates = state.get("templates") or {}
-        names_en = briefs.translatable_names(state["draft"], state["frame"], templates)
+        names = briefs.own_names(state["frame"], state.get("typed") or "")
+        names = {n: ar for n, ar in names.items() if not guard.figures(ar) and "«" not in ar}
+        names_en = [
+            n
+            for n in briefs.translatable_names(state["draft"], state["frame"], templates)
+            if n not in names
+        ]
         written = state.get("model_paths") or {}
-        if not names_en and not written:
+        if not names_en and not written and not names:
             # Every sentence is the rules' own Arabic already, and the reader sees the
             # question as it was asked in place of its English objective.
             return {}
@@ -772,7 +782,6 @@ class ConsultantWorkflow(ReportWorkflow):
         if arabic is None:
             self._stats_for(state)["arabic"] = "rules_only"
             return {}
-        names: dict[str, str] = {}
         for english, translated in zip(names_en, arabic[: len(names_en)], strict=True):
             ar = translated
             # A hiring phase and hiring in phases are different decisions.

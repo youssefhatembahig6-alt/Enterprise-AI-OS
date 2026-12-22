@@ -17,20 +17,23 @@ than publish a contradiction.
 
 from __future__ import annotations
 
+import re
+from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from pydantic import ValidationError
 
+from app.consultant import amounts, guard, render
 from app.consultant import authority as auth
-from app.consultant import guard, render
 from app.consultant.decide import Draft, SalesFact, Stmt
 from app.consultant.evidence import Conflict, Item
 from app.consultant.findings import shown_amounts
 from app.consultant.intent import FACT_OPERATIONS
 from app.consultant.judge import Judgment
 from app.consultant.schemas import Brief
-from app.consultant.understand import MONEY, Frame
+from app.consultant.understand import MONEY, Assumption, Frame
 from app.consultant.words import ARABIC
 
 
@@ -541,6 +544,27 @@ def clarify_brief(frame: Frame, question: str, as_of: str, language: str) -> dic
     )
 
 
+def own_names(frame: Frame, typed: str) -> dict[str, str]:
+    """The names of the costs as the employee wrote them in Arabic, by the English reading of
+    each one. The amount says which is which: only a name written right before its amount, and
+    an amount that was given once, are matched. The others are translated."""
+
+    def once(rows: Sequence[Assumption | amounts.Amount]) -> dict[tuple[Any, ...], str]:
+        seen = Counter((r.value, r.currency) for r in rows)
+        return {(r.value, r.currency): r.label for r in rows if seen[r.value, r.currency] == 1}
+
+    if not ARABIC.search(typed):
+        return {}
+    written = once(amounts.read(" ".join(amounts.by_line(typed).split())))
+    found: dict[str, set[str]] = {}
+    for key, label in once(frame.money_assumptions()).items():
+        name = written.get(key, "")
+        beside = re.search(rf"{re.escape(name)}\s*[:=(\-\u2013\u2014]", typed) if name else None
+        if beside and ARABIC.search(name) and not ARABIC.search(label):
+            found.setdefault(label, set()).add(name)
+    return {label: names.pop() for label, names in found.items() if len(names) == 1}
+
+
 def translatable_names(draft: Draft, frame: Frame, templates: dict[str, str]) -> list[str]:
     """The employee's names that appear in the Arabic sentences, to translate (only). A name
     they wrote in Arabic stays as it is."""
@@ -568,6 +592,7 @@ __all__ = [
     "citations",
     "clarify_brief",
     "compose",
+    "own_names",
     "path",
     "translatable_names",
     "validate",

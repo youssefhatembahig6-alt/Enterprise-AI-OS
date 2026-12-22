@@ -62,7 +62,7 @@ A part of a cost can show that an option is over the budget, but only its comple
 
 Not calculated in briefs yet, and then named in `missing` instead of being replaced by something else: a ranking or share of sales; sales of one customer, product or region, averages and units; amounts outstanding in the company's own sales records; an order of invoices or customers by amount or by invoice date; the open amount of one customer, a period or a limit; a percentage of invoices; the overdue part of the open amount; invoiced against settled totals; figures for Odoo sales orders; an order or a filtered count of Jira issues; sales against a target; and dates that cannot be read as the periods asked for.
 
-Model calls: none for a settled factual question without "why" or "what should we do"; one explanation otherwise; one more to read an unsettled question; at most one repair of the explanation. An Arabic brief adds one translation only when it has names or model sentences to translate.
+Model calls: none for a settled factual question without "why" or "what should we do"; one explanation otherwise; one more to read an unsettled question; at most one repair of the explanation. An Arabic brief adds one translation only when it has names or model sentences to translate. A cost that the employee named in Arabic right before its amount keeps that name in the Arabic text; it is not translated back from its English reading.
 
 ## Brief
 

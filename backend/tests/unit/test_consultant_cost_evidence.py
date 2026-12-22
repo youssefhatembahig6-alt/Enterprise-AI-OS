@@ -19,6 +19,7 @@ import pytest
 
 from app.consultant import brief as briefs
 from app.consultant import calc, render
+from app.consultant.brief import own_names
 from app.consultant.decide import Draft, decide
 from app.consultant.docs import _estimates
 from app.consultant.evidence import Item, from_passages, reconcile
@@ -705,6 +706,27 @@ def test_a_documents_plans_are_still_a_choice() -> None:
         _, draft, _ = weigh(question, *PLANS)
         assert costs(draft) == {"Current plan": "infeasible", "Phased plan": "feasible"}
         assert draft.preferred == "Phased plan"
+
+
+def test_the_employees_own_arabic_names_are_kept() -> None:
+    english = (
+        "Should we open the office? Total administrative cost: USD 1,700,000. Construction: "
+        "USD 1,750,000. Shelves: USD 90,000. Doors: USD 90,000."
+    )
+    typed_ar = (
+        "هل نفتح المكتب؟ إجمالي تكلفة المكتب: 1,700,000 دولار. بناء المكتب: 1,750,000 دولار. "
+        "الأرفف: 90,000 دولار. الأبواب: 90,000 دولار."
+    )
+    frame, _, _ = weigh(english)
+    # An amount given twice does not say which name is which.
+    assert own_names(frame, typed_ar) == {
+        "Total administrative cost": "إجمالي تكلفة المكتب",
+        "Construction": "بناء المكتب",
+    }
+    # Another amount, a name inside a sentence, or a question typed in English: none is matched.
+    assert own_names(frame, "هل نفتح المكتب؟ بناء المكتب: 1,600,000 دولار.") == {}
+    assert own_names(frame, "هل نفتح المكتب؟ نحتاج إلى 1,750,000 دولار للبناء.") == {}
+    assert own_names(frame, english) == own_names(frame, "") == {}
 
 
 # -- 3. random questions, checked against how each was built -----------------------------------------

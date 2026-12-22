@@ -47,4 +47,15 @@ def parent(conn: Connection, run_id: UUID) -> UUID | None:
     ).scalar_one_or_none()
 
 
-__all__ = ["load", "parent", "save"]
+def typed_question(conn: Connection, run_id: UUID, user_id: UUID) -> str:
+    """The question as its owner typed it. The run of an Arabic question holds its English
+    reading (``app.chat.history``)."""
+
+    found = conn.execute(
+        text("SELECT question FROM chat_turns WHERE run_id = :r AND owner_user_id = :u"),
+        {"r": run_id, "u": user_id},
+    ).scalar()
+    return str(found or "")
+
+
+__all__ = ["load", "parent", "save", "typed_question"]
