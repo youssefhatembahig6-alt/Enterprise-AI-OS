@@ -92,20 +92,42 @@ Roll back in the reverse order: the backend first, then the gateway. No stored d
 
 Timeouts: connect `MODEL_CONNECT_TIMEOUT_SECONDS` (5), per-chunk read `MODEL_READ_TIMEOUT_SECONDS` (60), whole-call deadline `MODEL_CALL_DEADLINE_SECONDS` (240; the measured 400-token report took 113.5 s).
 
+**The deadline of a chat** is one moment, fixed when the call starts. Every attempt, the pause after an outage, the waits for a busy gateway and the attempts to open a connection happen before it, in any mix. A repeat has only the time that is left, and each of its timeouts is cut to that. The deadline is checked with every chunk, so an answer that falls silent is noticed by the read timeout, which can end a little after the deadline.
+
+**Opening a connection** is tried up to seven times, with pauses of 0, 0.5, 1, 2, 4 and 8 s (nothing was sent, so this is safe). For a chat, no attempt starts after its deadline, and cancelling ends a pause at once.
+
 ## Cancellation
 
 The workflow passes a `CancelToken`; a watcher thread sets it when `cancel_requested` is stored. The chat loop checks it per chunk and leaves the `httpx` stream context, closing the connection; the gateway then closes its upstream vLLM stream, which aborts the request (M1 measured `num_requests_running` returning to 0 within 0.28 s).
+
+## A busy gateway
+
+`429 busy` means that the gateway is up and every chat slot is in use. It ran nothing, so the backend asks again (`GatewayBusy`, never `GatewayUnavailable`):
+
+- **Waits**: about 1, 2, 4 and 8 s, then every 8 s, each up to a quarter shorter or longer. At most 8 repeats of one call.
+- **Budget**: one question waits for at most 30 s in all, the time of its refused requests included. All its model calls share the budget, from reading the question to the last stage of its run, and a request that the gateway takes does not renew it. A run taken over from a dead worker keeps what is left; a wait that was cut short counts as the whole budget. Once it is used up, each later call asks once and does not wait.
+- **Deadline**: a wait never goes past the deadline of its call.
+- **`Retry-After`** (seconds or an HTTP date) is optional. The backend never asks sooner than it says, and gives up at once when it is longer than what is left of the budget. The gateway does not send it now. A gateway or tunnel that starts to send it needs no backend change, and older backends ignore it.
+- **Cancelling** ends a wait at once.
+- **Not repeated**: an answer that has started. A tunnel failure keeps its own single repeat, which busy waiting does not multiply.
+
+When the budget ends, an optional stage falls back as it does for an outage: the question's rules, the calculated sentences, the Consultant's fixed rules, a report without its summary (`withheld_model_busy`), an English answer. Otherwise the run ends with `model_busy`.
+
+**Statistics.** `report_runs.stats.model_busy` is `{rejected, waited_seconds}` for the whole question: every refused request and all the waiting, also from before the run existed and from an earlier attempt at the run. It is absent when nothing was refused. `model_calls` holds only answered calls. A question that ends before it has a run stores nothing; each refusal is in the log as `model_busy` with its purpose.
+
+Only chats wait. A 429 on another route is classed as busy and handled as that stage handles any model failure.
 
 ## Typed failures
 
 | Exception | Cause | Run outcome |
 | --- | --- | --- |
 | `GatewayNotConfigured` | No `LLM_BASE_URL` or token in gateway mode | `failed`, `error: model_unavailable` |
-| `GatewayUnavailable` | Connect error, 5xx, 404, 429, engine error chunk | same; during drafting only the narrative is withheld |
+| `GatewayUnavailable` | Connect error, 5xx, 404, engine error chunk | same; during drafting only the narrative is withheld |
 | `GatewayTimeout` | Connect/read timeout or deadline | same |
 | `GatewayAuthError` | 401/403 | same |
 | `GatewayProtocolError` | Malformed JSON, missing finish reason, wrong result count or vector size, a request the gateway refused | same (checker: narrative withheld) |
 | `GatewayRevisionMismatch` | Served model/revision/engine differs from the pinned configuration; an embedding response states another identity or none; the gateway answers `model_mismatch` | `failed`, `model_unavailable` |
+| `GatewayBusy` | 429 until the waiting budget ended | `failed`, `error: model_busy`; during drafting only the narrative is withheld |
 | `InferenceCancelled` | User cancelled | `cancelled` |
 
 ## Fake mode

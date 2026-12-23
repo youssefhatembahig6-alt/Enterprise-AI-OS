@@ -29,6 +29,7 @@ export interface StatusButton {
 const REASONS: Record<string, string> = {
   not_configured: "No model gateway is configured on the server.",
   unavailable: "The model gateway could not be reached (is the Colab runtime and its connection up?).",
+  busy: "The model gateway is up, but busy with other questions.",
   timeout: "The model gateway did not answer in time.",
   auth_failed: "The model gateway rejected the server's token (did Colab restart with a new token?).",
   revision_mismatch: "The gateway is not serving the pinned model and revision.",
@@ -57,7 +58,7 @@ export function composerNotice(outcome: CheckOutcome, sendable: boolean): "check
   return outcome.kind === "checking" ? "checking" : "offline";
 }
 
-const BRIEF = new Set(["unavailable", "timeout"]);
+const BRIEF = new Set(["unavailable", "timeout", "busy"]);
 
 /** One failed check right after a working connection is often a short break in the tunnel,
  * so the chat checks again before it says the model is offline. Failures that need someone to
@@ -106,8 +107,8 @@ export function statusButton(outcome: CheckOutcome, allowFake = false): StatusBu
         };
       }
       return {
-        label: "Real model offline",
-        tone: "crit",
+        label: s.error === "busy" ? "Model busy" : "Real model offline",
+        tone: s.error === "busy" ? "warn" : "crit",
         title: `${REASONS[s.error ?? ""] ?? "The model gateway is not available."}${s.detail ? ` (${s.detail})` : ""} New questions are paused; your saved chats stay available. Click to check again.`,
       };
     }

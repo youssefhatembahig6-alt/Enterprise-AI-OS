@@ -109,7 +109,14 @@ class ReportRunner:
                 self._fail_exhausted(run_id, tenant_id, run.owner_user_id)
                 return f"{run.kind}_unavailable"
         assert workflow is not None  # noqa: S101 - reports always have a workflow
-        workflow.run(run_id, tenant_id, run.owner_user_id, run.question, run.inference_mode)
+        workflow.run(
+            run_id,
+            tenant_id,
+            run.owner_user_id,
+            run.question,
+            run.inference_mode,
+            model_busy=run.stats.get("model_busy"),
+        )
         return "ran"
 
     def _fail_exhausted(self, run_id: UUID, tenant_id: UUID, user_id: UUID) -> None:
@@ -555,6 +562,15 @@ class ReportService:
                     details={"run_id": str(run_id)},
                 )
         return run
+
+    def cancel_request(self, ctx: AccessContext, client_request_id: str) -> store.RunRow:
+        """Cancel the caller's run of an earlier chat request with this key."""
+
+        with tenant_transaction(self._engine, ctx.tenant_id, ctx.user_id) as conn:
+            run = store.load_run_by_key(conn, ctx.tenant_id, ctx.user_id, client_request_id)
+        if run is None:
+            raise RunNotFound
+        return self.cancel(ctx, run.id)
 
     # -- content authorization -----------------------------------------------------
 

@@ -317,6 +317,30 @@ export async function resumeReport(
   return readStream(response, onEvent, signal);
 }
 
+function chatRequest(token: string, requestId: string, action = "", init: RequestInit = {}): Promise<Response> {
+  return fetch(`${API_BASE_URL}/api/v1/chat/requests/${encodeURIComponent(requestId)}${action}`, {
+    ...init,
+    headers: headers(token),
+    credentials: FETCH_CREDENTIALS,
+    cache: "no-store",
+  });
+}
+
+/** Whether a question that has no run yet waits for a busy model. False when the server is
+ * not reading it (any more), or could not say. */
+export async function chatRequestWaits(token: string, requestId: string, signal: AbortSignal): Promise<boolean> {
+  const response = await chatRequest(token, requestId, "", { signal });
+  if (!response.ok) return false;
+  const body = (await response.json()) as { state?: unknown };
+  return body.state === "waiting";
+}
+
+/** Stops a question by its client_request_id: before its run exists, or the run it became. */
+export async function cancelChatRequest(token: string, requestId: string): Promise<void> {
+  const response = await chatRequest(token, requestId, "/cancel", { method: "POST" });
+  if (!response.ok) throw await errorFrom(response);
+}
+
 export async function cancelReport(token: string, runId: string): Promise<void> {
   const response = await fetch(`${API_BASE_URL}/api/v1/runs/${encodeURIComponent(runId)}/cancel`, {
     method: "POST",

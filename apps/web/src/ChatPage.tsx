@@ -35,7 +35,7 @@ import {
 } from "./chatState";
 import { actions, type Schedule } from "./actions";
 import { history } from "./history";
-import { cancelReport, recalculateBrief, type ChatStart, type SourceScope } from "./reports";
+import { cancelChatRequest, cancelReport, recalculateBrief, type ChatStart, type SourceScope } from "./reports";
 import { approvalCovers, NO_CONSULTANT_SOURCE, usableSources, webRefusal, type ConsultantInput, type ConsultantSource, type WebApproval } from "./consultant";
 import { integrations, liveAvailability } from "./integrations";
 import { ConnectorMenu } from "./ConnectorMenu";
@@ -683,9 +683,10 @@ export function ChatPage({
   };
 
   const cancel = async (turn: Turn) => {
-    if (!turn.view.runId) return;
+    const { runId, requestId } = turn.view;
     try {
-      await cancelReport(token, turn.view.runId);
+      if (runId) await cancelReport(token, runId);
+      else if (requestId) await cancelChatRequest(token, requestId); // no run yet
     } catch {
       /* the run's own events report the outcome */
     }
@@ -802,9 +803,9 @@ export function ChatPage({
   const short = shortName(identity.display_name);
   const anyRunning = turns.some((t) => t.running);
   const busy = anyRunning || chains > 0;
-  // Stop: cancels this chat's running answers (each one once its run has started).
+  // Stop: cancels this chat's running answers, also while the server still reads a question.
   const runningHere = turns.filter((t) => t.running && !t.view.done);
-  const stopRuns = runningHere.filter((t) => t.view.runId && !t.reopening);
+  const stopRuns = runningHere.filter((t) => (t.view.runId || t.view.requestId) && !t.reopening);
   const onStop = runningHere.length === 0 ? undefined : stopRuns.length === 0 ? null : () => stopRuns.forEach((t) => void cancel(t));
   const activeId = state.activeId;
 

@@ -149,6 +149,8 @@ class Step(StrEnum):
     # M8: General mode (model only; no documents, data or actions).
     GENERAL_ANSWER = "general_answer"
     ANSWER_TRANSLATION = "answer_translation"  # M8: the verified answer, put into Arabic
+    # Every chat slot of the model is in use: "waiting", then "completed" once it took the request.
+    MODEL_WAIT = "model_wait"
     # PR 1: the AI Business Consultant's stages.
     CONSULT_UNDERSTAND = "consult_understand"
     CONSULT_POLICIES = "consult_policies"
@@ -179,6 +181,7 @@ STEP_LABELS: dict[Step, str] = {
     Step.ANSWER_VERIFICATION: "Checked the answer against its sources",
     Step.GENERAL_ANSWER: "Asked the model (general knowledge, no company data)",
     Step.ANSWER_TRANSLATION: "Translated the checked answer into Arabic",
+    Step.MODEL_WAIT: "Waited for the AI model, which was busy",
     Step.CONSULT_UNDERSTAND: "Understanding your business decision",
     Step.CONSULT_POLICIES: "Checking company policies",
     Step.CONSULT_EVIDENCE: "Retrieving authorized evidence",
@@ -239,6 +242,8 @@ ABSTENTION_MESSAGES: dict[AbstentionCode, str] = {
 
 class ErrorCode(StrEnum):
     MODEL_UNAVAILABLE = "model_unavailable"
+    # The model is up, but no chat slot became free within the busy budget. Not an outage.
+    MODEL_BUSY = "model_busy"
     REPORTS_UNAVAILABLE = "reports_unavailable"
     ACCESS_REVOKED = "access_revoked"
     CANCELLED = "cancelled"
@@ -250,6 +255,9 @@ class ErrorCode(StrEnum):
 
 ERROR_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.MODEL_UNAVAILABLE: "The model service is unavailable. Try again later.",
+    ErrorCode.MODEL_BUSY: (
+        "The AI model is busy with other questions. Please try again in a minute."
+    ),
     ErrorCode.REPORTS_UNAVAILABLE: "Reporting is not configured on this server.",
     ErrorCode.ACCESS_REVOKED: "Your access changed during this request, so nothing is shown.",
     ErrorCode.CANCELLED: "The request was cancelled.",

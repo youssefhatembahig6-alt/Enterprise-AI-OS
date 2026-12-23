@@ -14,6 +14,16 @@ from app.schemas.auth import StrictModel
 from app.schemas.dashboard import DashboardContext
 
 
+class ChatRequestState(StrictModel):
+    """A question that has no run yet (``/chat/requests/{client_request_id}``)."""
+
+    state: Literal["reading", "waiting", "cancelled"] = Field(
+        description="reading: the model is translating or reading the question. waiting: every "
+        "slot of the model is in use and the question waits for a free one. cancelled: the "
+        "answer to a cancel request."
+    )
+
+
 class ChatRequest(StrictModel):
     question: str = Field(
         min_length=1,

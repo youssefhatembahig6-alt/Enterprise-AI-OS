@@ -28,7 +28,7 @@ import re
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from decimal import Decimal
@@ -86,6 +86,7 @@ from app.reporting.executor import QueryError, QueryResult, ReportExecutor
 from app.reporting.model_client import (
     FAKE_LABEL,
     CancelToken,
+    GatewayBusy,
     InferenceCancelled,
     ModelClient,
     ModelError,
@@ -348,7 +349,7 @@ class ReportWorkflow:
     def _after_report_draft(self, state: RunState) -> str:
         if state.get("terminal"):
             return "finish"
-        if state.get("narrative_status"):  # withheld (model or checker unavailable)
+        if state.get("narrative_status"):  # withheld (model busy, or it or the checker down)
             return "publish"
         if state.get("report_feedback"):
             return "draft_report" if state.get("report_attempt", 0) < self.max_drafts else "publish"
@@ -382,10 +383,11 @@ class ReportWorkflow:
                     extra={"stage": name, "code": exc.code, "detail": exc.detail[:80]},
                 )
                 self._stat(state, "model_errors", f"{name}:{exc.code}")
+                busy = isinstance(exc, GatewayBusy)
                 update = {
                     "terminal": {
                         "kind": "fail",
-                        "code": ErrorCode.MODEL_UNAVAILABLE,
+                        "code": ErrorCode.MODEL_BUSY if busy else ErrorCode.MODEL_UNAVAILABLE,
                         "private": exc.code,
                     }
                 }
@@ -407,7 +409,13 @@ class ReportWorkflow:
         return tenant_transaction(self.deps.app_engine, state["tenant_id"], state["user_id"])
 
     def _stats_for(self, state: Any) -> dict[str, Any]:
-        return self._stats.setdefault(state["run_id"], {"timings": {}, "rejections": []})
+        stats = self._stats.setdefault(state["run_id"], {"timings": {}, "rejections": []})
+        token = self._cancel_tokens.get(state["run_id"])
+        if token is not None and token.busy_rejected:
+            # The refusals and the waiting of the whole question, also from before its run
+            # existed. ``model_calls`` holds only the calls the model answered.
+            stats["model_busy"] = token.busy_stats()
+        return stats
 
     def _stat(self, state: Any, key: str, value: Any) -> None:
         self._stats_for(state).setdefault(key, []).append(value)
@@ -415,6 +423,21 @@ class ReportWorkflow:
     def _timing(self, state: Any, name: str, seconds: float) -> None:
         timings = self._stats_for(state)["timings"]
         timings[name] = round(timings.get(name, 0.0) + seconds, 3)
+
+    def _show_waiting(self, state: Any, waiting: bool) -> None:
+        """Tells the employee that the model is busy, and when it took the request. Also keeps
+        what the question has waited on its run, in case this worker dies and another takes
+        the run over. A run never fails because any of this could not be written."""
+
+        try:
+            self._status(state, Step.MODEL_WAIT, "waiting" if waiting else "completed")
+            with self._tx(state) as conn:
+                run = store.lock_run(conn, state["run_id"])
+                if run is not None and run.status not in TERMINAL_STATUSES:
+                    stats = {**run.stats, "model_busy": self._token(state).busy_stats()}
+                    store.update_run(conn, run.id, stats=stats)
+        except Exception:
+            logger.warning("model_wait_notice_failed", exc_info=True)
 
     def _check_cancel(self, state: Any) -> None:
         token = self._cancel_tokens.get(state["run_id"])
@@ -1166,7 +1189,8 @@ class ReportWorkflow:
             raise
         except ModelError as exc:
             self._stat(state, "model_errors", f"report:{exc.code}")
-            return {"report_attempt": attempt, "narrative_status": "withheld_model_unavailable"}
+            why = "busy" if isinstance(exc, GatewayBusy) else "unavailable"
+            return {"report_attempt": attempt, "narrative_status": f"withheld_model_{why}"}
         self._stat(
             state,
             "model_calls",
@@ -1520,7 +1544,12 @@ class ReportWorkflow:
                 raise
             # The dashboard works without a model, and so do the questions its rules can plan.
             self._stat(state, "model_errors", f"plan:{exc.code}")
-            return self._view_plan({**state, "vocab": vocab}, "model_unavailable")
+            if not isinstance(exc, GatewayBusy):
+                return self._view_plan({**state, "vocab": vocab}, "model_unavailable")
+            by_rules = self._view_plan({**state, "vocab": vocab}, "model_busy")
+            if "terminal" in by_rules:
+                raise  # "not from this view" would be wrong: the model can plan it later
+            return by_rules
         self._model_call(state, "plan", answer)
         if names := an.asked_customers(answer.text):
             merged = list(dict.fromkeys([*hints, *names]))
@@ -2516,6 +2545,10 @@ class ReportWorkflow:
             if run is None or run.status in TERMINAL_STATUSES:
                 return {}
             rid, tid = state["run_id"], state["tenant_id"]
+            if kind == "abstain" and code in _READING_MATTERS and run.stats.get("unread_busy"):
+                # The rules took the words as they stand, because the busy model could not
+                # read them: a reply about the question or its sources could be wrong.
+                kind, code = "fail", ErrorCode.MODEL_BUSY
             if kind == "abstain":
                 status, outcome = RunStatus.ABSTAINED, Outcome.ABSTAINED
                 assert isinstance(code, AbstentionCode)  # noqa: S101 - narrowed above
@@ -2577,7 +2610,19 @@ class ReportWorkflow:
 
     # -- entry point ---------------------------------------------------------------
 
-    def run(self, run_id: UUID, tenant_id: UUID, user_id: UUID, question: str, mode: str) -> None:
+    def run(
+        self,
+        run_id: UUID,
+        tenant_id: UUID,
+        user_id: UUID,
+        question: str,
+        mode: str,
+        model_busy: Mapping[str, Any] | None = None,
+    ) -> None:
+        """``model_busy``: what this question has already waited for a busy model, and how
+        often it was refused, while it was read or in an earlier attempt at this run. The
+        run has only the rest of the budget and its statistics go on from there."""
+
         state: RunState = {
             "run_id": run_id,
             "tenant_id": tenant_id,
@@ -2586,7 +2631,13 @@ class ReportWorkflow:
             "inference_mode": mode,
             "terminal": None,
         }
-        token = self._token(state)
+        busy = model_busy or {}
+        token = CancelToken(
+            lambda waiting: self._show_waiting(state, waiting),
+            busy_spent=float(busy.get("waited_seconds", 0.0)),
+            busy_rejected=int(busy.get("rejected", 0)),
+        )
+        self._cancel_tokens[run_id] = token
         stop = threading.Event()
         watcher = threading.Thread(
             target=self._watch_cancel, args=(state, token, stop), daemon=True
@@ -2612,6 +2663,15 @@ class ReportWorkflow:
 
 
 Kind = Literal["abstain", "fail", "cancel", "published", "noop"]
+
+# Replies that depend on how the question was read. Access and coverage do not.
+_READING_MATTERS = frozenset(
+    {
+        AbstentionCode.CLARIFICATION_NEEDED,
+        AbstentionCode.UNSUPPORTED_REQUEST,
+        AbstentionCode.NO_SOURCES,
+    }
+)
 
 SALES_REP_MESSAGE = (
     "The sales data does not record which sales rep handled an order, so it cannot rank "
