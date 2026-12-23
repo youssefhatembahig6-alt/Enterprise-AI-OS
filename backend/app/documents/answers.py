@@ -3491,9 +3491,9 @@ class DocumentAnswerWorkflow(ReportWorkflow):
         notes = state.get("notes") or []
         for said in notes:
             answer.append({"text": said, "citations": []})
-        note = report_figure_note(state["sentences"]) if self.kind == "documents" else None
-        if note and note not in notes:
-            answer.append({"text": note, "citations": []})
+        own = self.kind == "documents" and not notes and report_figure_note(state["sentences"])
+        if own:
+            answer.append({"text": own, "citations": []})
         for item in state.get("unverified") or []:
             answer.append({"text": not_verified_sentence(item), "citations": []})
         for said in state.get("unstated") or []:

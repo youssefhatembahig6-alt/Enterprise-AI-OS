@@ -168,8 +168,8 @@ _ISSUED = re.compile(
     re.I,
 )
 _LENGTH = re.compile(
-    r"\b(?:\d+|one|two|three|four|five|six|seven|ten|twenty[- ]four|forty[- ]eight)\W{1,4}"
-    r"(?:working |business |calendar )?(?:hours?|days?|weeks?)\b",
+    r"\b(?P<number>\d+|one|two|three|four|five|six|seven|eight|nine|ten|twenty[- ]four|"
+    r"forty[- ]eight)\W{1,4}(?:(?P<kind>working|business|calendar) )?(?P<unit>hour|day|week)s?\b",
     re.I,
 )
 _AHEAD = re.compile(r"\b(?:in advance|advance|ahead|before(?:hand)?|prior|notice|earlier)\b", re.I)
@@ -276,7 +276,9 @@ def _names(place: tuple[str, ...], text: str) -> bool:
 
 _ACCESS_TO = re.compile(
     rf"\b(?:access|entry|admission|admittance|enter(?:s|ing)?)\s+(?:(?:to|into)\s+)?"
-    rf"(?P<name>(?:[\w-]+\s+){{0,4}}?){PLACE}\b",
+    # "access through the Facilities desk" says how, not where.
+    r"(?P<name>(?:(?!(?:after|at|before|by|for|from|in|on|through|using|via|with)\b)[\w-]+\s+)"
+    rf"{{0,4}}?){PLACE}\b",
     re.I,
 )
 
@@ -385,6 +387,15 @@ def plan(ask: Ask, scan: checked.Scan, today: date) -> Plan | None:
         return Plan(refusal=(AbstentionCode.NO_SOURCES, "access_part_absent", _unsaid(missing)))
     wanted = {k for any_of in kinds.values() for k in any_of}
     out: list[Statement] = []
+    given = {n for _, listed in chosen for s in listed if s.parts & wanted for n in _notice(s)}
+    if given:
+        # Another document about the place with a different notice: both are shown.
+        wanted.add("notice")
+        taken = {s.document_id for s, _ in chosen}
+        for source, listed in found:
+            other = [s for s in listed if _notice(s) - given]
+            if source.document_id not in taken and other and ask.place:
+                chosen = [*chosen, (source, other)]
     several = len({s.document_id for s, _ in chosen}) > 1
     for source, listed in chosen:
         for step in listed:
@@ -400,6 +411,36 @@ def plan(ask: Ask, scan: checked.Scan, today: date) -> Plan | None:
         gaps=(*gaps, *((TOO_MANY,) if scan.unread else ())),
         stats={"records": len(chosen), "parts": sorted(have), "set_aside": len(aside)},
     )
+
+
+_NUMBERS = {
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+    "ten": 10,
+    "twenty-four": 24,
+    "forty-eight": 48,
+}
+_HOURS = {"hour": 1, "day": 24, "week": 168}
+
+
+def _notice(step: Step) -> set[tuple[bool, int]]:
+    """The notice a sentence asks for, so that "two days" and "48 hours" are the same.
+    Working days are their own measure."""
+
+    out = set()
+    for found in _LENGTH.finditer(step.text) if "notice" in step.parts else ():
+        written = found["number"].lower().replace(" ", "-")
+        count = int(written) if written.isdecimal() else _NUMBERS[written]
+        working = (found["kind"] or "").lower() in ("working", "business")
+        out.add((working, count * _HOURS[found["unit"].lower()]))
+    return out
 
 
 MAX_STEPS = 6

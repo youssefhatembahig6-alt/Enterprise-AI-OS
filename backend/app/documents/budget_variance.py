@@ -334,6 +334,13 @@ def read_record(source: Source, records: Records) -> None:
         records.problems.append((source, department, fiscal, "", MISSING))
 
 
+_PLANNED = re.compile(
+    r"\b(?:forecast|projection|projected|scenario|proposal|proposed|requested?|example|sample|"
+    r"template|training|what[- ]if)s?\b",
+    re.I,
+)
+
+
 def _is_record(source: Source) -> bool:
     """Named as a budget record, whether or not its amounts could be read."""
 
@@ -698,6 +705,9 @@ def plan(ask: Ask, scan: checked.Scan, today: date) -> Plan | None:
 
     sources = editions.without_translations(scan.sources)
     kept, aside = editions.standing(sources, today)
+    # What was planned or asked for is not what was allocated and spent.
+    aside += [s for s in kept if _PLANNED.search(s.name)]
+    kept = [s for s in kept if not _PLANNED.search(s.name)]
     records = Records()
     for source in kept:
         read_record(source, records)
@@ -778,25 +788,30 @@ def _answer(
     if ask.many:
         exceeded.sort(key=lambda d: -len(over[d]))
     within = [d for d in order if quarters[d] and not over[d] and d not in unsure]
+    short = {} if period.quarters is not None else _short(order, quarters, conflicts, problems)
+    # "No" needs every quarter of every record; an overrun that was found needs only itself.
+    known = not (scan.unread or conflicts or problems or short)
     out: list[Statement] = []
     if ask.scope != "year":
         labels = sorted({e.quarter.label for d in exceeded for e in over[d] if e.quarter})
         if ask.many and labels:
             all_over = [e for d in exceeded for e in over[d]]
             yes = len(labels) > 1
+            verdict = ("Yes. ", "نعم. ") if yes else ("No. ", "لا. ") if known else ("", "")
             out.append(
                 Statement(
-                    f"{'Yes' if yes else 'No'}. In {period.english}, allocations were exceeded in"
+                    f"{verdict[0]}In {period.english}, allocations were exceeded in"
                     f" {len(labels)} quarter{'s' if yes else ''}: {checked.joined(labels)}.",
                     _spans(all_over),
-                    f"{'نعم' if yes else 'لا'}. في {period.arabic}، تم تجاوز المخصصات في"
+                    f"{verdict[1]}في {period.arabic}، تم تجاوز المخصصات في"
                     f" {len(labels)} من أرباع السنة: {checked.joined_arabic(labels)}.",
                 )
             )
         for department in exceeded:
             out.append(_over_statement(ask, period, names[department], over[department]))
         if within:
-            out.append(_within_statement(ask, period, [(names[d], quarters[d]) for d in within]))
+            compared = [(names[d], quarters[d]) for d in within]
+            out.append(_within_statement(ask, period, compared, known=known))
         if ask.within and not ask.many:
             out = [*out[len(exceeded) :], *out[: len(exceeded)]]
     if ask.scope != "quarter":
@@ -816,6 +831,15 @@ def _answer(
         )
         for p in problems
     ]
+    gaps += [
+        (
+            f"The records for {checked.joined([names[d] for d in found])} cover only"
+            f" {checked.joined(list(covered))} of {period.english}.",
+            f"سجلات {checked.joined_arabic([_arabic(names[d]) for d in found])} تغطي فقط"
+            f" {checked.joined_arabic(list(covered))} من {period.arabic}.",
+        )
+        for covered, found in sorted(short.items())
+    ]
     gaps += _unequal_totals(period, order, names, quarters, agreed)
     if scan.unread:
         gaps.append(TOO_MANY)
@@ -833,6 +857,25 @@ def _answer(
             "set_aside": len(aside),
         },
     )
+
+
+def _short(
+    order: list[str],
+    quarters: dict[str, list[Entry]],
+    conflicts: dict[Slot, list[Entry]],
+    problems: list[tuple[Source, str, int | None, str, Said]],
+) -> dict[tuple[str, ...], list[str]]:
+    """The departments whose records have some quarters of the year and not all four, by the
+    quarters they have."""
+
+    out: dict[tuple[str, ...], list[str]] = {}
+    for department in order:
+        have = {e.quarter.label for e in quarters[department] if e.quarter}
+        have |= {q for d, q in conflicts if d == department and q}
+        have |= {p[3] for p in problems if key_of(p[1]) == department and p[3]}
+        if 0 < len(have) < 4:
+            out.setdefault(tuple(sorted(have)), []).append(department)
+    return out
 
 
 TOO_MANY = (
@@ -861,14 +904,14 @@ def _over_statement(ask: Ask, period: Period, name: str, over: list[Entry]) -> S
     )
 
 
-def _within_statement(ask: Ask, period: Period, within: list[tuple[str, list[Entry]]]) -> Statement:
+def _within_statement(
+    ask: Ask, period: Period, within: list[tuple[str, list[Entry]]], *, known: bool
+) -> Statement:
     names = [n for n, _ in within]
     one = len(names) == 1
-    no = ("No. ", "لا. ") if ask.verdict and one and ask.named and not ask.within else ("", "")
-    if ask.verdict and one and ask.named and ask.within:
-        no = ("Yes. ", "نعم. ")
-    if ask.verdict and ask.many and not ask.named:
-        no = ("", "")
+    no = ("", "")
+    if known and ask.verdict and one and ask.named:
+        no = ("Yes. ", "نعم. ") if ask.within else ("No. ", "لا. ")
     single = period.quarters is not None and len(period.quarters) == 1
     each = f"in {period.english}" if single else f"in every quarter compared in {period.english}"
     each_ar = f"في {period.arabic}" if single else f"في كل ربع تمت مقارنته في {period.arabic}"
@@ -941,9 +984,9 @@ def _coverage(period: Period, names: list[str]) -> Said:
 
 def _set_aside(source: Source) -> Said:
     return (
-        f"I did not use \u201c{source.name}\u201d: it is a draft, superseded, not yet in effect or"
-        " an older version.",
-        f"لم أستخدم «{source.name}» لأنه مسودة أو ملغى أو لم يبدأ سريانه أو إصدار أقدم.",
+        f"I did not use \u201c{source.name}\u201d: it is a draft, a plan, superseded, not yet in"
+        " effect or an older version.",
+        f"لم أستخدم «{source.name}» لأنه مسودة أو خطة أو ملغى أو لم يبدأ سريانه أو إصدار أقدم.",
     )
 
 

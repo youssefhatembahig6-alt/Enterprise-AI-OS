@@ -13,9 +13,11 @@ upload or a second mention never decides.
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 from dataclasses import dataclass
 from datetime import date
 from functools import cache
+from itertools import islice
 
 from app.documents import checked, editions
 from app.documents.checked import Plan, Said, Source, Span, Statement
@@ -164,11 +166,12 @@ _NAME = (
     rf"(?:(?:Mr|Mrs|Ms|Dr|Eng|Prof)\.?\s+)?(?P<name>{_NAME_WORD}"
     rf"(?:\s+(?:(?:al|el|bin|ibn|bint|abu|de|van|von)[\s-])?{_NAME_WORD}){{1,3}})"
 )
-_ARABIC_NAME = r"(?P<name>[\u0621-\u064a]{2,}(?:\s+[\u0621-\u064a]{2,}){1,3})"
+_ARABIC_NAME = r"(?P<name>[\u0621-\u064a]{2,}(?:[ \t]+[\u0621-\u064a]{2,}){1,3})"
 # Capitalised words beside a role that are not part of anyone's name.
 _NOT_NAME = checked.words(
     """
-    Accounting Acting Alexandria Approval Approved Approver April August Board Budget Cairo Chief
+    Accounting Acting Alexandria Approval Approved Approver April August Board Budget CEO CFO CHRO
+    CIO CMO COO CTO Cairo Chief
     Committee Company Contact Current December Department Deputy Director Dubai Effective
     Executive February Finance Financial Former Friday Group Head Human Interim January July June
     Lead Legal Manager March Marketing May Member Monday Name November October Office Officer
@@ -177,17 +180,40 @@ _NOT_NAME = checked.words(
     Tuesday Vacant Vice Wednesday
     """
 )
-_PAST = re.compile(
-    r"\b(?:former|formerly|ex-?|previous(?:ly)?|outgoing|retired|resigned|departed|stepped down|"
-    r"left the company|no longer|until|was (?:the |our )?$)\b",
+# Each of these counts only beside this role or this person: a CFO "formerly at" a bank, or one
+# who "recommended" a vendor, holds the role.
+_WAS = re.compile(
+    r"\b(?:former|formerly|ex|previous|previously|outgoing|past|once|was|were|no longer)[\s-]+"
+    r"(?:(?:the|our|its|a|as|acting|interim|company(?:['\u2019]s)?)\s+)*$",
     re.I,
 )
+_LEFT = re.compile(
+    r"\b(?<!\ba )(?<!\bthe )(?:resign(?:ed|s)|retire[ds]|step(?:ped|s) down|departed|ceased|"
+    r"left (?:the (?:company|firm|role|post|position)|office)|no longer)\b",
+    re.I,
+)
+_UNTIL = re.compile(rf"\buntil\W+(?:the end of\W+)?({editions.DAY})", re.I)
+_BEGINS = (
+    rf"(?:with effect from|effective(?: from)?|from|starting|as of|as from)\W+({editions.DAY})"
+)
+_BEGINS_AFTER = re.compile(rf"\W*(?:[^.;,\n]{{0,40}},\s*)?{_BEGINS}", re.I)
+_BEGINS_BEFORE = re.compile(rf"\b{_BEGINS}\W*$", re.I)
 _NOT_YET = re.compile(
     r"\b(?:proposed|nominee|nominated|candidate|designate|incoming|will (?:be|become|take)|"
-    r"to be appointed|shortlist\w*|recommended)\b",
+    r"to be appointed|shortlist\w*|recommended|future|next)\b",
     re.I,
 )
-_ACTING = re.compile(r"\b(?:acting|interim)\b", re.I)
+_ACTING = re.compile(r"\b(?:acting|interim)\s+$", re.I)
+_ACTING_AFTER = re.compile(r"\W{0,3}(?:acting|interim)\b", re.I)
+# "Deputy CFO", "Acme's CFO" and "CFO of Acme" are other posts.
+_OTHER_POST = re.compile(
+    r"\b(?:deputy|assistant|associate|vice|regional|junior)[\s-]+$|"
+    r"\b(?!(?:niletech|company|group|firm)\b)\w+['\u2019]s\s+(?:(?:new|former|current)\s+)?$",
+    re.I,
+)
+_ELSEWHERE = re.compile(
+    r"\)?\s+(?i:of|at|for)\s+(?!(?i:(?:the\s+)?(?:company|group|firm|niletech))\b)[A-Z]"
+)
 _DATE = re.compile(editions.DAY, re.I)
 
 
@@ -198,7 +224,8 @@ class Holder:
     title: str  # the role as this passage writes it
     span: Span
     place: str = ""  # "Dubai office": what the line adds to the name
-    past: bool = False  # the passage says so itself, with a date that has passed or none
+    past: bool = False  # the passage itself speaks of an earlier holder
+    ended: bool = False  # and gives the day it ended, which has passed
     pending: bool = False
     acting: bool = False
 
@@ -214,12 +241,22 @@ def person(name: str) -> str:
     return re.sub(r"[^\w]+", "", name).casefold()
 
 
+# "our CFO's assistant", "the CFO delegate": someone else.
+_ITSELF = (
+    r"(?!['\u2019]s\b|[ -](?i:assistant|office|delegate|deputy|designate|elect|nominee|candidate|"
+    r"team)\b)"
+)
+_LEAD = (
+    r"(?i:(?:the|our|its|new|current|acting|interim|company(?:['\u2019]s)?|"
+    r"niletech(?:['\u2019]s)?)\s+)*"
+)
+
+
 @cache
 def _forms(role: Role) -> tuple[re.Pattern[str], ...]:
     title = rf"(?P<title>(?i:{role.written}))(?:\s*\((?i:{role.written})\))?"
-    lead = r"(?i:(?:the|our|its|new|current|acting|interim|company(?:'s)?|niletech(?:'s)?)\s+)*"
-    # "our CFO's assistant", "the CFO delegate": someone else.
-    only = r"\b(?!['\u2019]s\b|[ -](?i:assistant|office|delegate|deputy|designate|team)\b)"
+    lead = _LEAD
+    only = rf"\b{_ITSELF}"
     return (
         # "- **Chief Financial Officer:** A B, Dubai office."
         re.compile(
@@ -231,12 +268,18 @@ def _forms(role: Role) -> tuple[re.Pattern[str], ...]:
         re.compile(rf"(?:^|\|)[ \t*]*{_NAME}\**\s*\|\s*\**{title}\**\s*(?=\||$)", re.M),
         # "A B is our CFO", "A B was appointed CFO", "A B serves as Chief Financial Officer"
         re.compile(
-            rf"\b{_NAME}\s+(?i:is|was|has been|serves|became|becomes|will be|will become|"
-            rf"took over|takes over|joined)\s+(?i:(?:appointed|named|made|confirmed|promoted|"
-            rf"proposed|nominated)\s+)?(?i:(?:as|to)\s+)?{lead}{title}{only}"
+            rf"\b{_NAME}(?:,\s[^,.;\n]{{2,60}},)?\s+(?i:is|was|has been|serves|became|becomes|"
+            rf"will be|will become|took over|takes over|joined)\s+(?i:no longer\s+)?"
+            rf"(?i:(?:appointed|named|made|confirmed|promoted|proposed|nominated)\s+)?(?i:(?:as|to)\s+)?{lead}{title}{only}"
         ),
         # "A B, Chief Financial Officer" and "A B (CFO)"
         re.compile(rf"\b{_NAME}\s*(?:,|\(|\u2013|\u2014)\s*{lead}{title}{only}"),
+        # "A B resigned as CFO"
+        re.compile(
+            rf"\b{_NAME}\s+(?i:(?:has |had )?(?:resign(?:ed|s)|retire[ds]|step(?:ped|s) down)\s+"
+            rf"(?:as|from (?:the |his |her |their )?(?:role|post|position) (?:of|as))\s+)"
+            rf"{lead}{title}{only}"
+        ),
         # "our CFO, A B," and "Chief Financial Officer A B"
         re.compile(rf"\b{title}\s*,?\s+{_NAME}\b"),
     )
@@ -272,32 +315,105 @@ def _line(text: str, start: int, end: int) -> tuple[int, int]:
     return begin, max(end, min(finish, begin + MAX_LINE))
 
 
+MAX_MENTIONS = 1000  # of one role in one way of writing it, in one document
+_OTHERS = re.compile(
+    r"\b(?:company|customer|client|vendor|supplier|organi[sz]ation|partner|account|employer)\b",
+    re.I,
+)
+
+
+def _of_others(text: str) -> list[tuple[int, int]]:
+    """The tables about other companies' people: a customer contact list has many CFOs."""
+
+    out: list[tuple[int, int]] = []
+    offset, inside, foreign = 0, False, False
+    for line in text.splitlines(keepends=True) if "|" in text else ():
+        start, offset = offset, offset + len(line)
+        if "|" not in line:
+            inside = False
+            continue
+        if not inside:
+            inside, foreign = True, bool(_OTHERS.search(line))
+        if foreign:
+            out.append((start, offset))
+    return out
+
+
+WRAPPED = 60  # a line at least this long may have been broken by the page inside a name
+
+
+def _name(text: str, start: int, end: int, *, last: bool) -> tuple[int, int]:
+    """Where the name between two offsets really is. A heading above it, or the label on the
+    line below it, is no part of a name; ``last`` tells which side the sentence goes on."""
+
+    lines = list(re.finditer(r"[^\n]+", text[start:end]))
+    if len(lines) > 1:
+        whole = text[text.rfind("\n", 0, start) + 1 : start + lines[0].end()]
+        blank = re.search(r"\n[ \t]*\n", text[start:end])
+        if blank or len(lines) > 2 or len(whole) < WRAPPED or whole.lstrip().startswith("#"):
+            part = lines[-1 if last else 0]
+            start, end = start + part.start(), start + part.end()
+    kept = text[start:end]
+    start += len(kept) - len(kept.lstrip())
+    words = kept.split()
+    while words and words[-1] in _NOT_NAME:
+        kept = kept.rstrip()[: -len(words.pop())]
+    return start, start + len(kept.strip())
+
+
+def _alone(text: str, start: int, end: int) -> bool:
+    """Whether the words are a line of their own: a heading or a label over the next line."""
+
+    line = text[text.rfind("\n", 0, start) + 1 : start]
+    after = text.find("\n", end)
+    return not re.search(r"\w", line + text[end : after if after != -1 else len(text)])
+
+
 def holders(source: Source, role: Role, today: date) -> list[Holder]:
     """Every person this document names in the role, once each, with the naming passage."""
 
     text = source.text
     found: dict[str, Holder] = {}
+    others = _of_others(text)
     for form in _forms(role):
-        for match in form.finditer(text):
-            name = " ".join(match["name"].split())
-            while name.split() and name.split()[-1] in _NOT_NAME:
-                name = " ".join(name.split()[:-1])
-            if not _valid(name) or person(name) in found:
+        for match in islice(form.finditer(text), MAX_MENTIONS):
+            titled = match.start("title")
+            at = bisect_right(others, (titled, len(text))) - 1
+            if at >= 0 and titled < others[at][1]:
                 continue
-            start, end = _line(text, match.start("name"), match.end())
-            start = min(start, match.start("title"))
-            sentence = text[start:end]
-            place = _PLACE.match(text, match.end("name"))
-            found[person(name)] = Holder(
+            begin, stop = _name(
+                text, match.start("name"), match.end("name"), last=match.start("name") < titled
+            )
+            name = " ".join(text[begin:stop].split())
+            between = text[min(stop, match.end("title")) : max(begin, titled)]
+            before = text[max(0, titled - 60) : titled]
+            if (
+                not _valid(name)
+                or _OTHER_POST.search(before)
+                or _ELSEWHERE.match(text, match.end("title"))
+                or ("\n" in between and titled < begin and not _alone(text, *match.span("title")))
+            ):
+                continue
+            start, end = _line(text, min(begin, titled), max(stop, match.end("title")))
+            start = min(start, titled, begin)
+            place = _PLACE.match(text, stop)
+            past, ended = _is_past(text[start:end], name, before, today)
+            holder = Holder(
                 name=name,
                 role=role,
                 title=match["title"],
                 span=checked.trimmed(source, start, end),
-                place=place[1].strip() if place and match["name"] in text[start:end] else "",
-                past=_is_past(sentence, name, match["title"], today),
-                pending=_is_pending(sentence, today),
-                acting=bool(_ACTING.search(sentence)),
+                place=place[1].strip() if place and place.end() <= end else "",
+                past=past,
+                ended=ended,
+                pending=_is_pending(text, start, end, (begin, stop), match.span("title"), today),
+                acting=bool(
+                    _ACTING.search(before) or _ACTING_AFTER.match(text, match.end("title"))
+                ),
             )
+            known = found.get(person(name))
+            if known is None or _weight(holder) > _weight(known):
+                found[person(name)] = holder
     if not found:
         for match in _arabic_form(role).finditer(text):
             name = " ".join(match["name"].split())
@@ -308,47 +424,83 @@ def holders(source: Source, role: Role, today: date) -> list[Holder]:
     return list(found.values())
 
 
-def _is_past(sentence: str, name: str, title: str, today: date) -> bool:
-    """Whether the sentence itself ends the assignment: "former", or "until" a past day."""
+def _weight(holder: Holder) -> int:
+    """Which of a document's lines about one person says most: the day the role ended, then
+    that they hold it, then that they will, then that they once did."""
 
-    around = _PAST.search(sentence)
-    if around is None:
-        return False
-    days = [d for m in _DATE.finditer(sentence) if (d := editions.day(m.group(0)))]
-    if around.group(0).lower() == "until":
-        return bool(days) and max(days) < today
-    return True
+    return 3 if holder.ended else 0 if holder.past else 1 if holder.pending else 2
 
 
-def _is_pending(sentence: str, today: date) -> bool:
-    if _NOT_YET.search(sentence):
-        return True
-    begins = re.search(
-        rf"\b(?:from|effective|starting|as of|with effect from)\W+({editions.DAY})", sentence, re.I
+def _is_past(sentence: str, name: str, before: str, today: date) -> tuple[bool, bool]:
+    """(the sentence speaks of an earlier holder, and gives the past day the role ended)."""
+
+    flat = " ".join(sentence.split())
+    days = [d for m in _DATE.finditer(flat) if (d := editions.day(m.group(0)))]
+    if (until := _UNTIL.search(flat)) and _of(name, flat, until):
+        day = editions.day(until[1])
+        return (True, True) if day is not None and day < today else (False, False)
+    if (left := _LEFT.search(flat)) and _of(name, flat, left):
+        over = not days or max(days) <= today
+        return over, over and bool(days)
+    return bool(_WAS.search(before)), False
+
+
+def _of(name: str, flat: str, word: re.Match[str]) -> bool:
+    """Whether a word is said of this person: nobody else is named between the two."""
+
+    at = flat.find(name)
+    between = (
+        flat[at + len(name) : word.start()] if 0 <= at < word.start() else flat[word.end() : at]
     )
+    others = (m["name"] for m in re.finditer(rf"\b{_NAME}", between))
+    return at != -1 and not any(_valid(" ".join(n.split())) for n in others)
+
+
+def _is_pending(
+    text: str,
+    start: int,
+    end: int,
+    name: tuple[int, int],
+    title: tuple[int, int],
+    today: date,
+) -> bool:
+    """Whether the passage says that the person does not hold the role yet."""
+
+    first, last = min(name[0], title[0]), max(name[1], title[1])
+    if _NOT_YET.search(text[max(start, min(name[1], title[0] - 20)) : title[0]]):
+        return True
+    begins = _BEGINS_AFTER.match(text[last:end]) or _BEGINS_BEFORE.search(text[start:first])
     day = editions.day(begins[1]) if begins else None
     return day is not None and day > today
 
 
 def replacements(source: Source, role: Role, today: date) -> list[tuple[str, str, Span]]:
-    """(old, new, passage) where a document in force says who replaced whom in this role and
-    since when, and the day has passed. Without a date the passage settles nothing."""
+    """(old, new, passage) where a document in force says who replaced whom as the holder of
+    this role and since when, and the day has passed. Without a date, or about another post,
+    the passage settles nothing."""
 
+    text = source.text
+    as_role = re.compile(
+        rf"\s*,?\s*(?:as|in the (?:role|post|position) of)\s+{_LEAD}(?i:{role.written})\b{_ITSELF}"
+    )
     out = []
-    for match in _REPLACED.finditer(source.text):
-        start, end = _line(source.text, match.start(), match.end())
-        sentence = source.text[start:end]
+    for match in _REPLACED.finditer(text):
+        start, end = _line(text, match.start(), match.end())
+        sentence = text[start:end]
         days = [d for m in _DATE.finditer(sentence) if (d := editions.day(m.group(0)))]
+        old_from, old_to = _name(text, *match.span("old"), last=False)
+        new_from, new_to = _name(text, *match.span("new"), last=True)
+        said = as_role.match(text, old_to)
         if (
             days
             and max(days) <= today
-            and re.search(rf"\b(?:{role.written})\b", sentence, re.I)
+            and said
+            and not _ELSEWHERE.match(text, said.end())
             and not _NOT_YET.search(sentence)
         ):
-            old = " ".join(match["old"].split())
-            while old.split() and old.split()[-1] in _NOT_NAME:
-                old = " ".join(old.split()[:-1])
-            out.append((old, match["new"], checked.trimmed(source, start, end)))
+            old = " ".join(text[old_from:old_to].split())
+            new = " ".join(text[new_from:new_to].split())
+            out.append((old, new, checked.trimmed(source, max(start, 0), end)))
     return out
 
 
@@ -370,15 +522,13 @@ def plan(ask: Ask, scan: checked.Scan, today: date) -> Plan | None:
     else:
         return None
     ended = [r for s in kept for r in replacements(s, role, today)]
-    gone = {person(old) for old, _, _ in ended}
+    replaced = {person(old) for old, _, _ in ended}
+    # A document that gives the day the role ended ("until 31 May") outweighs an undated line.
+    gone = replaced | {person(h.name) for h in found if h.ended}
     current: dict[str, list[Holder]] = {}
     for holder in found:
         if not (holder.past or holder.pending or person(holder.name) in gone):
             current.setdefault(person(holder.name), []).append(holder)
-    # A document that ends the assignment outright ("until 31 May") outweighs an undated line.
-    past = {person(h.name) for h in found if h.past}
-    for key in [k for k in current if k in past]:
-        del current[key]
     if not current:
         return None
     arabic_role = role.arabic
@@ -423,6 +573,28 @@ def plan(ask: Ask, scan: checked.Scan, today: date) -> Plan | None:
                     (span,),
                     f"يذكر «{span.source.name}» أن المنصب انتقل من {old} إلى {new}.",
                     facts=(new, old),
+                )
+            )
+    named = {person(h.name) for h in found if not (h.past or h.pending)}
+    for h in {person(h.name): h for h in found if h.past}.values():
+        document = h.span.source.name
+        if h.ended and person(h.name) in named - replaced:
+            out.append(
+                Statement(
+                    f"\u201c{document}\u201d says that {h.name} no longer holds the role.",
+                    (h.span,),
+                    f"يذكر «{document}» انتهاء شغل المنصب من جانب {h.name}.",
+                    facts=(h.name,),
+                )
+            )
+        elif not h.ended and person(h.name) in current:
+            out.append(
+                Statement(
+                    f"\u201c{document}\u201d speaks of {h.name} as an earlier holder, without the"
+                    " day it ended.",
+                    (h.span,),
+                    f"يشير «{document}» إلى {h.name} بصفة سابقة في المنصب، من دون تاريخ الانتهاء.",
+                    facts=(h.name,),
                 )
             )
     notes: list[Said] = []

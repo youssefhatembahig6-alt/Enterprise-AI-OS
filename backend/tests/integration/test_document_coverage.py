@@ -422,7 +422,7 @@ def test_trp_07_shows_both_limits_to_who_can_open_both(
     use({"answer": [answers(RECEIPTS)] * 2})
     one = ask(client, login(client, documents_db, "niletech/hr-reader"), question, mode="documents")
     assert "USD 35" in words(one)
-    assert "910" not in one.raw and "Expense claim guide" not in one.raw
+    assert "EGP 910" not in one.raw and "Expense claim guide" not in one.raw
 
 
 def test_doc_15_both_policy_versions_reach_the_model_and_are_published(

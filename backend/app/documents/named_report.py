@@ -110,6 +110,13 @@ class Ask:
     single: bool  # nothing else is asked in the same message
 
 
+_DATED = re.compile(
+    rf"\b(?:q[1-4]|20\d\d|{_MONTH_RE}|first|second|third|fourth|1st|2nd|3rd|4th|fy\s?\d+|"
+    r"v(?:er(?:sion)?)?\.?\s*\d[\d.]*)\b",
+    re.I,
+)
+
+
 def _period_of(text: str) -> Period | None:
     found = extract_periods(text)
     if len(found) == 1:
@@ -137,12 +144,7 @@ def asked(question: str) -> Ask | None:
     month = None
     if own is None and (bare := re.search(rf"\b({_MONTH_RE})\b", described, re.I)):
         month = _MONTHS[bare[1].lower()]
-    dated = re.compile(
-        rf"\b(?:q[1-4]|20\d\d|{_MONTH_RE}|first|second|third|fourth|1st|2nd|3rd|4th|fy\s?\d+|"
-        r"v(?:er(?:sion)?)?\.?\s*\d[\d.]*)\b",
-        re.I,
-    )
-    words = [w.casefold() for w in _WORD.findall(dated.sub(" ", found["name"]))]
+    words = [w.casefold() for w in _WORD.findall(_DATED.sub(" ", found["name"]))]
     grain = next((_ADJECTIVE[w] for w in words if w in _ADJECTIVE), None)
     rest = text[: found.start()] + " " + text[found.end() :]
     if own is None and month is None:
@@ -226,8 +228,10 @@ def _named(period: Period) -> str:
 # A title with one of these is another kind of report unless the question says it too.
 _OTHER_KIND = checked.words(
     """
-    budget commission draft example flash forecast outlook pipeline plan planning preliminary
-    projected projection refunds returns sample target targets template test training
+    africa branch budget channel commission customer customers draft emea europe example export
+    flash forecast gulf online outlook partner pipeline plan planning preliminary product products
+    projected projection refunds region regional regions returns sample store stores target targets
+    template territory test training
     """
 )
 _PERIOD_LINE = re.compile(r"^[^\w\n]*(?:reporting )?period\W+(.{4,80})", re.I | re.M)
@@ -253,6 +257,14 @@ def candidates(ask: Ask, titles: dict[UUID, str], company: str = "") -> list[UUI
         if ask.kind in words or (ask.words and dated):
             out.append(document_id)
     return out
+
+
+def _more_words(ask: Ask, name: str, company: str) -> bool:
+    """Whether a title says more than the name in the question ("... board copy")."""
+
+    words = _title_words(_DATED.sub(" ", editions.base_title(name).replace("_", " ")))
+    known = ask.words | _NOISE | _title_words(company) | {ask.kind, "quarter", "year", "fiscal"}
+    return any(w not in known and w not in _ADJECTIVE and not w.isdecimal() for w in words)
 
 
 def _is_kind(ask: Ask, source: Source) -> bool:
@@ -432,13 +444,22 @@ def own_figures(name: str) -> Said:
     )
 
 
+DIFFERENT: Said = (
+    "These reports state different figures for the same period, and nothing in them says which"
+    " one stands.",
+    "تذكر هذه التقارير أرقامًا مختلفة للفترة نفسها، ولا يوجد فيها ما يحدد الرقم المعتمد.",
+)
+
+
 UNREAD: Said = (
     "I did not read the requested source, so I cannot verify this.",
     "لم أقرأ المصدر المطلوب ولا يمكنني التحقق من ذلك.",
 )
 
 
-def plan(ask: Ask, scan: checked.Scan, today: date, question: str = "") -> Plan | None:
+def plan(
+    ask: Ask, scan: checked.Scan, today: date, question: str = "", company: str = ""
+) -> Plan | None:
     """What to do about the named report. None leaves the question to the ordinary search:
     only for a report nobody asked a figure of, under a name that no title has."""
 
@@ -447,50 +468,53 @@ def plan(ask: Ask, scan: checked.Scan, today: date, question: str = "") -> Plan 
         if not ask.sales:
             return None
         return Plan(refusal=(AbstentionCode.NO_SOURCES, "unread_source", UNREAD))
+    # The title that says no more than the question is the one it names.
+    exact = [s for s in kept if not _more_words(ask, s.name, company)]
+    others = [s for s in kept if s not in exact] if exact else []
+    kept = exact or kept
     if len(kept) > 1 and not ask.sales:
         return Plan(only=tuple(s.document_id for s in kept))
-    if len(kept) > 1:
-        titles = [f"\u201c{s.name}\u201d" for s in kept[:6]]
-        arabic = [f"«{s.name}»" for s in kept[:6]]
-        return Plan(
-            refusal=(
-                AbstentionCode.CLARIFICATION_NEEDED,
-                "several_reports",
-                (
-                    f"Which report do you mean? You can open {checked.joined(titles)}. Please ask"
-                    " again with its period or version.",
-                    f"أي تقرير تقصد؟ يمكنك فتح {checked.joined_arabic(arabic)}. اسأل مرة أخرى مع"
-                    " تحديد الفترة أو الإصدار.",
-                ),
-            )
-        )
-    (source,) = kept
-    stats = {"report": str(source.document_id), "set_aside": len(aside)}
-    dated = _dated(source)
+    periods = [_dated(s) for s in kept]
+    dated = periods[0]
+    alike = dated is not None and all(
+        p is not None and (p.start, p.end) == (dated.start, dated.end) for p in periods
+    )
+    if len(kept) > 1 and not (alike and exact):
+        return _which(kept)
+    stats = {
+        "report": str(kept[0].document_id),
+        "reports": len(kept),
+        "set_aside": len(aside) + len(others),
+    }
     # "Q2 revenue in the Q3 report": in the report, but not its own total.
     own_period = all(
         dated is not None and (p.start, p.end) == (dated.start, dated.end) for p in ask.figure
     )
-    stated = total(source, dated) if ask.total and ask.single and own_period else None
-    if stated is None:
-        return Plan(only=(source.document_id,), stats=stats)
-    when = f" for {_named(dated)}" if dated else ""
-    when_arabic = f" عن {_named(dated)}" if dated else ""
-    notes = [own_figures(source.name)]
     wanted = re.search(r"\b(net|gross)\s+(?:sales|revenue)\b", question, re.I)
-    if wanted and wanted[1].casefold() not in stated.label.split():
-        phrase = wanted.group(0).casefold()
-        if not re.search(rf"\b{re.escape(phrase)}\b", source.text, re.I):
-            notes.append(
-                (
-                    f"The report calls this figure \u201c{stated.label}\u201d; it does not use the"
-                    f" words \u201c{phrase}\u201d.",
-                    f"يسمي التقرير هذا الرقم \u201c{stated.label}\u201d ولا يستخدم عبارة"
-                    f" \u201c{phrase}\u201d.",
-                )
+    figures: list[Total] = []
+    for source, period in zip(kept, periods, strict=True):
+        stated = total(source, period) if ask.total and ask.single and own_period else None
+        if stated is not None and wanted and wanted[1].casefold() not in stated.label.split():
+            phrase = re.escape(wanted.group(0))
+            if re.search(rf"\b{phrase}\b", source.text, re.I):
+                stated = None  # the report has a figure by that name elsewhere
+        if stated is None:
+            return Plan(only=tuple(s.document_id for s in kept), stats=stats)
+        figures.append(stated)
+    out = _stated(figures, dated)
+    notes = [own_figures(kept[0].name)]
+    if len({checked.money(f.amount) for f in figures}) > 1:
+        notes.append(DIFFERENT)
+    if wanted and any(wanted[1].casefold() not in f.label.split() for f in figures):
+        phrase, label = wanted.group(0).casefold(), figures[0].label
+        notes.append(
+            (
+                f"The report calls this figure \u201c{label}\u201d; it does not use the words"
+                f" \u201c{phrase}\u201d.",
+                f"يسمي التقرير هذا الرقم \u201c{label}\u201d ولا يستخدم عبارة"
+                f" \u201c{phrase}\u201d.",
             )
-        else:
-            return Plan(only=(source.document_id,), stats=stats)
+        )
     notes += [
         (
             f"I did not use \u201c{s.name}\u201d: it is a draft, superseded, not yet in effect or"
@@ -499,16 +523,68 @@ def plan(ask: Ask, scan: checked.Scan, today: date, question: str = "") -> Plan 
         )
         for s in aside
     ]
+    if others:
+        titles = [s.name for s in others[:MAX_TITLES]]
+        notes.append(
+            (
+                f"I did not use {checked.joined([f'\u201c{t}\u201d' for t in titles])}: the name"
+                " says more than your question does. Ask for it by its full name.",
+                f"لم أستخدم {checked.joined_arabic([f'«{t}»' for t in titles])} لأن الاسم يختلف عما"
+                " ورد في سؤالك. اذكر الاسم الكامل إذا كنت تقصده.",
+            )
+        )
+    return Plan(tuple(out), tuple(notes), stats=stats)
+
+
+MAX_TITLES = 6
+
+
+def _which(kept: list[Source]) -> Plan:
+    """Several reports match and the question does not say which one it means."""
+
+    names = list(dict.fromkeys(s.name for s in kept))[:MAX_TITLES]
     return Plan(
-        (
-            Statement(
-                f"\u201c{source.name}\u201d states {stated.label} of {stated.amount}{when}.",
-                (stated.span,),
-                f"يذكر «{source.name}» أن إجمالي المبيعات ({stated.label}) هو {stated.amount}"
-                f"{when_arabic}.",
-                facts=(stated.label,),
+        refusal=(
+            AbstentionCode.CLARIFICATION_NEEDED,
+            "several_reports",
+            (
+                "Which report do you mean? You can open"
+                f" {checked.joined([f'\u201c{n}\u201d' for n in names])}. Please ask again with its"
+                " full name, period or version.",
+                f"أي تقرير تقصد؟ يمكنك فتح {checked.joined_arabic([f'«{n}»' for n in names])}. اسأل"
+                " مرة أخرى مع ذكر الاسم الكامل أو الفترة أو الإصدار.",
             ),
-        ),
-        tuple(notes),
-        stats=stats,
+        )
     )
+
+
+def _stated(figures: list[Total], dated: Period | None) -> list[Statement]:
+    """One sentence for each figure, with every copy of the report that states it."""
+
+    when = f" for {_named(dated)}" if dated else ""
+    when_arabic = f" عن {_named(dated)}" if dated else ""
+    same: dict[tuple[tuple[Decimal, str], str], list[Total]] = {}
+    for figure in figures:
+        same.setdefault((checked.money(figure.amount), figure.label), []).append(figure)
+    out = []
+    for found in same.values():
+        first = found[0]
+        name, copies = first.span.source.name, len(found)
+        # Copies with one title are one name; which copy says it is in the citations.
+        titles = list(dict.fromkeys(f.span.source.name for f in found))[:MAX_TITLES]
+        many = f" ({copies} copies)" if copies > 1 and len(titles) == 1 else ""
+        many_arabic = f" (عدد النسخ {copies})" if many else ""
+        shown = checked.joined([f"\u201c{t}\u201d" for t in titles]) if len(titles) > 1 else ""
+        verb = "state" if shown or many else "states"
+        listed = checked.joined_arabic([f"«{t}»" for t in titles])
+        out.append(
+            Statement(
+                f"{shown or f'\u201c{name}\u201d'}{many} {verb} {first.label} of"
+                f" {first.amount}{when}.",
+                tuple(f.span for f in found),
+                f"يذكر {listed}{many_arabic} أن إجمالي المبيعات ({first.label}) هو"
+                f" {first.amount}{when_arabic}.",
+                facts=(first.label,),
+            )
+        )
+    return out

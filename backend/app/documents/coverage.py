@@ -65,7 +65,7 @@ def plan(
         titles = {i: d.title for i, d in elig.candidates.items()}
         wanted = named_report.candidates(named, titles, company)
         found = named_report.plan(
-            named, checked.read(conn, user_id, tuple(wanted)), today, of_report
+            named, checked.read(conn, user_id, tuple(wanted)), today, of_report, company
         )
         if found is not None and found.statements and asked_both:
             return checked.with_gap(found, named_report.REGISTER_NOT_READ)

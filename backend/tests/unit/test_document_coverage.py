@@ -3,6 +3,7 @@ differs from the audit's; the records are written in the formats of the demo cor
 
 from __future__ import annotations
 
+import dataclasses
 import time
 import uuid
 from datetime import date
@@ -130,6 +131,29 @@ def test_multiple_quarters_and_yes_or_no() -> None:
     assert said(budgets("Did Engineering go over budget in FY2026?", BUDGETS)).startswith("Yes.")
 
 
+def test_no_is_said_only_when_every_record_was_compared() -> None:
+    many = "Were budgets exceeded in multiple quarters?"
+    once = [(5_000, 6_000), *WIDE[1:]]
+    design = source("Design budget and spend FY2026", budget("Design", once))
+    unreadable = source("Legal budget and spend FY2026", "# Legal budget\n\nAmounts to follow.")
+    other = source("Studio record", budget("Design", [once[0], (500_000, 900_000), *WIDE[2:]]))
+    other = dataclasses.replace(other, title="Design unit budget and spend FY2026")
+    for sources, unread in (([design, unreadable], 0), ([design], 3), ([design, other], 0)):
+        text = said(budgets(many, sources, unread))
+        assert "in 1 quarter: 2025-Q3" in text and not text.startswith(("No", "Yes")), text
+    assert not said(budgets("Did Marketing go over budget in FY2026?", BUDGETS, 2)).startswith("No")
+    # Two quarters on record do not show a year without an overrun.
+    half = source(
+        "Design budget and spend FY2026",
+        "# Design\n\nFY2026 runs 2025-07-01 to 2026-06-30.\n\n| Quarter | Allocated | Actual |\n"
+        "|---|---|---|\n| 2025-Q3 | USD 900.00 | USD 800.00 |\n| 2025-Q4 | USD 900.00 | USD 700.00"
+        " |\n",
+    )
+    plan = budgets("Did Design go over budget in FY2026?", [half])
+    assert not said(plan).startswith("No") and "stayed within" in said(plan)
+    assert "cover only 2025-Q3 and 2025-Q4" in notes(plan)
+
+
 def test_a_quarter_belongs_to_the_fiscal_year_that_contains_it() -> None:
     late = budget("Design", WIDE).replace(
         "2026-Q2 USD", "2026-Q3 USD 10.00 / USD 99.00; 2026-Q2 USD"
@@ -196,6 +220,16 @@ def test_a_superseded_record_does_not_count_and_an_unread_one_is_told() -> None:
     plan = budgets(question, [source("Design budget and spend FY2026", old), new], unread=3)
     assert "Design exceeded" not in said(plan)
     assert "not a full list" in notes(plan)
+
+
+def test_a_forecast_or_a_proposal_is_not_spend() -> None:
+    question = "Which departments went over budget in any quarter of FY2026?"
+    planned = source("Design budget and spend forecast FY2026", budget("Design", [(5, 9)] * 4))
+    assert budgets(question, [planned]) is None
+    plan = budgets(question, [*BUDGETS, planned])
+    assert "Design" not in said(plan) and "forecast FY2026\u201d: it is a draft, a plan" in notes(
+        plan
+    )
 
 
 def test_a_department_without_a_readable_record_is_not_confirmed_or_denied() -> None:
@@ -271,6 +305,87 @@ def test_a_document_that_names_the_role_ten_times_does_not_win() -> None:
 def test_only_a_dated_change_that_has_happened_settles_it(notice: str, names: set[str]) -> None:
     first = said(roles("Who is our CFO?", TEAM, source("Board notice", notice))).splitlines()[0]
     assert {n for n in ("Ziad Bakr", "Hamdan AlMansoori") if n in first} == names
+
+
+BOTH = {"Ziad Bakr", "Hamdan AlMansoori"}
+
+
+@pytest.mark.parametrize(
+    ("title", "text", "names"),
+    [
+        # Without a date, "former" is one more document that disagrees.
+        ("News", "The former CFO, Hamdan AlMansoori, spoke at the event on 2026-06-01.", BOTH),
+        ("News", "Hamdan AlMansoori is no longer CFO.", BOTH),
+        ("News", "Hamdan AlMansoori resigned as CFO on 31 May 2026.", {"Ziad Bakr"}),
+        ("News", "Hamdan AlMansoori resigns as CFO on 31 May 2027.", BOTH),
+        # A dated change of another post, or of something else.
+        ("News", "Ziad Bakr replaced Hamdan AlMansoori as deputy CFO, effective 2026-09-01.", BOTH),
+        (
+            "News",
+            "Ziad Bakr replaced Hamdan AlMansoori on the audit panel on 2026-09-01, the CFO said.",
+            BOTH,
+        ),
+        ("News", "Ziad Bakr replaced Hamdan AlMansoori as the CFO's delegate on 2026-09-01.", BOTH),
+        # A heading above the sentence is not part of anyone's name.
+        (
+            "News",
+            "# Notice\n\nZiad Bakr replaced Hamdan AlMansoori as CFO, effective 2026-09-01.\n",
+            {"Ziad Bakr"},
+        ),
+        ("News", "Notice\nHamdan AlMansoori was our CFO until 31 May 2026.\n", {"Ziad Bakr"}),
+    ],
+)
+def test_only_the_end_of_this_role_with_its_date_settles_it(
+    title: str, text: str, names: set[str]
+) -> None:
+    plan = roles("Who is our CFO?", TEAM, source(title, text))
+    first = said(plan).splitlines()[0]
+    assert {n for n in BOTH if n in first} == names, said(plan)
+    assert "Notice" not in first
+    if names != BOTH:  # what settled it is shown, with its document
+        assert plan is not None and any(s.spans[0].source.name == title for s in plan.statements)
+
+
+@pytest.mark.parametrize(
+    ("text", "names"),
+    [
+        ("Mona Adel, formerly at Deloitte, is our CFO.", {"Mona Adel"}),
+        ("Our CFO, Mona Adel, was previously a partner at KPMG.", {"Mona Adel"}),
+        ("# Leadership\n\nMona Adel is our CFO.", {"Mona Adel"}),
+        ("Leadership\nMona Adel is our CFO.", {"Mona Adel"}),
+        ("Chief Financial Officer: Mona Adel\nTreasurer: Omar Said", {"Mona Adel"}),
+        ("# Chief Financial Officer\n\nMona Adel, Dubai office.", {"Mona Adel"}),
+        (
+            "The leadership page was updated this week and it now says that Mona\nAdel is our CFO.",
+            {"Mona Adel"},
+        ),
+        ("Deputy CFO Omar Said signed it.", set()),
+        ("Payments are approved by the CFO\n\nOmar Said leads the help desk.", set()),
+        ("Omar Said was our CFO.", set()),
+        ("Omar Said, CFO of Acme Ltd, visited us.", set()),
+        ("| Name | Role | Customer |\n|---|---|---|\n| Omar Said | CFO | Acme |", set()),
+        ("| Name | Role | Office |\n|---|---|---|\n| Mona Adel | CFO | Dubai |", {"Mona Adel"}),
+        ("Acme's CFO, Omar Said, visited us.", set()),
+        ("Mona Adel, our CFO, recommended the vendor.", {"Mona Adel"}),
+        ("Our CFO, Mona Adel, proposed a plan starting 2027-01-01.", {"Mona Adel"}),
+        ("Mona Adel became our CFO after Omar Said resigned on 2026-05-31.", {"Mona Adel"}),
+        ("Mona Adel is our CFO, a post Omar Said held until 31 May 2026.", {"Mona Adel"}),
+        ("From 2027-03-01, Omar Said is our CFO.", set()),
+        ("Omar Said was appointed CFO, effective 2027-03-01.", set()),
+        ("Omar Said, incoming CFO, joined the call.", set()),
+        ("CFO: Mona Adel.\n\nMona Adel was CFO until 31 May 2026.", set()),
+        (
+            "\u0627\u0644\u0645\u062f\u064a\u0631 \u0627\u0644\u0645\u0627\u0644\u064a: "
+            "\u0645\u0646\u0649 \u0639\u0627\u062f\u0644\n\u0627\u0644\u0639\u0646\u0648\u0627\u0646 \u062f\u0628\u064a",
+            {"\u0645\u0646\u0649 \u0639\u0627\u062f\u0644"},
+        ),
+    ],
+)
+def test_a_holder_is_read_with_the_right_name_and_role(text: str, names: set[str]) -> None:
+    ask = role_holders.asked("Who is our CFO?")
+    assert ask is not None
+    found = role_holders.holders(source("Page", text), ask.role, TODAY)
+    assert {h.name for h in found if not (h.past or h.pending)} == names
 
 
 def test_editions_of_one_record_and_drafts() -> None:
@@ -362,6 +477,27 @@ def test_door_rules_alone_are_not_an_answer() -> None:
     assert not access_steps.only_the_door("What are the door rules?", ["Badge in and out."])
 
 
+def test_another_documents_different_notice_is_shown_too() -> None:
+    policy = source(
+        "Site policy", "Access to the data room needs at least 72 hours' advance notice.\n"
+    )
+    text = said(steps("How do I get access to the data room?", PROCEDURE, policy, DOOR))
+    assert "48 hours" in text and "Site policy: " in text and "72 hours" in text
+    same = source("Site policy", "Access to the data room needs two days' advance notice.\n")
+    text = said(steps("How do I get access to the data room?", PROCEDURE, same, DOOR))
+    assert "48 hours" in text and "two days" not in text
+    desk = source(
+        "Data room access guide",
+        "# Data room access guide\n\nStaff request access through the Facilities desk at least 3 days"
+        " in advance.\n",
+    )
+    text = said(steps("How do I get access to the data room?", PROCEDURE, desk))
+    assert "Operations portal" in text and "Facilities desk" in text and "3 days" in text
+    archive = source("Site policy", "Access to the archive room needs 72 hours' notice.\n")
+    text = said(steps("How do I get access to the data room?", PROCEDURE, archive, DOOR))
+    assert "72 hours" not in text
+
+
 def test_each_place_has_its_own_steps() -> None:
     archive = said(steps("How do I get access to the archive room?", GUIDE, BOOKING))
     assert "5 days" in archive and "72 hours" not in archive
@@ -412,7 +548,7 @@ def report(question: str, *sources: Source) -> Plan | None:
         return None
     wanted = named_report.candidates(ask, {s.document_id: s.title for s in sources}, "NileTech")
     found = tuple(s for s in sources if s.document_id in wanted)
-    return named_report.plan(ask, Scan(found), TODAY, question)
+    return named_report.plan(ask, Scan(found), TODAY, question, "NileTech")
 
 
 @pytest.mark.parametrize(
@@ -480,11 +616,47 @@ def test_editions_of_a_named_report() -> None:
     assert "“Sales Report Q2 2026 v3”: it is a draft" in notes(plan)
     asked = report("What was total revenue in the Q2 2026 sales report v1?", old, new, draft)
     assert "$81,111,000.00" in said(asked)
-    # Two copies with nothing that puts them in order: the reader decides.
+    # Two copies with nothing that puts them in order: both figures, and neither is chosen.
     other = edition("Sales Report Q2 2026", "84,444,000.00")
     plan = report(question, other, edition("Sales Report Q2 2026", "85,555,000.00"))
+    assert "$84,444,000.00" in said(plan) and "$85,555,000.00" in said(plan)
+    assert "nothing in them says which one stands" in notes(plan)
+    assert plan is not None and len({s.spans[0].source.document_id for s in plan.statements}) == 2
+    # The same figure twice is one answer with both sources.
+    plan = report(question, other, edition("Sales Report Q2 2026", "84,444,000.00"))
+    assert plan is not None and len(plan.statements) == 1 and len(plan.statements[0].spans) == 2
+    assert "which one stands" not in notes(plan)
+
+
+def test_a_similar_title_is_not_the_named_report() -> None:
+    question = "What is the net sales figure in the quarterly sales report for Q3 2026?"
+    text = Q3_REPORT.replace("$119,354,905.00", "$7,654,321.00")
+    for title in (
+        "Customer sales report Q3 2026",
+        "EMEA quarterly sales report Q3 2026",
+        "Regional sales report Q3 2026",
+        "Online store sales report Q3 2026",
+    ):
+        alone = report(question, source(title, text))
+        assert alone is not None and alone.refusal == UNREAD, title
+        plan = report(question, source(title, text), Q3)
+        assert "$119,354,905.00" in said(plan) and "7,654,321" not in said(plan)
+    named = report(
+        "What was revenue in the EMEA sales report for Q3 2026?", Q3, source(title, text)
+    )
+    assert named is not None and named.refusal == UNREAD
+    # Words no rule knows: the title with nothing more in it is the one named, and the
+    # other is told. With no such title, the reader says which.
+    board = source("Quarterly sales report Q3 2026 board copy", text)
+    plan = report(question, board, Q3)
+    assert "$119,354,905.00" in said(plan) and "7,654,321" not in said(plan)
+    assert "board copy" in notes(plan)
+    print_ = source("Quarterly sales report Q3 2026 printed copy", Q3_REPORT)
+    plan = report(question, board, print_)
     assert plan is not None and plan.refusal is not None
     assert plan.refusal[0] is AbstentionCode.CLARIFICATION_NEEDED
+    chosen = report("What was revenue in the Q3 2026 quarterly sales board copy report?", board, Q3)
+    assert "$7,654,321.00" in said(chosen)
 
 
 def test_other_facts_of_the_report_go_to_the_model_with_that_report_only() -> None:
