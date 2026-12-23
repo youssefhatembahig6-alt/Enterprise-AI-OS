@@ -722,15 +722,38 @@ def _in_doubt(frame: Frame, names: list[str]) -> bool:
     texts = _read_twice(frame, names)
     if any(needed_alone(text, own) for text, own in texts):
         return True
-    money = frame.money_assumptions()
-    extras = [a for a in money if not any(_is_about(a, n, money) for n in names)]
-    labels = [[a.label for a in extras], [a.wrote or a.label for a in extras]]
+    extras, labels = _extras(frame, names)
     plans = any(is_plan(a.own or a.label) for a in extras)
     figures = [n for a in frame.assumptions for n in (a.label, a.own, a.wrote)]
     return any(
         said.about_named(text, own, figures, costs, plans=plans).kind == "other"
         for (text, own), costs in zip(texts, labels, strict=False)
     )
+
+
+def _extras(frame: Frame, names: list[str]) -> tuple[list[Assumption], list[list[str]]]:
+    """The amounts given for none of the names, and what each text of the question calls them."""
+
+    money = frame.money_assumptions()
+    extras = [a for a in money if not any(_is_about(a, n, money) for n in names)]
+    return extras, [[a.label for a in extras], [a.wrote or a.label for a in extras]]
+
+
+def _committed(frame: Frame, names: list[str]) -> list[str] | None:
+    """The options that the employee says something is already signed, owed or paid for, none when
+    it is not said for which, and None when no such thing is said (``said.commitment``). One of the
+    two texts of a translated question is enough."""
+
+    figures = [n for a in frame.assumptions for n in (a.label, a.own, a.wrote)]
+    read = [
+        said.commitment(text, own, figures, costs)
+        for (text, own), costs in zip(
+            _read_twice(frame, names), _extras(frame, names)[1], strict=False
+        )
+    ]
+    if all(places is None for places in read):
+        return None
+    return [n for i, n in enumerate(names) if any(i in (places or ()) for places in read)]
 
 
 def _joint(frame: Frame, names: list[str], *, by_name: bool = False) -> list[str]:
@@ -1501,6 +1524,17 @@ class _StepDraft(OptionDraft):
         return self.cost.money()
 
 
+def _ask_which(names: list[str], owed: list[str] | None) -> render.Pair:
+    """What is asked about options that are not compared: what a commitment to some of them still
+    costs, or how many of them are needed."""
+
+    if owed is None:
+        return render.only_one_or_all(names)
+    # "Choose the safety plan" is shown by the name of its cost, like the others.
+    shown = [next((n for n in names if plain(n) in plain(o)), o) for o in owed]
+    return render.already_owed(names, shown)
+
+
 def _step_answer(
     parts: list[_StepDraft],
     own: _OptionCost,
@@ -1509,12 +1543,14 @@ def _step_answer(
     asks_choice: bool,
     joint: list[str],
     in_doubt: list[str],
+    owed: list[str] | None,
 ) -> tuple[Action, tuple[render.Pair, ...], tuple[str, ...]]:
     """What the costs of one step show about it: over the budget, within it, or not known
     because only parts were given or the figures contradict each other. Nothing is preferred,
     since nothing is compared. When a choice was asked for, the costs do not show what its
     options are, and that is said instead. ``joint``: those said to be needed together;
-    ``in_doubt``: the options named, of which more than one may be needed."""
+    ``in_doubt``: the options named, of which more than one may be needed; ``owed``: those that
+    something may already be owed for, none when it is not said for which."""
 
     results = {c.id: c for c in calcs}
     over = [(p, results[p.reason_calc]) for p in parts if p.feasibility == "infeasible"
@@ -1531,7 +1567,7 @@ def _step_answer(
         if len(joint) > 1:
             said = render.needed_together(joint)
         elif in_doubt:
-            said = render.only_one_or_all(names if len(names) > 1 else in_doubt)
+            said = _ask_which(names if len(names) > 1 else in_doubt, owed)
         else:
             said = render.not_options(names)
         open_leads = (*open_leads, said)
@@ -1796,8 +1832,14 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
     named = _named_options(frame)
     choice_read = Choice(named) if named else _labelled_options(frame)
     in_doubt: list[str] = []  # options named, of which more than one may be needed
-    if len(choice_read.names) > 1 and _in_doubt(frame, choice_read.names):
-        in_doubt, choice_read = choice_read.names, Choice([], unclear=True)
+    owed: list[str] | None = None  # those with a commitment that another one may not end
+    if len(choice_read.names) > 1 or choice_read.unclear:
+        could_be = choice_read.names or [a.label for a in _priced(frame) if a.role == "cost"]
+        owed = _committed(frame, could_be)
+        if (owed is not None and (choice_read.names or len(owed) < len(could_be))) or (
+            choice_read.names and _in_doubt(frame, choice_read.names)
+        ):
+            in_doubt, choice_read = could_be, Choice([], unclear=True)
     names = choice_read.names
     listed_need: list[str] = []
     # Costs that could themselves be the options are not read as coming besides them.
@@ -1835,13 +1877,18 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
         # and "revised plan", unless the document itself lists them as options.
         if revisions(plans, listed=all(_listed(cost) for n, cost in more if n in plans)):
             plans = []
+        listed_owed = _committed(frame, plans) if len(plans) > 1 else None
+        if listed_owed is not None:
+            in_doubt, owed = in_doubt or plans, listed_owed if owed is None else owed
         held = [*_joint(frame, plans), *listed_need]
         plans = [n for n in plans if n not in held]
         # Their names show no more than those of costs that the employee gives.
         explicit = all(
             getattr(c, "explicit", True) for n, cost in more if n in plans for c in cost.claims
         )
-        if explicit and len(plans) > 1 and _in_doubt(frame, plans):
+        if listed_owed is not None:
+            plans = []
+        elif explicit and len(plans) > 1 and _in_doubt(frame, plans):
             in_doubt, plans = in_doubt or plans, []
         elif not explicit and _told(frame, plans).kind == "other":
             plans = []
@@ -2055,8 +2102,10 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
         + " "
         + " ".join(a.label.lower() for a in frame.assumptions)
     )
+    # What is owed for all of them is asked about with how many are needed.
+    partly = owed is not None and len(owed) < len(in_doubt)
     if in_doubt and not options:
-        missing.add("only_one")
+        missing.add("commitment" if partly else "only_one")
     for need in frame.needs:
         if need == "approved budget or constraint":
             if budget is None:
@@ -2215,6 +2264,7 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
             frame.operation == "choice" or choice_read.unclear,
             joint,
             in_doubt,
+            owed if partly else None,
         )
         if besides and not any(p.whole for p in parts):
             leads = (*leads, render.as_well([a.label for a in besides]))
@@ -2223,7 +2273,7 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
             if labels := list(dict.fromkeys(a.label for a in rows)):
                 leads = (*leads, render.not_about_this(labels, sure=sure))
     elif in_doubt and not (options or unsure or asks_policy) and status == "conditional":
-        action, leads = "facts_only", (render.only_one_or_all(in_doubt),)
+        action, leads = "facts_only", (_ask_which(in_doubt, owed if partly else None),)
     if preferred is not None:
         preferred.preferred = True
     if missing.en and status == "conditional" and action in ("select", "compare"):

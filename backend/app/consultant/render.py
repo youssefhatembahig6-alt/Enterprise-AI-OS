@@ -632,6 +632,24 @@ def only_one_or_all(names: list[str]) -> Pair:
     )
 
 
+def already_owed(names: list[str], owed: list[str]) -> Pair:
+    """Something may already be signed, owed or paid for, for the options in ``owed`` or for none
+    that is named: taking another one may not end it, so what it still costs is asked."""
+
+    shown, shown_ar = _join([en(n) for n in names], "en"), _join([f"«{n}»" for n in names], "ar")
+    on = f" about {_join([en(n) for n in owed], 'en')}" if owed else ""
+    on_ar = f" عن {_join([f'«{n}»' for n in owed], 'ar')}" if owed else ""
+    return (
+        f"What you say{on} may be an existing commitment, and choosing another option may not end "
+        "it: it is not clear whether it can be cancelled, or what would still have to be paid. "
+        f"{shown} were not compared or added together, and none is preferred. Say whether it can "
+        "be cancelled, and what would still be owed.",
+        f"ما ذكرتَه{on_ar} قد يكون التزامًا قائمًا لا ينتهي باختيار خيار آخر: ليس واضحًا هل يمكن "
+        f"إلغاؤه أو ما الذي سيبقى مستحق الدفع. لم تُقارن {shown_ar} ولم تُجمع معًا، ولم يُفضَّل أي "
+        "منها. وضّح هل يمكن إلغاؤه، وما الذي سيبقى مستحقًا.",
+    )
+
+
 def needed_together(labels: list[str]) -> Pair:
     """Costs that the employee says are all needed, or are parts of one plan."""
 
@@ -1118,6 +1136,10 @@ def missing(key: str, **p: str) -> tuple[str, str]:
         "only_one": (
             "whether only one of the options being considered is needed, or more than one",
             "هل المطلوب واحد فقط من الخيارات المطروحة أم أكثر من واحد",
+        ),
+        "commitment": (
+            "whether the existing commitment can be cancelled, and what would still be owed",
+            "هل يمكن إلغاء الالتزام القائم، وما الذي سيبقى مستحقًا",
         ),
         "step_cost": (
             "the expected cost of this decision",

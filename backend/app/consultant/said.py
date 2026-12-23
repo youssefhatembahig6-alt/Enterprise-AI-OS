@@ -548,8 +548,8 @@ _SETTLED = tuple(
         r"already|been) )*"
         rf"{_AGREED}(?: (?:anything|any \w+|an? \w+))?(?: (?:for|with|on|to))? "
         rf"(?:either|any)(?: (?:one|option))?(?: of (?:{_REF}))?(?: (?:yet|so far))?",
-        rf"{_BY} (?:have|has) (?:made |given )?no (?:commitments?|contracts?|orders?|obligations?) "
-        rf"(?:to|for|on|with) (?:either|any)(?: (?:one|option))?(?: of (?:{_REF}))?"
+        rf"{_BY} (?:have|has) (?:made |given )?no (?:commitments?|contracts?|orders?|obligations?)"
+        rf"(?: (?:to|for|on|with) (?:either|any)(?: (?:one|option))?(?: of (?:{_REF}))?)?"
         r"(?: (?:yet|so far))?",
         rf"(?:neither(?: one| option)?(?: of (?:{_REF}))?|nothing|none of (?:{_REF})) (?:(?:is|"
         r"has|was|"
@@ -581,6 +581,10 @@ _SETTLED = tuple(
         r"(?:two|three|four) (?:(?!signed|ordered)\w+ ){0,2}"
         r"(?:options|offers|bids|proposals|quotes|alternatives|choices|candidates|suppliers|sites)"
         rf"(?: (?:to choose from|on the table|for {_ON}+))?(?: ?[:,\u2013\u2014-]? ?both options)?",
+        # "There are no contracts in place."
+        r"there (?:are|is) no (?:contracts?|commitments?|obligations?|orders?|agreements?)"
+        r"(?: (?:in place|yet|so far))?",
+        r"لا [يت]وجد (?:اي )?(?:عقود|التزامات)(?: (?:ساريه|قائمه|بعد|حتي الان))?",
         # A date for the work, whichever it is.
         rf"everything (?:must|has to|needs to|should) be (?:ready|finished|completed?|done) (?:by|"
         rf"before|within|no later than) {_ON}+",
@@ -1149,4 +1153,271 @@ def beside(
     return Besides(needed, inside, frozenset(apart), unpriced or amounts.left_open(" ".join(rest)))
 
 
-__all__ = ["Besides", "about", "about_named", "beside", "whichever"]
+# -- what is already signed, owed or paid for ------------------------------------------------------
+
+# Choosing one option does not end what was agreed for another. So a sentence with a word for a
+# contract, an order, a debt or a payment is asked about, whatever else it says, unless it is known
+# to say that nothing was agreed, that it ends free of charge, or what an option holds. What *we*
+# did about an option is asked about too, unless it is known only to look at it or to think of it.
+_MONEY = r"(?:money|funds?|budget|payments?|price|amount|sum|half|part|¤)"
+_A_BILL = r"(?:balance|payment|invoice|price|amount|money|¤|rent|fee|deposit|bill|instalment)s?"
+_AR = r"(?<!\w)[وفبلكس]{0,2}(?:ال|لل)?"
+_BINDS = re.compile(
+    # A contract, a duty, a debt
+    r"\b(?:signed|our signature|ink is|contracted|contractual\w*|under contract|commit(?:ted|"
+    r"ments?)?|oblig(?:ed|ated|ations?)|bound|(?<!non-)binding|liable|(?:responsible|"
+    r"accountable) for|liabilit\w+|legal (?:action|duty|claim|dispute|case)s?|must be honou?red|"
+    r"ow(?:e|ed|es|ing)|debts?|indebted|borrowed|mortgaged?|"
+    r"liens?|letters? of credit|pledged|gave our word|shook hands|done deal|guaranteed the|"
+    r"(?:we|management|the board) (?:have |has )?promised|agreed (?:to (?:buy|purchase|pay|take)|"
+    r"terms|a price|with)|accepted (?:(?:the|their|its|an?|one of the|this) )?(?:quote|offer|bid|"
+    r"tender|terms)s?|in (?:force|effect))\b"
+    r"|\b(?:have|has|had|took|taken|got) (?:out )?an? (?:\w+ )?(?:loan|lease|contract|agreement)\b"
+    # An order, a payment, a bill
+    r"|\b(?:ordered|bought|purchased|booked|awarded|sold (?:to )?us|paid|prepaid|payable|unpaid|"
+    r"overdue|arrears|down payments?|instal\w*ments?|invoiced|billed|charged to|"
+    r"outstanding (?:\w+ )?(?:balance|debt|invoice|payment|amount|liabilit\w+|"
+    r"obligation|commitment|bill|sum)s?)\b"
+    rf"|\b{_A_BILL} (?:\w+ ){{0,4}}?(?:is|are|falls?|becomes?|was|were) (?:\w+ )?(?:due|"
+    r"outstanding)\b|\bbills? .*\bsettled\b|\bsettled .*\bbills?\b"
+    rf"|\b{_MONEY}\b.*\b(?:spent|transferred|released|gone|lost|tied up)\b"
+    r"|\bdeposits? .*\blost\b"
+    rf"|\b(?:spent|transferred|released) (?:\w+ ){{0,3}}?{_MONEY}"
+    # No way out, or one that costs something
+    r"|\b(?:non-|un|ir)?(?:cancel\w*|terminat\w*|refund\w*|revo[ck]\w*|recoverable)\b"
+    r"|\b(?:withdraw\w*|penalt\w+|(?:exit|holding) fees?|forfeit\w*|break clause|"
+    r"sued?|lawsuits?|in court|litigation|money back|"
+    r"(?:back|pull|get|way) out|walk away|no (?:way|going) back|point of no return|too late|"
+    r"locked in\w*|tied (?:in\w*|to)|on the (?:hook|line)|holds? us|release us|go through with|"
+    r"breach (?:of |the |our |its )*(?:contract|agreement|order))\b|§.*\bbreach\b|\bbreach\b.*§"
+    # The work has started
+    r"|(?:\b(?:work|works|construction|building|installation|implementation|delivery|project)\b"
+    r"[^,]*|§\d+) (?:has |have |is |are )?(?:already |now )?(?:started|begun|began|under ?way|in "
+    r"progress)\b|\bon site\b|\balready working\b|\bstarted (?:work|to build|building|"
+    r"manufactur\w+|production)\b"
+    r"|\b(?:has|have|was|were) (?:already |just )?(?:been )?(?:delivered|shipped|installed|"
+    r"arrived|hired|engaged|appointed|commissioned|charged)\b"
+    r"|\bgave the (?:go-? ?ahead|green light)\b"
+    r"|\bnamed (?:the|a) winner\b"
+    # The same in Arabic
+    rf"|{_AR}(?:\w?(?:لتزم|تعاقد|تعهد)\w*|التزام\w*|ملزم\w*|مرتبط\w*|ارتبطنا|"
+    r"وقعنا|وقعت|توقيع|(?<=عقد )موقع|(?<=اتفاق )موقع|موقع\w{1,3}(?= بالفعل)|اتفقنا|وعدنا|"
+    r"كفال\w+|خطاب ضمان|دين|ديون\w*|مدين\w*|مديون\w*|ندين|ذمتنا|قرض\w*|قروض|اقترضنا|رهن|"
+    r"مستحق\w*|دفعنا\w*|ندفع\w*|دفعه|مدفوع\w*|سدد\w*|[تين]سدد|سداد|خصم|عربون\w*|قسط|اقساط|"
+    r"فاتور\w+|فواتير|طلبنا|طلبي\w+|اشترينا\w*|حجزنا\w*|صرفنا|انفقنا|تحويل|حولنا|ترسي\w+|"
+    r"ارسينا|[تي]?سترد\w*|استرداد|الغا(?:ء|و|ئ)\w*|نلغي|فسخ|غرام\w+|جزائي|تراجع|نتراجع|"
+    r"انسحاب|ننسحب|رسوم (?:ال)?(?:انهاء|فسخ)|مطالبه|تصنيع|رجعه|"
+    r"مقاضا\w+|[سي]{1,2}قاضي\w*|قضائي\w*)(?!\w)"
+    r"|(?:عقد|عقود|عقدا|اتفاق|§\d+) (?:ال)?(?:ساري\w*|سار|نافذ\w*)(?!\w)"
+    r"|(?<!\w)(?:علينا|يجب|لا بد من) (?:\w+ ){0,2}?(?:ثمن|سعر|قيمه|مبلغ|تكلفه|دفع)(?!\w)"
+    r"|(?<!\w)(?:امر|اوامر) (?:ال)?شراء(?!\w)|(?<!\w)حول (?:\w+ )?مبلغ|"
+    r"(?<!\w)وصلت? (?:ال)?(?:معدات|مواد|شحن\w*)(?!\w)|"
+    r"(?<!\w)(?:بدا|بدات|بدانا|جاري|قيد) (?:ال)?(?:عمل|تنفيذ|بناء|انشاء|توريد)\w*(?!\w)"
+)
+# These can also be a part of what an option holds: "it includes a maintenance contract".
+_AGREEMENT = re.compile(
+    r"\b(?:contracts?|agreements?|pay|pays|payments?|invoices?|purchases?|leases?|loans?|"
+    r"deposits?|bank guarantees?|(?:an?|the|our|this|firm) orders?|orders? (?:for|with|from))\b"
+    rf"|{_AR}(?:عقد|عقود|عقدا|عقدين|اتفاق\w*|دفع|شراء|ضمان بنكي)(?!\w)"
+)
+_HOLDS_ONE = re.compile(
+    r"\b(?:would|could|might|includes?|including|offers?|needs?|requires?|comes? with|draft|"
+    r"proposed|every|any|(?:contract|order|purchase) (?:price|value|sum|amount|cost)s?|"
+    r"once we (?:choose|decide)|after (?:this|the) decision)\b"
+    r"|(?<!\w)(?:[يت](?:شمل|تضمن|تطلب|حتاج)|كل|اي|مسوده|مقترح\w*)(?!\w)"
+)
+_MUST_PAY = re.compile(r"\b(?:have|has|need|needs) to\b|\bmust\b")
+# "It would be paid from the reserve", "we can pay for only one": what a choice would cost.
+_IF_CHOSEN = re.compile(
+    r"\b(?:would|can|could|cannot|can't|couldn't|may|might) (?:not )?(?:only )?(?:be )?(?:pay|paid|"
+    r"sign(?:ed)?|order(?:ed)?|bought|buy|purchased?)\b(?: (?:in|over) (?:\w+ ){0,3}?instal\w+)?"
+    r"|\b(?:pay|paying) for (?:only|just) one\b|\bonly (?:have to |need to )?pay for one\b"
+    r"|(?<!\w)(?:يمكن\w*|نستطيع|بوسعنا|بامكاننا|نقدر علي) (?:ان )?(?:ال)?(?:دفع|ندفع|شراء|نشتري|"
+    r"سداد|نسدد|تحمل)(?: (?:ثمن|سعر|قيمه|تكلفه|تكاليف))?(?!\w)"
+)
+# "Even if we drop it", "whatever happens": it is owed all the same.
+_ALL_THE_SAME = re.compile(
+    r"\b(?:even|anyway|still|already|whatever|regardless|either way|instead|drop\w*|stop\w*|"
+    r"leav\w+)\b|(?<!\w)(?:مهما|رغم|بالفعل|ما زال\w*|لا يزال)(?!\w)"
+)
+_WE_DID = re.compile(
+    r"\b(?:we|i|management|(?:the|our) (?:board|company|management|bank|finance team|director))"
+    r"(?: (?:have|has|had|already|also|just|now|recently|\w+ly))* (?P<verb>(?!need\b)\w+ed|"
+    r"gave|given|put|took|taken|made|sent|sold|spent|sunk|sank|let|began|begun|set|got|held|won|lost|lent|left|"
+    r"struck|laid|built|bid)\b"
+    r"|^(?:(?:و|لقد|قد|نحن|بالفعل) )*(?P<verb_ar>\w{2,6}نا)(?!\w)"
+)
+_ONLY_LOOKED = re.compile(
+    r"(?:compared|reviewed|evaluated|assessed|considered|studied|discussed|inspected|visited|"
+    r"examined|ranked|rated|scored|analy[sz]ed|looked|weighed|checked|measured|tested|costed|"
+    r"priced|estimated|calculated|asked|requested|received|wanted|needed|liked|loved|preferred|"
+    r"favou?red|supported|backed|proposed|suggested|recommended|presented|explained|described|"
+    r"designed|drafted|prepared|planned|developed|updated|revised|changed|improved|published|"
+    r"mentioned|noticed|learned|hoped|expected|voted|approved|endorsed|rejected|postponed|"
+    r"delayed|worried|attached|shared|called|named|added|listed|sent|given|got|used|tried)"
+    r"|[سيت]{1,2}كلفنا|\w*(?:قارن|راجع|درس|ناقش|قيم|عاين|حلل|بحث|زر|حدد|اعدد|عرض|اقترح|استلم|سال|طور|صمم|حدث|"
+    r"شرح|فضل|دعم|رفض|اجل|ايد|فحص|قدر|حسب|كتب|سمع|علم|وصف|ارفق|كن|عند|لدي|فريق|مدير|مهندسو|"
+    r"موظفو|عملاو|مكتب|شركت|ميزانيت|مجلس)نا"
+)
+_NO_AGREEMENT = re.compile(
+    # "We have not signed anything", "the contract is not signed yet", "we do not owe"
+    r"\b(?:have|has|had|did|do|does|are|is|was|were|am)(?: not|n't)(?: \w+){0,2}? (?:sign(?:ed)?|"
+    r"contracted|under (?:any )?(?:contract|obligation|commitment)|commit(?:ted)?|owe|"
+    r"order(?:ed)?|bought|buy|purchased?|book(?:ed)?|awarded|bound|obliged|obligated|liable|"
+    r"in debt|binding|promised|agreed?|have (?:an?|any) (?:\w+ )?(?:contract|commitment|"
+    r"obligation|debt|agreement|order)s?|paid (?:anything|any))\b"
+    r"|\bnever (?:signed|committed|ordered|bought|agreed)\b"
+    # "No contract has been signed", "nothing is owed"
+    r"|\b(?:no|nothing|none|neither|nobody|no one)\b(?: \w+| §\d+){0,4}? (?:signed|contracts?|"
+    r"commit(?:ted|ments?)|obligations?|orders?|ordered|deposits?|debts?|owed?|liabilit\w+|"
+    r"agreements?|paid|penalt\w+|binding|bought)\b|\bsigned (?:nothing|no)\b"
+    r"|\b(?:contract|agreement|order) .*\b(?:is|are) (?:\w+ )?an? (?:\w+ )?draft\b"
+    # "It is still to be signed"
+    r"|\bto be signed\b|\bunsigned\b|\bready (?:to sign|for signature)\b"
+    r"|(?<!\w)لم (?:[نيت](?:وقع|لتزم|تعاقد|طلب|شتر|حجز|تعهد|قترض|توصل|تفق|برم)|"
+    r"[يت]تم (?:ال)?(?:توقيع|تعاقد|شراء)|ندفع (?:اي|شيئا|عربون))\w*(?!\w)"
+    r"|(?<!\w)(?:لا [يت]وجد|ليس\w*|لسنا|غير)(?: \w+){0,3}? (?:عقد|عقود|عقدا|التزام\w*|ملتزم\w*|"
+    r"ملزم\w*|دين|ديون|مدين\w*|عربون|غرام\w+|مستحقات|تعاقد|متعاقد\w*|موقع\w*)(?!\w)"
+    r"|(?<!\w)لا (?:ندين|عقد|اتفاق|التزام|ديون|دين)(?!\w)"
+)
+# What it does not cover: "not signed, only for §0", "no way to cancel".
+_BUT_FOR = re.compile(
+    r"\b(?:only|except|apart from|other than|but) (?:\w+ ){0,3}?§"
+    r"|\b(?:no|not|nothing|neither|none)\b.*\b(?:cancel\w*|refund\w*|recover\w*|return\w*|"
+    r"avoid\w*|way|out of|longer|doubt|question|choice|invoices?)\b"
+    r"|(?<!\w)(?:الا|سوي|باستثناء|ما عدا)(?!\w)"
+    r"|(?<!\w)(?:لا|لن|غير)(?!\w).*(?:الغا|[اتي]سترد|فسخ|تراجع|انسحاب)"
+)
+_AT_NO_COST = (
+    r"(?:free of (?:charge|cost)|for free|(?:at no|without(?: any| a)?) (?:\w+ )?(?:cost|charge|"
+    r"penalty|fee|liability)|مجانا|(?:بدون|دون|بلا) (?:اي )?(?:تكلفه|غرامه|رسوم|مقابل|جزاء))"
+)
+_ENDS_FREE = re.compile(
+    r"\b(?:can|may|could|free to)\b.{0,120}?\b(?:cancel|terminat|withdr[ae]w|end|drop|leav|"
+    rf"abandon|stop)\w*\b.{{0,120}}?{_AT_NO_COST}"
+    r"|(?<!\w)(?:يمكن\w*|نستطيع|يحق لنا)(?!\w).{0,120}?(?:الغا|فسخ|تراجع|انسحاب|تخلي|ترك)"
+    rf".{{0,120}}?{_AT_NO_COST}"
+)
+_PAID_BACK = re.compile(
+    r"\b(?:fully|completely) refundable\b|\brefund(?:able|ed) in full\b"
+    r"|(?<!\w)(?:قابل\w*|يمكن) (?:لل)?استرداد\w* (?:بالكامل|كاملا)"
+)
+_NOT_FREE = re.compile(
+    r"\b(?:not|cannot|never|no longer|if|unless|until|before|after|only|partly|\w+n't)\b"
+    r"|(?<!\w)(?:لا|لن|لم|غير|اذا|قبل|بعد|حتي|فقط)(?!\w)"
+)
+_ONLY_PAID = re.compile(
+    r"\b(?:deposits?(?!.*\blost\b)|pay|pays|paid|prepaid|payments?|billed|invoiced|charged to)\b"
+    r"|(?<!\w)(?:علينا|يجب)(?!\w)|عربون|دفع"
+)
+# Words that only look like one: "in order to", "it pays for itself", "bound to help".
+_LOOKS_LIKE = re.compile(
+    r"\bin (?:order(?! with)|(?:this|that|good) order|agreement)\b|\b(?:out )?of order\b"
+    r"|\bpayments? (?:is|are) (?:(?:made |paid )?(?:month|quarter|year|annual)ly|due (?:within|"
+    r"upon|on (?:delivery|completion|receipt)))\b"
+    r"|\b(?:read|review|check|draft|prepare|negotiate|compare)(?:s|ed|ing)? (?:(?:the|an?|both|"
+    r"each|their|its) )?(?:draft )?contracts?\b"
+    r"|\bpayable (?:in|over|on|upon|within) (?:\w+ ){0,3}?(?:instal\w+|months?|years?|days|"
+    r"completion|delivery|receipt|signature)\b"
+    r"|\bpays? (?:for itself|(?:itself )?off|(?:itself )?back|attention)\b"
+    r"|\b(?:bound|obliged|obligated) to (?!§|(?:us|it|the|an?|buy|pay|take|settle|go)\b)\w+"
+    r"|\bcommitted to (?:quality|safety|sustainability|excellence|(?:our|its|their) (?:customers|"
+    r"clients|staff|mission))\b|\bfree of (?:any )?(?:obligations?|commitments?)\b"
+    r"|\bwithout an? (?:contract|deposit|agreement|commitment|order)\b"
+    r"|(?<!\w)(?:بدون|دون) (?:عقد|عربون|التزام)(?!\w)"
+    r"|(?<!\w)[سيتن]{0,2}(?:راجع|يقرا|تقرا|درس) (?:\w+ ){0,2}?(?:ال)?عقد(?!\w)"
+)
+_PARTED = re.compile(
+    r"[,،;:.]|\b(?:and|but|although|though|while|whereas|because|since|as|so)\b"
+    r"|(?<!\w)(?:و?لكن|بينما|لان|رغم)(?!\w)|(?<!\w)و(?=(?:وقع|دفع|لتزم|التزم|سدد|علينا|طلبنا|"
+    r"اشتر|تعاقد|لم|لا|لن)\w*)"
+)
+_INSTALMENT = re.compile(r"\binstal\w*ments?\b")
+_PAY_FOR = re.compile(r"\bpay for (§\d+)")
+_ONE_OF_THEM = re.compile(r"\bone of\b|(?<!\w)احدي?(?!\w)")
+_SIGNED_NAME = re.compile(
+    r"\b(?:signed|ordered|contracted|committed|owed?|already paid|under contract|bought)\b"
+    r"|(?<!\w)(?:متعاقد|مدفوع|موقعه|ملتزم)\w*"
+)
+
+
+def commitment(
+    text: str, names: list[str], figures: Iterable[str], costs: list[str]
+) -> frozenset[int] | None:
+    """Whether the text says that something is already signed, owed or paid for, or may say so,
+    and the places in ``names`` of what it is said of: none when it names nothing. None when no
+    such thing is said, or when it is known to end free of charge. ``costs``: those that are none
+    of the options; what is only paid for them is read by ``beside``."""
+
+    every = frozenset(range(len(names)))
+    known = _FIGURE | leftover(" ".join(map(plain, (*names, *figures))), _FIGURE)
+    agreed = [(frozenset({n}), False) for n, a in enumerate(names) if _SIGNED_NAME.search(plain(a))]
+    ends: list[tuple[frozenset[int], bool]] = []
+    for sentence in (the_plans_are_all(s, names) for s in marked_sentences(text, [*names, *costs])):
+        # "We have a debt of ¤ for §0" is no price, though all of its words are those of figures.
+        owes = _BINDS.search(_INSTALMENT.sub(" ", sentence)) or _we_did(sentence)
+        if (_only_figures(sentence, known) and not owes) or _leaves_it_open(sentence):
+            continue
+        on = _said_of(sentence) & every
+        back = bool(_PAID_BACK.search(sentence))
+        if (back or _ENDS_FREE.search(sentence)) and not _NOT_FREE.search(sentence):
+            ends.append((on, back))
+            continue
+        besides = not on and ("§" in sentence or whichever(sentence))
+        extra = {f"§{n}" for n in range(len(names), len(names) + len(costs))}
+        for remark in _remarks(sentence):
+            for part in _PARTED.split(_LOOKS_LIKE.sub(" ", remark)):
+                other = _PAY_FOR.search(part)  # "with §0 we would have to pay for §2 as well"
+                of_another = besides or (
+                    other and other[1] in extra and not _ALL_THE_SAME.search(part)
+                )
+                if not _may_commit(part, remark) or (of_another and _is_paid(part)):
+                    continue
+                of_all = _of_all(part, len(names)) and not _ONE_OF_THEM.search(part)
+                agreed.append((_said_of(part) & every or (every if of_all else on), _is_paid(part)))
+    left = [
+        on
+        for on, paid in agreed
+        # "It can be cancelled" is said of the only one there is, a refund of what was paid.
+        if not any((of >= on if of else len(agreed) == 1) and (paid or not b) for of, b in ends)
+    ]
+    return frozenset().union(*left) if left else None
+
+
+def _said_of(sentence: str) -> frozenset[int]:
+    return frozenset(map(int, re.findall(r"§(\d+)", sentence)))
+
+
+def _is_paid(part: str) -> bool:
+    """Whether all that is said is that something is paid, which a refund gives back."""
+
+    return bool(_ONLY_PAID.search(part)) and not _BINDS.search(_ONLY_PAID.sub(" ", part))
+
+
+def _we_did(part: str) -> bool:
+    """Whether it says what we did, other than looking at it."""
+
+    did = _WE_DID.search(part.strip())
+    return did is not None and not _ONLY_LOOKED.fullmatch(did["verb"] or did["verb_ar"])
+
+
+def _may_commit(part: str, remark: str) -> bool:
+    """Whether a part of a remark may say that something is signed, owed or paid for."""
+
+    if _NO_AGREEMENT.search(part) and not _BUT_FOR.search(remark):
+        return False
+    if _APART.search(part) and "§" not in part:  # "for another project"
+        return False
+    all_the_same = bool(_ALL_THE_SAME.search(part))
+    if not all_the_same:
+        part = _IF_CHOSEN.sub(" ", part)
+    if _BINDS.search(part) or ("§" in part and _we_did(part)):
+        return True
+    if not _AGREEMENT.search(part):
+        return False
+    # "We need ¤ for the lease" gives a cost.
+    holds = "¤" in part or (_HOLDS_ONE.search(part) and not _MUST_PAY.search(part))
+    return all_the_same or not holds
+
+
+__all__ = ["Besides", "about", "about_named", "beside", "commitment", "whichever"]

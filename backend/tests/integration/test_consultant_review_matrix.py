@@ -631,6 +631,96 @@ def test_only_one_is_needed_does_not_settle_a_debt_in_any_order(
         assert {"remaining_budget", "savings"} <= {c["kind"] for c in brief["calculations"]}
 
 
+COMMITTED = [
+    ("We already signed the contract for the safety plan.", True),
+    ("We owe the full price of the safety plan.", True),
+    ("We have a debt of $200,000 for the safety plan.", True),
+    ("We are legally committed.", False),
+    ("We have an existing non-refundable obligation.", False),
+    ("وقعنا بالفعل عقد خطة السلامة.", True),
+    ("نحن ملتزمون قانونيًا.", False),
+]
+
+
+@pytest.mark.parametrize("field", ["question", "form"])
+@pytest.mark.parametrize(("said", "named"), COMMITTED)
+def test_choosing_one_option_does_not_end_a_commitment(
+    env: Env, model: UseModel, said: str, named: bool, field: str
+) -> None:
+    """The other plan was preferred, with a saving and a budget left over, as if the contract
+    that was signed for this one, or a debt that is not said to be for either, went away."""
+
+    model(talkative())
+    beside, limits = (f"{said} ", []) if field == "question" else ("", [said])
+    form = {"sources": ["documents", "policies"], "constraints": limits}
+    stream = env.consult(EXEC, BOTH_NEEDED.format(OFFICE, beside, PLAN_COSTS), consultant=form)
+    run, brief, token = str(stream.run_id), brief_of(stream), env.token(EXEC)
+    for aid, value in (("a1", "1600000"), ("a2", "1000000"), ("", "")):
+        answer = brief["recommendation"]
+        assert brief["options"] == [] and answer["preferred_option"] is None
+        assert not {c["kind"] for c in brief["calculations"]} & {"remaining_budget", "savings"}
+        assert "whether it can be cancelled" in answer["text"]
+        assert ("about “Safety plan”" in answer["text"]) is (named and said.isascii())
+        assert "needed together" not in answer["text"]
+        assert any("what would still be owed" in m for m in brief["missing"])
+        if aid:
+            r = env.client.post(
+                f"/api/v1/consultant/runs/{run}/recalculate",
+                json={"changes": [{"id": aid, "value": value}]},
+                headers=auth(token),
+            )
+            assert r.status_code == 202, r.text
+            run = r.json()["run_id"]
+            brief = brief_of(replay(env.client, token, run))
+
+
+PLANS_AR = (
+    "هل نختار خطة السلامة أم خطة الصرف لمكتب الرياض؟ {}خطة السلامة: 1,900,000 دولار. "
+    "خطة الصرف: 1,100,000 دولار."
+)
+
+
+@pytest.mark.parametrize("field", ["question", "form"])
+@pytest.mark.parametrize(("said", "reading", "asked"), [
+    ("علينا كامل ثمن خطة السلامة.", "We owe the full price of the safety plan.", "إلغاؤه"),
+    ("العربون غير قابل للاسترداد.", "The deposit is non-refundable.", "إلغاؤه"),
+    ("علينا ديون للخطتين.", "We have debts for both plans.", "واحد منها فقط"),
+])  # fmt: skip
+def test_the_arabic_brief_asks_about_the_debt_and_not_a_need_of_both(
+    env: Env, model: UseModel, said: str, reading: str, asked: str, field: str
+) -> None:
+    """A debt was answered with "you say that they are needed together", which nobody said."""
+
+    beside, limits = (f"{said} ", []) if field == "question" else ("", [said])
+    english = BOTH_NEEDED.format(OFFICE, f"{reading} " if beside else "", PLAN_COSTS)
+    model(evaluation.translator(english))
+    form = {"sources": ["documents", "policies"], "constraints": limits}
+    brief = brief_of(env.consult(EXEC, PLANS_AR.format(beside), consultant=form))
+    lead = brief["arabic"]["recommendation/text"]
+    assert brief["options"] == [] and brief["recommendation"]["preferred_option"] is None
+    assert not {c["kind"] for c in brief["calculations"]} & {"remaining_budget", "savings"}
+    assert asked in lead and "مطلوبة معًا" not in lead
+    assert "needed together" not in brief["recommendation"]["text"]
+
+
+@pytest.mark.parametrize("field", ["question", "form"])
+@pytest.mark.parametrize("said", [
+    "The safety plan takes six months to build.",
+    "No contract has been signed for the safety plan.",
+    "The contract for the safety plan can be cancelled free of charge.",
+])  # fmt: skip
+def test_what_is_no_commitment_leaves_the_choice(
+    env: Env, model: UseModel, said: str, field: str
+) -> None:
+    model(talkative())
+    beside, limits = (f"{said} ", []) if field == "question" else ("", [said])
+    form = {"sources": ["documents", "policies"], "constraints": limits}
+    stream = env.consult(EXEC, BOTH_NEEDED.format(OFFICE, beside, PLAN_COSTS), consultant=form)
+    brief = brief_of(stream)
+    assert "rainage" in brief["recommendation"]["preferred_option"]
+    assert {"remaining_budget", "savings"} <= {c["kind"] for c in brief["calculations"]}
+
+
 BESIDES = (
     "Should we choose the Brindle plan or the Orlop plan for the Riyadh office? {}Safety plan: "
     "$90,000. Drainage plan: $80,000. Brindle plan: $1,900,000. Orlop plan: $1,750,000."

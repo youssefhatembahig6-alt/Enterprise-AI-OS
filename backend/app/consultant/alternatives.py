@@ -516,6 +516,15 @@ def needed_alone(text: str, labels: list[str]) -> bool:
     )
 
 
+# "We have to pay for both" and "علينا ديون للخطتين" (we have debts for both plans) say what is
+# owed, and not that both are needed. What is owed is asked about by ``said``.
+_IS_OWED = re.compile(
+    r"\b(?:pay|paid|repay|repaid|settled?|owed?|debts?|invoices?|instalments?|obligations?)\b"
+    r"|(?<!\w)(?:و|ب|ل|ال|لل)?(?:[نيت]?دفع|سداد|[نيت]سدد|دين|ديون|ثمن|مستحقات|فاتوره|فواتير|قسط|"
+    r"اقساط|غرامه|غرامات|التزامات)(?!\w)"
+)
+
+
 def together(text: str, labels: list[str], *, by_name: bool = False) -> list[str]:
     """The names, of the costs given, that the text says are needed together, are parts of one
     plan or are revisions of one another, or that none of them may be left out. ``by_name``: only
@@ -536,6 +545,8 @@ def together(text: str, labels: list[str], *, by_name: bool = False) -> list[str
         for pattern in (*_TOGETHER, _REVISED, _LINKED):
             for m in pattern.finditer(said):
                 if pattern is not _LINKED and _DENIED.search(said[: m.start()]):
+                    continue
+                if _IS_OWED.search(m.group(0)):
                     continue
                 own = {int(n) for n in re.findall(r"§(\d+)", m.group(0))}
                 if pattern is _LINKED and len(named) >= 2:
