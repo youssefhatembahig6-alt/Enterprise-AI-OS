@@ -55,6 +55,7 @@ from app.documents import (
     language,
     named_report,
     numeric,
+    quantities,
     quarterly,
     ranking,
     reconciliations,
@@ -3742,7 +3743,13 @@ class DocumentAnswerWorkflow(ReportWorkflow):
         verified, scores = self._without_unconfirmed_verdicts(state, pairs, verified, scores)
         values = [round(s.entailment, 4) for s in scores]
         self._stats_for(state)["checker_scores"] = values
-        weak = [i for i, s in enumerate(scores, start=1) if s.entailment < threshold]
+        weak = [
+            i
+            for i, (s, v) in enumerate(zip(scores, verified, strict=True), start=1)
+            if s.entailment < threshold
+            # "Five hours" for a quote that was read as "five days".
+            or quantities.differs(translated.get(v["quote"], ""), v["text"])
+        ]
         if weak and last and (len(weak) < len(verified) or worked):
             self._stat(state, "sentences_left_out", len(weak))
             left_out += len(weak)
