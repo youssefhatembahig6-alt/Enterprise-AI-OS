@@ -426,7 +426,7 @@ class ReportWorkflow:
         if token is not None and token.busy_rejected:
             self._stats_for(state)["model_busy"] = {
                 "rejected": token.busy_rejected,
-                "waited_seconds": round(token.busy_seconds, 1),
+                "waited_seconds": round(token.busy_seconds, 2),
             }
 
     def _show_waiting(self, state: Any, waiting: bool) -> None:

@@ -650,7 +650,7 @@ def _chat(  # noqa: PLR0915 - one request: route, consultant or document scope
                 )
                 if created and (cancel.busy_spent or unread):
                     # The run has only what is left of this question's waiting budget.
-                    stats = {"busy_spent": round(cancel.busy_spent, 1), "unread_busy": unread}
+                    stats = {"busy_spent": round(cancel.busy_spent, 2), "unread_busy": unread}
                     store.update_run(conn, run.id, stats=stats)
                 if created and kind == "consultant":
                     consultant_store.save(
