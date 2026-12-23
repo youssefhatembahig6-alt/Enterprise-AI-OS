@@ -45,7 +45,7 @@ SALES_GAPS = frozenset(
 _NOUNS: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("customer", "customer|client|account|buyer", "customers|clients|accounts|buyers",
      ("عميل", "زبون"), ("عملاء", "عملائنا", "عملاءنا", "عميلين", "زبائن", "زبائننا")),
-    ("product", "product|item|sku", "products|items|skus",
+    ("product", "product|item|sku", "products|items|skus|goods",
      ("منتج", "صنف"), ("منتجات", "منتجاتنا", "منتجين", "اصناف")),
     ("region", "region|market|territory|area", "regions|markets|territories|areas",
      ("منطقه", "سوق", "اقليم"), ("مناطق", "مناطقنا", "منطقتين", "اسواق", "اسواقنا", "اقاليم")),
@@ -127,6 +127,7 @@ _ORDER_WORDS = _words(
     ranks better than rest others matter matters spending guessing guess unit units quantity
     quantities volume volumes region regions market markets territory territories area areas
     country countries tier tiers sku skus item measured bring brings bringing brought money
+    portion proportion fraction percentage percentages percent represent represents represented
     رتب ترتيب اكثر اقل اكبر اصغر اعلي ادني افضل اسوا اضعف اقوي اهم اول اولا اولويه اولويات نركز
     تركيز نعطي عليه عليها عليهم ينبغي يجب علينا نتوقف نوقف ايقاف بيع بيعا مبيعا شراء اشتروا
     نجاحا ثلاثه ثلاث اربعه اربع خمسه خمس سته ست سبعه سبع ثمانيه ثماني تسعه تسع عشره عشر اداره
@@ -137,7 +138,8 @@ _ORDER_WORDS = _words(
 )
 _MEASURE_WORDS = _words(
     "unit units quantity quantities volume volumes وحدات وحده كميه كميات break breakdown broken "
-    "split full full-year complete annual yearly actuals"
+    "split full full-year complete annual yearly actuals "
+    "portion proportion fraction percentage percent represent represents represented come comes"
 )
 _TARGET_WORDS = _words(
     "plan planned budget budgeted track ahead behind مستهدف مستهدفات اهداف هدف اهدافنا نحقق"
@@ -256,8 +258,12 @@ def _nouns(text: str) -> list[str]:
     return found
 
 
+_PORTION = cue(r"portion|proportion|fraction|percentages?|per ?cent", "حصه", "نسبه", "نصيب")
+_CUSTOMER_ORDERS = re.compile(r"\bcustomer orders\b")
+
+
 def _asks_share(clause: str) -> bool:
-    return req.read_needs(clause, an.Vocab({})).share
+    return bool(_PORTION.search(plain(clause))) or req.read_needs(clause, an.Vocab({})).share
 
 
 _REGISTER = cue(
@@ -266,6 +272,20 @@ _REGISTER = cue(
     "سجل المبيعات", "سجلات المبيعات", "بيانات المبيعات", "سجل مبيعاتنا", "سجلات مبيعاتنا",
     "سجل مبيعات الشركه", "سجلات مبيعات الشركه", "تقارير المبيعات",
 )  # fmt: skip
+
+
+_DEBTORS = re.compile(
+    r"\b(?:what|(?:which|list|show|name)(?: \w+){0,3}) (?:customers|clients|accounts|buyers)\b"
+    r"(?: \w+){0,3} (?:owe|owes|owing|unpaid|overdue|outstanding|paid|late)\b"
+    r"|\bwho (?:\w+ )?(?:owes?|has(?:n't| not| yet to) (?:paid|pay))\b"
+    r"|(?<!\w)(?:من|اي|ما|اعرض) (?:هم )?(?:ال)?(?:عملاء|زبائن|عميل)(?!\w)"
+)
+
+
+def asks_debtors(question: str) -> bool:
+    """Whether what is unpaid is asked for by customer ("which customers owe us")."""
+
+    return bool(_DEBTORS.search(plain(question)))
 
 
 def only_owed(question: str) -> bool:
@@ -389,8 +409,8 @@ def _figure(
         return "sales_scope"
     text = _without_names(plain(clause), entities)
     dimension = next((key for key, pattern in _SPLIT.items() if pattern.search(text)), None)
-    if dimension:
-        text = _SPLIT[dimension].sub(" ", text)
+    split, instead = (_SPLIT[dimension], " ") if dimension else (_CUSTOMER_ORDERS, "orders")
+    text = split.sub(instead, text)
     if dimension or entities:  # "how many units of the router": units are counted, by product
         text = _UNITS_OF.sub(" units ", text)
     bounds = _BOUNDS if dated.bounded else frozenset()
@@ -511,4 +531,12 @@ def read(
     return Reading(tuple(requests), frozenset(open_), dated, ahead, planned)
 
 
-__all__ = ["SALES_GAPS", "Reading", "asked_number", "customer_hints", "only_owed", "read"]
+__all__ = [
+    "SALES_GAPS",
+    "Reading",
+    "asked_number",
+    "asks_debtors",
+    "customer_hints",
+    "only_owed",
+    "read",
+]

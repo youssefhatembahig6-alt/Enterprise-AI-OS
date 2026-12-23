@@ -58,7 +58,7 @@ from app.consultant.evidence import (
     title_subject,
 )
 from app.consultant.findings import add_changes, conclude, of_subject, on_subject
-from app.consultant.sales import SALES_GAPS, asked_number, customer_hints, only_owed
+from app.consultant.sales import SALES_GAPS, asked_number, asks_debtors, customer_hints, only_owed
 from app.consultant.sales import read as read_sales
 from app.consultant.sales_answer import (
     SalesRead,
@@ -741,7 +741,8 @@ class ConsultantWorkflow(ReportWorkflow):
         kinds = ["outstanding", "overdue"]
         if intent.asks_overdue(frame.question):
             kinds.reverse()
-        if "owed_ranking" in frame.gaps or "owed_customers" in frame.gaps:
+        ranked = "owed_ranking" in frame.gaps or "owed_customers" in frame.gaps
+        if ranked or asks_debtors(frame.question):
             top = min(asked_number(frame.question) or 5, an.MAX_TOP)
             wanted = [f"top {top} customers by {kinds[0]} invoices"]
         else:

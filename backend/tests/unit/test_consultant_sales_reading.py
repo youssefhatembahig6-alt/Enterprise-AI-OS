@@ -57,6 +57,7 @@ RANKED: list[tuple[str, str, str, int | None, bool]] = [
     ("Which market had the largest sales share?", "region", "desc", None, True),
     ("What was our strongest month for sales?", "month", "desc", None, True),
     ("Which quarter was our best?", "quarter", "desc", None, True),
+    ("Which goods sell the worst?", "product", "asc", 5, False),
     ("Top 2 countries by revenue in 2024", "country", "desc", 2, False),
     ("من هم أكبر خمسة عملاء حسب المبيعات؟", "customer", "desc", 5, False),
     ("ما المنتج الأقل مبيعًا خلال شهر يونيو؟", "product", "asc", None, True),

@@ -276,7 +276,10 @@ def steps(stream: Stream) -> list[tuple[str, str]]:
 def shown(stream: Stream) -> list[Any]:
     """What the employee gets: the answer and its sources, without ids and times."""
 
-    volatile = ("evidence_id", "run_id", "id", "message_id", "duration_ms", "finished_at")
+    volatile = (
+        "evidence_id", "run_id", "id", "message_id", "duration_ms", "finished_at",
+        "query_evidence", "retrieved_at",  # the saved query of a verified figure, and its time
+    )  # fmt: skip
 
     def clean(value: Any) -> Any:
         if isinstance(value, dict):

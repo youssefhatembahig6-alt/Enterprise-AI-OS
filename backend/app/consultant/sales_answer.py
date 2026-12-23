@@ -242,11 +242,17 @@ def receivables(plan: an.Plan, part: dict[str, Any], base: int) -> SalesFact | N
     overdue = dict(plan.filters).get("invoice_status") == ("OVERDUE",)
     shown = calc.show(totals["invoiced"], "money", code)
     if plan.dims == ("customer",):
-        rows = [
-            (n, g.label, _value("invoiced", g.values["invoiced"], code), "")
-            for n, g in enumerate(part["groups"][:MAX_LISTED], start=1)
+        owed = [g.values["invoiced"] for g in part["groups"]]
+        rows = [  # equal amounts share a place
+            (
+                1 + sum(v > g.values["invoiced"] for v in owed),
+                g.label,
+                _value("invoiced", g.values["invoiced"], code),
+                "",
+            )
+            for g in part["groups"][:MAX_LISTED]
         ]
-        lead = say.register_debtors(rows, overdue, as_of)
+        lead = say.register_debtors(rows, shown, overdue, as_of)
     else:
         lead = say.register_owed(shown, int(totals["orders"]), overdue, as_of)
     fact = next((f for f in part["found"] if MONEY.search(f.english)), part["found"][0])

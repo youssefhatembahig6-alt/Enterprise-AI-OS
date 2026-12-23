@@ -183,6 +183,12 @@ _OVERDUE = _cue(
     "متاخره", "متاخرات", "(?:مبلغ|رصيد|سداد|دفع) (?:ال)?متاخر",
 )  # fmt: skip
 _COUNT = _cue(r"how many|number of|count", "كم عدد", "عدد")
+# "Did customer orders increase": their number, unless a value of them is named.
+_ORDERS_ALONE = _cue(r"(?<!in )orders(?! (?:of|to)\b)", "طلبات", "طلبيات")
+_ORDER_VALUE = _cue(
+    r"sales|sold|sell|revenues?|turnover|values?|worth|amounts?|money|bookings?|usd|eur|dollars?",
+    "مبيعات", "ايرادات", "قيمه", "مبلغ",
+)  # fmt: skip
 _ORDERS = _cue(r"(?<!in )orders?(?! (?:of|to)\b)", "طلبات", "طلبيات", "اوامر")
 _INVOICE = _cue(r"invoices?|invoiced|billed|payments?|paid", "فواتير", "فاتوره", "مدفوعات")
 _SUMMARY = _cue(
@@ -981,7 +987,9 @@ def asks_orders(question: str) -> bool:
     """Whether the count of orders is asked for."""
 
     text = plain(question)
-    return bool(_ORDERS.search(text) and _COUNT.search(text))
+    if _ORDERS.search(text) and _COUNT.search(text):
+        return True
+    return bool(_ORDERS_ALONE.search(text) and not _ORDER_VALUE.search(text))
 
 
 def subject_words(text: str) -> int:

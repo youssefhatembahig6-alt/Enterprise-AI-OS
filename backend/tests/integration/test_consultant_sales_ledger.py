@@ -143,6 +143,19 @@ def test_the_change_is_stated_in_the_order_of_time(env: Env) -> None:
     )
 
 
+def test_orders_are_counted_when_their_number_is_asked_for(env: Env) -> None:
+    for question in (
+        "Did customer orders increase from Q4 2025 to Q1 2026?",
+        "Have orders risen from Q4 2025 to Q1 2026?",
+        "How many orders did we get in Q4 2025 and Q1 2026?",
+    ):
+        text = said(env, question)
+        assert text.startswith("Verified orders: 1 in Q4 2025 and 4 in Q1 2026"), (question, text)
+        assert "USD" not in text
+    value = said(env, "Did the value of orders increase from Q4 2025 to Q1 2026?")
+    assert "Verified orders" not in value
+
+
 def test_equal_and_empty_quarters(env: Env) -> None:
     same = told(env, "Did sales grow from Q3 2025 to Q4 2025?")
     assert same["recommendation"]["text"].startswith("Net sales did not change, from USD 5,000")
@@ -228,10 +241,16 @@ def test_two_currencies_are_stated_apart_and_never_added(env: Env) -> None:
 
 def test_the_register_states_what_is_open_and_what_is_overdue(env: Env) -> None:
     text = said(env, "How much do customers owe us according to our sales records?")
-    assert "USD 35,700 outstanding on 3 invoices" in text and "as of 20 July 2026" in text
+    assert "USD 41,400 outstanding on 4 invoices" in text and "as of 20 July 2026" in text
     assert "USD 14,700 overdue on 2 invoices" in text and "40,000" not in text
-    text = said(env, "Who owes us the most in our sales register?")
-    assert text.index(f"1. {DELTA} (USD 30,000)") < text.index(f"2. {SPHINX} (USD 5,700)")
+    for question in (
+        "Who owes us the most in our sales register?",
+        "Which customers owe us money according to the sales register?",
+    ):
+        text = said(env, question)
+        assert text.index(f"1. {DELTA} (USD 30,000)") < text.index(f"2. {PALM} (USD 5,700, tied)")
+        assert f"2. {SPHINX} (USD 5,700, tied)" in text
+        assert "All customers together: USD 41,400." in text
 
 
 def test_the_register_and_odoo_are_never_one_figure(env: Env, live: Callable[..., None]) -> None:
@@ -239,7 +258,7 @@ def test_the_register_and_odoo_are_never_one_figure(env: Env, live: Callable[...
     live("odoo", base.ODOO_POLICIES, "1")
     brief = told(env, question, sources=["sales_reports", "odoo"])
     text = brief["recommendation"]["text"]
-    assert "USD 35,700 outstanding" in text and "Odoo" in text
+    assert "USD 41,400 outstanding" in text and "Odoo" in text
     assert states(brief)["odoo"] in ("complete", "partial")
     assert "are not added together or matched" in text or "not added" in text
     kinds = {e["source_type"] for e in brief["evidence"]}

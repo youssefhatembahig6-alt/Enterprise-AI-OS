@@ -222,15 +222,25 @@ def register_owed(shown: str, invoices: int, overdue: bool, as_of: date) -> Pair
     )
 
 
-def register_debtors(rows: list[Row], overdue: bool, as_of: date) -> Pair:
+def register_debtors(rows: list[Row], total: str, overdue: bool, as_of: date) -> Pair:
+    """``total``: what all customers owe together, more than the few that are listed."""
+
     kind, kind_ar = ("overdue", "المتأخر") if overdue else ("outstanding", "غير المسدد")
-    en = "; ".join(f"{n}. {who} ({shown[0]})" for n, who, shown, _ in rows)
-    ar = "؛ ".join(f"{n}. {render.iso(who)} ({render.iso(shown[1])})" for n, who, shown, _ in rows)
+    places = [r[0] for r in rows]
+    tied = [places.count(n) > 1 for n in places]
+    en = "; ".join(
+        f"{n}. {who} ({shown[0]}{', tied' if tie else ''})"
+        for (n, who, shown, _), tie in zip(rows, tied, strict=True)
+    )
+    ar = "؛ ".join(
+        f"{n}. {render.iso(who)} ({render.iso(shown[1])}{'، تعادل' if tie else ''})"
+        for (n, who, shown, _), tie in zip(rows, tied, strict=True)
+    )
     return (
         f"Customers by the amount {kind} in the company's own sales records, highest first, as of "
-        f"{_day(as_of)}: {en}.",
+        f"{_day(as_of)}: {en}. All customers together: {total}.",
         f"العملاء حسب المبلغ {kind_ar} في سجلات مبيعات الشركة، من الأعلى إلى الأقل، في "
-        f"{render.iso(_day(as_of))}: {ar}.",
+        f"{render.iso(_day(as_of))}: {ar}. إجمالي جميع العملاء: {render.iso(total)}.",
     )
 
 
