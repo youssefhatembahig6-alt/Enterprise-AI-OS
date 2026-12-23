@@ -17,18 +17,24 @@ than publish a contradiction.
 
 from __future__ import annotations
 
+import re
+from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from pydantic import ValidationError
 
+from app.consultant import amounts, calc, guard, owners, render
 from app.consultant import authority as auth
-from app.consultant import guard, render
 from app.consultant.decide import Draft, SalesFact, Stmt
 from app.consultant.evidence import Conflict, Item
+from app.consultant.findings import shown_amounts
+from app.consultant.intent import FACT_OPERATIONS
 from app.consultant.judge import Judgment
 from app.consultant.schemas import Brief
-from app.consultant.understand import MONEY, Frame
+from app.consultant.understand import MONEY, Assumption, Frame, parse_money
+from app.consultant.words import ARABIC
 
 
 class BriefInconsistent(ValueError):
@@ -270,6 +276,8 @@ def compose(
         "status": d.status,
         "objective": frame.objective,
         "decision_type": frame.decision_type,
+        "operation": frame.operation,
+        "also": list(frame.also),
         "as_of": as_of,
         "language": language,
         "recommendation": {
@@ -335,6 +343,15 @@ def _money_in(text: str) -> list[str]:
     return [" ".join(m.group(0).split()) for m in MONEY.finditer(text)]
 
 
+def _in_row(figure: calc.Input, row: str) -> bool:
+    """Whether the row of a document that a figure cites holds its amount. The currency of a
+    cost table is in its heading, so a row that names one must name the same."""
+
+    held = {calc.dec(n.replace(",", "")) for n in re.findall(r"\d[\d,]*(?:\.\d+)?", row)}
+    named = {currency for _, currency in map(parse_money, MONEY.finditer(row)) if currency}
+    return figure.value in held and (not named or figure.currency in named)
+
+
 def check_brief(  # noqa: PLR0915 - one pass over every decision-critical part
     brief: dict[str, Any],
     draft: Draft,
@@ -348,6 +365,10 @@ def check_brief(  # noqa: PLR0915 - one pass over every decision-critical part
     rec = brief.get("recommendation") or {}
     if brief.get("status") != d.status:
         problems.append("status differs from the decision")
+    if brief.get("operation") != d.operation:
+        problems.append("operation differs from the decision")
+    if d.operation in FACT_OPERATIONS and (brief.get("options") or d.preferred):
+        problems.append("a factual answer weighs no options")
     if rec.get("action") != d.action:
         problems.append("action differs from the decision")
     if rec.get("text") != cap(render.headline(d, "en")):
@@ -402,6 +423,8 @@ def check_brief(  # noqa: PLR0915 - one pass over every decision-critical part
                 problems.append(f"{o['name']}'s budget calculation uses other inputs")
         if o.get("preferred") and src.feasibility != "feasible":
             problems.append(f"{o['name']} is preferred but not feasible")
+    if d.leads and any(b not in known for b in d.basis):
+        problems.append("the answer cites something that is not in the brief")
     if want:
         if len(d.basis) != 3 or any(b not in known for b in d.basis):
             problems.append("the preference has no complete evidence basis")
@@ -419,9 +442,23 @@ def check_brief(  # noqa: PLR0915 - one pass over every decision-critical part
                 or "scenario" in c.notes
             ):
                 problems.append("the preference's basis does not show it fits the budget")
-    allowed_money = {c.shown() for c in draft.calculations} | {
-        i.money() for c in draft.calculations for i in c.inputs if i.unit == "money"
-    }
+    # Figures that contradict each other may be named, exactly as they were given or cited,
+    # and never used to show that a cost fits or is saved.
+    given = {(a["id"], a["label"], a["value"], a["currency"]) for a in brief.get("assumptions", [])}
+    cited = {e["id"]: e for e in brief.get("evidence", [])}
+    for figure in draft.disputed:
+        own = (figure.ref, figure.label, str(figure.value), figure.currency)
+        source = cited.get(figure.ref or "")
+        # The employee's figures are listed as evidence too: being there shows nothing by itself.
+        yours = source is None or source["source_type"] == "user_assumption"
+        if (yours and own not in given) or (source and not _in_row(figure, source["quote"])):
+            problems.append(f"{figure.money()} is not a figure that was given")
+        if any(
+            c.kind in ("remaining_budget", "savings") and figure in c.inputs
+            for c in draft.calculations
+        ):
+            problems.append(f"the disputed figure {figure.money()} is used in a calculation")
+    allowed_money = shown_amounts(draft) | {i.money() for i in draft.disputed}
     for shown in _money_in(rec.get("text", "")):
         if shown not in allowed_money:
             problems.append(f"amount {shown} in the recommendation is not a calculation's")
@@ -494,6 +531,8 @@ def clarify_brief(frame: Frame, question: str, as_of: str, language: str) -> dic
             "status": "clarify",
             "objective": frame.objective,
             "decision_type": frame.decision_type,
+            "operation": frame.operation,
+            "also": list(frame.also),
             "as_of": as_of,
             "language": language,
             "recommendation": None,
@@ -518,8 +557,51 @@ def clarify_brief(frame: Frame, question: str, as_of: str, language: str) -> dic
     )
 
 
+def own_names(frame: Frame, typed: str) -> dict[str, str]:
+    """The names of the costs as the employee wrote them in Arabic, by the English reading of
+    each one. The amount says which is which: only a name written right before its amount, and
+    an amount that was given once, are matched. The others are translated."""
+
+    def once(rows: Sequence[Assumption | amounts.Amount]) -> dict[tuple[Any, ...], str]:
+        seen = Counter((r.value, r.currency) for r in rows)
+        return {(r.value, r.currency): r.label for r in rows if seen[r.value, r.currency] == 1}
+
+    if not ARABIC.search(typed):
+        return {}
+    written = once(amounts.read(" ".join(amounts.by_line(typed).split())))
+    found: dict[str, set[str]] = {}
+    for key, label in once(frame.money_assumptions()).items():
+        name = written.get(key, "")
+        beside = re.search(rf"{re.escape(name)}\s*[:=(\-\u2013\u2014]", typed) if name else None
+        if beside and ARABIC.search(name) and not ARABIC.search(label):
+            found.setdefault(label, set()).add(name)
+    return {label: names.pop() for label, names in found.items() if len(names) == 1}
+
+
+def in_own_words(draft: Draft, frame: Frame, names: dict[str, str]) -> dict[str, str]:
+    """The employee's own words for the costs, and for the options they are for, where the Arabic
+    ``names`` have none or name something else than the employee wrote beside the amount."""
+
+    written = {a.id: a for a in frame.money_assumptions() if a.own}
+    labels = Counter(a.label for a in written.values())
+    of_option = {o.name: o.cost.ref for o in draft.options if o.cost and o.cost.ref in written}
+    listed_ar = owners.listed(frame.typed, len(draft.options))
+    fixed = {}
+    for english, ref in (*((a.label, a.id) for a in written.values()), *of_option.items()):
+        own = written[ref].own
+        others = [a.own for a in written.values() if a.id != ref]
+        if not ARABIC.search(english) and not (
+            english in names and owners.same_name(names[english], own, others)
+        ):
+            seat = owners.place(own, listed_ar) if english in of_option and listed_ar else None
+            if english in of_option or labels[english] == 1:
+                fixed[english] = own if seat is None else listed_ar[seat]
+    return fixed
+
+
 def translatable_names(draft: Draft, frame: Frame, templates: dict[str, str]) -> list[str]:
-    """The employee's names that appear in the Arabic sentences, to translate (only)."""
+    """The employee's names that appear in the Arabic sentences, to translate (only). A name
+    they wrote in Arabic stays as it is."""
 
     seen: dict[str, None] = {}
     for o in draft.options:
@@ -530,7 +612,7 @@ def translatable_names(draft: Draft, frame: Frame, templates: dict[str, str]) ->
         for n in render.names_in(t):
             seen.setdefault(n, None)
     fixed = {en for en, _ in render.BUDGET_LABELS.values()}
-    return [n for n in seen if n not in fixed]
+    return [n for n in seen if n not in fixed and not ARABIC.search(n)]
 
 
 __all__ = [
@@ -544,6 +626,8 @@ __all__ = [
     "citations",
     "clarify_brief",
     "compose",
+    "in_own_words",
+    "own_names",
     "path",
     "translatable_names",
     "validate",

@@ -53,6 +53,16 @@ class Input:
 
 
 @dataclass(frozen=True)
+class Estimate(Input):
+    """A cost read from a table of a document. ``compared``: the table itself lists it as an
+    option; the total of a column is not known to be one. ``explicit``: it calls its rows options,
+    alternatives or scenarios; a list of plans does not say that one is chosen."""
+
+    compared: bool = True
+    explicit: bool = True
+
+
+@dataclass(frozen=True)
 class Calculation:
     id: str
     kind: str

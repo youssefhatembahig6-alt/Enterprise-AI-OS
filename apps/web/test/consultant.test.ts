@@ -12,6 +12,7 @@ import {
   kindLabel,
   localized,
   parseAmount,
+  briefLabel,
   statusLabel,
   type DecisionBrief,
 } from "../src/consultant.js";
@@ -82,6 +83,30 @@ test("a recommendation is judgment, never a verified fact", () => {
   assert.equal(kindLabel("verified_fact"), "Verified fact");
   assert.equal(statusLabel("insufficient_evidence").tone, "crit");
   assert.equal(statusLabel("conditional", true).text, "توصية مشروطة");
+});
+
+test("a factual brief is labelled findings, not a conditional recommendation", () => {
+  const facts: DecisionBrief["recommendation"] & object = {
+    text: "USD 750 is still open.",
+    kind: "rule_judgment",
+    action: "facts_only",
+    basis: ["k1"],
+    preferred_option: null,
+  };
+  for (const operation of ["figure", "ranking", "comparison", "explanation", "source_summary"] as const) {
+    assert.equal(briefLabel(brief({ operation, recommendation: facts })).text, "Findings");
+    assert.equal(briefLabel(brief({ operation, recommendation: facts }), true).text, "النتائج");
+    // Nothing found is still said as such.
+    assert.equal(briefLabel(brief({ operation, status: "insufficient_evidence" })).tone, "crit");
+  }
+  assert.equal(briefLabel(brief({ operation: "policy_check", recommendation: facts })).text, "Unresolved");
+  // A decision, a policy tier that needs approval, and a brief from before operations.
+  assert.equal(briefLabel(brief({ operation: "choice" })).text, "Conditional recommendation");
+  assert.equal(
+    briefLabel(brief({ operation: "policy_check", recommendation: { ...facts, action: "seek_approval" } })).text,
+    "Conditional recommendation",
+  );
+  assert.equal(briefLabel(brief({ recommendation: facts })).text, "Conditional recommendation");
 });
 
 test("Arabic sentences replace only the paths the server translated", () => {

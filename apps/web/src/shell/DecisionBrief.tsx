@@ -26,7 +26,7 @@ import {
   localized,
   parseAmount,
   sourceLabel,
-  statusLabel,
+  briefLabel,
   verificationLabel,
   type DecisionBrief as Brief,
   type Statement,
@@ -53,7 +53,7 @@ export function DecisionBrief({
   const [feedback, setFeedback] = useState<Record<string, string>>({});
   const arabic = Boolean(brief.arabic);
   const t = (path: (string | number)[], english: string) => localized(brief, path, english);
-  const status = statusLabel(brief.status, ar);
+  const status = briefLabel(brief, ar);
   const refs = (s: Statement) =>
     s.evidence_ids.map((id) => {
       const c = citationFor(brief, id);
