@@ -46,6 +46,7 @@ from app.connectors.router import ConnectorSyncRouter
 from app.connectors.sync import DriveSyncService, SyncOutcome
 from app.db.engine import GoogleScope, create_app_engine
 from app.documents import store as doc_store
+from app.documents.file_probe import FileProbe
 from app.documents.ingest import DocumentService
 from app.documents.qdrant import QdrantClient
 from app.google.wiring import allowed_roots, build_google, gmail_delivery
@@ -194,6 +195,7 @@ def create_app(  # noqa: PLR0915
         dispatcher,
         reauthenticate=lambda token: identity.authenticate(token, request_id_var.get()),
         connector_verifier=lambda ctx, ids: app.state.integrations.reverify(ctx, ids),
+        files=FileProbe(engine, settings, model_client, qdrant),
     )
     app.state.report_runner = runner
     app.state.dashboard = dashboard_service

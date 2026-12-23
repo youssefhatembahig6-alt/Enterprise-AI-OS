@@ -186,6 +186,23 @@ class Settings(BaseSettings):
         default=RelevanceFilter.LEXICAL, alias="RELEVANCE_FILTER"
     )
     relevance_min_score: float = Field(default=0.0, alias="RELEVANCE_MIN_SCORE", ge=-1.0, le=1.0)
+    # Plan PR 8. Both only read what is stored: off, nothing has to be indexed again.
+    # Also search the passages for the question's own words, and the readable files before a
+    # question goes to General.
+    document_text_search: bool = Field(default=True, alias="DOCUMENT_TEXT_SEARCH")
+    # Read table rows of stored files for lookups and totals.
+    document_row_views: bool = Field(default=True, alias="DOCUMENT_ROW_VIEWS")
+    # A passage in another language than the question shares no words with it; it is kept
+    # when its search vector is at least this near. On the recorded BGE-M3 run (21 November
+    # 2026) relevant passages in the other language scored 0.48 to 0.71 and unrelated ones
+    # up to 0.41. Provisional: to be measured again with the live embedder.
+    cross_language_min_score: float = Field(
+        default=0.45, alias="CROSS_LANGUAGE_MIN_SCORE", ge=0.0, le=1.0
+    )
+    # A question without company words is looked up in the readable files when one of their
+    # passages has most of its telling words and is at least this near. Above every unrelated
+    # passage of the same recorded run; provisional in the same way.
+    file_match_min_score: float = Field(default=0.5, alias="FILE_MATCH_MIN_SCORE", ge=0.0, le=1.0)
     ingestion_job_lease_seconds: int = Field(
         default=600, alias="INGESTION_JOB_LEASE_SECONDS", ge=30, le=3600
     )

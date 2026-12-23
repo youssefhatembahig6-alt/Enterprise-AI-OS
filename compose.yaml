@@ -44,6 +44,10 @@ x-backend-env: &backend-env
   RETRIEVAL_PREFETCH: ${RETRIEVAL_PREFETCH:-20}
   RELEVANCE_FILTER: ${RELEVANCE_FILTER:-lexical}
   RELEVANCE_MIN_SCORE: ${RELEVANCE_MIN_SCORE:-0.0}
+  DOCUMENT_TEXT_SEARCH: ${DOCUMENT_TEXT_SEARCH:-true}
+  DOCUMENT_ROW_VIEWS: ${DOCUMENT_ROW_VIEWS:-true}
+  CROSS_LANGUAGE_MIN_SCORE: ${CROSS_LANGUAGE_MIN_SCORE:-0.45}
+  FILE_MATCH_MIN_SCORE: ${FILE_MATCH_MIN_SCORE:-0.5}
   USE_DOCLING: ${USE_DOCLING:-true}
   # M4 Google Drive: operator-owned JSON (credentials + allowed folders per tenant),
   # e.g. /run/eaios/connectors/drive.json from ./var/connectors (git-ignored).

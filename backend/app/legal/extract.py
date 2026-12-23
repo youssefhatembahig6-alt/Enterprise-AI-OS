@@ -162,6 +162,12 @@ CONTRACT_SIGNAL = re.compile(
     r"\band\b)",
     re.I | re.S,
 )
+# A contract record that opens with labelled lines instead of "this agreement": "**Governing
+# law:** Germany" above the first section, and who the other party is.
+_LABELLED = re.compile(
+    r"(?m)^[ \t]*(?:\*\*|__)?(?P<label>[A-Za-z][A-Za-z ]{2,30}?)\s*:(?:\*\*|__)?[ \t]*\S.*$"
+)
+_PARTY_LABELS = frozenset({"counterparty", "supplier", "customer", "client", "vendor", "parties"})
 _SENTENCE_END = re.compile(r"(?<=[.;])\s+|\n+")
 
 
@@ -199,6 +205,8 @@ class Attribute:
 @dataclass
 class ContractFacts:
     is_contract: bool
+    # Only its labelled lines say that it is one: read when a question names it.
+    labelled: bool = field(default=False, kw_only=True)
     facts: dict[str, Fact] = field(default_factory=dict)
     clauses: list[Clause] = field(default_factory=list)
 
@@ -384,15 +392,29 @@ def sentence_facts(span: Span) -> dict[str, Any]:
     return found
 
 
+def _labelled_lines(text: str, end: int) -> dict[str, Span]:
+    """The "Label: value" lines above ``end``, by their label."""
+
+    found: dict[str, Span] = {}
+    for m in _LABELLED.finditer(text, 0, end):
+        found.setdefault(m["label"].lower(), _trim(text, m.start(), m.end()))
+    return found
+
+
 def analyse(text: str, elements: list[dict[str, Any]] | None) -> ContractFacts:
     clauses = find_clauses(text, elements)
-    is_contract = bool(CONTRACT_SIGNAL.search(text[:4000])) and len({c.kind for c in clauses}) >= 2
+    sections = len({c.kind for c in clauses}) >= 2
+    is_contract = bool(CONTRACT_SIGNAL.search(text[:4000])) and sections
+    labels = _labelled_lines(text, min(c.span.start for c in clauses)) if sections else {}
+    labelled = sections and not is_contract and bool(_PARTY_LABELS & labels.keys())
+    if "governing law" in labels and all(c.kind != "governing_law" for c in clauses):
+        clauses = [*clauses, Clause("governing_law", "", labels["governing law"])]
     facts: dict[str, Fact] = {}
-    if is_contract:
+    if is_contract or labelled:
         for span in sentences(text, 0, len(text)):
             for name, value in sentence_facts(span).items():
                 facts.setdefault(name, Fact(name, value, span))
-    return ContractFacts(is_contract, facts, clauses)
+    return ContractFacts(is_contract, facts, clauses, labelled=labelled)
 
 
 def expiry_of(contract: ContractFacts) -> dict[str, Any] | None:

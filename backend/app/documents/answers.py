@@ -31,7 +31,7 @@ import operator
 import re
 import uuid
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from itertools import combinations
@@ -46,10 +46,13 @@ from app.config import ModelMode, RelevanceFilter, RetrievalMode
 from app.documents import (
     access,
     access_steps,
+    arabic_sources,
     checked,
     coverage,
     evidence,
+    excerpt,
     financial_math,
+    language,
     named_report,
     numeric,
     quarterly,
@@ -58,10 +61,14 @@ from app.documents import (
     record_facts,
     report_total,
     store,
+    table_rows,
+    text_search,
 )
 from app.documents import worked as wk
 from app.documents.identifiers import IDENTIFIER, asked_kinds, asks_identifier, of_kind
-from app.documents.qdrant import Hit, QdrantClient, SparseVector
+from app.documents.language import STOPWORDS
+from app.documents.language import stem as _stem
+from app.documents.qdrant import Hit, QdrantClient, SparseVector, nearest
 from app.reporting import analysis as an
 from app.reporting import store as runs
 from app.reporting.access import authorize_dataset
@@ -86,6 +93,7 @@ from app.repositories.audit import record_audit_events
 from app.tenancy.config import pack_enabled
 
 ANSWER_MAX_TOKENS = 400
+significant_terms = language.significant_terms
 REGISTER_COLUMN = "net_sales"  # of the order register's stored result
 PROMPT_SLACK = 300  # the chat template, and the feedback of a repair
 
@@ -110,68 +118,33 @@ def text_tokens(text: str) -> int:
     return int(digits + latin / 4 + script / 2.2 + marks * 1.2 + spaces / 10) + 1
 
 
+def _shortens(passage: dict[str, Any]) -> bool:
+    """Prose. Rows and code are read whole: a value without its header or line says little."""
+
+    return passage.get("element_type") not in ("table", "code")
+
+
 def prompt_tokens(messages: list[dict[str, str]]) -> int:
     return sum(text_tokens(m["content"]) + 8 for m in messages)
 
 
+EXCERPT_CHARS = 420  # of a passage that has to be shortened: a whole quote fits in it
 MAX_QUOTE_CHARS = 400
 MIN_QUOTE_CHARS = 8
 # One sentence per part of a question that asks several things (who, when and how long).
 MAX_SENTENCES = 6
-STOPWORDS = frozenset(
-    {
-        "a",
-        "an",
-        "and",
-        "are",
-        "as",
-        "at",
-        "be",
-        "by",
-        "can",
-        "did",
-        "do",
-        "does",
-        "for",
-        "from",
-        "has",
-        "have",
-        "how",
-        "i",
-        "in",
-        "is",
-        "it",
-        "its",
-        "many",
-        "much",
-        "of",
-        "on",
-        "or",
-        "our",
-        "per",
-        "should",
-        "the",
-        "their",
-        "there",
-        "this",
-        "to",
-        "was",
-        "we",
-        "were",
-        "what",
-        "when",
-        "where",
-        "which",
-        "who",
-        "why",
-        "will",
-        "with",
-        "you",
-        "your",
-        "according",
-    }
-)
-_TERM = re.compile(r"\w+", re.UNICODE)
+
+
+@dataclass(frozen=True, slots=True)
+class Searched:
+    """What one search found, before anything is chosen from it."""
+
+    hits: list[Hit] = field(default_factory=list)
+    fused: list[Hit] = field(default_factory=list)
+    words: text_search.Found = field(default_factory=text_search.Found)
+    there: list[UUID] = field(default_factory=list)  # at the place the question names
+    nearness: dict[str, float] = field(default_factory=dict)  # cosine, whatever ranked it
+    dense: list[list[float]] = field(default_factory=list)  # the question, in each language
 
 
 class DocState(TypedDict, total=False):
@@ -179,6 +152,7 @@ class DocState(TypedDict, total=False):
     tenant_id: UUID
     user_id: UUID
     question: str
+    original: str | None  # the question as typed in Arabic, when ``question`` is its English
     inference_mode: str
     terminal: dict[str, Any] | None
     passages: list[dict[str, Any]]
@@ -188,6 +162,7 @@ class DocState(TypedDict, total=False):
     checker_scores: list[float]
     planned: list[dict[str, Any]]  # deterministic sentences from retrieval (legal, coverage)
     arabic: dict[str, str]  # the fixed Arabic of sentences written by rules
+    translated: dict[str, str]  # checked English of the Arabic quotes, for the checker
     notes: list[str]  # which records were read, and what they leave open (no citation)
     unverified: list[str]  # asked services no verified sentence addresses
     unstated: list[str]  # asked parts the cited documents do not state, said as such
@@ -198,29 +173,6 @@ class DocState(TypedDict, total=False):
     consulted: dict[UUID, int | None]
     named: bool  # the answer comes from one named report and nothing else
     register: dict[str, Any] | None  # the order register's figure beside the report's
-
-
-def _stem(term: str) -> str:
-    """Very light suffix folding so 'passwords'/'password' and 'invoices'/'invoice'
-    match. Deterministic and language-agnostic enough for the development gate."""
-
-    if len(term) > 5 and term.endswith("ies"):
-        return term[:-3] + "y"
-    for suffix in ("ing", "ed", "es", "s"):
-        if len(term) > len(suffix) + 3 and term.endswith(suffix):
-            return term[: -len(suffix)]
-    return term
-
-
-def significant_terms(text_: str) -> set[str]:
-    """Question/passage terms for the development relevance gate (no model): a
-    candidate passage must share at least one significant term with the question."""
-
-    return {
-        _stem(t.lower())
-        for t in _TERM.findall(text_)
-        if (len(t) > 2 or t.upper() == "HR") and t.lower() not in STOPWORDS
-    }
 
 
 # A quote can be exact and still answer another question. The answer as a whole is compared
@@ -251,29 +203,74 @@ def addresses_question(
     similarity: Callable[[str, list[str]], list[float]] | None,
 ) -> bool:
     """Whether checked sentences answer the question asked. Without ``similarity`` (the
-    test double has no meaning to compare) only shared topic terms are examined."""
+    test double has no meaning to compare) only shared topic terms are examined. The section
+    a sentence is read from says what it is about, as the title does: "Hiring delays could
+    move the opening" stands under "Risks"."""
 
     for pattern, words in _ABBREVIATIONS:
         question = pattern.sub(words, question)
     terms = topic_terms(question)
     found = significant_terms(" ".join(f"{s['text']} {s.get('quote') or ''}" for s in sentences))
     shared = bool(terms & found)
-    if similarity is None:
-        return shared or not terms
-    texts = []
+    texts, sections = [], set[str]()
     for sentence in sentences:
-        titles = {by_id[c]["title"] for c in sentence.get("cites") or [] if c in by_id}
+        cited = [by_id[c] for c in sentence.get("cites") or [] if c in by_id]
+        titles = {p["title"] for p in cited}
         texts += [sentence["text"], f"{', '.join(sorted(titles))}: {sentence['text']}"]
+        for section in {str(p["heading_path"][-1]) for p in cited if p.get("heading_path")}:
+            sections |= significant_terms(section)
+            texts.append(f"{section}: {sentence['text']}")
+    if similarity is None:
+        return shared or bool(terms & sections) or not terms
     limit = RELEVANT_SCORE_SHARED_TERM if shared else RELEVANT_SCORE
     return max(similarity(question, texts), default=0.0) >= limit
 
 
-def lexical_keep(question: str, passage: str) -> bool:
-    return bool(significant_terms(question) & significant_terms(passage))
+def misplaced(
+    question: str, sentence: dict[str, Any], passages: Sequence[dict[str, Any]]
+) -> str | None:
+    """A sentence that gives what one passage says as the subject of another section: the
+    budget line of a brief is not its "risks" while a section "Risks" was shown. None when
+    it is not so."""
+
+    cited = [p for p in passages if p["source_id"] in sentence["cites"]]
+    has = significant_terms(
+        " ".join(
+            " ".join([p["title"], p.get("prefix") or "", *p["heading_path"], p["span_text"]])
+            for p in cited
+        )
+    )
+    asked, says = significant_terms(question), significant_terms(sentence["text"])
+    if any(language.is_arabic(p["span_text"]) for p in cited):
+        return None
+    for other in passages:
+        if other in cited or not other["heading_path"]:
+            continue
+        about = significant_terms(str(other["heading_path"][-1]))
+        if about and about <= asked and about <= says and not about & has:
+            return (
+                f"the cited source says nothing about {str(other['heading_path'][-1])!r}."
+                f" Source {other['source_id']} is the section about it. Answer from that one."
+            )
+    return None
+
+
+def lexical_keep(question: str, passage: str, original: str | None = None) -> bool:
+    """Whether the passage has a word of the question: of the English one, or of
+    ``original``, the question as it was typed in Arabic."""
+
+    if significant_terms(question) & significant_terms(passage):
+        return True
+    return original is not None and language.shares_arabic(original, passage)
 
 
 def relevance_filter(
-    mode: RelevanceFilter, min_score: float, question: str, passages: list[dict[str, Any]]
+    mode: RelevanceFilter,
+    min_score: float,
+    question: str,
+    passages: list[dict[str, Any]],
+    original: str | None = None,
+    cross_language: float | None = None,
 ) -> list[dict[str, Any]]:
     """The configured relevance gate between retrieval and the answer model. It only
     narrows authorized passages; it never widens access."""
@@ -282,7 +279,20 @@ def relevance_filter(
         return list(passages)
     if mode is RelevanceFilter.DENSE_SCORE:
         return [p for p in passages if float(p["score"]) >= min_score]
-    kept = [p for p in passages if lexical_keep(question, p["prefix"] + p["span_text"])]
+    kept = [
+        p
+        for p in passages
+        if lexical_keep(question, p["prefix"] + p["span_text"], original)
+        or (
+            # No word of an English question can stand in an Arabic passage. Only there,
+            # the meaning decides, with a floor of its own.
+            cross_language is not None
+            and p.get("nearness") is not None
+            and p["nearness"] >= cross_language
+            and language.is_arabic(p["span_text"])
+            and not language.is_arabic(question)
+        )
+    ]
     if kept and len(kept) < len(passages) and _RELATES.search(question):
         # "How long between the rollout and the closure?" The second record rarely
         # repeats the question's words. Once one passage matches, the others retrieved
@@ -439,6 +449,8 @@ def stated_numbers(passage: dict[str, Any], quote: str) -> set[str]:
     # A heading's year or period written onto a code: "FY2026", "Q2" ("fiscal year 2026").
     found |= set(re.findall(r"(?<=[A-Za-z])\d{1,4}(?![\d.,]?\d)", heading))
     words = re.findall(r"[a-z]+", quote.lower())
+    if language.has_arabic(quote):
+        found |= language.number_words(quote)  # "خمسة أيام" has a 5
     return found | {_NUMBER_WORDS[w] for w in words if w in _NUMBER_WORDS}
 
 
@@ -1340,7 +1352,7 @@ def identifier_claim(question: str, sentence: dict[str, Any], passage: dict[str,
     it; it is the only identifier of that kind in the cited source; and that source (its
     title, headings and text) mentions every other term of the question."""
 
-    if not asks_identifier(question):
+    if not asks_identifier(question) or language.is_arabic(sentence["quote"]):
         return False
     kinds = asked_kinds(question)
     named = [f for f in IDENTIFIER.findall(sentence["text"]) if f not in question]
@@ -1461,6 +1473,29 @@ def absence_gaps(verified: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], 
     if not kept:
         return verified, []
     return kept, gaps
+
+
+def _only_absent(sentence: dict[str, Any]) -> bool:
+    """Whether it only says that the sources are silent, with a quote that does not say so."""
+
+    said = str(sentence.get("text", ""))
+    quote = str(sentence.get("translation") or sentence.get("quote", ""))
+    return bool(_ABSENCE.search(said)) and not _ABSENCE.search(quote)
+
+
+def _whole_sentence(sentence: dict[str, Any]) -> bool:
+    """Whether its quote is one or more whole sentences or lines of the passage."""
+
+    if "passage" not in sentence:
+        return False
+    text_ = sentence["passage"]["span_text"]
+    start = sentence["char_start"] - sentence["passage"]["char_start"]
+    end = sentence["char_end"] - sentence["passage"]["char_start"]
+    before, after = text_[:start].rstrip(" "), text_[end:].lstrip(" ")
+    ends = (".", "!", "?", "\u061f", "\n")
+    return (not before or before.endswith(ends)) and (
+        not after or after.startswith("\n") or text_[:end].rstrip().endswith(ends[:4])
+    )
 
 
 def unstated_expiry(question: str, verified: list[dict[str, Any]]) -> str | None:
@@ -1593,11 +1628,37 @@ def checked_claim(sentence: str, quote: str, question: str) -> str:
 _NEGATION_WORDS = re.compile(r"\b(?:not|never|no)\b|n['\u2019]t\b", re.I)
 
 
-def checker_premise(passages: list[dict[str, Any]]) -> str:
-    """What the cited passages say, each under its document title and headings: a table of a
-    "Q1 2026" document does not repeat the quarter in its rows."""
+PREMISE_CHARS = 1500  # the checker reads 512 tokens
 
-    return "\n".join(f"{_heading(p)}{p['span_text']}" for p in passages)[:1500]
+
+def checker_premise(
+    passages: list[dict[str, Any]], quote: str = "", translation: str | None = None
+) -> str:
+    """What the cited passages say, each under its document title and headings: a table of a
+    "Q1 2026" document does not repeat the quarter in its rows. More than the checker can
+    read is cut around the quote, wherever in its passage it stands. The checker reads
+    English: of an Arabic passage it gets the checked ``translation`` of the quote only."""
+
+    if translation is not None:
+        own = next((p for p in passages if quote in p["span_text"]), passages[0])
+        passages = [{**own, "span_text": translation}] + [
+            p for p in passages if p is not own and not language.is_arabic(p["span_text"])
+        ]
+    whole = "\n".join(f"{_heading(p)}{p['span_text']}" for p in passages)
+    if len(whole) <= PREMISE_CHARS or not quote:
+        return whole[:PREMISE_CHARS]
+    parts: list[str] = []
+    room = PREMISE_CHARS
+    for p in sorted(passages, key=lambda p: quote not in p["span_text"]):  # the quoted one first
+        text_, heading = p["span_text"], _heading(p)
+        size = room - len(heading) - 1
+        if size < MIN_QUOTE_CHARS:
+            break
+        at = max(text_.find(quote), 0)
+        low, high = excerpt.around(text_, at, at + len(quote) if quote in text_ else at, size)
+        parts.append(heading + text_[low:high])
+        room -= len(parts[-1]) + 1
+    return "\n".join(parts)
 
 
 def _heading(passage: dict[str, Any]) -> str:
@@ -1631,10 +1692,17 @@ def without_absent_currency(question: str, passages: list[dict[str, Any]]) -> st
     return (question[: found.start()] + question[found.end() :]).strip()
 
 
+ARABIC_SOURCES = (
+    'Some sources are in Arabic. Write "text" in English, and copy "quote" from the Arabic '
+    "source in Arabic, exactly as it stands there.\n\n"
+)
+
+
 def answer_messages(
     question: str, passages: list[dict[str, Any]], feedback: list[str] | None
 ) -> list[dict[str, str]]:
     question = without_absent_currency(question, passages)
+    arabic = ARABIC_SOURCES if any(language.is_arabic(p["span_text"]) for p in passages) else ""
     sources = "\n".join(
         f'<source id="{p["source_id"]}" document="{_attr(p["title"])}"'
         f' section="{_attr(" > ".join(p["heading_path"]))}"'
@@ -1704,7 +1772,7 @@ def answer_messages(
         "never say what is "
         "likely or probable. If the "
         'sources do not answer the question at all, answer {"answerable": false}.\n\n'
-        f"Question: {question}\n\nSources:\n{sources}\n\n"
+        f"{arabic}Question: {question}\n\nSources:\n{sources}\n\n"
         'Answer with JSON only: {"answerable": true, "sentences": [{"text": "...", '
         '"cites": ["s1"], "quote": "exact text from s1"}]} (add "calc" only to a sentence '
         "that works something out)"
@@ -1850,6 +1918,20 @@ def _located(
             if span is not None:
                 return by_id[cite], span
     return None
+
+
+def _row_located(
+    sentence: dict[str, Any], by_id: dict[str, dict[str, Any]]
+) -> tuple[dict[str, Any], tuple[int, int], str] | None:
+    """The stored table row that a quote tidied up, and that row with its headers."""
+
+    found = [
+        (by_id[cite], *bound)
+        for cite in dict.fromkeys(sentence["cites"])
+        if by_id[cite].get("rows")
+        and (bound := table_rows.bind(sentence["quote"], by_id[cite])) is not None
+    ]
+    return found[0] if len(found) == 1 else None
 
 
 _ELLIPSIS = re.compile(r"\.{3}|\u2026")
@@ -2390,10 +2472,10 @@ def _check_sentence(
             "the quote is a blank template with placeholders; quote the passage that states"
             " the fact itself, not a reply template"
         )
-    located = _located(sentence, by_id)
+    located = _located(sentence, by_id) or _row_located(sentence, by_id)
     if located is None:
         return _unlocated(sentence["quote"], by_id)
-    passage, (start, end) = located
+    passage, (start, end), *view = located
     quote = passage["span_text"][start:end]
     if reason := _quote_problem(sentence["text"], question, quote, passage):
         return reason
@@ -2464,7 +2546,8 @@ def _check_sentence(
             ' from the quote and the question, add a "calc")'
         )
     text = shown or sentence["text"]
-    fields = None if shown or compared else _fields(quote)
+    # Its fields in Arabic are no English sentence, and are checked as a translation.
+    fields = None if shown or compared or language.is_arabic(quote) else _fields(quote)
     if fields:
         # "**Effective:** ...", "**Owner:** ...": the model's own words for a document's
         # fields ("written by", "starts on") are not the source's, so the sentence is the
@@ -2491,6 +2574,7 @@ def _check_sentence(
         "text": text,
         "passage": passage,
         "quote": quote,
+        "row": view[0] if view else None,
         "char_start": passage["char_start"] + start,
         "char_end": passage["char_start"] + end,
     }
@@ -2734,6 +2818,75 @@ class DocumentAnswerWorkflow(ReportWorkflow):
         self.collection = collection
         super().__init__(deps)
 
+    def _search(
+        self,
+        state: DocState,
+        elig: access.Eligibility,
+        original: str | None,
+        limit: int,
+        *,
+        rerank: bool,
+        words: bool,
+    ) -> Searched:
+        """The eligible passages nearest to the question in either language and, with
+        ``words``, those that have its own words. Every search carries the same filter."""
+
+        settings = self.deps.settings
+        questions = [state["question"], *([original] if original else [])]
+        vectors = self.deps.model.embed_text(questions, cancel=self._token(state))
+        dense = [v.dense for v in vectors]
+        flt = access.search_filter(state["tenant_id"], elig.point_ids)
+        fused: list[Hit] = []
+        if settings.retrieval_mode is RetrievalMode.HYBRID or (rerank and vectors[0].sparse):
+            wide = max(limit + 20, settings.retrieval_prefetch)
+            fused = nearest(
+                [
+                    hit
+                    for vector in (vectors[:1] if rerank else vectors)
+                    for hit in self.qdrant.query_hybrid(
+                        self.collection(),
+                        vector.dense,
+                        SparseVector(list(vector.sparse), list(vector.sparse.values())),
+                        flt,
+                        limit,
+                        wide if rerank else settings.retrieval_prefetch,
+                    )
+                ],
+                limit,
+            )
+        by_rank = settings.retrieval_mode is RetrievalMode.HYBRID and not rerank
+        hits = fused if by_rank else self.qdrant.query_nearest(self.collection(), dense, flt, limit)
+        nearness = {} if by_rank else {h.point_id: h.score for h in hits}
+        nearest_ids = [UUID(h.point_id) for h in hits]
+        found, there = text_search.Found(), list[UUID]()
+        if words:
+            with self._tx(state) as conn:
+                found = text_search.search(
+                    conn, elig.point_ids, state["question"], original, keep=nearest_ids
+                )
+                place = text_search.asked_place(state["question"])
+                if place is not None:
+                    there = text_search.at_place(
+                        conn, elig.point_ids, [*found.matched, *nearest_ids], place
+                    )
+        # A passage found by its words or its place is as near as its own vector says.
+        nearness |= self._nearness(
+            state, dense, [p for p in [*found.telling(), *there] if str(p) not in nearness]
+        )
+        there.sort(key=lambda p: (-nearness.get(str(p), 0.0), str(p)))
+        return Searched(hits, fused, found, there, nearness, dense)
+
+    def _nearness(
+        self, state: DocState, dense: list[list[float]], points: Sequence[UUID]
+    ) -> dict[str, float]:
+        """How near these eligible passages are to the question."""
+
+        if not points:
+            return {}
+        flt = access.search_filter(state["tenant_id"], tuple(dict.fromkeys(points)))
+        hits = self.qdrant.query_nearest(self.collection(), dense, flt, len(points))
+        return {h.point_id: h.score for h in hits}
+
     def _build(self) -> Any:
         graph: StateGraph[DocState] = StateGraph(DocState)
         nodes = {
@@ -2796,18 +2949,26 @@ class DocumentAnswerWorkflow(ReportWorkflow):
 
     def retrieve(self, state: DocState) -> dict[str, Any]:  # noqa: PLR0915
         settings = self.deps.settings
-        tenant_id, user_id = state["tenant_id"], state["user_id"]
+        user_id = state["user_id"]
         with self._tx(state) as conn:
             run = runs.load_run(conn, state["run_id"])
             scope = run.source_scope if run is not None else "company"
             elig = access.eligible(conn, user_id, self.kind, scope)
+            # A document answer of its own, not evidence for a consultant's brief.
+            own = run is not None and run.kind == self.kind == "documents"
+            original = (
+                runs.original_question(conn, run.id)
+                if own and run is not None and run.question == state["question"]
+                else None
+            )
         named = False
         extra: dict[str, Any] = {}
         if self.kind == "documents":
             # Whole records first (budgets, a role's holders, a procedure, a named report).
-            found, only = self._from_records(state, elig)
+            rows = own and settings.document_row_views
+            found, only = self._from_records(state, elig, original, rows=rows)
             if found is not None and not only:
-                return found
+                return {**found, "original": original}
             if found is not None and only:
                 named, extra = True, found  # one named report: search only its passages
                 with self._tx(state) as conn:
@@ -2817,32 +2978,21 @@ class DocumentAnswerWorkflow(ReportWorkflow):
         limit = settings.retrieval_top_k
         if rerank:
             limit = max(limit, settings.retrieval_prefetch)
-        hits = []
-        fused: list[Hit] = []
+        words = own and settings.document_text_search
+        searched = Searched()
         if elig.point_ids:
-            vector = self.deps.model.embed_text([state["question"]], cancel=self._token(state))[0]
-            flt = access.search_filter(tenant_id, elig.point_ids)
-            if settings.retrieval_mode is RetrievalMode.HYBRID or (rerank and vector.sparse):
-                fused = self.qdrant.query_hybrid(
-                    self.collection(),
-                    vector.dense,
-                    SparseVector(list(vector.sparse), list(vector.sparse.values())),
-                    flt,
-                    limit,
-                    max(limit + 20, settings.retrieval_prefetch)
-                    if rerank
-                    else settings.retrieval_prefetch,
-                )
-            if settings.retrieval_mode is RetrievalMode.HYBRID and not rerank:
-                hits = fused
-            else:
-                hits = self.qdrant.query_dense(self.collection(), vector.dense, flt, limit)
+            searched = self._search(state, elig, original, limit, rerank=rerank, words=words)
+        hits, nearness = searched.hits, searched.nearness
+        matched = [
+            Hit(str(p), nearness.get(str(p), 0.0), {})
+            for p in dict.fromkeys([*searched.words.telling(), *searched.there])
+        ]
         passages: list[dict[str, Any]] = []
         dropped: dict[str, int] = {}
         period = quarterly.total_period(state["question"]) if rerank else None
         headers: set[UUID] = set()
         if hits:
-            wanted = [UUID(h.point_id) for h in hits]
+            wanted = list(dict.fromkeys(UUID(h.point_id) for h in [*hits, *matched]))
             with self._tx(state) as conn:
                 if period:
                     headers = quarterly.register_headers(conn, period, elig.point_ids)
@@ -2856,19 +3006,33 @@ class DocumentAnswerWorkflow(ReportWorkflow):
                             bounds = (info["first_date"], info["invoice_snapshot"])
                     hits = ranking.select(
                         state["question"],
-                        hits,
+                        list({h.point_id: h for h in [*matched, *hits]}.values()),
                         chunks,
                         elig,
                         significant_terms,
                         bounds,
                         settings.retrieval_top_k,
-                        fused,
+                        searched.fused,
                         prefer_arabic=runs.asked_in_arabic(conn, state["run_id"]),
+                        original=original,
                     )
                     # A metadata match has no embedding score. Keep score thresholds.
                     if headers and settings.relevance_filter is not RelevanceFilter.DENSE_SCORE:
                         hits = [Hit(str(pid), 0.0, {}) for pid in headers if pid in chunks]
-                    chunks = {UUID(h.point_id): chunks[UUID(h.point_id)] for h in hits}
+                if words and not headers:
+                    chosen = text_search.completed(
+                        [UUID(h.point_id) for h in hits],
+                        searched.words,
+                        settings.retrieval_top_k,
+                        searched.there,
+                    )
+                    by_point = {h.point_id: h for h in [*matched, *hits]}
+                    hits = [by_point[str(p)] for p in chosen]
+                chunks = {
+                    UUID(h.point_id): chunks[UUID(h.point_id)]
+                    for h in hits
+                    if UUID(h.point_id) in chunks
+                }
                 # The rest of a table that was split over chunks, read with its found part
                 # (only chunks the user may search: the same eligibility as the search).
                 allowed = set(elig.point_ids)
@@ -2883,6 +3047,15 @@ class DocumentAnswerWorkflow(ReportWorkflow):
                         if near.point_id not in chunks and near.point_id in allowed:
                             chunks[near.point_id] = near
                             hits.append(Hit(str(near.point_id), hit.score, {}))
+                if words:
+                    for hit in list(hits):
+                        if (chunk := chunks.get(UUID(hit.point_id))) is None:
+                            continue
+                        for near in store.split_sentence(conn, chunk):
+                            if near.point_id not in chunks and near.point_id in allowed:
+                                chunks[near.point_id] = near
+                                at = [h.point_id for h in hits].index(hit.point_id)
+                                hits.insert(at + 1, Hit(str(near.point_id), hit.score, {}))
                 checked: dict[UUID, tuple[bool, store.DocumentRow | None]] = {}
                 for hit in hits:
                     chunk = chunks.get(UUID(hit.point_id))
@@ -2923,9 +3096,14 @@ class DocumentAnswerWorkflow(ReportWorkflow):
                             "page": chunk.page,
                             "heading_path": chunk.heading_path,
                             "prefix": chunk.prefix,
+                            "element_type": chunk.element_type,
+                            "rows": own
+                            and settings.document_row_views
+                            and chunk.element_type == "table",
                             "span_text": span_text,
                             "text_sha256": version.text_sha256,
                             "score": hit.score,
+                            "nearness": nearness.get(hit.point_id) if own else None,
                             "source": doc.source,
                             "source_revision": version.source_revision,
                             "verbatim_lines": bool(
@@ -2941,8 +3119,22 @@ class DocumentAnswerWorkflow(ReportWorkflow):
                             ),
                         }
                     )
+        if own and searched.dense and not language.is_arabic(state["question"]):
+            # Ranked without a cosine (hybrid search), and in a language that shares no word
+            # with the question: its vector is the only thing to compare.
+            unscored = [
+                p for p in passages if p["nearness"] is None and language.is_arabic(p["span_text"])
+            ]
+            cosine = self._nearness(state, searched.dense, [UUID(p["point_id"]) for p in unscored])
+            for p in unscored:
+                p["nearness"] = cosine.get(p["point_id"])
         relevant = relevance_filter(
-            settings.relevance_filter, settings.relevance_min_score, state["question"], passages
+            settings.relevance_filter,
+            settings.relevance_min_score,
+            state["question"],
+            passages,
+            original,
+            settings.cross_language_min_score,
         )
         if named:
             relevant = relevant or list(passages)
@@ -3000,7 +3192,8 @@ class DocumentAnswerWorkflow(ReportWorkflow):
         if not relevant:
             private = "no_eligible_documents" if not elig.point_ids else "no_usable_passages"
             return {"terminal": self._abstain(AbstentionCode.NO_SOURCES, private), "passages": []}
-        return {**extra, "passages": self.fit(state["question"], relevant)}
+        kept = self.fit(state["question"], relevant, original)
+        return {**extra, "original": original, "passages": kept}
 
     def _retrieved(self, state: DocState, elig: access.Eligibility, found: dict[str, Any]) -> None:
         """What retrieval did, in the run's statistics and the audit log."""
@@ -3030,7 +3223,12 @@ class DocumentAnswerWorkflow(ReportWorkflow):
         self._status(state, Step.RETRIEVAL, "completed")
 
     def _from_records(
-        self, state: DocState, elig: access.Eligibility
+        self,
+        state: DocState,
+        elig: access.Eligibility,
+        original: str | None = None,
+        *,
+        rows: bool = False,
     ) -> tuple[dict[str, Any] | None, tuple[UUID, ...]]:
         """The state after an answer or refusal made from whole records by fixed rules, and
         the only documents to search when the model has to answer from them. (None, ()) when
@@ -3038,9 +3236,16 @@ class DocumentAnswerWorkflow(ReportWorkflow):
 
         with self._tx(state) as conn:
             plan = coverage.plan(
-                conn, state["user_id"], elig, state["question"], datetime.now(UTC).date()
+                conn,
+                state["user_id"],
+                elig,
+                state["question"],
+                datetime.now(UTC).date(),
+                original,
+                rows,
             )
-            if plan is None:
+            if plan is None or any(s.rows and instruction_text(s.text) for s in plan.statements):
+                # A cell that gives an assistant orders is no more quoted than a paragraph.
                 return None, ()
             try:
                 passages, planned = checked.passages(conn, plan)
@@ -3194,23 +3399,43 @@ class DocumentAnswerWorkflow(ReportWorkflow):
             and named_report.compared(stated, value, register["currency"]) == register["said"]
         )
 
-    def fit(self, question: str, passages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def fit(
+        self, question: str, passages: list[dict[str, Any]], original: str | None = None
+    ) -> list[dict[str, Any]]:
         """The best-ranked passages whose prompt fits the model's context with room for the
         answer and a repair note: the engine refuses a longer one, which looked like an
         unavailable model."""
 
         room = self.deps.settings.model_expected_max_model_len - ANSWER_MAX_TOKENS - PROMPT_SLACK
         kept = list(passages)
-        while len(kept) > 1 and prompt_tokens(self.messages(question, kept, None)) > room:
+
+        def too_long() -> bool:
+            return prompt_tokens(self.messages(question, kept, None)) > room
+
+        if not kept or not too_long():
+            return kept
+        terms = language.search_terms(question, original)
+        # The parts that say what was asked, before a whole passage is left out: a passage
+        # further down the list may hold the only answer to one part of the question.
+        for i in reversed(range(1, len(kept))):
+            at = _shortens(kept[i]) and excerpt.match(kept[i]["span_text"], terms)
+            if at and too_long():
+                kept[i] = excerpt.shortened(kept[i], at, EXCERPT_CHARS)
+        while len(kept) > 1 and too_long():
             kept.pop()
-        if kept and prompt_tokens(self.messages(question, kept, None)) > room:
-            # One passage too long alone: keep its start, cut at a line (still its own text,
-            # so quotes and their offsets stay exact).
+        size = len(kept[0]["span_text"])
+        at = excerpt.match(kept[0]["span_text"], terms)
+        while at and too_long() and size > EXCERPT_CHARS:
+            size = max(size * 3 // 4, EXCERPT_CHARS)
+            kept[0] = excerpt.shortened(passages[0], at, size)
+        if too_long():
+            # Nothing of the question stands in it: keep its start, cut at a line (still its
+            # own text, so quotes and their offsets stay exact).
             lines = kept[0]["span_text"].splitlines(keepends=True)
             while len(lines) > 1:
                 lines = lines[: len(lines) * 3 // 4]
                 kept[0] = {**kept[0], "span_text": "".join(lines)}
-                if prompt_tokens(self.messages(question, kept, None)) <= room:
+                if not too_long():
                     break
         return kept
 
@@ -3313,6 +3538,9 @@ class DocumentAnswerWorkflow(ReportWorkflow):
         for planned in state["planned"]:
             cited = [by_id[c] for c in planned["cites"]]
             wrong = wrong or checked.problem(planned, [p["span_text"] for p in cited])
+            if planned.get("rows") and wrong is None:
+                document_id = UUID(cited[0]["document_id"])
+                wrong = table_rows.problem(planned, cited[0]["title"], texts[document_id])
             if state.get("named") and wrong is None:
                 wrong = next(
                     filter(
@@ -3402,6 +3630,8 @@ class DocumentAnswerWorkflow(ReportWorkflow):
                     for q, p in quotes
                 ]
                 checked = next((w for w in wrong if w), checked)
+            if isinstance(checked, dict) and self.kind == "documents":
+                checked = misplaced(state["question"], checked, state["passages"]) or checked
             if isinstance(checked, str):
                 feedback.append(f"sentence {index}: {checked}")
             elif checked is not None:
@@ -3453,9 +3683,48 @@ class DocumentAnswerWorkflow(ReportWorkflow):
             # The last draft: the sentences that passed are shown, the others left out.
             self._stat(state, "sentences_left_out", len(feedback))
             left_out = len(feedback)
+        translated = dict(state.get("translated") or {})
+        if arabic := [v["quote"] for v in verified if language.is_arabic(v["quote"])]:
+            fresh = [q for q in dict.fromkeys(arabic) if q not in translated]
+            if fresh:
+                translated |= arabic_sources.in_english(
+                    self.deps.model,
+                    fresh,
+                    self._token(state),
+                    lambda code: self._stat(state, "rejections", f"source:{code}"),
+                )
+                self._stat(state, "source_quotes_translated", len(fresh))
+            # Without a translation the rules accept, or with one that is an instruction to
+            # an assistant, nothing shows that the quote supports the sentence.
+            sound = [
+                v
+                for v in verified
+                if v["quote"] not in arabic
+                or (v["quote"] in translated and not instruction_text(translated[v["quote"]]))
+            ]
+            if unread := len(verified) - len(sound):
+                self._stat(state, "sentences_left_out", unread)
+                left_out += unread
+                verified = sound
+                if not verified and not worked:
+                    return {
+                        "terminal": self._abstain(
+                            AbstentionCode.VERIFICATION_FAILED, "source_translation_failed"
+                        )
+                    }
         pairs = [
             (
-                checker_premise([by_id[c] for c in v["cites"]]),
+                checker_premise(
+                    [
+                        # A row the quote was bound to is also read with its headers.
+                        {**by_id[c], "prefix": f"{by_id[c]['prefix']}{v['row']}\n"}
+                        if v.get("row") and by_id[c] is v["passage"]
+                        else by_id[c]
+                        for c in v["cites"]
+                    ],
+                    v["quote"],
+                    translated.get(v["quote"]),
+                ),
                 v.get("compared") or checked_claim(v["text"], v["quote"], state["question"]),
             )
             for v in verified
@@ -3491,7 +3760,12 @@ class DocumentAnswerWorkflow(ReportWorkflow):
             if self.kind == "documents" and len(weak) == len(verified) and not worked:
                 q_terms = significant_terms(state["question"])
                 p_terms = significant_terms(
-                    " ".join(f"{p['title']} {p['span_text']}" for p in state["passages"])
+                    " ".join(
+                        [
+                            *(f"{p['title']} {p['span_text']}" for p in state["passages"]),
+                            *translated.values(),
+                        ]
+                    )
                 )
                 if q_terms and len(q_terms & p_terms) / len(q_terms) < 0.25:
                     return {
@@ -3507,13 +3781,18 @@ class DocumentAnswerWorkflow(ReportWorkflow):
                     for i in weak
                 ],
                 "checker_scores": values,
+                "translated": translated,
             }
         if self.kind == "documents" and not last:
             unnamed = missing_identifier(state["question"], [*verified, *worked], state["passages"])
             if unnamed:
                 # One more draft; on the last one the checked sentences stand as they are.
                 self._stat(state, "rejections", "answer:identifier_not_named")
-                return {"answer_feedback": [unnamed], "checker_scores": values}
+                return {
+                    "answer_feedback": [unnamed],
+                    "checker_scores": values,
+                    "translated": translated,
+                }
         if self.kind == "documents" and (
             gap := access_steps.only_the_door(
                 state["question"], [v["text"] for v in [*verified, *worked]]
@@ -3551,9 +3830,32 @@ class DocumentAnswerWorkflow(ReportWorkflow):
         documents = self.kind == "documents"
         gaps: list[str] = []
         consulted = dict(state.get("consulted") or {})
+        said_in_arabic = dict(state.get("arabic") or {})
         if documents:
+            for v in verified:
+                if (english := translated.get(v.get("quote", ""))) is not None:
+                    v["translation"] = english
+                    if _whole_sentence(v) and not _VERDICT.match(v["text"]):
+                        # For an Arabic question, the source's own sentence: no translation
+                        # of a translation.
+                        said_in_arabic[v["text"]] = v["quote"].strip()
             everything = verified
             verified, gaps = absence_gaps(verified)
+            if (
+                not gaps
+                and all(map(_only_absent, verified))
+                and not self._absent(state, verified, by_id)
+            ):
+                # "It is not mentioned in the sources" next to an unrelated quote. The file
+                # does have the words asked about, or they cannot be looked up in it: the
+                # passage was not found, which does not show that it says nothing.
+                self._stat(state, "rejections", "answer:absence_not_confirmed")
+                return {
+                    "terminal": {
+                        **self._abstain(AbstentionCode.NO_SOURCES, "absence_not_confirmed"),
+                        "consulted": consulted | _generations(everything, by_id),
+                    }
+                }
             if gaps:
                 # "The policy does not say ..." stays without its citation: the document it
                 # was read in still decides who may see it.
@@ -3572,6 +3874,7 @@ class DocumentAnswerWorkflow(ReportWorkflow):
             partial = {"left_out_sentences": left_out, "unverified_parts": missing}
         return {
             "sentences": verified,
+            "arabic": said_in_arabic,
             "checker_scores": values,
             "answer_feedback": [],
             "unverified": unverified,
@@ -3580,6 +3883,32 @@ class DocumentAnswerWorkflow(ReportWorkflow):
             "unanswered": [] if partial is not None else missing,
             "partial": partial,
         }
+
+    def _absent(
+        self, state: DocState, verified: list[dict[str, Any]], by_id: dict[str, dict[str, Any]]
+    ) -> bool:
+        """Whether the documents that are said to be silent really lack something the question
+        asks about: one of its words stands nowhere in their whole stored text."""
+
+        ids = {UUID(by_id[c]["document_id"]) for v in verified for c in v["cites"]}
+        with self._tx(state) as conn:
+            texts = store.load_texts(conn, list(ids), checked.MAX_CHARS)
+        if set(texts) != ids:
+            return False  # not read whole: nothing can be said about the rest of it
+        titles = {UUID(p["document_id"]): p["title"] for p in by_id.values()}
+        original = state.get("original")
+        for document_id, found in texts.items():
+            body = f"{titles[document_id]} {found.canonical_text}"
+            if language.is_arabic(found.canonical_text):
+                if original is None:
+                    return False
+                forms = {f for word in language.arabic_words(body) for f in word}
+                missing = any(not word & forms for word in language.arabic_words(original))
+            else:
+                missing = bool(significant_terms(state["question"]) - significant_terms(body))
+            if not missing:
+                return False
+        return True
 
     def _without_unconfirmed_verdicts(
         self,
@@ -3671,6 +4000,8 @@ class DocumentAnswerWorkflow(ReportWorkflow):
                 cid = f"c{len(cited) + 1}"
                 cited[cid] = {"citation_id": cid, **row}
                 ids.append(cid)
+            if english := sentence.get("translation"):
+                cited[ids[0]]["translation"] = english
             answer.append({"text": sentence["text"], "citations": ids})
         notes = state.get("notes") or []
         for said in notes:

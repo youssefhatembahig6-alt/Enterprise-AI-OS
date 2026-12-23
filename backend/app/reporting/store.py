@@ -436,6 +436,21 @@ def asked_in_arabic(conn: Connection, run_id: UUID) -> bool:
     )
 
 
+def original_question(conn: Connection, run_id: UUID) -> str | None:
+    """The employee's own Arabic words, when the run's question is all of them in English.
+    None for an English question, and for one part of a longer message or a follow-up that
+    was put in other words: the run's question is then no translation of what was typed."""
+
+    found: str | None = conn.execute(
+        text(
+            "SELECT payload->>'original' FROM report_run_events WHERE run_id = :r"
+            " AND event_type = 'status' AND payload->>'step' = 'translation' ORDER BY seq LIMIT 1"
+        ),
+        {"r": run_id},
+    ).scalar()
+    return found
+
+
 def dashboard_view(conn: Connection, run_id: UUID) -> dict[str, Any] | None:
     """The dashboard view a question is limited to, as saved by the server with the run."""
 

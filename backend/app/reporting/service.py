@@ -42,6 +42,7 @@ from app.tasks.queues import queue_for
 from app.tenancy.config import DOCUMENT_RUN_KINDS, RUN_KIND_PACK, pack_enabled, require_pack
 
 if TYPE_CHECKING:
+    from app.documents.file_probe import FileProbe
     from app.documents.store import DocumentRow, SourceRow, VersionRow
 
 logger = logging.getLogger("eaios.reports")
@@ -65,7 +66,8 @@ class Submission:
     create: Callable[..., tuple[store.RunRow, bool]]
     """(question, kind, route_reason, reading) -> (run, created). Refuses a disabled
     pack. ``reading``: how the question differs from the typed one (``Step.TRANSLATION`` for
-    an Arabic question in English, ``Step.READING`` for the model's reading), or None."""
+    an Arabic question in English, ``Step.READING`` for the model's reading), or None.
+    ``original``: the employee's Arabic words, when ``question`` is all of them in English."""
 
 
 class Dispatcher(Protocol):
@@ -308,11 +310,14 @@ class ReportService:
         dispatcher: Dispatcher | None,
         reauthenticate: Callable[[str], AccessContext],
         connector_verifier: Callable[[AccessContext, list[str]], object] | None = None,
+        files: FileProbe | None = None,
     ) -> None:
         self._engine = app_engine
         # Asks remote-access providers (Docs, Jira, Slack) to confirm stored evidence
         # before a consultant brief is replayed; without it such briefs stay hidden.
         self._verify_connectors = connector_verifier
+        # Looks for a readable file that answers a question without company words.
+        self.files = files
         self._settings = settings
         self._dispatcher = dispatcher
         self._reauthenticate = reauthenticate
@@ -352,6 +357,7 @@ class ReportService:
                 reading: Step | None,
                 source_scope: str = "company",
                 dashboard: dict[str, Any] | None = None,
+                original: str | None = None,
             ) -> tuple[store.RunRow, bool]:
                 nonlocal created_run
                 run, created = self._insert_run(
@@ -367,6 +373,7 @@ class ReportService:
                     reading=reading,
                     source_scope=source_scope,
                     dashboard=dashboard,
+                    original=original,
                 )
                 if created:
                     created_run = run
@@ -454,6 +461,7 @@ class ReportService:
         reading: Step | None = None,
         source_scope: str = "company",
         dashboard: dict[str, Any] | None = None,
+        original: str | None = None,
     ) -> tuple[store.RunRow, bool]:
         """Insert the run, its job, first event and audit row in the caller's transaction."""
 
@@ -504,6 +512,7 @@ class ReportService:
                         "state": "completed",
                         "label": f"{STEP_LABELS[reading]} \u201c{question}\u201d",
                         "inference": self.inference_mode,
+                        **({"original": original} if original else {}),
                     },
                 )
             record_audit_event(

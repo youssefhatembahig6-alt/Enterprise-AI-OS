@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal, DecimalException, localcontext
+
+from app.documents.numeric import AR_NUM_TRANS
 
 OPERATIONS = ("add", "subtract", "multiply", "divide", "percent_change")
 SCALES = {
@@ -74,6 +77,12 @@ def _unit(raw: str) -> str:
         return "box"
     word = word.removesuffix("s")
     return _CURRENCIES.get(word, word)
+
+
+def unit_of(raw: str) -> str:
+    """The currency a text names ("US$", "dollars" and "USD" are one), or the unit itself."""
+
+    return _unit(raw.strip())
 
 
 _OTHER_COUNT = re.compile(r"\s*-?\s*([A-Za-z]{3,}s)\b")
@@ -336,3 +345,70 @@ def _verify(
         # Preserve the existing safe repair for a sum of percentages.
         sentence = " plus ".join(f"{x.value:f}%" for x in items) + f" is {result.value:f}%."
     return result, sentence
+
+
+# -- one column of a table -------------------------------------------------------------------
+
+_SIGN = r"[-\u2212]"
+_CELL = re.compile(
+    rf"(?P<open>\()?\s*(?P<sign>{_SIGN})?\s*(?P<prefix>{_MONEY})?\s*(?P<after>{_SIGN})?\s*"
+    rf"(?P<number>\d[\d.,\u00a0\u202f ]*)\s*(?P<suffix>{_MONEY}|%)?\s*(?P<close>\))?",
+    re.I,
+)
+# What a cell says about how its column writes numbers: 1,234.56 or 1.234,56.
+_POINT = re.compile(r"\d{1,3}(?:,\d{3})+\.\d+|\d{1,3}(?:,\d{3}){2,}|0\.\d+|\d+\.(?!\d{3}$)\d+")
+_COMMA = re.compile(r"\d{1,3}(?:\.\d{3})+,\d+|\d{1,3}(?:\.\d{3}){2,}|0,\d+|\d+,(?!\d{3}$)\d+")
+
+
+def column(cells: Sequence[str]) -> list[Figure]:
+    """The amounts of one table column, in order. The column has to write its numbers in one
+    way: "1.234" next to nothing that settles it could be a thousand or one and a bit, and
+    then nothing may be added up."""
+
+    parts = []
+    for cell in cells:
+        m = _CELL.fullmatch(" ".join(cell.translate(AR_NUM_TRANS).split()))
+        if m is None or bool(m["open"]) != bool(m["close"]) or (m["sign"] and m["after"]):
+            raise NotWorked("a cell is not one amount")
+        if m["prefix"] and m["suffix"]:
+            raise NotWorked("two units on one amount")
+        parts.append((m, re.sub(r"[\s\u00a0\u202f]", "", m["number"])))
+    points = any(_POINT.fullmatch(number) for _, number in parts)
+    commas = any(_COMMA.fullmatch(number) for _, number in parts)
+    if points and commas:
+        raise NotWorked("the column writes its numbers in two ways")
+    if not points and not commas and any("." in number for _, number in parts):
+        raise NotWorked("the separators of the column are ambiguous")
+    group, mark = (".", ",") if commas else (",", ".")
+    out = []
+    for m, number in parts:
+        whole, _, rest = number.partition(mark)
+        grouped = whole.split(group)
+        if (
+            (rest and not rest.isdigit())
+            or not all(g.isdigit() for g in grouped)
+            or (len(grouped) > 1 and not re.fullmatch(r"[1-9]\d{0,2}", grouped[0]))
+            or any(len(g) != 3 for g in grouped[1:])
+        ):
+            raise NotWorked("a cell is not one amount")
+        value = Decimal("".join(grouped) + ("." + rest if rest else ""))
+        negative = bool(m["open"]) != bool(m["sign"] or m["after"])
+        unit = _unit(m["prefix"] or m["suffix"] or "")
+        out.append(Figure(value.copy_negate() if negative else value, unit))
+    return out
+
+
+def total(values: Sequence[Decimal]) -> Decimal:
+    """The exact sum, with as many decimals as the most precise amount."""
+
+    with localcontext() as context:
+        context.prec = 60
+        return sum(values, Decimal(0))
+
+
+def grouped(value: Decimal) -> str:
+    """ "26,570.84": thousands separated, every decimal kept, and two for a broken amount."""
+
+    exponent = value.as_tuple().exponent
+    places = -exponent if isinstance(exponent, int) and exponent < 0 else 0
+    return f"{value:,.{max(places, 2) if places else 0}f}"

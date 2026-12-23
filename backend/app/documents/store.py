@@ -7,6 +7,7 @@ authorization before calling; this module only enforces data invariants.
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -848,6 +849,33 @@ def table_neighbours(conn: Connection, tables: list[ChunkRow]) -> list[ChunkRow]
     return out
 
 
+_SENTENCE_ENDS = re.compile(r"[.!?\u061f\u3002:;][\"'\u201d\u2019)\]*_]*\s*$")
+
+
+def _cut(first: ChunkRow, second: ChunkRow) -> bool:
+    return (
+        first.ordinal + 1 == second.ordinal
+        and 0 <= second.char_start - first.char_end <= 1
+        and not _SENTENCE_ENDS.search(first.text)
+    )
+
+
+def split_sentence(conn: Connection, chunk: ChunkRow) -> list[ChunkRow]:
+    """The chunks before and after a prose chunk that hold the rest of its first or last
+    sentence: a sentence longer than a chunk is cut at a space, and half of a rule is none."""
+
+    if chunk.element_type in ("table", "code"):
+        return []
+    near = [
+        c
+        for c in chunks_between(
+            conn, chunk.document_id, chunk.generation, max(chunk.ordinal - 1, 0), 3
+        )
+        if c.heading_path == chunk.heading_path and c.element_type == chunk.element_type
+    ]
+    return [c for c in near if _cut(chunk, c) or _cut(c, chunk)]
+
+
 def budget_passages(conn: Connection, passages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Recover budget lines missed by top-k search, only in the exact authorized versions."""
     result: list[dict[str, Any]] = []
@@ -1013,6 +1041,56 @@ def chunks_at(conn: Connection, places: list[tuple[UUID, int, int]]) -> list[Chu
     ).all()
     found = {int(r.n) - 1: _chunk(r) for r in rows}
     return [found.get(i) for i in range(len(places))]
+
+
+def table_files(conn: Connection, point_ids: Sequence[UUID]) -> list[UUID]:
+    """The documents that are nothing but tables (CSV and Excel files), by their passages."""
+
+    return list(
+        conn.execute(
+            text(
+                "SELECT document_id FROM document_chunks WHERE point_id = ANY(:ids)"
+                " GROUP BY document_id HAVING bool_and(element_type = 'table')"
+                " ORDER BY document_id"
+            ),
+            {"ids": list(point_ids)},
+        ).scalars()
+    )
+
+
+def document_chunks(conn: Connection, generations: dict[UUID, int]) -> dict[UUID, list[ChunkRow]]:
+    """Every indexed chunk of these documents at these generations, in reading order."""
+
+    rows = conn.execute(
+        text(
+            """
+            SELECT c.* FROM document_chunks c
+              JOIN unnest(CAST(:ids AS uuid[]), CAST(:gens AS int[])) AS g(id, gen)
+                ON c.document_id = g.id AND c.generation = g.gen
+             ORDER BY c.document_id, c.ordinal
+            """
+        ),
+        {"ids": list(generations), "gens": list(generations.values())},
+    ).all()
+    found: dict[UUID, list[ChunkRow]] = {}
+    for r in rows:
+        found.setdefault(r.document_id, []).append(_chunk(r))
+    return found
+
+
+def chunks_between(
+    conn: Connection, document_id: UUID, generation: int, first: int, count: int
+) -> list[ChunkRow]:
+    """``count`` indexed chunks of one document from the ordinal ``first`` on, in order."""
+
+    rows = conn.execute(
+        text(
+            "SELECT * FROM document_chunks WHERE document_id = :d AND generation = :g"
+            " AND ordinal >= :first AND ordinal < :last ORDER BY ordinal"
+        ),
+        {"d": document_id, "g": generation, "first": first, "last": first + count},
+    ).all()
+    return [_chunk(r) for r in rows]
 
 
 def _chunk(r: Any) -> ChunkRow:
