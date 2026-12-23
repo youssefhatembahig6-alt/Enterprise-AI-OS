@@ -277,7 +277,7 @@ def test_activation_committing_mid_request_is_never_reported_ready_but_unsearcha
     monkeypatch: pytest.MonkeyPatch,
     endpoint: str,
 ) -> None:
-    """B2 (docs/evidence/m7-functional/README.md). ``_describe`` reads the document row
+    """B2 (docs/evidence/m7-functional/README.md). A listing reads the document rows
     (``active_generation``) and then, in a later statement, the versions (``status``). The
     activation transaction sets both. Under READ COMMITTED a commit between the two reads
     produced ``ready`` + ``searchable: false``, a terminal state for the UI's poller, so a
@@ -295,15 +295,15 @@ def test_activation_committing_mid_request_is_never_reported_ready_but_unsearcha
     expire_lease(ingest_db, job_id)
     runner(app_client).fault = None
 
-    real_list_versions = store.list_versions
+    real_summaries = store.version_summaries
     committed: list[str] = []
 
-    def commit_activation_first(conn: Any, doc_id: uuid.UUID) -> Any:
-        if str(doc_id) == document_id and not committed:
+    def commit_activation_first(conn: Any, doc_ids: list[uuid.UUID]) -> Any:
+        if uuid.UUID(document_id) in doc_ids and not committed:
             committed.append(runner(app_client).run_job(job_id, tenant_id))
-        return real_list_versions(conn, doc_id)
+        return real_summaries(conn, doc_ids)
 
-    monkeypatch.setattr(store, "list_versions", commit_activation_first)
+    monkeypatch.setattr(store, "version_summaries", commit_activation_first)
     admin = login(app_client, ingest_db, "niletech/access-admin")
     if endpoint == "list":
         first = listed(app_client, admin, document_id)
@@ -315,7 +315,7 @@ def test_activation_committing_mid_request_is_never_reported_ready_but_unsearcha
     # polling. Never the mixed ("ready", False).
     assert (first["status"], first["searchable"]) == ("indexing", False)
 
-    monkeypatch.setattr(store, "list_versions", real_list_versions)
+    monkeypatch.setattr(store, "version_summaries", real_summaries)
     after = listed(app_client, admin, document_id)
     assert after is not None
     assert (after["status"], after["searchable"], after["permission_state"]) == (

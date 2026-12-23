@@ -474,8 +474,9 @@ export async function deleteDocument(token: string, documentId: string): Promise
   if (!response.ok) throw await errorFrom(response);
 }
 
-export async function listDocuments(token: string): Promise<DocumentSummary[]> {
+export async function listDocuments(token: string, signal?: AbortSignal): Promise<DocumentSummary[]> {
   const response = await fetch(`${API_BASE_URL}/api/v1/documents`, {
+    signal,
     headers: headers(token),
     credentials: FETCH_CREDENTIALS,
     cache: "no-store",

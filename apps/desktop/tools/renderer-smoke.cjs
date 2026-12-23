@@ -17,10 +17,13 @@ function fixtures() {
   const url = "https://accounts.google.com/o/oauth2/v2/auth";
   window.polls = 0;
   let connected = true;
-  if (mode === "web") {
+  // What Google's return leaves for the sign-in form, which reads it when it appears.
+  window.returnFromGoogle = () => {
     window.sessionStorage.setItem("niletech.signin.proof", "binding");
-    location.hash = "google=" + ticket;
-  }
+    history.replaceState(null, "", "#google=" + ticket);
+  };
+  if (mode === "web" || mode === "files") window.returnFromGoogle();
+  if (mode === "files") window.account = "administrator";
   if (mode === "desktop") {
     window.eaiosDesktop = {
       setSession: async () => {},
@@ -41,7 +44,24 @@ function fixtures() {
     }
     if (endpoint.endsWith("/auth/google/start") && body.desktop) return ok({ proof: "binding", url });
     if (endpoint.endsWith("/auth/google/finish") && body.ticket === ticket && body.proof === "binding") {
-      return ok({ access_token: "test" });
+      return ok({ access_token: window.account || "test" });
+    }
+    if (mode === "files") {
+      // Two accounts. Every answer to the Files list waits until the test releases it.
+      const token = (new Headers(init?.headers).get("Authorization") || "").replace("Bearer ", "");
+      if (endpoint.endsWith("/documents")) {
+        return new Promise((resolve) => {
+          (window.lists ||= []).push({ token, answer: (files, status = 200) => resolve(
+            status === 200 ? ok(files) : Response.json({ error: { code: "x", message: "No.", request_id: null } }, { status })) });
+        });
+      }
+      if (endpoint.endsWith("/me")) return ok({
+        user_id: token, email: token + "@example.invalid", display_name: token,
+        tenant: { id: "1", slug: "local", name: "Test" }, roles: [], groups: [], capabilities: [],
+        attributes: {}, session_expires_at: new Date(Date.now() + 3600000).toISOString(),
+      });
+      if (endpoint.endsWith("/auth/logout")) return new Response(null, { status: 204 });
+      return offline();
     }
     if (new Headers(init?.headers).get("Authorization") !== "Bearer test") return offline();
     if (endpoint.endsWith("/dashboard/views")) {
@@ -90,6 +110,76 @@ function fixtures() {
     }
     return offline();
   };
+}
+
+/** BUG-005: the Files page never says that there are no files before the server did, and
+ * never shows one account's files to the next one. */
+async function filesPage(win, { evaluate, expectText, click }) {
+  const none = "No documents you can see yet";
+  const page = () => evaluate('document.querySelector(".other-view:not([hidden])").innerText');
+  const rows = () => evaluate('document.querySelectorAll("table.docs tbody tr").length');
+  const file = (title, extra = {}) => ({
+    document_id: title, title, department: "finance", classification: "internal", permission_state: "verified",
+    current_version: 1, searchable: true, status: "ready", error: null, can_administer: false, can_read: true, ...extra,
+  });
+  const sent = () => evaluate("(window.lists || []).map((list) => list.token)");
+  const answer = (index, files, status = 200) =>
+    evaluate(`window.lists[${index}].answer(${JSON.stringify(files)}, ${status})`);
+  const answerLast = async (files, status) => answer((await sent()).length - 1, files, status);
+  const openFiles = async (account) => {
+    for (let tries = 0; !(await sent()).includes(account); tries++) {
+      assert.ok(tries < 50, "no list was requested for " + account);
+      await sleep(100);
+    }
+    await evaluate('document.querySelector(".nav button[title=Files]").click()');
+    await expectText("Loading files…");
+    assert.ok(!(await page()).includes(none), "loading is not an empty list");
+    assert.equal(await rows(), 0);
+  };
+
+  await win.loadURL(origin + "/?files");
+  await openFiles("administrator");
+  // More records than the audited page had, one with an Arabic title, one in processing.
+  const many = Array.from({ length: 440 }, (_, i) => file("File " + i));
+  await answerLast([...many, file("سياسة الإجازات", { can_administer: true, can_read: false }), file("Draft", { status: "indexing" })]);
+  await expectText("سياسة الإجازات");
+  assert.equal(await rows(), 442);
+  assert.ok(!(await page()).includes("Loading files…"));
+
+  await click("Refresh");
+  await expectText("Refreshing…");
+  assert.equal(await rows(), 442, "a refresh keeps the list on screen");
+  await answerLast([file("Kept")]);
+  await expectText("Kept");
+  assert.equal(await rows(), 1, "files that were deleted or revoked are gone");
+
+  await click("Refresh");
+  await answerLast(null, 503);
+  await expectText("It may be out of date");
+  assert.equal(await rows(), 1);
+  await click("Try again");
+  await answerLast([]);
+  await expectText(none);
+
+  // The administrator signs out with a request on its way, and an employee signs in.
+  await click("Refresh");
+  const late = (await sent()).length - 1;
+  await evaluate('window.account = "employee"; window.returnFromGoogle(); document.querySelector(".nav button[title=Settings]").click()');
+  await click("Sign out");
+  await openFiles("employee");
+  await answer(late, [file("Board minutes")]);
+  await sleep(300);
+  assert.ok((await page()).includes("Loading files…"), "the administrator's late answer is ignored");
+  assert.ok(!(await evaluate("document.body.innerText")).includes("Board minutes"));
+  await answerLast(null, 503);
+  await expectText("Could not load your files.");
+  assert.ok(!(await page()).includes(none), "a failure is not an empty list");
+  await click("Try again");
+  await answerLast([file("Handbook")]);
+  await expectText("Handbook");
+  assert.equal(await rows(), 1);
+  assert.deepEqual([...new Set(await sent())], ["administrator", "employee"]);
+  console.log("Files page: loading, refresh, failure, empty and account switch passed.");
 }
 
 async function run() {
@@ -213,6 +303,7 @@ async function run() {
   await click("Connect");
   await expectText("Could not open your browser");
   console.log("Desktop handoff and refused browser launch passed.");
+  await filesPage(win, { evaluate, expectText, click });
   win.destroy();
 }
 

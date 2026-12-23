@@ -458,7 +458,11 @@ def lock_documents(conn: Connection, document_ids: list[UUID]) -> dict[UUID, Doc
 
 
 def list_documents(conn: Connection) -> list[DocumentRow]:
-    rows = conn.execute(text(_DOC_SELECT + " ORDER BY d.created_at, d.id")).all()
+    """Every document that is not deleted, oldest first."""
+
+    rows = conn.execute(
+        text(_DOC_SELECT + " WHERE d.deleted_at IS NULL ORDER BY d.created_at, d.id")
+    ).all()
     return [_doc(r) for r in rows]
 
 
@@ -502,12 +506,55 @@ def load_version(conn: Connection, document_id: UUID, version: int) -> VersionRo
     )
 
 
-def list_versions(conn: Connection, document_id: UUID) -> list[VersionRow]:
-    rows = conn.execute(
-        text("SELECT version FROM document_versions WHERE document_id = :d ORDER BY version"),
-        {"d": document_id},
-    ).all()
-    return [v for r in rows if (v := load_version(conn, document_id, r.version)) is not None]
+@dataclass(frozen=True, slots=True)
+class VersionSummary:
+    """What a document listing shows of a version: never its text or elements, which can
+    be megabytes for a long file."""
+
+    version: int
+    filename: str
+    status: str
+    error_code: str | None
+    error_message: str | None
+    byte_size: int
+    byte_sha256: str
+    created_at: datetime
+    parser: str | None
+    parse_notes: dict[str, Any]
+
+
+def version_summaries(
+    conn: Connection, document_ids: list[UUID]
+) -> dict[UUID, list[VersionSummary]]:
+    """The versions of several documents in one statement, oldest version first."""
+
+    out: dict[UUID, list[VersionSummary]] = {}
+    if not document_ids:
+        return out
+    for row in conn.execute(
+        text(
+            "SELECT document_id, version, filename, status, error_code, error_message,"
+            " byte_size, byte_sha256, created_at, parser, parse_notes"
+            " FROM document_versions WHERE document_id = ANY(:ids)"
+            " ORDER BY document_id, version"
+        ),
+        {"ids": document_ids},
+    ).all():
+        out.setdefault(row.document_id, []).append(
+            VersionSummary(
+                version=row.version,
+                filename=row.filename,
+                status=row.status,
+                error_code=row.error_code,
+                error_message=row.error_message,
+                byte_size=row.byte_size,
+                byte_sha256=row.byte_sha256,
+                created_at=row.created_at,
+                parser=row.parser,
+                parse_notes=row.parse_notes or {},
+            )
+        )
+    return out
 
 
 def set_version_status(
@@ -1124,24 +1171,32 @@ def remove_uploaded_orders(conn: Connection, document_id: UUID) -> int:
     return int(removed.scalar_one())
 
 
-def uploaded_orders_status(conn: Connection, document_id: UUID) -> dict[str, Any] | None:
-    row = conn.execute(
+def uploaded_orders_statuses(
+    conn: Connection, document_ids: list[UUID]
+) -> dict[UUID, dict[str, Any]]:
+    """What each document added to the sales data, in one statement. Documents that carry
+    no orders are absent. Callers ask only for documents the user administers."""
+
+    if not document_ids:
+        return {}
+    rows = conn.execute(
         text(
-            "SELECT status, order_count, period_start, period_end, currency, message,"
-            " coverage, coverage_note"
-            " FROM sales_upload_imports WHERE document_id = :d"
+            "SELECT document_id, status, order_count, period_start, period_end, currency,"
+            " message, coverage, coverage_note"
+            " FROM sales_upload_imports WHERE document_id = ANY(:ids)"
         ),
-        {"d": document_id},
-    ).one_or_none()
-    if row is None:
-        return None
+        {"ids": document_ids},
+    ).all()
     return {
-        "status": row.status,
-        "orders": row.order_count,
-        "period_start": row.period_start.isoformat() if row.period_start else None,
-        "period_end": row.period_end.isoformat() if row.period_end else None,
-        "currency": row.currency,
-        "message": row.message,
-        "coverage": row.coverage,
-        "coverage_note": row.coverage_note,
+        row.document_id: {
+            "status": row.status,
+            "orders": row.order_count,
+            "period_start": row.period_start.isoformat() if row.period_start else None,
+            "period_end": row.period_end.isoformat() if row.period_end else None,
+            "currency": row.currency,
+            "message": row.message,
+            "coverage": row.coverage,
+            "coverage_note": row.coverage_note,
+        }
+        for row in rows
     }

@@ -24,6 +24,7 @@
     "src/admin.ts",
     "src/auditPager.ts",
     "src/fetchPolicy.ts",
+    "src/filesList.ts",
     "src/sessionToken.ts",
     "src/api.ts",
     "src/uploadQueue.ts",

@@ -454,40 +454,55 @@ class DocumentService:
             ),
         }
 
-    # Listing reads the document row, the access checks and the versions in separate
+    # Listing reads the document rows, the access facts and the versions in separate
     # statements. They share one snapshot so an ingestion commit can never be seen half
     # applied (B2: status "ready" from after the commit with active_generation from before
     # it reported a just-indexed document as "Not searchable", and the UI stopped polling).
     def visible(self, ctx: AccessContext) -> list[dict[str, Any]]:
-        out = []
         with tenant_transaction(self._engine, ctx.tenant_id, ctx.user_id, snapshot=True) as conn:
-            for doc in store.list_documents(conn):
-                if doc.deleted_at is not None:
-                    continue
-                described = self._describe(conn, ctx, doc)
-                if described is not None:
-                    out.append(described)
-        return out
+            return self._describe_visible(conn, ctx, store.list_documents(conn))
 
     def get(self, ctx: AccessContext, document_id: UUID) -> dict[str, Any]:
         with tenant_transaction(self._engine, ctx.tenant_id, ctx.user_id, snapshot=True) as conn:
             doc = store.load_document(conn, document_id)
-            described = self._describe(conn, ctx, doc) if doc and doc.deleted_at is None else None
-        if described is None:
+            live = [doc] if doc and doc.deleted_at is None else []
+            described = self._describe_visible(conn, ctx, live)
+        if not described:
             raise DocumentNotFound
-        return described
+        return described[0]
 
+    def _describe_visible(
+        self, conn: Any, ctx: AccessContext, docs: list[store.DocumentRow]
+    ) -> list[dict[str, Any]]:
+        """Those of ``docs`` the caller may see, in the same order. The number of
+        statements is fixed: it does not grow with the number of documents (BUG-005)."""
+
+        rights = access.documents_access(conn, ctx.user_id, docs)
+        visible = [
+            d
+            for d in docs
+            if rights[d.id].administer.allowed
+            # readers only see searchable documents
+            or (rights[d.id].read.allowed and d.active_generation is not None)
+        ]
+        versions = store.version_summaries(conn, [d.id for d in visible])
+        orders = store.uploaded_orders_statuses(
+            conn, [d.id for d in visible if rights[d.id].administer.allowed]
+        )
+        return [
+            self._describe(d, rights[d.id], versions.get(d.id, []), orders.get(d.id))
+            for d in visible
+        ]
+
+    @staticmethod
     def _describe(
-        self, conn: Any, ctx: AccessContext, doc: store.DocumentRow
-    ) -> dict[str, Any] | None:
-        admin = access.can_administer_document(conn, ctx.user_id, doc.id).allowed
-        reader = access.can_read(conn, ctx.user_id, doc.id).allowed
-        if not admin and not reader:
-            return None
-        versions = store.list_versions(conn, doc.id)
+        doc: store.DocumentRow,
+        rights: access.DocumentAccess,
+        versions: list[store.VersionSummary],
+        orders: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        admin = rights.administer.allowed
         current = next((v for v in versions if v.version == doc.current_version), None)
-        if not admin and (doc.active_generation is None):
-            return None  # readers only see searchable documents
         return {
             "document_id": str(doc.id),
             "title": doc.title,
@@ -504,8 +519,8 @@ class DocumentService:
             ),
             "can_administer": admin,
             "requires_dataset": doc.required_dataset_id is not None,
-            "can_read": reader,
-            "sales_orders": store.uploaded_orders_status(conn, doc.id) if admin else None,
+            "can_read": rights.read.allowed,
+            "sales_orders": orders if admin else None,
             "versions": [
                 {
                     "version": v.version,
@@ -517,7 +532,7 @@ class DocumentService:
                     "byte_sha256": v.byte_sha256,
                     "created_at": v.created_at.isoformat(),
                     "parser": v.parser,
-                    "parse_notes": v.parse_notes or {},
+                    "parse_notes": v.parse_notes,
                 }
                 for v in versions
             ]
