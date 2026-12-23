@@ -2272,6 +2272,33 @@ class ReportWorkflow:
     def _revoked(private: str, stage: str) -> Terminal:
         return {"kind": "fail", "code": ErrorCode.ACCESS_REVOKED, "private": f"{stage}:{private}"}
 
+    def _closed(
+        self, conn: Any, state: Any, sources: Mapping[UUID, int | None], stage: str
+    ) -> Terminal | None:
+        """The end of the run when one of ``sources`` may no longer be shown to the user or
+        changed since it was read, else None. The rows stay locked until the transaction
+        ends; the caller holds the policy epoch."""
+
+        from app.documents import access  # noqa: PLC0415 - avoid an import cycle
+        from app.documents.store import lock_documents  # noqa: PLC0415
+
+        locked = lock_documents(conn, sorted(sources))
+        closed = access.first_closed(conn, state["user_id"], locked, sources)
+        if closed is None:
+            return None
+        document_id, reason = closed
+        self._audit(
+            conn,
+            state,
+            event_type="document.publish",
+            action="resource.read",
+            resource_id=document_id,
+            decision="deny",
+            reason=reason,
+            details={"run_id": str(state["run_id"]), "stage": stage},
+        )
+        return self._revoked(reason, stage)
+
     @staticmethod
     def _disabled(stage: str) -> Terminal:
         return {"kind": "fail", "code": ErrorCode.CAPABILITY_DISABLED, "private": f"{stage}:pack"}
@@ -2540,11 +2567,21 @@ class ReportWorkflow:
             code = AbstentionCode.VERIFICATION_FAILED
         if kind != "abstain" and not isinstance(code, ErrorCode):
             code = ErrorCode.INTERNAL
+        # The documents a refusal says something about ("Which report do you mean: ..."), with
+        # the generation that was read: decided again here, like those of an answer.
+        consulted: dict[UUID, int | None] = terminal.get("consulted") or {}
         with self._tx(state) as conn:
+            if kind == "abstain" and consulted:
+                conn.execute(text("SELECT lock_tenant_policy_epoch()"))
             run = store.lock_run(conn, state["run_id"])
             if run is None or run.status in TERMINAL_STATUSES:
                 return {}
             rid, tid = state["run_id"], state["tenant_id"]
+            if kind == "abstain" and consulted:
+                if (closed := self._closed(conn, state, consulted, "refusal")) is not None:
+                    terminal, kind, code = closed, closed["kind"], closed["code"]
+                else:
+                    store.record_sources(conn, rid, tid, list(consulted))
             if kind == "abstain" and code in _READING_MATTERS and run.stats.get("unread_busy"):
                 # The rules took the words as they stand, because the busy model could not
                 # read them: a reply about the question or its sources could be wrong.

@@ -10,7 +10,6 @@ import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from typing import Any
-from urllib.parse import unquote
 
 import pytest
 from fastapi.testclient import TestClient
@@ -385,14 +384,13 @@ def test_trp_06_keeps_the_report_and_the_register_apart(
     client = seeded[0]
     use({})
     token = login(client, documents_db, FINANCE_READER)
-    with client.stream(
-        "POST", "/api/v1/chat", json={"question": TRP_06}, headers=auth(token)
-    ) as response:
-        raw = "".join(response.iter_text())
-        rest = json.loads(unquote(response.headers["x-next-questions"]))
-    assert "$119,354,905.00" in raw and "reads only the report" in raw
-    assert "match" in raw and "separate question" in raw
-    assert rest == ["What were net sales in Q3 2026?"]
+    # No sales data here, so the figure is quoted from the report and nothing is put in place
+    # of the register's (test_document_coverage_review.py compares the two).
+    stream = ask(client, token, TRP_06)
+    assert stream.done["outcome"] == "published"
+    said = words(stream)
+    assert "$119,354,905.00" in said and "could not compare this figure" in said
+    assert "What were net sales in Q3 2026?" in said and len(stream.of("citation")) == 1
 
 
 def answers(quote: str) -> Callable[[list[dict[str, str]]], str]:

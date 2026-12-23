@@ -226,8 +226,10 @@ def content_decision(conn: Any, user_id: UUID, run: store.RunRow) -> Decision:
     """Current authorization of ``user_id`` for a run's published content.
 
     Reports: ``dataset.query`` on the report's dataset. Document answers:
-    ``resource.read`` on every cited document, which must not be deleted. Used for the
-    run owner (replay, evidence) and, in M6, for email recipients of that content.
+    ``resource.read`` on every document they cite, name or speak of without a citation, none
+    of which may be deleted, and ``dataset.query`` when a figure was compared with the order
+    register. Used for the run owner (replay, evidence) and, in M6, for email recipients of
+    that content.
     """
 
     if run.kind == "general":
@@ -257,13 +259,6 @@ def content_decision(conn: Any, user_id: UUID, run: store.RunRow) -> Decision:
             decision = authorize_dataset(conn, user_id, run.resource_id)
             if not decision.allowed:
                 return decision
-            for document_id in store.run_sources(conn, run.id):
-                doc = doc_store.load_document(conn, document_id)
-                if doc is None or doc.deleted_at is not None:
-                    return Decision.deny(Reason.RESOURCE_INACTIVE)
-                source = doc_access.can_read(conn, user_id, document_id)
-                if not source.allowed:
-                    return source
 
     if run.kind not in DOCUMENT_RUN_KINDS and run.kind != "consultant":
         decision = authorize_dataset(conn, user_id, run.resource_id)
@@ -272,27 +267,27 @@ def content_decision(conn: Any, user_id: UUID, run: store.RunRow) -> Decision:
         # 2026-12-08 review: figures loaded from uploaded files follow those files'
         # permissions too. Revoking a file (or deleting it) hides every result built
         # from it, on replay, evidence, PDF, email draft and send alike.
-        for document_id in store.run_sources(conn, run.id):
-            doc = doc_store.load_document(conn, document_id)
-            if doc is None or doc.deleted_at is not None:
-                return Decision.deny(Reason.RESOURCE_INACTIVE)
-            source = doc_access.can_read(conn, user_id, document_id)
-            if not source.allowed:
-                return source
-        return decision
-
-    cited = (
-        conn.execute(
-            text("SELECT DISTINCT document_id FROM answer_sources WHERE run_id = :r"),
-            {"r": run.id},
+        used = store.run_sources(conn, run.id)
+    else:
+        if run.kind in DOCUMENT_RUN_KINDS and run.resource_id is not None:
+            decision = authorize_dataset(conn, user_id, run.resource_id)
+            if not decision.allowed:
+                return decision
+        used = list(
+            conn.execute(
+                text(
+                    "SELECT document_id FROM answer_sources WHERE run_id = :r"
+                    " UNION SELECT document_id FROM report_run_sources WHERE run_id = :r"
+                ),
+                {"r": run.id},
+            )
+            .scalars()
+            .all()
         )
-        .scalars()
-        .all()
-    )
-    # Every cited document is decided now, with one set of statements for all of them: an
-    # answer may cite a record of every department, and this runs before each event.
-    docs = doc_store.load_documents(conn, list(cited))
-    if any(i not in docs or docs[i].deleted_at is not None for i in cited):
+    # Every one of them is decided now, with one set of statements for all: an answer may
+    # cite a record of every department, and this runs before each event.
+    docs = doc_store.load_documents(conn, used)
+    if any(i not in docs or docs[i].deleted_at is not None for i in used):
         return Decision.deny(Reason.RESOURCE_INACTIVE)
     decisions = doc_access.documents_access(conn, user_id, list(docs.values()))
     denied = (d.read for d in decisions.values() if not d.read.allowed)
@@ -539,7 +534,7 @@ class ReportService:
             if run is None:
                 raise RunNotFound
             content_allowed = True
-            if run.status is RunStatus.PUBLISHED:
+            if run.status is RunStatus.PUBLISHED or self._refused_from_documents(run):
                 content_allowed = self._content_allowed(conn, ctx.user_id, run)
         return run, content_allowed
 
@@ -602,7 +597,9 @@ class ReportService:
             run = store.load_run(conn, run_id, ctx.user_id)
             if run is None:
                 raise RunNotFound
-            if content:
+            if content and (
+                run.status is not RunStatus.ABSTAINED or self._refused_from_documents(run)
+            ):
                 decision = self._content_decision(conn, ctx.user_id, run)
                 if not decision.allowed:
                     record_audit_event(
@@ -645,9 +642,17 @@ class ReportService:
             self._verify_connectors(ctx, ids)
 
     @staticmethod
+    def _refused_from_documents(run: store.RunRow) -> bool:
+        """A refusal or clarification about documents, which may name some of them. The other
+        kinds' refusals say nothing that needs a permission."""
+
+        return run.status is RunStatus.ABSTAINED and run.kind in DOCUMENT_RUN_KINDS
+
+    @staticmethod
     def _carries_content(event: store.EventRow) -> bool:
         return event.event_type in CONTENT_EVENTS or (
-            event.event_type is EventType.DONE and event.payload.get("outcome") == "published"
+            event.event_type is EventType.DONE
+            and event.payload.get("outcome") in ("published", "abstained")
         )
 
     @staticmethod
@@ -665,9 +670,10 @@ class ReportService:
         """Yield SSE frames from ``after`` until the terminal ``done`` event.
 
         Only persisted events are sent, so the stream and a later replay are identical.
-        Every content-bearing event (``token``, ``citation``) and a published ``done`` is
-        re-authorized individually, from current PostgreSQL state, immediately before it
-        is yielded, including events that arrived in the same fetched batch. The check
+        Every content-bearing event (``token``, ``citation``) and a published ``done``, or one
+        with a refusal that may name documents, is re-authorized individually, from current
+        PostgreSQL state, immediately before it is yielded, including events that arrived in
+        the same fetched batch. The check
         runs when the consumer asks for the next frame, so a revocation between two
         frames stops the stream with one ``error`` (``access_revoked``) and nothing else.
         """

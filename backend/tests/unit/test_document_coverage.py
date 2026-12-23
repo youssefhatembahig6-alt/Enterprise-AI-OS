@@ -22,7 +22,7 @@ from app.documents import (
     named_report,
     role_holders,
 )
-from app.documents.checked import Plan, Scan, Source
+from app.documents.checked import Plan, Scan, Source, Unread
 from app.reporting.contracts import AbstentionCode
 from tests.integration.coverage_support import (
     ACCESS_PROCEDURE,
@@ -42,6 +42,12 @@ TODAY = date(2026, 12, 23)
 
 def source(title: str, text: str, **kw: Any) -> Source:
     return Source(uuid.uuid4(), title, 1, 1, text, "sha", **kw)
+
+
+def unread(*titles: str, **kw: Any) -> tuple[Unread, ...]:
+    """Documents the employee may open that the scan had to leave out."""
+
+    return tuple(Unread(uuid.uuid4(), title, 1, **kw) for title in titles)
 
 
 def said(plan: Plan | None) -> str:
@@ -69,9 +75,10 @@ BUDGETS = [source(f"{d} budget and spend FY2026", budget(d, p)) for d, p in DEPA
 WIDE = [(500_000, 1_000), (500_000, 1_000), (500_000, 1_000), (500_000, 1_000)]
 
 
-def budgets(question: str, sources: list[Source], unread: int = 0) -> Plan | None:
+def budgets(question: str, sources: list[Source], missed: int = 0) -> Plan | None:
     ask = budget_variance.asked(question)
-    return None if ask is None else budget_variance.plan(ask, Scan(tuple(sources), unread), TODAY)
+    scan = Scan(tuple(sources), unread(*["Budget notes"] * missed))
+    return None if ask is None else budget_variance.plan(ask, scan, TODAY)
 
 
 def test_every_department_and_quarter_over_its_allocation_is_named() -> None:
@@ -138,8 +145,8 @@ def test_no_is_said_only_when_every_record_was_compared() -> None:
     unreadable = source("Legal budget and spend FY2026", "# Legal budget\n\nAmounts to follow.")
     other = source("Studio record", budget("Design", [once[0], (500_000, 900_000), *WIDE[2:]]))
     other = dataclasses.replace(other, title="Design unit budget and spend FY2026")
-    for sources, unread in (([design, unreadable], 0), ([design], 3), ([design, other], 0)):
-        text = said(budgets(many, sources, unread))
+    for sources, missed in (([design, unreadable], 0), ([design], 3), ([design, other], 0)):
+        text = said(budgets(many, sources, missed))
         assert "in 1 quarter: 2025-Q3" in text and not text.startswith(("No", "Yes")), text
     assert not said(budgets("Did Marketing go over budget in FY2026?", BUDGETS, 2)).startswith("No")
     # Two quarters on record do not show a year without an overrun.
@@ -217,7 +224,7 @@ def test_a_superseded_record_does_not_count_and_an_unread_one_is_told() -> None:
     old = budget("Design", [(5_000, 6_000), *WIDE[1:]], head="Status: Superseded\n\n")
     new = source("Design budget and spend FY2026", budget("Design", WIDE))
     question = "Which departments went over budget in any quarter of FY2026?"
-    plan = budgets(question, [source("Design budget and spend FY2026", old), new], unread=3)
+    plan = budgets(question, [source("Design budget and spend FY2026", old), new], missed=3)
     assert "Design exceeded" not in said(plan)
     assert "not a full list" in notes(plan)
 
@@ -701,7 +708,7 @@ def test_a_request_for_a_report_or_for_register_figures_names_no_source(question
     assert coverage.recognised(question) is None
 
 
-def test_a_comparison_with_the_register_becomes_two_questions() -> None:
+def test_a_comparison_with_the_register_names_both_questions() -> None:
     both = named_report.split_register(
         "What was Q2 2026 revenue according to the quarterly sales report, and does it match"
         " the order register?"
@@ -709,7 +716,10 @@ def test_a_comparison_with_the_register_becomes_two_questions() -> None:
     assert both is not None
     assert both[0].endswith("quarterly sales report?")
     assert both[1] == "What were net sales in Q2 2026?"
-    assert "Q2 2026" in named_report.register_question_arabic(both[1])
+    period = named_report.asked(both[0])
+    assert period is not None and period.period is not None
+    assert named_report.register_question(period.period)[0] == both[1]
+    assert "Q2 2026" in named_report.register_question(period.period)[1]
     assert route_chat(both[1], None).route == "report" and coverage.recognised(both[1]) is None
     assert named_report.split_register("Does it match the order register?") is None
 

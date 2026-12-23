@@ -60,23 +60,23 @@ def plan(
 
     asked_both = named_report.split_register(question)
     of_report = asked_both[0] if asked_both else question
+    found: checked.Plan | None = None
+    scan = checked.Scan()
     if (named := named_report.asked(of_report)) is not None:
         company = str(conn.execute(text("SELECT name FROM tenants")).scalar_one())
         titles = {i: d.title for i, d in elig.candidates.items()}
         wanted = named_report.candidates(named, titles, company)
+        scan = checked.read(conn, user_id, tuple(wanted))
         found = named_report.plan(
-            named, checked.read(conn, user_id, tuple(wanted)), today, of_report, company
+            named, scan, today, of_report, company, compare=asked_both is not None
         )
-        if found is not None and found.statements and asked_both:
-            return checked.with_gap(found, named_report.REGISTER_NOT_READ)
-        return found
-    if (budgets := budget_variance.asked(question)) is not None:
+    elif (budgets := budget_variance.asked(question)) is not None:
         scan = checked.read(conn, user_id, elig.document_ids, budget_variance.PATTERNS)
-        return budget_variance.plan(budgets, scan, today)
-    if (role := role_holders.asked(question)) is not None:
+        found = budget_variance.plan(budgets, scan, today)
+    elif (role := role_holders.asked(question)) is not None:
         scan = checked.read(conn, user_id, elig.document_ids, role_holders.patterns(role))
-        return role_holders.plan(role, scan, today)
-    if (steps := access_steps.asked(question)) is not None:
+        found = role_holders.plan(role, scan, today)
+    elif (steps := access_steps.asked(question)) is not None:
         scan = checked.read(conn, user_id, elig.document_ids, access_steps.PATTERNS)
-        return access_steps.plan(steps, scan, today)
-    return None
+        found = access_steps.plan(steps, scan, today)
+    return checked.with_named(found, scan) if found is not None else None

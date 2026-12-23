@@ -14,12 +14,22 @@ so "these departments" never claims more than the employee's own documents show.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import Decimal
 
 from app.documents import checked, editions
-from app.documents.checked import AMOUNT, Money, Plan, Said, Source, Span, Statement, Worked
+from app.documents.checked import (
+    AMOUNT,
+    Money,
+    Plan,
+    Said,
+    Source,
+    Span,
+    Statement,
+    Unread,
+    Worked,
+)
 from app.documents.financial_math import NotWorked
 from app.reporting.contracts import AbstentionCode
 
@@ -378,7 +388,8 @@ def _read_prose(source: Source, fiscal: int | None, records: Records) -> None:
                 records.problems.append((source, department, fiscal, quarter.label, NO_ORDER))
                 continue
             said = found["l1"] or found["l2"] or lead
-            allocated, spent = (found["a"], found["b"]) if first else (found["b"], found["a"])
+            amounts = [checked.written(text, *found.span(g)) for g in ("a", "b")]
+            allocated, spent = amounts if first else reversed(amounts)
             quote = (
                 span
                 if end - begin <= _MAX_QUOTE
@@ -426,8 +437,8 @@ def _read_prose(source: Source, fiscal: int | None, records: Records) -> None:
             department,
             fiscal,
             None,
-            allocated_for_year[1],
-            spent_for_year["amount"],
+            checked.written(text, *allocated_for_year.span(1)),
+            checked.written(text, *spent_for_year.span("amount")),
             _spend(called, called),
             spans,
         ),
@@ -722,9 +733,21 @@ def plan(ask: Ask, scan: checked.Scan, today: date) -> Plan | None:
     if not records.entries and not records.problems:
         return None
     period = _period(ask, records, today)
+    # Every sentence, note and refusal below says something about these records.
+    consulted: tuple[Source | Unread, ...] = (
+        *dict.fromkeys(
+            [e.source for e in records.entries]
+            + [p[0] for p in records.problems]
+            + [s for s in aside if _is_record(s)]
+        ),
+        *scan.unread,
+    )
     if not isinstance(period, Period):
-        return Plan(refusal=(AbstentionCode.NO_SOURCES, "budget_period_absent", period))
-    return _answer(ask, period, records, aside, scan)
+        said = checked.both(period, TOO_MANY) if scan.unread else period
+        return Plan(
+            refusal=(AbstentionCode.NO_SOURCES, "budget_period_absent", said), consulted=consulted
+        )
+    return replace(_answer(ask, period, records, aside, scan), consulted=consulted)
 
 
 Slot = tuple[str, str]  # department key, quarter label ("" for the year)
@@ -743,11 +766,11 @@ def _settle(entries: list[Entry]) -> tuple[dict[Slot, Entry], dict[Slot, list[En
 
 
 def _written(value: Decimal, like: str) -> str:
-    prefix = re.match(r"\D*", like)
-    if prefix and prefix.group(0).strip():
-        return f"{prefix.group(0)}{value:,.2f}"
-    unit = re.search(r"\D+$", like)
-    return f"{value:,.2f}{unit.group(0) if unit else ''}"
+    """A worked-out amount, with the currency where ``like`` has it."""
+
+    before = re.match(rf"{checked.CURRENCY}\s?", like)
+    after = re.search(rf"\s?{checked.CURRENCY}$", like)
+    return f"{before.group(0) if before else ''}{value:,.2f}{after.group(0) if after else ''}"
 
 
 def _overrun(entry: Entry) -> tuple[str, str, Worked]:
@@ -820,7 +843,7 @@ def _answer(
         out = [*year, *out] if ask.scope == "year" else [*out, *year]
     out += [_conflict(names[d], label, found) for (d, label), found in sorted(conflicts.items())]
     read = [names[d] for d in order]
-    notes = [_coverage(period, read)]
+    notes = [_coverage(period, read, whole=not scan.unread)]
     notes += [_set_aside(source) for source in aside if _is_record(source)]
     gaps = [
         (
@@ -844,7 +867,9 @@ def _answer(
     if scan.unread:
         gaps.append(TOO_MANY)
     if not out:
-        return Plan(refusal=(AbstentionCode.NO_SOURCES, "budget_not_comparable", _both(gaps)))
+        return Plan(
+            refusal=(AbstentionCode.NO_SOURCES, "budget_not_comparable", checked.both(*gaps))
+        )
     return Plan(
         tuple(out),
         tuple(notes),
@@ -879,13 +904,11 @@ def _short(
 
 
 TOO_MANY = (
-    "There are more matching documents than I can read at once, so this is not a full list.",
-    "عدد المستندات المطابقة أكبر مما يمكنني قراءته دفعة واحدة، لذلك هذه ليست قائمة كاملة.",
+    "I could not read every matching document: there are too many, or one is too long. This is"
+    " not a full list.",
+    "لم أتمكن من قراءة كل المستندات المطابقة: عددها كبير أو أحدها طويل جدًا، لذلك هذه ليست"
+    " قائمة كاملة.",
 )
-
-
-def _both(said: list[Said]) -> Said:
-    return " ".join(s[0] for s in said), " ".join(s[1] for s in said)
 
 
 def _over_statement(ask: Ask, period: Period, name: str, over: list[Entry]) -> Statement:
@@ -971,12 +994,14 @@ def _conflict(name: str, label: str, found: list[Entry]) -> Statement:
     )
 
 
-def _coverage(period: Period, names: list[str]) -> Said:
+def _coverage(period: Period, names: list[str], *, whole: bool) -> Said:
     records = f"{len(names)} department{'s' if len(names) != 1 else ''}"
+    which = "you can open" if whole else "I could read"
+    which_ar = "المتاحة لك" if whole else "التي تمكنت من قراءتها"
     return (
-        f"I compared the budget records you can open for {period.english}, which cover {records}:"
+        f"I compared the budget records {which} for {period.english}, which cover {records}:"
         f" {checked.joined(names)}. A department without a record you can open is not covered.",
-        f"قارنت سجلات الميزانية المتاحة لك عن {period.arabic}، وعدد الأقسام فيها {len(names)}:"
+        f"قارنت سجلات الميزانية {which_ar} عن {period.arabic}، وعدد الأقسام فيها {len(names)}:"
         f" {checked.joined_arabic([_arabic(n) for n in names])}. لا تشمل الإجابة أي قسم ليس له سجل"
         " متاح لك.",
     )

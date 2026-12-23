@@ -10,20 +10,24 @@ report or a forecast with a similar title.
 * ``resolve`` picks it from titles and opening lines. A report that is absent and one the
   employee may not open end in the same refusal;
 * ``plan`` answers a question for the report's sales total from the sentence that states
-  it, without a model, when the report states exactly one. Other questions about the report
-  go to the ordinary answer, which then searches that report only.
+  it, without a model, when ``report_total`` is certain of exactly one. Other questions about
+  the report go to the ordinary answer, which then searches that report only. When a report
+  that could be another edition was too long or one too many to read, no edition is called the
+  one in force: a sales figure is refused, and any other answer says so;
+* ``compared`` puts the register's figure for the same period beside the report's.
 """
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
 from uuid import UUID
 
-from app.documents import checked, editions
-from app.documents.checked import AMOUNT, Plan, Said, Source, Span, Statement
+from app.documents import checked, editions, financial_math
+from app.documents.checked import Money, Plan, Said, Source, Stated, Statement, Unread
+from app.documents.report_total import Total, total
 from app.reporting.contracts import AbstentionCode, Period
 from app.reporting.router import _MONTH_RE, _MONTHS, extract_periods
 
@@ -193,7 +197,7 @@ _REGISTER_TOO = re.compile(
 
 def split_register(question: str) -> tuple[str, str] | None:
     """The two questions of "what does the report say, and does it match the register?":
-    the report's figure and the register's, each answered from its own source with its own
+    the report's figure and the register's, each read from its own source with its own
     permission. None when the period to ask the register about is not named."""
 
     text = " ".join(question.split())
@@ -204,14 +208,14 @@ def split_register(question: str) -> tuple[str, str] | None:
     ask = asked(first)
     if ask is None or not ask.total or ask.period is None:
         return None
-    return first, f"What were net sales in {_named(ask.period)}?"
+    return first, register_question(ask.period)[0]
 
 
-def register_question_arabic(question: str) -> str:
-    """The second question of ``split_register`` for an employee who asked in Arabic."""
+def register_question(period: Period) -> Said:
+    """The question that the order register answers for the period of a report."""
 
-    period = _period_of(question)
-    return f"كم بلغ صافي المبيعات في {_named(period) if period else ''}؟"
+    named = _named(period)
+    return f"What were net sales in {named}?", f"كم بلغ صافي المبيعات في {named}؟"
 
 
 def _named(period: Period) -> str:
@@ -242,21 +246,66 @@ def _title_words(name: str) -> frozenset[str]:
 
 
 def candidates(ask: Ask, titles: dict[UUID, str], company: str = "") -> list[UUID]:
-    """The readable documents whose title could name the report asked for. Their opening
-    lines then settle the kind, the period and the edition."""
+    """The readable documents whose title could name the report asked for, the undated and
+    then the newest first, for when there are more than a scan reads. Their opening lines
+    then settle the kind, the period and the edition."""
 
-    out = []
+    out: list[tuple[date, tuple[int, ...], UUID]] = []
     for document_id, title in titles.items():
         name = checked.name_of(title)
         words = _title_words(name)
         if not ask.words <= words | _title_words(company) or (words & _OTHER_KIND) - ask.words:
             continue
-        dated = _period_of(re.sub(r"[_]+", " ", name))
+        dated = _title_period(name)
         if dated is not None and not _fits(ask, dated, exact=False):
             continue
         if ask.kind in words or (ask.words and dated):
-            out.append(document_id)
+            end = dated.end if dated else date.max
+            out.append((end, editions.title_version(name) or (), document_id))
+    return [i for _, _, i in sorted(out, key=lambda c: (c[0], c[1], str(c[2])), reverse=True)]
+
+
+def _title_period(name: str) -> Period | None:
+    return _period_of(re.sub(r"[_]+", " ", name))
+
+
+def _missed(
+    ask: Ask, unread: tuple[Unread, ...], kept: list[Source], exact: bool, company: str
+) -> list[Unread]:
+    """The unread documents that could be the report asked for or another edition of it, as
+    far as their titles tell: none of them was seen to be a draft, older or the same."""
+
+    newest = max((d.end for s in kept if (d := _dated(s))), default=None)
+    out = []
+    for document in unread:
+        name = document.name
+        dated, version = _title_period(name), editions.title_version(name)
+        if ask.kind not in _title_words(name) and document.dataset_bound:
+            continue  # an extract of the register, not somebody's report
+        if editions.title_set_aside(name) or (dated is not None and not _fits(ask, dated)):
+            continue
+        if ask.version is not None and version is not None and version != ask.version:
+            continue
+        if version is not None and any(
+            _same_report(name, k.name) and version < (editions.title_version(k.name) or ())
+            for k in kept
+        ):
+            continue  # an older version of the one that was read
+        if exact and _more_words(ask, name, company):
+            continue  # another report: the question names it less well than the one read
+        if ask.latest and ask.period is None and dated and newest and dated.end < newest:
+            continue
+        out.append(document)
     return out
+
+
+def _same_report(one: str, other: str) -> bool:
+    """Whether two titles name one report for one period, apart from the version."""
+
+    if editions.base_title(one) != editions.base_title(other):
+        return False
+    first, second = _title_period(one), _title_period(other)
+    return first is not None and second is not None and first.start == second.start
 
 
 def _more_words(ask: Ask, name: str, company: str) -> bool:
@@ -301,7 +350,7 @@ def _fits(ask: Ask, dated: Period, *, exact: bool = True) -> bool:
 def _dated(source: Source) -> Period | None:
     """The period a report is about: its title's, else its heading's or "Period:" line's."""
 
-    if (named := _period_of(re.sub(r"[_]+", " ", source.name))) is not None:
+    if (named := _title_period(source.name)) is not None:
         return named
     heading = next((line for line in source.text.splitlines() if line.strip()), "")
     if (named := _period_of(heading)) is not None:
@@ -358,78 +407,7 @@ def resolve(
     return kept, aside
 
 
-# -- the report's own total -----------------------------------------------------------------
-
-_M = AMOUNT.pattern
-_LABEL = r"(?:(?:total|overall|net|gross|fulfilled)\s+){0,3}(?:sales|revenue|turnover)(?:\s+total)?"
-_STATED = re.compile(
-    rf"\b(?P<label>{_LABEL})(?P<between>(?:(?!\d\.\s|[.!?]\s|\n\n)[^$€£]){{0,60}}?)(?P<amount>{_M})"
-    r"(?!\s*(?:million|billion|thousand|mn|bn|[MKB]\b))",
-    re.I,
-)
-_NOT_OWN = re.compile(
-    r"\b(?:targets?|forecast\w*|budget\w*|plan\w*|compared|versus|vs|against|than|from|excluding|"
-    r"of which|per|average|grew|growth|up|down|increase\w*|region|in the|gulf|emea|europe)\b|\|",
-    re.I,
-)
-_ROW = re.compile(rf"^[^\w\n]*(?P<label>{_LABEL})\W*\|\s*(?P<amount>{_M})\s*(?:\||$)", re.I | re.M)
-
-
-@dataclass(frozen=True, slots=True)
-class Total:
-    label: str
-    amount: str
-    span: Span
-
-
-def total(source: Source, dated: Period | None) -> Total | None:
-    """The one sales total the report states for its own period, or None when it states
-    none, several, or only a rounded one."""
-
-    found: dict[tuple[Decimal, str], Total] = {}
-    text = source.text
-    for match in [*_STATED.finditer(text), *_ROW.finditer(text)]:
-        between = match.groupdict().get("between") or ""
-        label = " ".join(match["label"].split()).casefold()
-        if _NOT_OWN.search(between) or (
-            (named := extract_periods(between))
-            and dated
-            and any((p.start, p.end) != (dated.start, dated.end) for p in named)
-        ):
-            continue
-        before = text[max(0, match.start() - 24) : match.start()].casefold()
-        if re.search(
-            r"\b(?:target|forecast|budgeted|planned|expected|average)\s+(?:for\s+)?$", before
-        ):
-            continue
-        amount = " ".join(match["amount"].split())
-        if "." not in amount and "," not in amount and len(re.sub(r"\D", "", amount)) < 5:
-            continue  # "$119" next to "M": a rounded or shortened figure
-        start, end = _quoted(text, match.start(), match.end())
-        found.setdefault(
-            checked.money(amount), Total(label, amount, checked.trimmed(source, start, end))
-        )
-    whole = [t for t in found.values() if "total" in t.label or "overall" in t.label]
-    options = whole or list(found.values())
-    return options[0] if len(options) == 1 else None
-
-
-def _quoted(text: str, start: int, end: int) -> tuple[int, int]:
-    line = text.rfind("\n\n", 0, start)
-    begin = line + 2 if line != -1 else 0
-    stop = text.rfind(". ", begin, start)
-    begin = stop + 2 if stop != -1 else max(begin, text.rfind("\n", 0, start) + 1)
-    after = re.compile(r"\.(?=\s|$)|\n\n|$").search(text, end)
-    finish = after.end() if after and after.group(0) == "." else after.start() if after else end
-    return (begin, finish) if finish - begin <= 400 else (start, end)
-
-
-REGISTER_NOT_READ: Said = (
-    "This answer reads only the report. It does not check whether the figure matches the order"
-    " register, whose own figure is a separate question.",
-    "تعتمد هذه الإجابة على التقرير فقط، ولا تتحقق من مطابقة الرقم لسجل الطلبات، ورقم السجل سؤال"
-    " منفصل.",
-)
+# -- the answer -----------------------------------------------------------------------------
 
 
 def own_figures(name: str) -> Said:
@@ -455,22 +433,50 @@ UNREAD: Said = (
     "I did not read the requested source, so I cannot verify this.",
     "لم أقرأ المصدر المطلوب ولا يمكنني التحقق من ذلك.",
 )
+# Another edition may be among the documents that were not read.
+INCOMPLETE: Said = (
+    "I could not read every document that could be this report: one is too long or there are too"
+    " many. Another edition may state a different figure, so I cannot say which one stands."
+    " Please ask again with the report's full name, period and version.",
+    "لم أتمكن من قراءة كل المستندات التي قد تكون هذا التقرير: أحدها طويل جدًا أو عددها كبير."
+    " قد يذكر إصدار آخر رقمًا مختلفًا، لذلك لا يمكنني تحديد الرقم المعتمد. اسأل مرة أخرى مع ذكر"
+    " اسم التقرير الكامل والفترة والإصدار.",
+)
+NOT_ALL_READ: Said = (
+    "I could not read every document that could be this report whole, so another edition may say"
+    " something else.",
+    "لم أتمكن من قراءة كل المستندات التي قد تكون هذا التقرير كاملة، وقد يذكر إصدار آخر شيئًا"
+    " مختلفًا.",
+)
 
 
 def plan(
-    ask: Ask, scan: checked.Scan, today: date, question: str = "", company: str = ""
+    ask: Ask,
+    scan: checked.Scan,
+    today: date,
+    question: str = "",
+    company: str = "",
+    *,
+    compare: bool = False,
 ) -> Plan | None:
     """What to do about the named report. None leaves the question to the ordinary search:
     only for a report nobody asked a figure of, under a name that no title has."""
 
     kept, aside = resolve(ask, scan.sources, today)
+    # The title that says no more than the question is the one it names.
+    exact = [s for s in kept if not _more_words(ask, s.name, company)]
+    missed = _missed(ask, scan.unread, kept, bool(exact), company)
+    if missed:
+        found = _incomplete(ask, kept, missed, whole=not scan.sources)
+        if compare and found.refusal is None:
+            found = replace(found, gaps=(*found.gaps, _not_compared(ask)))
+        return found
     if not kept:
         if not ask.sales:
             return None
         return Plan(refusal=(AbstentionCode.NO_SOURCES, "unread_source", UNREAD))
-    # The title that says no more than the question is the one it names.
-    exact = [s for s in kept if not _more_words(ask, s.name, company)]
-    others = [s for s in kept if s not in exact] if exact else []
+    others: list[Source | Unread] = [s for s in kept if s not in exact] if exact else []
+    others += [u for u in scan.unread if exact and _is_other(ask, u, company)]
     kept = exact or kept
     if len(kept) > 1 and not ask.sales:
         return Plan(only=tuple(s.document_id for s in kept))
@@ -490,39 +496,53 @@ def plan(
     own_period = all(
         dated is not None and (p.start, p.end) == (dated.start, dated.end) for p in ask.figure
     )
-    wanted = re.search(r"\b(net|gross)\s+(?:sales|revenue)\b", question, re.I)
     figures: list[Total] = []
     for source, period in zip(kept, periods, strict=True):
-        stated = total(source, period) if ask.total and ask.single and own_period else None
-        if stated is not None and wanted and wanted[1].casefold() not in stated.label.split():
-            phrase = re.escape(wanted.group(0))
-            if re.search(rf"\b{phrase}\b", source.text, re.I):
-                stated = None  # the report has a figure by that name elsewhere
+        stated = None
+        if ask.total and ask.single and own_period:
+            stated = total(source, period, question, company)
         if stated is None:
-            return Plan(only=tuple(s.document_id for s in kept), stats=stats)
+            return Plan(
+                only=tuple(s.document_id for s in kept),
+                stats=stats,
+                gaps=(_not_compared(ask),) if compare else (),
+            )
         figures.append(stated)
-    out = _stated(figures, dated)
     notes = [own_figures(kept[0].name)]
-    if len({checked.money(f.amount) for f in figures}) > 1:
+    one = len({f.value for f in figures}) == 1
+    if not one:
         notes.append(DIFFERENT)
-    if wanted and any(wanted[1].casefold() not in f.label.split() for f in figures):
-        phrase, label = wanted.group(0).casefold(), figures[0].label
+    if asked_measure := _MEASURE.search(question):
+        phrase = asked_measure.group(0).casefold()
+        if label := next((f.label for f in figures if phrase.split()[0] not in f.label), None):
+            notes.append(
+                (
+                    f"The report calls this figure \u201c{label}\u201d; it does not use the words"
+                    f" \u201c{phrase}\u201d.",
+                    f"يسمي التقرير هذا الرقم \u201c{label}\u201d ولا يستخدم عبارة"
+                    f" \u201c{phrase}\u201d.",
+                )
+            )
+    if len(aside) > MAX_ASIDE:
+        first = [s.name for s in aside[:MAX_ASIDE]]
+        more = len(aside) - MAX_ASIDE
         notes.append(
             (
-                f"The report calls this figure \u201c{label}\u201d; it does not use the words"
-                f" \u201c{phrase}\u201d.",
-                f"يسمي التقرير هذا الرقم \u201c{label}\u201d ولا يستخدم عبارة"
-                f" \u201c{phrase}\u201d.",
+                f"I did not use {', '.join(f'\u201c{t}\u201d' for t in first)} and {more} more:"
+                " they are drafts, superseded, not yet in effect or older versions.",
+                f"لم أستخدم {'، '.join(f'«{t}»' for t in first)} و{more} غيرها لأنها مسودات أو"
+                " ملغاة أو لم يبدأ سريانها أو إصدارات أقدم.",
             )
         )
-    notes += [
-        (
-            f"I did not use \u201c{s.name}\u201d: it is a draft, superseded, not yet in effect or"
-            " an older version.",
-            f"لم أستخدم «{s.name}» لأنه مسودة أو ملغى أو لم يبدأ سريانه أو إصدار أقدم.",
-        )
-        for s in aside
-    ]
+    else:
+        notes += [
+            (
+                f"I did not use \u201c{s.name}\u201d: it is a draft, superseded, not yet in"
+                " effect or an older version.",
+                f"لم أستخدم «{s.name}» لأنه مسودة أو ملغى أو لم يبدأ سريانه أو إصدار أقدم.",
+            )
+            for s in aside
+        ]
     if others:
         titles = [s.name for s in others[:MAX_TITLES]]
         notes.append(
@@ -533,10 +553,54 @@ def plan(
                 " ورد في سؤالك. اذكر الاسم الكامل إذا كنت تقصده.",
             )
         )
-    return Plan(tuple(out), tuple(notes), stats=stats)
+    comparable = compare and one and dated is not None
+    return Plan(
+        tuple(_stated(figures, dated)),
+        tuple(notes),
+        gaps=(_not_compared(ask),) if compare and not comparable else (),
+        stats=stats,
+        consulted=(*kept, *aside, *others),
+        stated=Stated(figures[0].amount, figures[0].label, dated) if comparable and dated else None,
+    )
+
+
+_MEASURE = re.compile(r"\b(?:net|gross)\s+(?:sales|revenues?|turnover)\b", re.I)
+
+
+def _is_other(ask: Ask, document: Unread, company: str) -> bool:
+    """Whether an unread document is one that is named beside the report as not used."""
+
+    dated = _title_period(document.name)
+    return (
+        ask.kind in _title_words(document.name)
+        and (dated is None or _fits(ask, dated))
+        and _more_words(ask, document.name, company)
+    )
+
+
+def _incomplete(ask: Ask, kept: list[Source], missed: list[Unread], *, whole: bool) -> Plan:
+    """The answer when a document that could be the report, or a newer edition of it, was
+    left out of the scan."""
+
+    dated = _title_period(missed[0].name)
+    alone = whole and len(missed) == 1 and dated is not None
+    if ask.sales and not (alone and ask.kind in _title_words(missed[0].name)):
+        return Plan(
+            refusal=(AbstentionCode.NO_SOURCES, "report_scan_incomplete", INCOMPLETE),
+            consulted=(*kept, *missed),
+        )
+    # One long report and no other: its passages are searched, and the answer says that it
+    # was not read whole.
+    return Plan(
+        only=(*(s.document_id for s in kept), *(u.document_id for u in missed)),
+        gaps=(NOT_ALL_READ,),
+        stats={"unread": len(missed)},
+        consulted=(*kept, *missed),
+    )
 
 
 MAX_TITLES = 6
+MAX_ASIDE = 3
 
 
 def _which(kept: list[Source]) -> Plan:
@@ -544,6 +608,7 @@ def _which(kept: list[Source]) -> Plan:
 
     names = list(dict.fromkeys(s.name for s in kept))[:MAX_TITLES]
     return Plan(
+        consulted=tuple(s for s in kept if s.name in names),
         refusal=(
             AbstentionCode.CLARIFICATION_NEEDED,
             "several_reports",
@@ -554,7 +619,7 @@ def _which(kept: list[Source]) -> Plan:
                 f"أي تقرير تقصد؟ يمكنك فتح {checked.joined_arabic([f'«{n}»' for n in names])}. اسأل"
                 " مرة أخرى مع ذكر الاسم الكامل أو الفترة أو الإصدار.",
             ),
-        )
+        ),
     )
 
 
@@ -563,9 +628,9 @@ def _stated(figures: list[Total], dated: Period | None) -> list[Statement]:
 
     when = f" for {_named(dated)}" if dated else ""
     when_arabic = f" عن {_named(dated)}" if dated else ""
-    same: dict[tuple[tuple[Decimal, str], str], list[Total]] = {}
+    same: dict[tuple[Money, str], list[Total]] = {}
     for figure in figures:
-        same.setdefault((checked.money(figure.amount), figure.label), []).append(figure)
+        same.setdefault((figure.value, figure.label), []).append(figure)
     out = []
     for found in same.values():
         first = found[0]
@@ -577,14 +642,96 @@ def _stated(figures: list[Total], dated: Period | None) -> list[Statement]:
         shown = checked.joined([f"\u201c{t}\u201d" for t in titles]) if len(titles) > 1 else ""
         verb = "state" if shown or many else "states"
         listed = checked.joined_arabic([f"«{t}»" for t in titles])
+        below = first.value[0] < 0
         out.append(
             Statement(
                 f"{shown or f'\u201c{name}\u201d'}{many} {verb} {first.label} of"
-                f" {first.amount}{when}.",
+                f" {first.amount}{when}{', a negative amount' if below else ''}.",
                 tuple(f.span for f in found),
                 f"يذكر {listed}{many_arabic} أن إجمالي المبيعات ({first.label}) هو"
-                f" {first.amount}{when_arabic}.",
+                f" {first.amount}{when_arabic}{'، وهو مبلغ سالب' if below else ''}.",
                 facts=(first.label,),
             )
         )
     return out
+
+
+# -- beside the order register --------------------------------------------------------------
+
+NOT_COMPARABLE: Said = (
+    "I did not compare this figure with the order register: the report's figure is gross, and"
+    " the register's sales are net.",
+    "لم أقارن هذا الرقم بسجل الطلبات لأن رقم التقرير إجمالي قبل الخصومات، بينما مبيعات السجل"
+    " صافية.",
+)
+BOTH_SOURCES: Said = (
+    "The two figures come from separate sources: the report's is quoted as the report states it,"
+    " and the register's is worked out from the company's fulfilled orders.",
+    "الرقمان من مصدرين منفصلين: رقم التقرير منقول كما ورد فيه، ورقم السجل محسوب من الطلبات"
+    " المنفذة للشركة.",
+)
+
+
+def _not_compared(ask: Ask) -> Said:
+    assert ask.period is not None  # noqa: S101 - split_register asks for one
+    return not_compared(ask.period)
+
+
+def not_compared(period: Period) -> Said:
+    """Said when the register's figure is not shown beside the report's, in the same words
+    whatever the reason: no permission, no data for the period, or another currency."""
+
+    english, arabic = register_question(period)
+    return (
+        "I could not compare this figure with the order register. To ask for the register's own"
+        f" figure, use: \u201c{english}\u201d",
+        f"لم أتمكن من مقارنة هذا الرقم بسجل الطلبات. للسؤال عن رقم السجل: «{arabic}»",
+    )
+
+
+def comparable(stated: Stated) -> bool:
+    """Whether the report's figure is of the kind the register keeps. Gross sales are not."""
+
+    return "gross" not in stated.label.split()
+
+
+def compared(stated: Stated, register: Decimal, currency: str) -> list[Said]:
+    """The register's net sales for the report's period and how they stand to the report's
+    figure, or nothing when the two are in different currencies."""
+
+    try:
+        value, unit = checked.money(stated.amount)
+    except financial_math.NotWorked:
+        return []
+    if unit != currency:
+        return []
+    named = _named(stated.period)
+    shown = f"{currency} {register:,.2f}"
+    if value == register:
+        return [
+            (
+                f"The order register has net sales of {shown} for {named}: the same amount as the"
+                " report.",
+                f"صافي المبيعات في سجل الطلبات عن {named} هو {shown}، وهو مطابق لرقم التقرير.",
+            )
+        ]
+    gap = f"{currency} {abs(value - register):,.2f}"
+    less = register < value
+    said = [
+        (
+            f"The order register has net sales of {shown} for {named}, which does not match the"
+            f" report: the register is {gap} {'lower' if less else 'higher'}.",
+            f"صافي المبيعات في سجل الطلبات عن {named} هو {shown}، وهو لا يطابق رقم التقرير:"
+            f" رقم السجل {'أقل' if less else 'أعلى'} بمقدار {gap}.",
+        )
+    ]
+    if "net" not in stated.label.split():
+        said.append(
+            (
+                f"The report calls its figure \u201c{stated.label}\u201d and does not say whether"
+                " it is net of discounts, so part of the difference may come from the definition.",
+                f"يسمي التقرير رقمه \u201c{stated.label}\u201d ولا يذكر إن كان صافيًا بعد"
+                " الخصومات، لذلك قد يرجع جزء من الفرق إلى التعريف.",
+            )
+        )
+    return said

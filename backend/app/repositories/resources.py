@@ -60,7 +60,7 @@ PERMISSIONS_CURRENT_SQL = (
 # still linked to the internal group *and* the user is still in that internal group.
 # Removing either inside the application takes effect at the next authorization point.
 DRIVE_GROUP_GRANTS_SQL = """
-    SELECT dg.resource_id, dg.user_id FROM drive_group_grants dg
+    SELECT dg.resource_id, dg.user_id, NULL::uuid AS group_id FROM drive_group_grants dg
       JOIN external_group_links l
         ON l.tenant_id = dg.tenant_id AND l.provider = 'google'
        AND l.external_email = dg.external_email AND l.group_id = dg.group_id
@@ -101,69 +101,25 @@ LOCAL_FOLDER_GRANTS_SQL = """
 """
 
 
-def _drive_group_grants(conn: Connection, ids: list[UUID]) -> dict[UUID, list[Grant]]:
-    """Grants derived from connector state (Drive groups, GitHub collaborators, local
-    folder owner and sharing). Every content path loads them through this function."""
-
-    out: dict[UUID, list[Grant]] = {}
-    for row in conn.execute(text(DRIVE_GROUP_GRANTS_SQL), {"ids": ids}).all():
-        out.setdefault(row.resource_id, []).append(
-            Grant(effect="allow", action="resource.read", user_id=row.user_id)
-        )
-    for sql in (GITHUB_GRANTS_SQL, LOCAL_FOLDER_GRANTS_SQL):
-        for row in conn.execute(text(sql), {"ids": ids}).all():
-            out.setdefault(row.resource_id, []).append(
-                Grant(
-                    effect="allow",
-                    action="resource.read",
-                    user_id=row.user_id,
-                    group_id=row.group_id,
-                )
-            )
-    return out
+# The grants recorded on the resource itself, then the allows derived from connector state
+# (Drive groups, GitHub collaborators, local folder owner and sharing), in one statement:
+# they are loaded at every authorization point. Every content path uses this one.
+_GRANTS_SQL = f"""
+    SELECT resource_id, user_id, group_id, effect::text AS effect, action::text AS action
+      FROM resource_grants WHERE resource_id = ANY(:ids)
+    UNION ALL
+    SELECT derived.resource_id, derived.user_id, derived.group_id, 'allow', 'resource.read'
+      FROM ({DRIVE_GROUP_GRANTS_SQL} UNION ALL {GITHUB_GRANTS_SQL}
+            UNION ALL {LOCAL_FOLDER_GRANTS_SQL}) derived
+"""  # noqa: S608 - constant statements
 
 
 def load_resource_meta(conn: Connection, resource_id: UUID) -> ResourceMeta | None:
-    row = conn.execute(
-        text(
-            "SELECT r.id, r.tenant_id, r.classification, r.department,"
-            " r.department_restricted, r.allowed_countries, r.status, "
-            + PERMISSIONS_CURRENT_SQL
-            + " "
-            + SOURCE_JOIN_SQL
-            + " WHERE r.id = :rid"
-        ),
-        {"rid": resource_id},
-    ).one_or_none()
-    if row is None:
-        return None
-    grants = conn.execute(
-        text(
-            "SELECT effect, action, user_id, group_id FROM resource_grants"
-            " WHERE tenant_id = :tid AND resource_id = :rid"
-        ),
-        {"tid": row.tenant_id, "rid": resource_id},
-    ).all()
-    derived = _drive_group_grants(conn, [resource_id]).get(resource_id, [])
-    return ResourceMeta(
-        tenant_id=row.tenant_id,
-        resource_id=row.id,
-        classification=row.classification,
-        department=row.department,
-        department_restricted=row.department_restricted,
-        allowed_countries=tuple(row.allowed_countries),
-        active=row.status == "active",
-        permissions_verified=bool(row.permissions_current),
-        grants=tuple(
-            Grant(effect=g.effect, action=g.action, user_id=g.user_id, group_id=g.group_id)
-            for g in grants
-        )
-        + tuple(derived),
-    )
+    return load_resource_metas(conn, [resource_id]).get(resource_id)
 
 
 def load_resource_metas(conn: Connection, resource_ids: list[UUID]) -> dict[UUID, ResourceMeta]:
-    """Batch form of ``load_resource_meta`` (two queries) for eligibility evaluation."""
+    """The metadata and current grants of several resources, with two statements."""
 
     if not resource_ids:
         return {}
@@ -178,19 +134,13 @@ def load_resource_metas(conn: Connection, resource_ids: list[UUID]) -> dict[UUID
         ),
         {"ids": resource_ids},
     ).all()
+    if not rows:
+        return {}
     grants: dict[UUID, list[Grant]] = {}
-    for g in conn.execute(
-        text(
-            "SELECT resource_id, effect, action, user_id, group_id FROM resource_grants"
-            " WHERE resource_id = ANY(:ids)"
-        ),
-        {"ids": resource_ids},
-    ).all():
+    for g in conn.execute(text(_GRANTS_SQL), {"ids": resource_ids}).all():
         grants.setdefault(g.resource_id, []).append(
             Grant(effect=g.effect, action=g.action, user_id=g.user_id, group_id=g.group_id)
         )
-    for rid, derived in _drive_group_grants(conn, resource_ids).items():
-        grants.setdefault(rid, []).extend(derived)
     return {
         row.id: ResourceMeta(
             tenant_id=row.tenant_id,

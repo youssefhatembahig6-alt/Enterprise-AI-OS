@@ -18,7 +18,8 @@ from app.documents.checked import Source
 _VERSION = r"v(?:er(?:sion)?)?\.?\s*(\d+(?:\.\d+)*)|(?:revision|rev\.?|edition)\s*(\d+(?:\.\d+)*)"
 _TITLE_VERSION = re.compile(rf"[\s,(\[_-]*\b(?:{_VERSION})\b[)\]]?", re.I)
 _TITLE_STATUS = re.compile(
-    r"[\s,(\[_-]*\b(final|draft|superseded|obsolete|archived|withdrawn|approved|current|revised)\b"
+    r"[\s,(\[_-]*\b(final|draft|superseded|obsolete|archived|withdrawn|approved|current|revised|"
+    r"restated|corrected|amended|updated|reissued)\b"
     r"[)\]]?",
     re.I,
 )
@@ -71,29 +72,39 @@ def base_title(name: str) -> str:
     return " ".join(re.sub(r"[^\w&/' -]+", " ", bare).split()).casefold().strip(" -")
 
 
+def title_version(name: str) -> tuple[int, ...] | None:
+    found = _TITLE_VERSION.search(re.sub(r"[_\s]+", " ", name))
+    return tuple(int(n) for n in next(g for g in found.groups() if g).split(".")) if found else None
+
+
+def title_set_aside(name: str) -> bool:
+    """Whether the title itself calls the document a draft, superseded or withdrawn."""
+
+    spaced = re.sub(r"[_\s]+", " ", name)
+    return any(_SET_ASIDE.search(m[1]) for m in _TITLE_STATUS.finditer(spaced))
+
+
 def edition(source: Source) -> Edition:
     name = re.sub(r"[_\s]+", " ", source.name)
     head = source.text[:_HEAD_CHARS].replace("**", "")
     lines = [line for line in head.splitlines() if line.strip()]
-    version = None
-    if found := _TITLE_VERSION.search(name):
-        version = next(g for g in found.groups() if g)
-    else:
+    version = title_version(name)
+    if version is None:
         for line in lines:
             if found := _HEAD_VERSION.match(line):
-                version = next(g for g in found.groups() if g)
+                written = next(g for g in found.groups() if g)
+                version = tuple(int(n) for n in written.split("."))
                 break
     status = next((m[1] for line in lines if (m := _STATUS.match(line))), "")
-    in_title = _TITLE_STATUS.search(name)
     aside = (
         bool(_SET_ASIDE.search(status))
         or any(_SAYS_SET_ASIDE.search(line) for line in lines)
-        or bool(in_title and _SET_ASIDE.search(in_title[1]))
+        or title_set_aside(name)
     )
     effective = _EFFECTIVE.search(head)
     return Edition(
         base=base_title(name),
-        version=tuple(int(n) for n in version.split(".")) if version else None,
+        version=version,
         set_aside=aside,
         effective=day(effective[1]) if effective else None,
     )

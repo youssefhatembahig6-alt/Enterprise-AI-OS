@@ -540,7 +540,8 @@ def plan(ask: Ask, scan: checked.Scan, today: date) -> Plan | None:
         yes = ""
         yes_ar = ""
         if ask.agree:
-            several = len(documents) > 1
+            # An unread document may name somebody else: then it is not settled.
+            several = len(documents) > 1 and not scan.unread
             yes, yes_ar = _verdict(not ask.differ) if several else ("", "")
         out.append(
             Statement(
@@ -607,7 +608,7 @@ def plan(ask: Ask, scan: checked.Scan, today: date) -> Plan | None:
                 " لذلك لا يمكنني تحديد الاسم الحالي.",
             )
         )
-    elif ask.agree and len(documents) == 1:
+    elif ask.agree and len(documents) == 1 and not scan.unread:
         notes.append(
             (
                 "Only one document you can open names this role, so there is nothing to compare it"
@@ -627,7 +628,8 @@ def plan(ask: Ask, scan: checked.Scan, today: date) -> Plan | None:
         )
         for h in {person(h.name): h for h in waiting}.values()
     ]
-    if any(holders(s, role, today) for s in aside):
+    named_aside = [s for s in aside if holders(s, role, today)]
+    if named_aside:
         notes.append(
             (
                 "I left out documents that say they are drafts, superseded or not yet in effect,"
@@ -642,12 +644,20 @@ def plan(ask: Ask, scan: checked.Scan, today: date) -> Plan | None:
         tuple(notes),
         gaps,
         stats={"holders": len(people), "records": len(documents), "set_aside": len(aside)},
+        consulted=(
+            *dict.fromkeys(h.span.source for h in found),
+            *(span.source for _, _, span in ended),
+            *named_aside,
+            *scan.unread,
+        ),
     )
 
 
 TOO_MANY = (
-    "More documents mention this role than I can read at once, so there may be other names.",
-    "عدد المستندات التي تذكر هذا المنصب أكبر مما يمكنني قراءته دفعة واحدة، وقد توجد أسماء أخرى.",
+    "I could not read every document that mentions this role: there are too many, or one is too"
+    " long. There may be other names.",
+    "لم أتمكن من قراءة كل المستندات التي تذكر هذا المنصب: عددها كبير أو أحدها طويل جدًا، وقد"
+    " توجد أسماء أخرى.",
 )
 
 

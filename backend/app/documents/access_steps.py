@@ -384,7 +384,12 @@ def plan(ask: Ask, scan: checked.Scan, today: date) -> Plan | None:
     if not have:
         if not ask.place or not any("entry" in _parts(f[1]) for f in found):
             return None
-        return Plan(refusal=(AbstentionCode.NO_SOURCES, "access_part_absent", _unsaid(missing)))
+        unsaid = _unsaid(missing, whole=not scan.unread)
+        said = checked.both(unsaid, TOO_MANY) if scan.unread else unsaid
+        return Plan(
+            refusal=(AbstentionCode.NO_SOURCES, "access_part_absent", said),
+            consulted=(*(s for s, _ in found), *scan.unread),
+        )
     wanted = {k for any_of in kinds.values() for k in any_of}
     out: list[Statement] = []
     given = {n for _, listed in chosen for s in listed if s.parts & wanted for n in _notice(s)}
@@ -405,11 +410,12 @@ def plan(ask: Ask, scan: checked.Scan, today: date) -> Plan | None:
                 continue
             prefix = f"{source.name}: " if several else ""
             out.append(Statement(prefix + step.text, (step.span,)))
-    gaps = (_unsaid(missing),) if missing else ()
+    gaps = (_unsaid(missing, whole=not scan.unread),) if missing else ()
     return Plan(
         tuple(out),
         gaps=(*gaps, *((TOO_MANY,) if scan.unread else ())),
         stats={"records": len(chosen), "parts": sorted(have), "set_aside": len(aside)},
+        consulted=(*(s for s, _ in found), *scan.unread),
     )
 
 
@@ -445,8 +451,10 @@ def _notice(step: Step) -> set[tuple[bool, int]]:
 
 MAX_STEPS = 6
 TOO_MANY = (
-    "More documents mention access than I can read at once, so another procedure may apply.",
-    "عدد المستندات التي تذكر الدخول أكبر مما يمكنني قراءته دفعة واحدة، وقد ينطبق إجراء آخر.",
+    "I could not read every document that mentions access: there are too many, or one is too"
+    " long. Another procedure may apply.",
+    "لم أتمكن من قراءة كل المستندات التي تذكر الدخول: عددها كبير أو أحدها طويل جدًا، وقد ينطبق"
+    " إجراء آخر.",
 )
 
 
@@ -454,9 +462,16 @@ def _parts(listed: list[Step]) -> set[str]:
     return {p for s in listed for p in s.parts}
 
 
-def _unsaid(missing: list[str]) -> Said:
+def _unsaid(missing: list[str], *, whole: bool = True) -> Said:
+    """That the documents are silent: all the employee can open, or only those read."""
+
     english = checked.joined([_MISSING[p][0] for p in missing])
     arabic = checked.joined_arabic([_MISSING[p][1] for p in missing])
+    if not whole:
+        return (
+            f"The documents I read about this place do not say {english}.",
+            f"المستندات التي قرأتها عن هذا المكان لا تذكر {arabic}.",
+        )
     return (
         f"The documents you can open about this place do not say {english}.",
         f"المستندات المتاحة لك عن هذا المكان لا تذكر {arabic}.",

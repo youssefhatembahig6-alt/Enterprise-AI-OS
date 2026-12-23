@@ -27,7 +27,7 @@ from uuid import UUID
 from sqlalchemy import Connection
 
 from app.documents import access, financial_math, store
-from app.reporting.contracts import AbstentionCode
+from app.reporting.contracts import AbstentionCode, Period
 
 # A scan reads at most this many records, and none longer than this many characters (a
 # procedure or a budget record is a few pages; a data extract is not one).
@@ -55,16 +55,31 @@ class Source:
     title: str
     version: int
     generation: int
-    text: str
+    text: str = field(hash=False)
     text_sha256: str
     source: str = "upload"
-    source_revision: dict[str, Any] | None = None
+    source_revision: dict[str, Any] | None = field(default=None, hash=False)  # connector files
     dataset_bound: bool = False
 
     @property
     def name(self) -> str:
         """The title without its corpus tag ("[NT-CORPUS/budget/en] ")."""
 
+        return name_of(self.title)
+
+
+@dataclass(frozen=True, slots=True)
+class Unread:
+    """A document the employee may open that a scan had to leave out: too long, or one more
+    than it may read. Its text was not seen, so nothing may be concluded from its absence."""
+
+    document_id: UUID
+    title: str
+    generation: int
+    dataset_bound: bool = False
+
+    @property
+    def name(self) -> str:
         return name_of(self.title)
 
 
@@ -101,6 +116,15 @@ Said = tuple[str, str]  # the same words in English and Arabic
 
 
 @dataclass(frozen=True, slots=True)
+class Stated:
+    """The one figure of an answer, for comparing it with another source."""
+
+    amount: str  # as written
+    label: str  # what the document calls it
+    period: Period
+
+
+@dataclass(frozen=True, slots=True)
 class Plan:
     statements: tuple[Statement, ...] = ()
     notes: tuple[Said, ...] = ()  # uncited: what was read and what the records leave open
@@ -109,12 +133,16 @@ class Plan:
     # Search these documents only, and let the model answer (a named report's other facts).
     only: tuple[UUID, ...] = ()
     stats: dict[str, Any] = field(default_factory=dict)
+    # Every document a sentence, note, gap or refusal says something about, also without a
+    # citation: access to all of them is decided again at publication and at every replay.
+    consulted: tuple[Source | Unread, ...] = ()
+    stated: Stated | None = None  # only when the question asks to compare it
 
 
 @dataclass(frozen=True, slots=True)
 class Scan:
     sources: tuple[Source, ...] = ()
-    unread: int = 0  # readable records left out for their number or length
+    unread: tuple[Unread, ...] = ()  # readable records left out for their number or length
     dropped: dict[str, int] = field(default_factory=dict)
 
 
@@ -124,48 +152,51 @@ def read(
     document_ids: tuple[UUID, ...],
     patterns: tuple[str, ...] = (),
 ) -> Scan:
-    """The eligible documents that match every pattern, read whole. Access is decided again
-    in this transaction, for all of them at once, before any text is loaded."""
+    """The eligible documents that match every pattern, read whole, the first ids first.
+    Access is decided again in this transaction, for all of them at once, before any text is
+    loaded. A readable one that is left out is listed, so no answer takes it for absent."""
 
     ids = list(document_ids)
     if patterns:
         ids = store.documents_matching(conn, ids, patterns, MAX_SOURCES + 1)
-    unread = max(0, len(ids) - MAX_SOURCES)
-    rows = store.load_documents(conn, ids[:MAX_SOURCES])
+    rows = store.load_documents(conn, ids)
     allowed = access.documents_access(conn, user_id, list(rows.values()))
     dropped: dict[str, int] = {}
-    open_now: list[store.DocumentRow] = []
-    for row in rows.values():
+    open_now: list[tuple[store.DocumentRow, int]] = []
+    for row in (rows[i] for i in ids if i in rows):
         if row.deleted_at is not None or row.active_generation is None:
             dropped["document_changed"] = dropped.get("document_changed", 0) + 1
         elif not allowed[row.id].read.allowed:
             dropped["access_recheck"] = dropped.get("access_recheck", 0) + 1
         else:
-            open_now.append(row)
-    texts = store.load_texts(conn, [r.id for r in open_now], MAX_CHARS)
+            open_now.append((row, row.active_generation))
+    texts = store.load_texts(conn, [r.id for r, _ in open_now[:MAX_SOURCES]], MAX_CHARS)
     total = 0
-    for document_id in list(texts):
-        total += len(texts[document_id].canonical_text)
-        if total > MAX_TOTAL:
-            del texts[document_id]
-    sources = [
-        Source(
-            document_id=row.id,
-            title=row.title,
-            version=found.version,
-            generation=found.generation,
-            text=found.canonical_text,
-            text_sha256=found.text_sha256,
-            source=row.source,
-            source_revision=found.source_revision,
-            dataset_bound=row.required_dataset_id is not None,
+    sources: list[Source] = []
+    unread: list[Unread] = []
+    for row, generation in open_now:
+        found = texts.get(row.id)
+        total += len(found.canonical_text) if found is not None else 0
+        if found is None or total > MAX_TOTAL:
+            bound = row.required_dataset_id is not None
+            unread.append(Unread(row.id, row.title, generation, bound))
+            continue
+        sources.append(
+            Source(
+                document_id=row.id,
+                title=row.title,
+                version=found.version,
+                generation=found.generation,
+                text=found.canonical_text,
+                text_sha256=found.text_sha256,
+                source=row.source,
+                source_revision=found.source_revision,
+                dataset_bound=row.required_dataset_id is not None,
+            )
         )
-        for row in open_now
-        if (found := texts.get(row.id)) is not None
-    ]
     return Scan(
         tuple(sorted(sources, key=lambda s: (s.name.casefold(), str(s.document_id)))),
-        unread + len(open_now) - len(sources),
+        tuple(unread),
         dropped,
     )
 
@@ -226,19 +257,56 @@ def passages(conn: Connection, plan: Plan) -> tuple[list[dict[str, Any]], list[d
     return out, planned
 
 
-_NUMBER = r"\d(?:[\d,]*\d)?(?:\.\d+)?"  # not the comma after it
+# A number is read whole or not at all: "$119.35M" is never "$119.3", and "1.234.567" is none.
+_NUMBER = r"(?>\d(?:[\d,]*\d)?(?:\.\d+)?)(?![.,]?\d)"
+_MINUS = r"[-\u2212]"  # directly before the amount, and not a hyphen after a word or number
+_SCALE = r"(?:\s?(?:(?i:thousand|million|billion|trillion|mn|bn)|[KkMmBb])\b)?"
 CURRENCY = rf"(?:US\$|[$€£₹]|\b{financial_math.CURRENCY_CODE}\b)"
-AMOUNT = re.compile(rf"{CURRENCY}\s?{_NUMBER}|(?<![\w.,]){_NUMBER}\s?{CURRENCY}")
-_BARE = re.compile(rf"(?<![\w.,]){_NUMBER}(?![\w%]|[.,]\d)")
+# As written, with its sign and scale. An amount in brackets is judged where it stands.
+AMOUNT = re.compile(
+    rf"(?<![^\w.,%)]{_MINUS})(?<!^{_MINUS})(?:(?<![\w.,%)]){_MINUS})?{CURRENCY}\s?{_MINUS}?{_NUMBER}{_SCALE}"
+    rf"|(?<![\w.,]){_MINUS}?{_NUMBER}{_SCALE}\s?{CURRENCY}"
+)
+_BARE = re.compile(rf"(?<![\w.,]){_MINUS}?{_NUMBER}(?![\w%])")
 _CURRENCIES = re.compile(CURRENCY)
+# "budget (USD 5)" repeats an amount in brackets; ": (USD 5)" and "| (USD 5)" are negative.
+_REPEATED = re.compile(r"\b(?!(?:was|were|is|are|of|at|to|by)\b)[^\W\d_]+\s*\($", re.I)
 Money = tuple[Decimal, str]
 
 
-def money(written: str) -> Money:
-    """An amount as written ("$1,200.50", "EGP 750") as a number and its currency."""
+def bracketed(text: str, start: int, end: int) -> bool:
+    """Whether the brackets around ``text[start:end]`` hold nothing else."""
 
-    figure = financial_math.single(written)
-    return figure.value, figure.unit
+    return text[:start].rstrip().endswith("(") and text[end:].lstrip().startswith(")")
+
+
+def written(text: str, start: int, end: int) -> str:
+    """The amount at ``text[start:end]``, with its brackets when they make it negative."""
+
+    alone = bracketed(text, start, end) and not _REPEATED.search(text[:start].rstrip())
+    return f"({text[start:end]})" if alone else text[start:end]
+
+
+def money(written: str) -> Money:
+    """An amount as written ("$1,200.50", "EGP 750", "-$5", "($5)", "$1.2 million") as a
+    signed number and its currency."""
+
+    inside = re.fullmatch(r"\(\s*(.+?)\s*\)", written.strip())
+    figure = financial_math.single(inside[1] if inside else written)
+    if inside and figure.value < 0:
+        raise financial_math.NotWorked("two signs on one amount")
+    return figure.value.copy_negate() if inside else figure.value, figure.unit
+
+
+def _readings(text: str, found: re.Match[str], unit: str = "") -> set[Money]:
+    """What an amount in a text may say: itself, or its negative when brackets hold it."""
+
+    value, own = money(f"{unit} {found.group(0)}" if unit else found.group(0))
+    if not bracketed(text, found.start(), found.end()):
+        return {(value, own)}
+    negative = (value.copy_negate(), own)
+    repeated = _REPEATED.search(text[: found.start()].rstrip())
+    return {negative, (value, own)} if repeated else {negative}
 
 
 def _stated(quotes: list[str]) -> set[Money]:
@@ -246,17 +314,19 @@ def _stated(quotes: list[str]) -> set[Money]:
     a bare number has the quotes' currency when they name exactly one."""
 
     clean = [q.replace("**", "") for q in quotes]
-    out = {money(a) for q in clean for a in AMOUNT.findall(q)}
+    out = {m for q in clean for a in AMOUNT.finditer(q) for m in _readings(q, a)}
     units = {money(f"{c} 1")[1] for q in clean for c in _CURRENCIES.findall(q)}
     if len(units) == 1:
         (unit,) = units
-        out |= {(Decimal(n.replace(",", "")), unit) for q in clean for n in _BARE.findall(q)}
+        # Without the amounts read above, or "-$5" would also say 5.
+        rest = [AMOUNT.sub(lambda m: "\x00" * len(m.group(0)), q) for q in clean]
+        out |= {m for q in rest for n in _BARE.finditer(q) for m in _readings(q, n, unit)}
     return out
 
 
 def problem(sentence: dict[str, Any], quotes: list[str]) -> str | None:
     """Why a planned sentence does not follow from its quotes, or None. The amounts it
-    states are compared as numbers with their currency, never as text."""
+    states are compared as signed numbers with their currency, never as text."""
 
     said = "\n".join(quotes)
     plain = " ".join(said.replace("**", "").split()).casefold()
@@ -279,11 +349,17 @@ def problem(sentence: dict[str, Any], quotes: list[str]) -> str | None:
             if total != result[0]:
                 return "a worked amount is wrong"
             stated = stated | {result}
-        if any(money(amount) not in stated for amount in AMOUNT.findall(text)):
+        if any(not _readings(text, amount) & stated for amount in AMOUNT.finditer(text)):
             return "an amount is not in the quote"
     except financial_math.NotWorked:
         return "an amount could not be read"
     return None
+
+
+def both(*said: Said) -> Said:
+    """Several fixed messages as one."""
+
+    return " ".join(s[0] for s in said), " ".join(s[1] for s in said)
 
 
 def joined(names: list[str]) -> str:
@@ -301,5 +377,12 @@ def joined_arabic(names: list[str]) -> str:
     return f"{'\u060c '.join(names[:-1])} \u0648{space}{names[-1]}"
 
 
-def with_gap(plan: Plan, gap: Said) -> Plan:
-    return replace(plan, gaps=(*plan.gaps, gap))
+def with_named(plan: Plan, scan: Scan) -> Plan:
+    """The plan with every scanned document whose title its words mention also listed as
+    consulted, whichever rule wrote them."""
+
+    said = [*plan.notes, *plan.gaps, *((plan.refusal[2],) if plan.refusal else ())]
+    texts = [s.text for s in plan.statements] + [english for english, _ in said]
+    seen: tuple[Source | Unread, ...] = (*scan.sources, *scan.unread)
+    named = [d for d in seen if any(d.name in t for t in texts)]
+    return replace(plan, consulted=tuple(dict.fromkeys((*plan.consulted, *named))))

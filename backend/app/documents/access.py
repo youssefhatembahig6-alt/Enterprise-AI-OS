@@ -12,6 +12,7 @@ thousands of points); a compiled payload filter would need its own equivalence t
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
@@ -173,6 +174,29 @@ def administer_decision(subject: Subject | None, meta: ResourceMeta | None) -> D
 
 def can_administer_document(conn: Connection, user_id: UUID, document_id: UUID) -> Decision:
     return administer_decision(load_subject(conn, user_id), load_resource_meta(conn, document_id))
+
+
+def first_closed(
+    conn: Connection,
+    user_id: UUID,
+    docs: dict[UUID, store.DocumentRow],
+    generations: Mapping[UUID, int | None],
+) -> tuple[UUID, str] | None:
+    """The first of ``generations`` that the user may not be shown now, with the reason:
+    the document is gone or deleted, no longer readable, or replaced since the generation
+    that was read (``None``: any). ``docs`` are the rows of all of them as loaded, or
+    locked, in this transaction; they are decided with one set of statements."""
+
+    decided = documents_access(conn, user_id, [docs[i] for i in generations if i in docs])
+    for document_id, generation in generations.items():
+        doc = docs.get(document_id)
+        if doc is None or doc.deleted_at is not None:
+            return document_id, "document_changed"
+        if not decided[document_id].read.allowed:
+            return document_id, decided[document_id].read.reason.value
+        if generation is not None and doc.active_generation != generation:
+            return document_id, "document_changed"
+    return None
 
 
 @dataclass(frozen=True, slots=True)

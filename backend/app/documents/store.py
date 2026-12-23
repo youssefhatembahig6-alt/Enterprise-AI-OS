@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -1196,6 +1197,38 @@ def insert_source(conn: Connection, tenant_id: UUID, source: SourceRow) -> None:
             "e": source.char_end,
             "tsha": source.text_sha256,
             "qsha": source.quote_sha256,
+        },
+    )
+
+
+def insert_sources(conn: Connection, tenant_id: UUID, sources: Sequence[SourceRow]) -> None:
+    """``insert_source`` for all citations of an answer, with one statement."""
+
+    if not sources:
+        return
+    conn.execute(
+        text(
+            """
+            INSERT INTO answer_sources (tenant_id, run_id, citation_id, document_id, version,
+                generation, point_id, char_start, char_end, text_sha256, quote_sha256)
+            SELECT :t, s.* FROM unnest(CAST(:run AS uuid[]), CAST(:cid AS text[]),
+                CAST(:d AS uuid[]), CAST(:v AS int[]), CAST(:g AS int[]), CAST(:p AS uuid[]),
+                CAST(:s AS int[]), CAST(:e AS int[]), CAST(:tsha AS text[]),
+                CAST(:qsha AS text[])) AS s
+            """
+        ),
+        {
+            "t": tenant_id,
+            "run": [s.run_id for s in sources],
+            "cid": [s.citation_id for s in sources],
+            "d": [s.document_id for s in sources],
+            "v": [s.version for s in sources],
+            "g": [s.generation for s in sources],
+            "p": [s.point_id for s in sources],
+            "s": [s.char_start for s in sources],
+            "e": [s.char_end for s in sources],
+            "tsha": [s.text_sha256 for s in sources],
+            "qsha": [s.quote_sha256 for s in sources],
         },
     )
 
