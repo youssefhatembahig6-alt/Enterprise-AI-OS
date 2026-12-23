@@ -44,7 +44,7 @@ def weigh(question: str, *rows: tuple[str, str], says: tuple[str, ...] = (), bud
         frame, _ = merge_model_frame(frame, reply(*says))
     items = from_passages([BUDGET] if budget else [], ["aswan", "depot"], start=1, now=NOW,
                           policy_epoch=1, policy=False)  # fmt: skip
-    costs = []
+    costs: list[calc.Input] = []
     for n, (label, value) in enumerate(rows, start=len(items) + 1):
         shown = f"{label} | {int(value):,}"
         items.append(Item(f"e{n}", "google_docs", "Forecast", shown, shown,

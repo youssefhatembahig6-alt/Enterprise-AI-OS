@@ -728,7 +728,7 @@ def test_what_is_only_weighed_does_not_make_a_choice(said: str) -> None:
     assert "whether they are alternatives" in brief["recommendation"]["text"]
     # The same words beside named options, or beside options that the form names.
     prefers(weigh(OR + said + COSTS)[1], "rainage plan", "390,000")
-    form = {"alternatives": ["Safety plan", "Drainage plan"]}
+    form: dict[str, Any] = {"alternatives": ["Safety plan", "Drainage plan"]}
     prefers(weigh(f"What should we do?{COSTS} {said}", **form)[1], "rainage plan", "390,000")
 
 
