@@ -639,6 +639,13 @@ COMMITTED = [
     ("We have an existing non-refundable obligation.", False),
     ("وقعنا بالفعل عقد خطة السلامة.", True),
     ("نحن ملتزمون قانونيًا.", False),
+    # A refund, or a way out of something else, does not end it either (Codex review 11).
+    ("We signed the contract for the safety plan. The deposit is fully refundable.", True),
+    ("We signed the contract for the safety plan, but the deposit is fully refundable.", True),
+    ("The deposit is fully refundable, but we signed the contract for the safety plan.", True),
+    ("We owe the full price of the safety plan, but the deposit is fully refundable.", True),
+    ("We are legally committed. The drainage plan can be cancelled free of charge.", False),
+    ("وقعنا عقد خطة السلامة، لكن العربون قابل للاسترداد بالكامل.", True),
 ]
 
 
@@ -685,6 +692,8 @@ PLANS_AR = (
     ("علينا كامل ثمن خطة السلامة.", "We owe the full price of the safety plan.", "إلغاؤه"),
     ("العربون غير قابل للاسترداد.", "The deposit is non-refundable.", "إلغاؤه"),
     ("علينا ديون للخطتين.", "We have debts for both plans.", "واحد منها فقط"),
+    ("نحن ملتزمون قانونيًا. يمكن إلغاء خطة الصرف مجانًا.",
+     "We are legally committed. The drainage plan can be cancelled free of charge.", "إلغاؤه"),
 ])  # fmt: skip
 def test_the_arabic_brief_asks_about_the_debt_and_not_a_need_of_both(
     env: Env, model: UseModel, said: str, reading: str, asked: str, field: str
@@ -708,6 +717,8 @@ def test_the_arabic_brief_asks_about_the_debt_and_not_a_need_of_both(
     "The safety plan takes six months to build.",
     "No contract has been signed for the safety plan.",
     "The contract for the safety plan can be cancelled free of charge.",
+    "We signed the contract for the safety plan, but it can be cancelled free of charge.",
+    "We paid a deposit for the safety plan, but the deposit is fully refundable.",
 ])  # fmt: skip
 def test_what_is_no_commitment_leaves_the_choice(
     env: Env, model: UseModel, said: str, field: str

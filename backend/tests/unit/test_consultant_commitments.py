@@ -315,6 +315,126 @@ def test_a_way_out_ends_only_what_it_is_said_of(said: str) -> None:
             nothing_chosen(*say(origin, field, said))
 
 
+# -- a refund or a cancellation ends only its own commitment (Codex review 11) ---------------------
+
+SIGNED, SIGNED_AR = "We signed the contract for the safety plan", "وقعنا عقد خطة السلامة"
+REFUND, REFUND_AR = "the deposit is fully refundable", "العربون قابل للاسترداد بالكامل"
+OTHER_ENDS = "the drainage plan can be cancelled free of charge"
+OTHER_ENDS_AR = "يمكن إلغاء خطة الصرف مجانًا"
+STILL_BOUND = [
+    # What the review reported, first as it was.
+    f"{SIGNED}. The deposit is fully refundable.",
+    f"{SIGNED}, but {REFUND}.",
+    "The deposit is fully refundable, but we signed the contract for the safety plan.",
+    f"We owe the full price of the safety plan, but {REFUND}.",
+    "We are legally committed. The drainage plan can be cancelled free of charge.",
+    # The other order, and the other way to join them.
+    "The deposit is fully refundable. We signed the contract for the safety plan.",
+    "The deposit is fully refundable, but we owe the full price of the safety plan.",
+    f"We are legally committed, but {OTHER_ENDS}.",
+    "The drainage plan can be cancelled free of charge, but we are legally committed.",
+    "The drainage plan can be cancelled free of charge. We are legally committed.",
+    # Without a word between them, or for something else.
+    "We signed the contract for the safety plan with a fully refundable deposit.",
+    f"We paid the full price of the safety plan, but {REFUND}.",
+    "We owe the full price of the safety plan. The contract can be cancelled free of charge.",
+    "We signed the contract for the safety plan. The office lease can be cancelled free of charge.",
+    f"{SIGNED} and {OTHER_ENDS}.",
+]
+STILL_BOUND_AR = [
+    f"{SIGNED_AR}. {REFUND_AR}.",
+    f"{SIGNED_AR}، لكن {REFUND_AR}.",
+    f"{REFUND_AR}، لكننا {SIGNED_AR}.",
+    f"علينا كامل ثمن خطة السلامة، لكن {REFUND_AR}.",
+    f"نحن ملتزمون قانونيًا. {OTHER_ENDS_AR}.",
+    f"{OTHER_ENDS_AR} لكننا ملتزمون قانونيًا.",
+]
+# Here the way out is for all that was agreed.
+ENDED = [
+    f"{SIGNED}, but it can be cancelled free of charge.",
+    f"{SIGNED}. The contract can be cancelled free of charge.",
+    "The contract for the safety plan, which we signed in May, can be cancelled free of charge.",
+    "We can cancel the contract for the safety plan at any time and at no cost.",
+    "We signed a contract. It can be cancelled at no cost.",
+    f"We paid a deposit for the safety plan, but {REFUND}.",
+    "The deposit that we paid for the safety plan is fully refundable.",
+    "The deposit is fully refundable.",
+    "The drainage plan can be cancelled free of charge.",
+]
+ENDED_AR = [
+    f"{SIGNED_AR}، لكن يمكن إلغاؤه مجانًا.",
+    f"دفعنا عربونًا عن خطة السلامة، لكن {REFUND_AR}.",
+]
+
+
+@pytest.mark.parametrize("origin", EXPLICIT)
+@pytest.mark.parametrize("said", STILL_BOUND)
+def test_a_way_out_of_one_thing_leaves_the_others_owed(said: str, origin: str) -> None:
+    answers = [say(origin, field, said) for field in FIELDS]
+    for draft, brief in answers:
+        nothing_chosen(draft, brief)
+        asks_what_is_owed(brief)
+    assert outcome(*answers[0]) == outcome(*answers[1])
+
+
+@pytest.mark.parametrize("origin", ["question", "form"])
+@pytest.mark.parametrize("said", STILL_BOUND_AR)
+def test_a_way_out_of_one_thing_leaves_the_others_owed_in_arabic(said: str, origin: str) -> None:
+    for field in FIELDS:
+        draft, brief = say(origin, field, said, TWO_AR)
+        nothing_chosen(draft, brief)
+        asks_what_is_owed(brief)
+
+
+@pytest.mark.parametrize("origin", ["question", "form"])
+@pytest.mark.parametrize("said", [*ENDED, *ENDED_AR])
+def test_a_way_out_of_all_that_was_agreed_leaves_the_choice(said: str, origin: str) -> None:
+    for field in FIELDS:
+        chosen(say(origin, field, said, TWO if said.isascii() else TWO_AR)[0])
+
+
+@pytest.mark.parametrize("said", STILL_BOUND[1:5])
+def test_it_is_still_owed_beside_only_one_and_after_a_recalculation(said: str) -> None:
+    for origin in EXPLICIT:
+        for draft, brief in in_every_place(origin, said, ONE):
+            nothing_chosen(draft, brief)
+        for field in FIELDS:
+            nothing_chosen(*say(origin, field, said, overrides={CHEAP: "410000"}))
+            nothing_chosen(*say(origin, field, said, overrides={DEAR: "300000"}))
+
+
+@pytest.mark.parametrize(("typed", "reading"), [
+    (STILL_BOUND_AR[1], STILL_BOUND[1]),
+    # The translation lost the contract, or lost the refund.
+    (STILL_BOUND_AR[1], "The deposit is fully refundable."),
+    (STILL_BOUND_AR[1], "We signed the contract for the safety plan."),
+    (STILL_BOUND_AR[4], STILL_BOUND[4]),
+    (STILL_BOUND_AR[4], "The drainage plan can be cancelled free of charge."),
+])  # fmt: skip
+def test_a_translated_way_out(typed: str, reading: str) -> None:
+    nothing_chosen(*weigh(ENGLISH.format(f" {reading}"), wrote=ARABIC.format(f" {typed}"))[1:])
+
+
+@pytest.mark.parametrize(("question", "wrote"), [
+    ("Should we choose the safety plan or the cost plan for the Halden warehouse? We are legally "
+     "bound. The cost plan can be cancelled for free. Safety plan: 680,000 euros. Cost plan: "
+     "390,000 euros.",
+     ARABIC.format(f" {STILL_BOUND_AR[4]}").replace("الصرف؟", "الصرف لمستودع هالدن؟", 1)),
+    (ENGLISH.format(" Installation: EUR 20,000. We are legally committed. The installation can be "
+                    "cancelled free of charge."), None),
+    (ENGLISH.format(" Installation: EUR 20,000. We signed the contract for the safety plan. The "
+                    "contract for the installation can be cancelled free of charge."), None),
+])  # fmt: skip
+def test_a_way_out_of_a_cost_that_is_no_option_ends_no_other(
+    question: str, wrote: str | None
+) -> None:
+    """A real model read "خطة الصرف" as "the cost plan", which is none of the options."""
+
+    _, draft, brief = weigh(question, wrote=wrote) if wrote else weigh(question)
+    nothing_chosen(draft, brief)
+    asks_what_is_owed(brief)
+
+
 # -- a debt for both options is no need of both ----------------------------------------------------
 
 

@@ -1328,9 +1328,32 @@ _LOOKS_LIKE = re.compile(
     r"|(?<!\w)[سيتن]{0,2}(?:راجع|يقرا|تقرا|درس) (?:\w+ ){0,2}?(?:ال)?عقد(?!\w)"
 )
 _PARTED = re.compile(
-    r"[,،;:.]|\b(?:and|but|although|though|while|whereas|because|since|as|so)\b"
-    r"|(?<!\w)(?:و?لكن|بينما|لان|رغم)(?!\w)|(?<!\w)و(?=(?:وقع|دفع|لتزم|التزم|سدد|علينا|طلبنا|"
+    r"[,،;:.()\u2013\u2014]|\b(?:and|but|although|though|while|whereas|because|since|as|so|however|yet)\b"
+    r"|(?<!\w)(?:و?لكن\w{0,3}|بينما|لان|رغم)(?!\w)|(?<!\w)و(?=(?:وقع|دفع|لتزم|التزم|سدد|علينا|طلبنا|"
     r"اشتر|تعاقد|لم|لا|لن)\w*)"
+)
+# "It can be cancelled at any time and at no cost" is one clause.
+_ALSO_FREE = re.compile(rf"(?:\s*[,،]|\s+and\b){{1,2}}\s+(?=at any time\b|{_AT_NO_COST})")
+_WAY_OUT = re.compile(
+    rf"{_AT_NO_COST}|\b(?:cancel|terminat|withdr[ae]w|end|drop|leav|abandon|stop)\w*"
+    r"|(?<!\w)(?:ال)?(?:الغا|فسخ|تراجع|انسحاب|تخلي|ترك)\w*"
+)
+# A way out is for what was agreed in another clause only when no other word is in it: "it can be
+# cancelled free of charge", "the contract can be", and not "the office lease can be".
+_OF_IT = _words(
+    "it this that they them these we you which the a our be is are can may could free to at any "
+    "time in for on of from also contract contracts agreement agreements order orders commitment "
+    "commitments obligation obligations deposit deposits payment payments money sum amount signed "
+    "paid "
+    "يمكن يمكننا يمكنك نستطيع يحق لنا هو هي هذا هذه في اي وقت عقد العقد عن علي كل اتفاق التزام "
+    "طلب طلبيه عربون العربون دفعه الدفعه مبلغ المبلغ قابل قابله بالكامل كاملا"
+)
+_DEPOSIT = re.compile(r"\b(?:deposits?|down payments?)\b|عربون")
+_OWES = re.compile(
+    r"\b(?:ow(?:e|ed|es|ing)|debts?|indebted|borrowed|loans?|mortgaged?|unpaid|overdue|arrears|"
+    r"outstanding|(?:is|are) due|invoice[ds]?|bill(?:s|ed)?)\b"
+    rf"|{_AR}(?:علي(?:نا|كم)|دين|ديون\w*|مدين\w*|مديون\w*|ندين|ذمتنا|قرض\w*|قروض|اقترضنا|مستحق\w*|"
+    r"فاتور\w+|فواتير)(?!\w)"
 )
 _INSTALMENT = re.compile(r"\binstal\w*ments?\b")
 _PAY_FOR = re.compile(r"\bpay for (§\d+)")
@@ -1351,22 +1374,31 @@ def commitment(
 
     every = frozenset(range(len(names)))
     known = _FIGURE | leftover(" ".join(map(plain, (*names, *figures))), _FIGURE)
-    agreed = [(frozenset({n}), False) for n, a in enumerate(names) if _SIGNED_NAME.search(plain(a))]
-    ends: list[tuple[frozenset[int], bool]] = []
+    agreed = [
+        _Agreed(frozenset({n}), "contract")
+        for n, a in enumerate(names)
+        if _SIGNED_NAME.search(plain(a))
+    ]
+    ends: list[_Agreed] = []
     for sentence in (the_plans_are_all(s, names) for s in marked_sentences(text, [*names, *costs])):
         # "We have a debt of ¤ for §0" is no price, though all of its words are those of figures.
         owes = _BINDS.search(_INSTALMENT.sub(" ", sentence)) or _we_did(sentence)
         if (_only_figures(sentence, known) and not owes) or _leaves_it_open(sentence):
             continue
-        on = _said_of(sentence) & every
-        back = bool(_PAID_BACK.search(sentence))
-        if (back or _ENDS_FREE.search(sentence)) and not _NOT_FREE.search(sentence):
-            ends.append((on, back))
-            continue
-        besides = not on and ("§" in sentence or whichever(sentence))
+        besides = not _said_of(sentence) & every and ("§" in sentence or whichever(sentence))
         extra = {f"§{n}" for n in range(len(names), len(names) + len(costs))}
         for remark in _remarks(sentence):
-            for part in _PARTED.split(_LOOKS_LIKE.sub(" ", remark)):
+            parts = _PARTED.split(_ALSO_FREE.sub(" ", _LOOKS_LIKE.sub(" ", remark)))
+            clauses = [part for part in parts if part.strip()]
+            # "Only before June", in any of its clauses, may limit a way out.
+            ways = [None if _NOT_FREE.search(sentence) else _way_out(c) for c in clauses]
+            # What another clause is said of, unless it is a way out for something else.
+            on = _said_of(" ".join(c for c, w in zip(clauses, ways, strict=True) if not w))
+            for clause, way in zip(clauses, ways, strict=True):
+                own = _said_of(clause)
+                part = _beside_the_way_out(clause, len(own)) if way else clause
+                if way:
+                    ends.append(_Agreed(own or (on if len(on) == 1 else frozenset()), way))
                 other = _PAY_FOR.search(part)  # "with §0 we would have to pay for §2 as well"
                 of_another = besides or (
                     other and other[1] in extra and not _ALL_THE_SAME.search(part)
@@ -1374,14 +1406,59 @@ def commitment(
                 if not _may_commit(part, remark) or (of_another and _is_paid(part)):
                     continue
                 of_all = _of_all(part, len(names)) and not _ONE_OF_THEM.search(part)
-                agreed.append((_said_of(part) & every or (every if of_all else on), _is_paid(part)))
-    left = [
-        on
-        for on, paid in agreed
-        # "It can be cancelled" is said of the only one there is, a refund of what was paid.
-        if not any((of >= on if of else len(agreed) == 1) and (paid or not b) for of, b in ends)
-    ]
-    return frozenset().union(*left) if left else None
+                agreed.append(_Agreed(own or (every if of_all else on), _kind(part)))
+    left = [a.on for a in agreed if not any(_is_ended(a, e, len(agreed)) for e in ends)]
+    return frozenset().union(*left) & every if left else None
+
+
+class _Agreed(NamedTuple):
+    """A commitment, or what a way out ends: the options and other costs that it is said of, none
+    when it names none, and "contract", "debt", "payment" or "deposit"; "other" for a way out that
+    is not known to be for anything agreed in another clause."""
+
+    on: frozenset[int]
+    kind: str
+
+
+def _way_out(clause: str) -> str:
+    """What the clause says is given back in full, or ends free of charge."""
+
+    back = _PAID_BACK.search(clause)
+    if not back and not _ENDS_FREE.search(clause):
+        return ""
+    rest = _WAY_OUT.sub(" ", _PAID_BACK.sub(" ", clause))
+    if leftover(re.sub(r"§\d+", " ", rest), _OF_IT):
+        return "other"
+    return "contract" if not back else "deposit" if _DEPOSIT.search(clause) else "payment"
+
+
+def _beside_the_way_out(clause: str, named: int) -> str:
+    """What the clause says is agreed, beside what it says is given back or ends: "we signed the
+    contract for §0 with a fully refundable deposit"."""
+
+    if _PAID_BACK.search(clause):
+        return _ONLY_PAID.sub(" ", _PAID_BACK.sub(" ", clause))
+    rest = _WAY_OUT.sub(" ", clause)
+    # A contract that the clause names is the one that ends; a debt is not, or that of another.
+    return rest if _kind(rest) != "contract" or (named > 1 and _BINDS.search(rest)) else ""
+
+
+def _is_ended(agreed: _Agreed, end: _Agreed, commitments: int) -> bool:
+    """Whether a way out is known to be for this commitment: a cancellation for a contract, a
+    refund for what was paid. One that names something ends nothing that names nothing, and one
+    that names nothing is for the only commitment there is."""
+
+    if agreed.kind != end.kind and (agreed.kind, end.kind) != ("deposit", "payment"):
+        return False
+    return bool(agreed.on) and end.on >= agreed.on if end.on else commitments == 1
+
+
+def _kind(part: str) -> str:
+    if _OWES.search(part):
+        return "debt"
+    if not _is_paid(part):
+        return "contract"
+    return "deposit" if _DEPOSIT.search(part) else "payment"
 
 
 def _said_of(sentence: str) -> frozenset[int]:
