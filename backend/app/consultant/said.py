@@ -331,13 +331,20 @@ def about(text: str, names: list[str], figures: Iterable[str]) -> Told:
 # something is done to both of them, whoever asks for it ("the ministry told us to carry out both").
 _THEM_ALL = (
     r"(?:both(?! (?:\w+ and|prices?|quotes?|costs?|totals?|figures?)\b)|"
-    r"the (?:two|three|four|other)|all (?:two|three|four|of (?:them|these|those))|كلاهما|كليهما|"
-    r"كلتاهما|كلتيهما|الاثن\w+|كلها|جميعها|احدهما|احداهما|الاخر\w?)(?!\w)"
+    r"the (?:two|three|four|other)|all (?:two|three|four|of (?:them|these|those))|"
+    r"[بلو]?(?:كلاهما|كليهما|كلتاهما|كلتيهما|الاثن\w+)|للاثن\w+|كلها|جميعها|احدهما|احداهما|"
+    r"الاخر\w?)(?!\w)"
 )
-# "Skipping one is not an option", "they only make sense together".
+# "Skipping one is not an option", "they only make sense together", "one and not the other", "the
+# law wants to see both completed".
+_FINISHED = (
+    r"(?:completed|finished|delivered|implemented|executed|funded|built|done|carried out|in place)"
+)
 _WHOLE = (
     r"\b(?:leaving|dropping|skipping|omitting|cutting) (?:out )?(?:one|either|any)\b|"
-    r"\b(?:they|these|those) (?:\w+ ){0,3}?only (?:\w+ ){0,3}?together\b"
+    r"\b(?:they|these|those) (?:\w+ ){0,3}?only (?:\w+ ){0,3}?together\b|"
+    r"\bone (?:and|but) not the other\b|"
+    rf"\b(?:see|have|get|want) {_THEM_ALL} {_FINISHED}\b"
 )
 _BINDS = re.compile(
     rf"\b(?:must|shall|needs?|ha(?:ve|s) to|{NEEDED}|cannot|can't|only if|expect\w*|wants?|"
@@ -368,7 +375,8 @@ _DONE_TO = re.compile(
     rf" {_THEM_ALL}"
 )
 _EACH_MEETS = re.compile(
-    rf"\b{_WEIGH} (?:(?!to\b)\w+ ){{0,3}}?{_THEM_ALL}|\b(?:about|tell|told|inform) {_THEM_ALL}"
+    rf"\b{_WEIGH} (?:(?!to\b)\w+ ){{0,3}}?{_THEM_ALL}(?! {_FINISHED}\b)"
+    rf"|\b(?:about|tell|told|inform) {_THEM_ALL}"
     r"|\b(?:quotes?|prices?|figures?|offers?|details|views?)"
     rf" (?:\w+ )?(?:for|on|of) {_THEM_ALL}|\b(?:than|whether|skip|drop) {_THEM_ALL}"
     rf"|^if (?!.*\bnot\b)|\b(?:can|could) (?:\w+ ){{1,4}}?without {_THEM_ALL}"
@@ -380,7 +388,7 @@ _EACH_MEETS = re.compile(
 )
 _NOT_ALL = re.compile(
     r"\b(?:cannot|can't|not|never|neither|no need|unable|won't|don't|nobody|no one)\b"
-    r"(?! (?:\w+ ){0,3}?(?:without|unless|until|drop|skip|omit|leave|cut|one or))"
+    r"(?! (?:\w+ ){0,3}?(?:without|unless|until|drop|skip|omit|leave|cut|one (?:or|and)))"
     rf"(?: \w+){{1,5}}? {_THEM_ALL}"
     rf"|(?<!\w)(?:لا|لن|ليس\w*)(?: \w+){{1,4}}? {_THEM_ALL}(?! (?:بدون|دون))"
 )

@@ -103,6 +103,9 @@ JOINT = [
      "Head office told us to deliver both this year.", "We signed up for both.",
      "There is no choice between them: both go in.", "We owe the city both of them.",
      "The bank finances both.", "طلبت الإدارة تنفيذ كليهما.",
+        "We can't have one and not the other.",
+        "The law wants to see both completed.",
+        "نحن ملتزمون بالاثنين.",
      "لا بد من تنفيذ كليهما.", "لا يمكن أن يعمل أحدهما بدون الآخر."],
 )  # fmt: skip
 def test_named_options_that_are_all_to_be_done(said: str, field: str, origin: str) -> None:
