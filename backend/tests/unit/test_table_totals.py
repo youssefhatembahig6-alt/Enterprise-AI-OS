@@ -48,15 +48,19 @@ def costs(*cells: str, header: str = "Cost", above: Rows = ()) -> list[Sequence[
     return [*above, ["Item", header], *([f"Part {n}", c] for n, c in enumerate(cells))]
 
 
-def test_a_row_with_the_amount_of_the_rows_above_it_is_named(monkeypatch: Patch) -> None:
-    """A total by a name that no rule knows cannot be told from a coincidence."""
+def test_a_row_with_the_amount_of_the_rows_above_it(monkeypatch: Patch) -> None:
+    """A total in another language is left out, an item is counted and named, and no single
+    sum is given for a row that can be either. See also ``test_table_total_roles``."""
 
-    note = "The row “Zwischensumme” was counted, and has the same amount as the rows above it"
     rows = [["Item", "Cost"], ["Pen", "10"], ["Book", "5"], ["Zwischensumme", "15"], ["Desk", "20"]]
-    assert "adds up to 50 (all 4 rows)" in text(total(monkeypatch, rows))
-    assert note in text(total(monkeypatch, rows))
+    assert "adds up to 35 (all 3 rows)" in text(total(monkeypatch, rows))
+    rows[3][0] = "Chair"
+    said = text(total(monkeypatch, rows))
+    assert "adds up to 50 (all 4 rows)" in said and "“Chair” is counted as an item" in said
+    rows[3][0] = "Stationery"
+    assert "no single total" in text(total(monkeypatch, rows))
     for other in ([*rows[:3], ["Chair", "16"]], [*rows[:2], ["Chair", "10"]]):
-        assert "was counted" not in text(total(monkeypatch, other))
+        assert "is counted as an item" not in text(total(monkeypatch, other))
 
 
 def test_a_group_that_comes_back_in_another_part_of_the_table(monkeypatch: Patch) -> None:

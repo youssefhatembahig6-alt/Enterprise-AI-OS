@@ -57,6 +57,10 @@ class Table:
     never: tuple[str, ...] = ()
 
 
+def closed_by(label: str, amount: str = "15") -> Rows:
+    return [["Item", "Cost (USD)"], ["Pen", "10"], ["Book", "5"], [label, amount], ["Router", "20"]]
+
+
 TABLES = [
     Table(
         "subtotal-in-the-second-column",
@@ -120,6 +124,33 @@ TABLES = [
         "adds up to USD 900 (all 2 rows)",
         ("own total row says USD",),
     ),
+    *(
+        Table(f"a-total-called-{name}", closed_by(label), "adds up to USD 35 (all 3 rows)", ("50",))
+        for name, label in {
+            "sum-of-costs": "Sum of costs",
+            "hr-aggregate": "HR aggregate",
+            "sum-of-above": "Sum of above",
+            "all-items-combined": "All items combined",
+            "combined-cost": "Combined cost",
+            "sum-usd": "Sum (USD)",
+            "in-arabic": "حاصل الجمع",
+        }.items()
+    ),
+    Table(
+        "an-item-that-equals-the-rows-above",
+        closed_by("Chair"),
+        "adds up to USD 50 (all 4 rows)",
+        ("35", "If it is"),
+    ),
+    Table(
+        "a-total-or-an-item",
+        closed_by("Combined printer"),
+        "has no single total I can be sure of: the row “Combined printer” has the amount of other"
+        " rows together, and the file does not say whether it is a total of them. If it is a"
+        " total, the column adds up to USD 35 (3 rows). If it is an item of its own, it adds up"
+        " to USD 50 (all 4 rows).",
+    ),
+    Table("a-named-total-that-fits-nothing", closed_by("Sum of costs", "16")),
     Table("two-numbers-in-a-cell", [["Item", "Cost"], ["Roof", "1 2"], ["Walls", "5"]]),
     Table(
         "a-total-that-fits-nothing",
@@ -155,6 +186,36 @@ def test_an_uploaded_table_is_added_up_once(
     opened(client, token, stream)
     again = replay(client, token, str(stream.run_id))
     assert (said(again), quotes(again)) == (said(stream), quotes(stream))
+
+
+@pytest.mark.parametrize("kind", ["csv", "xlsx"])
+@pytest.mark.parametrize(
+    ("label", "words"),
+    [
+        ("حاصل الجمع", ("35",)),
+        ("جمع النفايات", ("إجمالي واحد مؤكد", "إن كان إجماليًا", "35", "وإن كان بندًا مستقلًا", "50")),
+    ],
+)
+def test_an_arabic_question_about_a_row_that_may_be_a_total(
+    seeded: Seeded, documents_db: DbHarness, use: Use, label: str, words: tuple[str, ...], kind: str
+) -> None:
+    client = seeded[0]
+    seed(client, documents_db, {"spend": table_file(Table("", closed_by(label)), kind)})
+    asked = "ما إجمالي التكلفة في ملف Quillfeather spend؟"
+    english = "What is the total cost in the Quillfeather spend file?"
+    offline = use(Offline(Reader(), {asked: english}, DOCUMENTS))
+    token = login(client, documents_db, FINANCE)
+    stream = ask(client, token, asked)
+    assert stream.done["outcome"] == "published", stream.done
+    arabic = in_arabic(stream)
+    places = [arabic.find(w) for w in words]
+    assert -1 not in places and places == sorted(places), arabic
+    if len(words) == 1:
+        assert "50" not in arabic
+    assert offline.count("answer") == 0
+    opened(client, token, stream)
+    again = replay(client, token, str(stream.run_id))
+    assert (said(again), in_arabic(again)) == (said(stream), arabic)
 
 
 # -- Arabic rules ------------------------------------------------------------------------------
