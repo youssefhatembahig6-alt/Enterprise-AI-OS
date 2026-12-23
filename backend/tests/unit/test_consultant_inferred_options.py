@@ -38,7 +38,8 @@ def asks(draft: Draft, brief: dict[str, Any]) -> None:
     assert draft.options == [] and draft.decision.preferred is None, costs(draft)
     assert not worked_out(draft) & {"remaining_budget", "savings", "what_if"}
     lead = brief["recommendation"]["text"]
-    assert "not clear" in lead or "needed together" in lead or "do not match" in lead, lead
+    said = ("not clear", "needed together", "do not match", "leaves open whether you need only one")
+    assert any(s in lead for s in said), lead
     assert brief["missing"]
 
 
@@ -178,9 +179,11 @@ def test_the_plans_of_a_document_are_no_choice_either() -> None:
 def test_a_document_that_compares_options_is_a_choice() -> None:
     """Its table calls them options, alternatives or scenarios."""
 
-    for said in ("", "Both plans have strong supporters.", "The board meets on Monday."):
+    supported = "Both plans have strong supporters."  # asked about, until only one is needed
+    for said in ("", "We compared both plans.", "The board meets on Monday.",
+                 f"{supported} We need only one of them."):  # fmt: skip
         prefers(weigh(f"{FUND} {said}", *PLANS_ONLY)[1], "Drainage plan", "390,000")
-    for said in (*REPRODUCED, "We need both plans."):
+    for said in (*REPRODUCED, "We need both plans.", supported):
         assert weigh(f"{FUND} {said}", *PLANS_ONLY)[1].options == []
 
 
@@ -389,9 +392,15 @@ FORM: dict[str, Any] = {"alternatives": ["Safety plan", "Drainage plan"]}
 
 @FORECAST
 def test_named_alternatives_need_no_permission(rows: Any) -> None:
-    for said in ("", " Both plans have strong supporters.", " The board meets on Monday."):
+    for said in ("", " We compared both plans.", " The board meets on Monday."):
         prefers(weigh(OR + said, *rows)[1], "rainage plan", "390,000")
         prefers(weigh("What should we do?" + COSTS + said, *rows, **FORM)[1], "rainage", "390,000")
+    # Nothing is known of what this says of both, so it is asked about, and the answer settles it.
+    said = " Both plans have strong supporters."
+    for text, form in ((OR, {}), ("What should we do?" + COSTS, FORM)):
+        asks(*weigh(text + said, *rows, **form)[1:])
+        only_one = weigh(f"{text}{said} We need only one of them.", *rows, **form)[1]
+        prefers(only_one, "rainage", "390,000")
 
 
 @FORECAST

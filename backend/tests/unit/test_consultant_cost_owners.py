@@ -657,19 +657,18 @@ CHOOSING = [
     "The two plans replace each other.",
 ]
 # These describe the plans, or weigh them, and do not say that one may be taken without the other.
-# When only the names of the costs show the options, that is asked about; named options stay.
+# When only the names of the costs show the options, that is asked about. Named options stay beside
+# those that are known to leave the choice open.
 WEIGHED = [
     "We need to compare the two plans.",
     "The board requires the two plans for review.",
     "We need the two plans compared.",
     "We must decide on the two plans by Friday.",
-    "Each plan is a complete solution.",
     "Each plan is optional.",
     "Neither plan is mandatory.",
     "Each plan must be reviewed by the board.",
     "Each plan is required to pass a safety review.",
     "The two plans are being evaluated.",
-    "The two plans were costed by the same contractor.",
     "Do we need both plans?",
     "Does the project require the two plans?",
     "Each can be done without the other.",
@@ -679,29 +678,36 @@ WEIGHED = [
     "The board wants to see both plans before deciding.",
     "The company requires a comparison of the two plans.",
     "Both plans meet the requirements.",
-    "Both plans look promising.",
-    "The contractor prepared both plans.",
-    "We received both plans on Monday.",
     "Each plan would take three months.",
-    "The team is happy with both plans.",
     "It would be wasteful to do both plans.",
     "The safety plan can be done without the drainage plan.",
     "The safety plan does not depend on the drainage plan.",
     "Funding both plans is out of the question.",
-    "Both plans have strong supporters.",
     "The safety plan is faster than the drainage plan.",
     "The two plans do the same job.",
-    "The two plans overlap.",
     "Nobody wants both plans.",
     "We could live without both plans.",
-    "We asked for clarification on both plans.",
-    "My colleagues disagree about the two plans.",
     "The difference between the two plans is small.",
     "Both plans remain valid until July.",
     "Both plans would last ten years.",
     "The safety plan is the older of the two plans.",
-    "The safety plan is popular with staff, while the drainage plan is popular with customers.",
     "The two plans are not linked.",
+    "The two plans give the same result.",
+]
+# Nor do these, and nothing says that they leave one of two named options free, so they are asked
+# about beside named options too (review 8). An answer to that question settles it.
+REMARKS = [
+    "Each plan is a complete solution.",
+    "The two plans were costed by the same contractor.",
+    "Both plans look promising.",
+    "The contractor prepared both plans.",
+    "We received both plans on Monday.",
+    "The team is happy with both plans.",
+    "Both plans have strong supporters.",
+    "The two plans overlap.",
+    "We asked for clarification on both plans.",
+    "My colleagues disagree about the two plans.",
+    "The safety plan is popular with staff, while the drainage plan is popular with customers.",
     "The two plans arrived last week.",
     "Both plans are a good fit.",
     "Both plans are in the annex.",
@@ -710,7 +716,6 @@ WEIGHED = [
     "We have some remarks on both plans.",
     "The two plans are the result of a study.",
     "Both plans are within our skills.",
-    "The two plans give the same result.",
 ]
 
 
@@ -720,16 +725,22 @@ def test_what_is_only_weighed_stays_a_choice(said: str) -> None:
     prefers(draft, "Drainage plan", "390,000")
 
 
-@pytest.mark.parametrize("said", WEIGHED)
+@pytest.mark.parametrize("said", [*WEIGHED, *REMARKS])
 def test_what_is_only_weighed_does_not_make_a_choice(said: str) -> None:
     _, draft, brief = weigh(ASK + said + COSTS)
     assert draft.options == [] and draft.decision.preferred is None, costs(draft)
     assert not worked_out(draft) & {"remaining_budget", "savings", "what_if"}
     assert "whether they are alternatives" in brief["recommendation"]["text"]
     # The same words beside named options, or beside options that the form names.
-    prefers(weigh(OR + said + COSTS)[1], "rainage plan", "390,000")
     form: dict[str, Any] = {"alternatives": ["Safety plan", "Drainage plan"]}
-    prefers(weigh(f"What should we do?{COSTS} {said}", **form)[1], "rainage plan", "390,000")
+    for question, extra in ((OR + said + COSTS, {}), (f"What should we do?{COSTS} {said}", form)):
+        named = weigh(question, **extra)[1]
+        if said in WEIGHED:
+            prefers(named, "rainage plan", "390,000")
+            continue
+        assert named.options == [] and named.preferred is None and not worked_out(named)
+        answered = weigh(f"{question} We need only one of them.", **extra)[1]
+        prefers(answered, "rainage plan", "390,000")
 
 
 @pytest.mark.parametrize("said", ["The project requires the two depots together.",
@@ -792,19 +803,23 @@ CHOOSING_AR = [
 ]
 WEIGHED_AR = [
     "نحتاج إلى مقارنة الخطتين.",
-    "كل خطة حل كامل.",
-    "كلاهما مقبول.",
     "هل نحتاج إلى الخطتين؟",
-    "أعد المقاول الخطتين.",
-    "استلمنا الخطتين يوم الاثنين.",
     "تستغرق كل خطة ثلاثة أشهر.",
-    "اطلع المجلس على الخطتين.",
-    "المجلس يريد رؤية الخطتين قبل القرار.",
     "تمويل الخطتين غير وارد.",
     "رتب المستشار الخطتين.",
-    "أريد توصية بشأن الخطتين.",
     "خطة السلامة أكثر أمانًا من خطة الصرف.",
     "خطة السلامة أبسط من خطة الصرف.",
+    "راجع مهندس الخطتين.",
+    "لن ندفع تكلفة الخطتين.",
+]
+REMARKS_AR = [
+    "كل خطة حل كامل.",
+    "كلاهما مقبول.",
+    "أعد المقاول الخطتين.",
+    "استلمنا الخطتين يوم الاثنين.",
+    "اطلع المجلس على الخطتين.",
+    "المجلس يريد رؤية الخطتين قبل القرار.",
+    "أريد توصية بشأن الخطتين.",
     "الموظفون يدعمون الخطتين.",
     "زملائي مختلفون حول الخطتين.",
     "أعد مهندسونا الخطتين.",
@@ -824,8 +839,6 @@ WEIGHED_AR = [
     "الخطتان قابلتان للتنفيذ هذا العام.",
     "المدير متحمس للخطتين.",
     "الخطتان عليهما ملاحظات.",
-    "راجع مهندس الخطتين.",
-    "لن ندفع تكلفة الخطتين.",
 ]
 
 
@@ -849,12 +862,18 @@ def test_an_arabic_choice_stays_one(said: str) -> None:
     prefers(draft, "Drainage plan", "390,000")
 
 
-@pytest.mark.parametrize("said", WEIGHED_AR)
+@pytest.mark.parametrize("said", [*WEIGHED_AR, *REMARKS_AR])
 def test_an_arabic_description_does_not_make_a_choice(said: str) -> None:
     _, draft, brief = weigh(PLAIN, wrote=ASK_AR + said + COSTS_AR)
     assert draft.options == [] and draft.decision.preferred is None, costs(draft)
     assert "بدائل" in brief["ar"]
-    prefers(weigh(OR + COSTS, wrote=OR_AR + said + COSTS_AR)[1], "rainage plan", "390,000")
+    named = weigh(OR + COSTS, wrote=OR_AR + said + COSTS_AR)[1]
+    if said in WEIGHED_AR:
+        prefers(named, "rainage plan", "390,000")
+        return
+    assert named.options == [] and named.preferred is None and not worked_out(named)
+    only_one = f"{OR_AR}{said} نحتاج إلى واحدة منهما فقط.{COSTS_AR}"
+    prefers(weigh(OR + COSTS, wrote=only_one)[1], "rainage plan", "390,000")
 
 
 def test_a_joint_need_that_only_the_translation_has() -> None:

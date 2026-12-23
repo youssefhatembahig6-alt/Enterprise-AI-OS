@@ -713,16 +713,24 @@ def _named_options(frame: Frame) -> list[str]:
     return [] if len(held) >= 2 else names
 
 
-def _bound(frame: Frame, names: list[str]) -> bool:
-    """Whether the employee says that some duty or need holds all of the options, or that one of
-    them has to be done, so that another one cannot take its place."""
+def _in_doubt(frame: Frame, names: list[str]) -> bool:
+    """Whether what the employee says leaves open that one of the options named can be taken
+    without the others: something is said of all of them that is not known to leave the choice as
+    it is (``said.about_named``), or one of them has to be done. A translated question leaves the
+    choice open only when both of its texts do."""
 
     texts = _read_twice(frame, names)
     if any(needed_alone(text, own) for text, own in texts):
         return True
     money = frame.money_assumptions()
-    others = any(not any(_is_about(a, n, money) for n in names) for a in money)
-    return not others and any(said.binds(text, own) for text, own in texts)
+    extras = [a for a in money if not any(_is_about(a, n, money) for n in names)]
+    labels = [[a.label for a in extras], [a.wrote or a.label for a in extras]]
+    plans = any(is_plan(a.own or a.label) for a in extras)
+    figures = [n for a in frame.assumptions for n in (a.label, a.own, a.wrote)]
+    return any(
+        said.about_named(text, own, figures, costs, plans=plans).kind == "other"
+        for (text, own), costs in zip(texts, labels, strict=False)
+    )
 
 
 def _joint(frame: Frame, names: list[str], *, by_name: bool = False) -> list[str]:
@@ -1500,11 +1508,13 @@ def _step_answer(
     calcs: list[calc.Calculation],
     asks_choice: bool,
     joint: list[str],
+    in_doubt: list[str],
 ) -> tuple[Action, tuple[render.Pair, ...], tuple[str, ...]]:
     """What the costs of one step show about it: over the budget, within it, or not known
     because only parts were given or the figures contradict each other. Nothing is preferred,
     since nothing is compared. When a choice was asked for, the costs do not show what its
-    options are, and that is said instead. ``joint``: those said to be needed together."""
+    options are, and that is said instead. ``joint``: those said to be needed together;
+    ``in_doubt``: the options named, of which more than one may be needed."""
 
     results = {c.id: c for c in calcs}
     over = [(p, results[p.reason_calc]) for p in parts if p.feasibility == "infeasible"
@@ -1518,7 +1528,12 @@ def _step_answer(
     if own.clashes:
         open_leads = (*(c.said() for c in own.clashes), render.disputed(None, sure=own.sure()))
     if asks_choice:
-        said = render.needed_together(joint) if len(joint) > 1 else render.not_options(names)
+        if len(joint) > 1:
+            said = render.needed_together(joint)
+        elif in_doubt:
+            said = render.only_one_or_all(names if len(names) > 1 else in_doubt)
+        else:
+            said = render.not_options(names)
         open_leads = (*open_leads, said)
     in_parts = render.parts_of_one(names, len(parts)) if parts else render.step_not_priced()
     leads: tuple[render.Pair, ...]
@@ -1780,13 +1795,14 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
     # -- options, costs and the budget --------------------------------------------------------
     named = _named_options(frame)
     choice_read = Choice(named) if named else _labelled_options(frame)
-    if len(choice_read.names) > 1 and _bound(frame, choice_read.names):
-        choice_read = Choice([], unclear=True)
+    in_doubt: list[str] = []  # options named, of which more than one may be needed
+    if len(choice_read.names) > 1 and _in_doubt(frame, choice_read.names):
+        in_doubt, choice_read = choice_read.names, Choice([], unclear=True)
     names = choice_read.names
     listed_need: list[str] = []
     # Costs that could themselves be the options are not read as coming besides them.
-    in_doubt = choice_read.unclear or (frame.operation == "choice" and frame.money_assumptions())
-    if frame.budgeted and (names or not in_doubt):
+    unnamed = choice_read.unclear or (frame.operation == "choice" and frame.money_assumptions())
+    if frame.budgeted and (names or not unnamed):
         frame, listed_need = _beside(frame, names, estimates or [])
     supplied = _costs(frame)
     besides = [a for a in supplied.own if a.said == "needed"]
@@ -1825,7 +1841,9 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
         explicit = all(
             getattr(c, "explicit", True) for n, cost in more if n in plans for c in cost.claims
         )
-        if _bound(frame, plans) if explicit else _told(frame, plans).kind == "other":
+        if explicit and len(plans) > 1 and _in_doubt(frame, plans):
+            in_doubt, plans = in_doubt or plans, []
+        elif not explicit and _told(frame, plans).kind == "other":
             plans = []
         own_costs = any(a not in besides for a in (*supplied.own, *supplied.doubtful()))
         if not own_costs and (names or len(plans) >= 2):
@@ -2037,6 +2055,8 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
         + " "
         + " ".join(a.label.lower() for a in frame.assumptions)
     )
+    if in_doubt and not options:
+        missing.add("only_one")
     for need in frame.needs:
         if need == "approved budget or constraint":
             if budget is None:
@@ -2044,7 +2064,7 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
         elif need == "cost of each option":
             if not options and own_step.clashes and frame.operation != "choice":
                 continue  # the figure that is right is asked for above
-            if not options and not unsure and not any(p.whole for p in parts):
+            if not options and not (unsure or in_doubt) and not any(p.whole for p in parts):
                 missing.add(
                     "options"
                     if frame.operation == "choice"
@@ -2194,6 +2214,7 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
             calcs,
             frame.operation == "choice" or choice_read.unclear,
             joint,
+            in_doubt,
         )
         if besides and not any(p.whole for p in parts):
             leads = (*leads, render.as_well([a.label for a in besides]))
@@ -2201,6 +2222,8 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
         for rows, sure in ((supplied.other, True), (to_place, False)):
             if labels := list(dict.fromkeys(a.label for a in rows)):
                 leads = (*leads, render.not_about_this(labels, sure=sure))
+    elif in_doubt and not (options or unsure or asks_policy) and status == "conditional":
+        action, leads = "facts_only", (render.only_one_or_all(in_doubt),)
     if preferred is not None:
         preferred.preferred = True
     if missing.en and status == "conditional" and action in ("select", "compare"):

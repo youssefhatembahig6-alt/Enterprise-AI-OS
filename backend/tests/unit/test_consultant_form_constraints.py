@@ -214,7 +214,6 @@ NEUTRAL = [
     "The chosen plan must be reviewed by the insurer.",
     "We can afford only one plan.",
     "We are considering both.",
-    "If both go ahead, we need more people.",
     "يجب الانتهاء قبل يونيو 2027.",
     "يجب أن يوافق مجلس الإدارة على القرار.",
 ]
@@ -248,14 +247,11 @@ def test_a_constraint_about_something_else_keeps_the_choice(limit: str, origin: 
 @pytest.mark.parametrize("origin", EXPLICIT)
 @pytest.mark.parametrize(
     "said",
-    ["Both look good on paper.", "We will compare both before the meeting.",
-     "Both must pass an inspection.", "We cannot do both.", "Staff prefer neither.",
-     "The staff council must be told about both.", "Management would like to do both one day.",
-     "Funding both is out of the question.", "Both carry some risk.", "Both matter to us.",
-     "The mayor visited both.", "The engineer drew both.", "Doing both would be too much.",
-     "The board asked us to look at both.", "كلاهما مناسب للموقع.",
+    ["We will compare both before the meeting.", "Both must pass an inspection.",
+     "We cannot do both.", "Funding both is out of the question.", "The mayor visited both.",
+     "Doing both would be too much.", "The board asked us to look at both.",
      "Neither depends on the other.", "The quotes for both are valid until May.",
-     "Both need approval.", "We do not intend to do both.", "لن ننفذ الاثنين."],
+     "We do not intend to do both.", "لن ننفذ الاثنين."],
 )  # fmt: skip
 def test_a_remark_on_both_options_keeps_the_choice(said: str, origin: str) -> None:
     """Each has to meet it, or it ends in a choice: neither of them binds the employee to both."""
@@ -264,6 +260,30 @@ def test_a_remark_on_both_options_keeps_the_choice(said: str, origin: str) -> No
         assert draft.preferred is not None and "rainage" in draft.preferred
         assert worked_out(draft) == {"remaining_budget", "savings"}
         assert brief["recommendation"]["text"] == ask(origin, TWO)[1]["recommendation"]["text"]
+
+
+@pytest.mark.parametrize("origin", EXPLICIT)
+@pytest.mark.parametrize(
+    "said",
+    ["Both look good on paper.", "Staff prefer neither.",
+     "The staff council must be told about both.", "Management would like to do both one day.",
+     "Both carry some risk.", "Both matter to us.", "The engineer drew both.",
+     "كلاهما مناسب للموقع.", "Both need approval.", "If both go ahead, we need more people."],
+)  # fmt: skip
+def test_a_remark_that_is_not_known_to_leave_the_choice_is_asked_about(
+    said: str, origin: str
+) -> None:
+    """They kept the choice until the eighth review. Nothing here can tell them from "both are
+    under contract", so the employee is asked, and "only one of them" settles it."""
+
+    for draft, brief in (ask(origin, TWO, said), ask(origin, TWO, constraints=[said])):
+        nothing_chosen(draft, brief)
+    if {"neither", "neither.", "must", "If"} & set(said.split()):  # may stand against that too
+        return
+    one = "We need only one of them."
+    for draft, _ in (ask(origin, TWO, f"{said} {one}"), ask(origin, TWO, constraints=[said, one])):
+        assert draft.preferred is not None and "rainage" in draft.preferred
+        assert worked_out(draft) == {"remaining_budget", "savings"}
 
 
 @pytest.mark.parametrize("origin", EXPLICIT)

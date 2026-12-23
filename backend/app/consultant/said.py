@@ -19,10 +19,12 @@ from app.consultant.alternatives import (
     NEEDED_AR,
     STUDY_AR,
     Told,
+    called,
     marked_sentences,
+    the_plans_are_all,
 )
 from app.consultant.intent import main_question
-from app.consultant.words import bare, leftover, plain
+from app.consultant.words import ARABIC, bare, leftover, plain
 
 # -- what is known to add nothing ------------------------------------------------------------------
 
@@ -323,89 +325,470 @@ def about(text: str, names: list[str], figures: Iterable[str]) -> Told:
     return Told("other" if others or chosen else "nothing")
 
 
-# -- what binds options that were named ------------------------------------------------------------
+# -- what is said of all the options that were named -----------------------------------------------
 
-# Options that are named stand beside a remark on both of them ("both look good", "we visited
-# both"), beside what each has to meet ("both must comply with the code") and beside what ends in a
-# choice ("we cannot do both"). They do not beside a duty or a need that holds all of them, or when
-# something is done to both of them, whoever asks for it ("the ministry told us to carry out both").
-_THEM_ALL = (
-    r"(?:both(?! (?:\w+ and|prices?|quotes?|costs?|totals?|figures?)\b)|"
-    r"the (?:two|three|four|other)|all (?:two|three|four|of (?:them|these|those))|"
-    r"[بلو]?(?:كلاهما|كليهما|كلتاهما|كلتيهما|الاثن\w+)|للاثن\w+|كلها|جميعها|احدهما|احداهما|"
-    r"الاخر\w?)(?!\w)"
+# Options that are named compete until something is said of them together that may mean they do not:
+# "both are under contract", "we owe the price of the two", "neither can be cancelled". There is
+# always another way to say so, so no duty is looked for here. What is looked for is whether a
+# sentence speaks of the options as a group, which only a few small words can do, and whether it is
+# one of the few remarks that are known to leave the choice open. All others are asked about.
+_AUX = (
+    r"(?:are|is|was|were|be|been|have|has|had|will|would|must|should|shall|can|cannot|could|may|"
+    r"might|needs?|do|does|did|\w+n't)"
 )
-# "Skipping one is not an option", "they only make sense together", "one and not the other", "the
-# law wants to see both completed".
-_FINISHED = (
-    r"(?:completed|finished|delivered|implemented|executed|funded|built|done|carried out|in place)"
+_GROUP = re.compile(
+    # What only looks like it: "neither noise nor dust", "each month", "the cheaper one".
+    r"\beither (?:way|case|event)\b|\beither (?!one\b|of\b|options?\b)\w+(?: \w+)? or\b"
+    rf"|\bneither (?!one\b|of\b|options?\b|{_AUX}\b)\w+(?: \w+)? nor\b"
+    rf"|\bboth (?:(?:the|our|an?) (?:(?!{_AUX}\b)[a-z]+ ){{1,3}}|(?!(?:options?|of|{_AUX}|"
+    r"(?!speed)\w+ed)\b)"
+    r"[a-z]+ )and (?:(?:the|our|an?) )?[a-z]+|\b(?:each|these) (?:day|week|month|quarter|year|"
+    r"time)s?\b|\bthose who\b"
+    r"|\b(?:the|an?|this|that|which\w*|no|any)(?: (?!other\b)\w+)? one\b(?! (?:and|or|but) "
+    r"(?:not )?the other)"
+    r"|(?:in|under) (?:both|any|each|every|all) (?:cases?|events?|scenarios?)\b"
+    r"|(?:يوم |مساء |صباح )الاثنين|(?<!\w)الاثنين (?:القادم|المقبل|الماضي|الموافق)"
+    r"|(?<!\w)(?:مهما|درهما)(?!\w)"
+    r"|(?P<all>\b(?:both|either|neither|each|none|them|they|these|those|everything|all of it|"
+    r"it all)\b|\b(?:the|these|those) (?:(?:whole|full|entire) )?(?:two|three|four|five|(?:pair|"
+    r"lot|"
+    r"set|package|bundle)(?! of (?!them|these|those|both)))\b|\ba (?:package|bundle|pair)\b(?! of)"
+    r"|\b(?:the )?(?:first|former) (?:and|or) (?:the )?(?:second|latter)\b"
+    # What was agreed for the options: "the contracts are signed", "we paid two deposits".
+    r"|\b(?:contracts|agreements|orders|purchases|deposits|invoices|commitments|deals|leases)\b"
+    r"|\b(?:are|is|be|been|come|comes|go|goes|sold) (?:\w+ )?(?:together|jointly)\b"
+    r"|(?:'s|\b(?:is|are|was|were|been)) all\b"
+    r"|\bno (?:(?:other|real) )?(?:choice|alternative)(?= (?:but|to|than|here|left)\b|[.,;!]|$)"
+    rf"|\b(?:every|all)(?= (?:one|of|two|three|four|five|options?|these|those|{_AUX})\b|"
+    r"[.,;:!?)]|$)"
+    r"|\bthe others?(?! (?!one\b|options?\b|later\b|next\b|too\b|in\b|on\b|at\b|by\b|after\b|"
+    rf"follows?\b|comes?\b|{_AUX}\b)\w)"
+    r"|(?:^|\b(?:the|our|these|those|two|three|four|other|of|for|their|and|such|no) )options\b"
+    rf"|\bone(?: option)?(?: (?:alone|only|by itself|on its own))?(?= {_AUX}\b|[.,;:!?)]|$)"
+    r"|\bone (?:(?:and|or|but) (?:not )?the other|after)\b|\beach other\b"
+    r"|(?<!\w)(?:و|ف|ب|ل|ك)?(?:كلا|كلتا|هاتان|هاتين|هذان|هذين|كلها|جميعها|كل منها|كل شيء|"
+    r"(?:ال|لل)?اثن(?:ان|ين|تان|تين)|ال\w{3,}ت(?:ان|ين)|\w*هما|الكل|"
+    # "العقدين" (the two contracts), and not "الموظفين" (the staff) or "القوانين" (the laws)
+    r"ال[^\Wمتا][^\Wا](?:(?!ا)\w){1,4}ين|ال\w{3,}ان \w+ان|"  # noqa: RUF001
+    r"(?:ال)?(?:عقود|طلبيات|فواتير|دفعات|التزامات|اتفاقيات|اتفاقات|مشتريات))(?!\w)"
+    r"|^(?:و|ف)?(?:هي|انها)(?!\w)|^(?:(?!ال\w+(?:ه|ات)(?!\w))\w+ )*(?:علي|من|ل|ب|في|الي)ها(?!\w)"  # noqa: RUF001
+    r"|(?<!ال)(?<!\w)(?:و|ب|ل)?الاخري?(?!\w)"
+    r"|(?<!\w)واحده?(?: \w+)? (?:لا|لن|ليس\w*)(?!\w)|(?<!\w)(?:لا|لن) [يت]كفي "
+    r"(?:\w+ )?واحد\w?(?!\w))"
 )
-_WHOLE = (
-    r"\b(?:leaving|dropping|skipping|omitting|cutting) (?:out )?(?:one|either|any)\b|"
-    r"\b(?:they|these|those) (?:\w+ ){0,3}?only (?:\w+ ){0,3}?together\b|"
-    r"\bone (?:and|but) not the other\b|"
-    rf"\b(?:see|have|get|want) {_THEM_ALL} {_FINISHED}\b"
+_OF_KIND = re.compile(r"(?<!\w)ال(?!اثن)\w+ الاخري?(?!\w)")  # "the other departments"
+# "Whichever of them we choose": which one it is, and not all of them.
+_WHICH_IT_IS = re.compile(
+    r"\b(?:whichever|whatever|(?:regardless of|no matter|irrespective of) (?:which|what|the))\b"
+    r"(?: (?:one|option|options))?(?: of (?:them|these|those|both|the (?:two|three|four|options)))?"
+    r"(?: (?!(?:both|all|they|them|each|these|those|neither|either)\b)[^\s,;.]+){0,6}"
+    r"|(?<!\w)(?:ايا كان\w*|اي كان\w*|مهما كان\w*)(?: \w+){0,2}"
 )
-_BINDS = re.compile(
-    rf"\b(?:must|shall|needs?|ha(?:ve|s) to|{NEEDED}|cannot|can't|only if|expect\w*|wants?|"
-    r"insist\w*|demand\w*|commit\w*|promised?|oblig\w*|bound|agreed|going to|happening|"
-    rf"breach\w*|violat\w*|not)\b|\b(?:without|unless|until) (?:\w+ ){{0,3}}?{_THEM_ALL}"
-    rf"|(?<!\w)(?:يجب|علينا|لا بد|[نيت]حتاج|[يت]لزم|{NEEDED_AR}|بدون|دون|ملتزم\w*|تعهد\w*|لا|لن|"
-    r"سوف|س[نيت]\w+)(?!\w)"
+_TOGETHER = "both options"  # what stands for two or more names that are joined
+_REF = (
+    r"(?:both|all|each|either|neither|these|those|they|them|the two|the three)(?: one)?"
+    rf"(?: (?:of )?(?:them|these|those|the))?(?: (?:two|three|four))?(?: (?:{_N}|bids?|quotes?))?"
+    r"|(?:the|our) options"
 )
-_WEIGH = (
-    r"(?:compar|consider|review|evaluat|assess|weigh|stud|discuss|analy|look|see|pric|cost|ask|check|"
-    r"quot|visit|inspect|present|read|talk|hear|decid|choos|rank)\w*"
+_REF_AR = (
+    r"both options|(?:(?:كلا|كلتا) )?(?:ال|لل)?اثن(?:ان|ين|تان|تين)|(?!و)\w*هما|كلها|جميعها|"
+    r"(?:كل|اي) منه\w+"
 )
-# What is done to both of them holds them together, unless they are only looked at, talked about or
-# liked, or it is only possible. What they are or have themselves ("both carry some risk") does not.
-_VIEWED = (
-    rf"(?:{_WEIGH}|(?:lik|lov|valu|prefer|support|back|favou?r|prais|critici|propos|suggest|"
-    r"recommend|describ|mention|design|dr[ae]w|wrote|written|writ|saw|seen|met|knew|know|tell|told|"
-    r"inform|about|objection|objects?|opposed|agrees?)\w*)"
+# Who does it: "our engineers", and not "the city signed".
+_BY = (
+    r"(?:we|i|they|management|(?:the|our|an?|two|some|its)(?: (?!(?:and|or|but|the|which|that|"
+    r"who)\b|"
+    r"(?!asked)\w+ed\b)\w+){1,4}?)"
 )
-_DONE_TO = re.compile(
-    r"^(?!.*\b(?:can|could|able|may|might|would|if|whether|how|cost|time)\b)"
-    rf"(?!.*\b{_VIEWED} (?:(?!to (?!both|all|the)|we\b)\w+ ){{0,3}}?{_THEM_ALL})"
-    r"(?:.*[^\W_] )?(?!(?:and|but|that|as|since|because|while|although|are|were|is|was|have|has|"
-    r"had|they|we|these|those|which|neither) )[a-z]+ (?!the other)"
-    rf"{_THEM_ALL}(?! (?!this\b)\w+(?:s|ed)\b)"
-    rf"|(?:^|[,:;] ?|\band ){_THEM_ALL} (?:go|happen|proceed|start|begin|follow|continue)\b"
-    r"|(?<=\w )(?:ب|ل|وب|ول)?(?:تنفيذ|انجاز|بناء|تمويل|اكمال|استكمال|شراء|اتمام|تسليم|اقامه|انشاء)"
-    rf" {_THEM_ALL}"
+# Words that begin something new about the options: the rest of a remark that is known holds none.
+# (May is a month after these.)
+_MONTH = "".join(rf"(?<!\b{w} )" for w in ("in", "by", "until", "before", "last", "next", "since"))
+_ON = (
+    r"(?:(?!\b(?:both|all|each|either|neither|they|them|we|and|but|so|"
+    rf"{_AUX.replace('may|', f'{_MONTH}may|')})\b)[^,;:()§])"
 )
-_EACH_MEETS = re.compile(
-    rf"\b{_WEIGH} (?:(?!to\b)\w+ ){{0,3}}?{_THEM_ALL}(?! {_FINISHED}\b)"
-    rf"|\b(?:about|tell|told|inform) {_THEM_ALL}"
-    r"|\b(?:quotes?|prices?|figures?|offers?|details|views?)"
-    rf" (?:\w+ )?(?:for|on|of) {_THEM_ALL}|\b(?:than|whether|skip|drop) {_THEM_ALL}"
-    rf"|^if (?!.*\bnot\b)|\b(?:can|could) (?:\w+ ){{1,4}}?without {_THEM_ALL}"
-    rf"|(?<!\w)(?:{STUDY_AR})\w* (?:\w+ )?{_THEM_ALL}"
-    rf"|\b{_THEM_ALL}(?: \w+){{0,2}} (?:(?:(?:must|shall|ha(?:ve|s) to|needs? to|are {NEEDED} to)"
-    rf" )?(?:be )?(?:{_WEIGH}|have(?! to)|(?:comply|meet|pass|satisf|respect|follow|observe|get|"
-    r"obtain|show|fit|stay|approv|certif|licen|insur|regist|sign|test|audit)\w*)|needs? (?:an?|the|"
-    r"some|more|approval|permission|time|\d+)|(?:do|does|did|are|is|were|was|has|have) not)\b"
+_WHEN = (
+    r"(?: (?:carefully|closely|thoroughly|in detail|again|already|now|first|briefly|recently|"
+    r"yesterday|today|side by side|with each other))*"
+    rf"(?: (?:last|this|next|in|on|by|with|for|against|before|at|during|from|using) {_ON}+)?"
 )
-_NOT_ALL = re.compile(
-    r"\b(?:cannot|can't|not|never|neither|no need|unable|won't|don't|nobody|no one)\b"
-    r"(?! (?:\w+ ){0,3}?(?:without|unless|until|drop|skip|omit|leave|cut|one (?:or|and)))"
-    rf"(?: \w+){{1,5}}? {_THEM_ALL}"
-    rf"|(?<!\w)(?:لا|لن|ليس\w*)(?: \w+){{1,4}}? {_THEM_ALL}(?! (?:بدون|دون))"
+_LOOK = (
+    r"(?:compar(?:e|es|ed|ing)|review(?:s|ed|ing)?|evaluat(?:e|es|ed|ing)|assess(?:es|ed|ing)?|"
+    r"consider(?:s|ed|ing)?|stud(?:y|ies|ied|ying)|discuss(?:es|ed|ing)?|inspect(?:s|ed|ing)?|"
+    r"visit(?:s|ed|ing)?|examin(?:e|es|ed|ing)|rank(?:s|ed|ing)?|analy[sz](?:e|es|ed|ing)|"
+    r"see|seeing|look(?:s|ed|ing)? at|weigh(?:s|ed|ing)?(?: up)?|decide (?:on|about|between))"
 )
-
-
-def binds(text: str, names: list[str]) -> bool:
-    """Whether the text says that a duty or a need holds all of the options named, so that taking
-    one of them may not be open."""
-
-    group = re.compile(rf"(?<!\w){_THEM_ALL}|{_WHOLE}")
-    return any(
-        group.search(s)
-        and (_BINDS.search(s) or _DONE_TO.search(s) or re.search(_WHOLE, s))
-        and not (re.search(r"[?؟]", s) or whichever(s) or _stated(s) or _held(s))
-        and not (_EACH_MEETS.search(s) or _NOT_ALL.search(s))
-        for s in marked_sentences(text, names)
+_LOOKING = (
+    r"comparisons?|reviews?|evaluations?|assessments?|inspections?|discussions?|analys[ie]s|"
+    r"audits?|"
+    r"stud(?:y|ies)|information"
+)
+_AGREED = (
+    r"(?:committed(?: to)?|signed(?: (?:for|up for|a contract for))?|ordered|bought|purchased|"
+    r"booked|"
+    r"contracted(?: for)?|under contract(?: for)?|bound(?: to)?|agreed(?: to)?)"
+)
+_TO_DO = (
+    r"(?:do|doing|fund|funding|financ(?:e|ing)|buy|buying|build|building|choos(?:e|ing)|tak(?:e|"
+    r"ing)|"
+    r"pay for|paying for|hav(?:e|ing)|open|opening|carry(?:ing)? out|implement(?:ing)?)"
+)
+_TOO_MUCH = (
+    r"(?:out of the question|(?:im|not )possible|unaffordable|unnecessary|not necessary|wasteful|"
+    r"pointless|too (?:much|expensive|costly)|not an option|no option)"
+)
+_BINDING = r"(?:mandatory|compulsory|required|needed|necessary|essential|obligatory|binding|urgent)"
+_THE_OTHER = r"(?:the other(?: one| option)?|§\d+)"
+_COUNT = (
+    r"(?:about |around |only |just |roughly |nearly |at least |up to )*(?:\d[\d.,]*|an?|one|two|"
+    r"three|"
+    r"four|five|six|seven|eight|nine|ten|eleven|twelve|half an?)"
+)
+_LASTS = (
+    rf"(?:(?:would|will|should|can|may) )?(?:takes?|lasts?|needs?|requires?|covers?|runs? for) "
+    rf"{_COUNT}(?: (?:more |working |square |cubic )?\w+)?(?: (?:to|each|longer|less|more) ?\w*)?"
+)
+_ONE_OF = r"(?:§\d+|both options|both|each(?: option| one)?|they)"
+_THEIR_PRICE = (
+    r"(?:both|the|these|those|all|each|either|neither|the two|our)(?: of)?(?: the)?"
+    r"(?: (?:total|quoted|listed|stated|given|two|three))*"
+    r" (?:prices?|costs?|quotes?|figures?|totals?|estimates?|amounts?)(?: (?:for|of) both options)?"
+)
+_SETTLED = tuple(
+    re.compile(pattern)
+    for pattern in (
+        # The options are looked at: "we compared both", "the two were reviewed by our engineers".
+        rf"(?:please |let us |let's )?(?:{_BY} )?(?:(?:{_AUX}|to|also|already|now|just|only|"
+        r"still) )*"
+        rf"{_LOOK} (?:the \w+ (?:of|for|between) )?(?:{_REF}|§\d+ (?:or|and|with|against|to|"
+        r"versus) "
+        rf"§\d+){_WHEN}",
+        rf"(?:{_REF}) (?:(?:{_AUX}|being|to|also|already|now|just|only|still) )*(?:\w+ly )?{_LOOK}"
+        rf"(?: by {_ON}+)?{_WHEN}",
+        # Somebody asks for that: "we need the two compared", "the board requires both for review".
+        rf"{_BY} (?:needs?|wants?|requires?|asked for|asks for) (?:(?:an? )?(?:\w+ "
+        rf")?(?:{_LOOKING}) "
+        rf"(?:of|between) (?:{_REF})|(?:{_REF}) (?:(?:to be )?{_LOOK}|for (?:an? |the |their |"
+        r"its )?"
+        rf"(?:{_LOOKING})))",
+        # How long an offer stands.
+        rf"(?:the (?:offers?|quotes?|prices?|bids?) (?:for|of) )?(?:{_REF}) (?:(?:are|is|"
+        r"remains?|stays?|"
+        rf"stand) )+(?:valid|open|unchanged) (?:until|till|for|through) {_ON}+",
+        # What each of them has to meet: "both must comply with the fire code".
+        rf"(?:{_REF}) (?:(?:must|should|shall|will|would|have|has|need|needs|to|also|still|each|"
+        r"all|"
+        r"both|be|are|is|required) )*(?:compl(?:y|ies|iant) with|meets?|satisf(?:y|ies)|"
+        r"pass(?:es)?|"
+        rf"respects?|observes?|conforms? to) (?!(?:in|on|at)\b)(?:{_ON}+|(?:the )?§\d+ "
+        rf"(?:{_LOOKING}|"
+        r"rules?|codes?|standards?|requirements?|tests?|checks?))",
+        # How they compare: "§1 is quicker to build than §0", "§0 takes six months and §1 four".
+        rf"§\d+ (?:(?:is|was|would be|will be|\w+s) )?{_ON}*\bthan (?:§\d+|the other(?: one| "
+        rf"option)?)(?: {_ON}+)?",
+        rf"{_ONE_OF} {_LASTS}(?:(?:,|,? (?:and|but|while|whereas)) §\d+ (?:{_LASTS}|{_COUNT}(?: "
+        r"\w+)?))*",
+        rf"§\d+ (?:is|was|has) the (?:\w+er|\w+est|(?:more|most|less|least) \w+|better|best|worse|"
+        rf"worst)(?: \w+)? of (?:{_REF})",
+        rf"the (?:\w+ )?differences? between (?:{_REF}) (?:is|are|lies) {_ON}+",
+        rf"(?:{_WHO} )?(?:cannot|can not|can't|(?:are|is) not able to|must not|will not) {_DO} "
+        r"more than "
+        rf"one(?: option)?(?: of (?:{_REF}))?",
+        rf"(?:{_WHO} (?:are|is) )?free to (?:drop|skip|omit|leave out) (?:{_REF}|one of "
+        rf"(?:{_REF}))",
+        # That all of them are not needed: "doing both is out of the question", "neither is
+        # mandatory", "neither depends on the other", "they are separate proposals".
+        rf"{_TO_DO} (?:{_REF}) (?:is|would be|was) {_TOO_MUCH}",
+        rf"it (?:is|would be) {_TOO_MUCH} to {_TO_DO} (?:{_REF})",
+        rf"{_BY} (?:can|could) (?:live|manage|do) without (?:{_REF})",
+        rf"(?:{_REF}) (?:is|are) (?:needed|required|necessary) only (?:if|when) {_BY} (?:skip|"
+        r"drop|reject|"
+        rf"(?:do not|don't) (?:choose|do|take|build|fund)) {_THE_OTHER}",
+        rf"if {_BY} (?:needed|wanted|had to {_TO_DO}) (?:{_REF}), {_BY} would {_ON}+",
+        rf"(?:nobody|no one|none of us) (?:wants|needs|asked for|asks for) (?:{_REF})",
+        rf"neither(?: one| option)?(?: of them)? is {_BINDING}(?: by {_ON}+)?",
+        rf"(?:{_REF}) (?:are|is) (?:not {_BINDING}|optional|voluntary)",
+        rf"(?:neither(?: one| option)? depends|§\d+ does not depend) on {_THE_OTHER}",
+        rf"(?:each|either|both|they|§\d+)(?: one| option)? can be {_DONE} without {_THE_OTHER}",
+        rf"(?:{_REF}) are (?:not (?:linked|connected|related)|(?:not parts of one \w+)|(?:(?:two|"
+        r"three) "
+        r")?(?:independent|separate|unrelated)(?: options| proposals| projects)?)"
+        r"(?: (?:to|of|from) (?:each other|one another))?",
+        rf"(?:{_REF}) (?:do|does|serve|serves|give|gives) the same (?:job|work|purpose|result|"
+        r"thing)",
+        rf"(?:تنفيذ|تمويل|شراء) (?:{_REF_AR}) (?:غير وارد|مستحيل|غير ممكن)",
+        rf"لن (?:ننفذ|نمول|نشتري|ندفع)(?: تكلفه| ثمن)? (?:{_REF_AR})",
+        # The answer to the question that is asked here: "we have not signed for either".
+        rf"(?:{_BY} )?(?:(?:have|has|did|are|is) not|(?:have|has|did|are|is)n't) (?:(?:yet|"
+        r"already|been) )*"
+        rf"{_AGREED} (?:either|any)(?: (?:one|option))?(?: of (?:{_REF}))?(?: (?:yet|so far))?",
+        rf"(?:neither(?: one| option)?(?: of (?:{_REF}))?|nothing|none of (?:{_REF})) (?:(?:is|"
+        r"has|was|"
+        rf"been|yet) )+{_AGREED}(?: (?:yet|so far))?",
+        r"لم (?:نوقع|نتعاقد|نلتزم|نطلب|ندفع|نشتر)(?: بعد)?(?: علي| ثمن)? ?(?:ب|ل)?اي منه\w+(?: "
+        r"بعد)?",
+        # What the prices are: "both prices include tax", "delivery is not in these prices".
+        r"(?:these|those|they|both) (?:(?:are|were) (?:(?:all|only|just|both|the|our|first|"
+        r"rough|latest|"
+        r"current|final) )*(?:estimates?|quotes?|prices?|figures?|costs?|totals?|amounts?|net|"
+        r"gross|"
+        rf"approximate|rounded|before|after|without)|(?:include|exclude))(?: {_ON}+)?",
+        rf"{_ON}+ (?:is|are) (?:not )?(?:included|covered|contained|reflected) (?:in|by) "
+        rf"{_THEIR_PRICE}",
+        rf"{_THEIR_PRICE} (?:(?:already|also|both|all) )*(?:(?:do not |don't )?(?:include|"
+        r"exclude|cover)"
+        r"|includes|excludes|covers|(?:are|is) (?:not )?(?:estimates?|approximate|rounded|gross|"
+        r"net|"
+        rf"(?:exclusive|inclusive|net) of|before|after))(?: (?:{_ON}+|it|them|these))?",
+        # Where the cost of something else goes: "its cost must be added to either price".
+        r"(?:and |but )?(?:it|this|that|they|(?:its|their|the|this|that) (?:costs?|prices?|"
+        r"fees?)) "
+        rf"(?:(?:{_AUX}|also|not|to|come|comes|charged) )*(?:added to|on top of|extra to) "
+        rf"{_THEIR_PRICE}",
+        r"(?:(?!و|\w*(?:هما|تان|تين)(?!\w))\w+ ){0,5}?السعر(?:ان|ين) (?:لا )?[يت](?:شمل|تضمن|"
+        r"غطي)\w*",
+        # What there is to choose from: "we have two offers: §0 and §1".
+        r"(?:we|they|there|(?:the|our) \w+) (?:(?:have|has|are|is|got|received|only|now) )+"
+        r"(?:two|three|four) (?:(?!signed|ordered)\w+ ){0,2}"
+        r"(?:options|offers|bids|proposals|quotes|alternatives|choices|candidates|suppliers|sites)"
+        rf"(?: (?:to choose from|on the table|for {_ON}+))?(?: ?[:,\u2013\u2014-]? ?both options)?",
+        # A date for the work, whichever it is.
+        rf"everything (?:must|has to|needs to|should) be (?:ready|finished|completed?|done) (?:by|"
+        rf"before|within|no later than) {_ON}+",
+        # The same in Arabic.
+        rf"(?:(?:\w+ ){{0,3}}?(?:س?[اتني]?(?:قارن|فاضل|حتار|درس|راجع|ناقش|قيم|عاين|حلل|بحث|زار|زر)"
+        rf"\w{{0,3}}|(?:{STUDY_AR})\w*)(?: (?!و|\w*اثن)\w+){{0,2}}?(?: بين)? (?:{_REF_AR}))(?: "
+        r"(?:في|من "
+        r"قبل|مع|قبل|بعد|خلال|امس|اليوم|الان|جيدا|بعنايه)(?: (?!و)\w+){0,4})?",
+        r"(?:يجب|ينبغي|لا بد)(?: من)? ان [يت](?:لتزم|ستوفي|توافق|راعي|طابق)\w{0,2} "
+        rf"(?:{_REF_AR}) "
+        r"(?:(?!و)\w+ ?){1,5}",
+        r"§\d+ (?:هو |هي )?ا\w{2,3} (?:\w+ ){0,3}?من §\d+",  # noqa: RUF001
+        r"§\d+ [يت]ستغرق (?:\w+ ){1,4}?و ?§\d+(?: \w+){1,4}",
+        rf"[يت]ستغرق (?:{_REF_AR})(?: (?!و)\w+){{1,4}}",
     )
+)  # fmt: skip
+# Words that a name can hold and that say something of it: "the plans that we signed".
+_SAYS = _words(
+    "signed ordered contract contracts contracted committed owed owe owes paid due needed"
+)
+_JUST_LOOKS = re.compile(rf"(?:{_REF_AR})")  # the group alone is no remark
+# A question, or a request, says nothing itself. What is said beside it does: before a comma, in a
+# clause of its own ("given that both are signed"), or after the options that it names.
+_ASKS_US = re.compile(
+    r"(?:(?:and|but|so|then|or|also|please|kindly|now|hi|hello|و|من فضلك|لو سمحت) ?)*(?:"
+    r"(?P<asks>which|what|how|why|who|when|where|whether|should|shall|do|does|did|is|are|can|could|"
+    r"would|will|may|و?(?:اي\w*|هل|ما|ماذا|كيف|متي|لماذا|من|بم|بماذا))"
+    r"|recommend|advise|suggest|choose|pick|select|decide|tell|show|help|explain|compare|rank|list|"
+    r"summari[sz]e|evaluate|assess|review|calculate|analy[sz]e|outline|describe|"
+    r"give (?:me|us) (?!both|all|them|each)|"
+    r"و?(?:قارن|اشرح|انصح\w*|ساعد\w*|اختر|رتب|حلل|قيم|وضح|اخبر\w*))\b"
+)
+_AND_ASKS = re.compile(r"(?<!\w)و(?=(?:ما|ماذا|كيف|اي\w{0,3}|متي)(?!\w))")
+_FOR_THEM = re.compile(
+    r"\b(?:for|in|at|of|between|among|from|about|to|on) (?:both|either|all|each|every|these|those|"
+    r"them|the (?:two|three|four)|options)\b(?: (?:the|of|two|three|them|these|those|options?))*"
+    r"|(?<!\w)(?:ل|في |من |بين |علي )?(?:كل منهما|ايهما|بينهما|منهما)(?!\w)"
+)
+_WHAT_TO_DO = re.compile(
+    r"\b(?:choose|pick|select|take|do|buy|approve|recommend|prefer|better|best|advise|suggest|go "
+    r"for)"
+    r"\b|(?<!\w)(?:نختار|تنصح\w*|افضل|نفعل|نعتمد|توصي)(?!\w)"
+)
+# What rules out that all of them are done. "We are choosing between them" only asks again.
+_NOT_BOTH = re.compile(
+    r"\b(?:only|just|enough|sufficient|plenty|(?:will|would) (?:do|suffice|work|be)|not|cannot|no|"
+    r"\w+n't|alternatives?|rivals?|competing|exclusive|exclude|replace|either|other)\b"
+    r"|(?<!\w)(?:فقط|[يت]كفي\w*|ميزاني\w+|لا|لن|ليس|بدائل|بديل\w*|متنافس\w*|سوي|الا|غير|"
+    r"احد\w*)(?!\w)"
+)
+
+
+_TAIL = re.compile(
+    r"\w \b(?:now|given|since|because|as|while|when|once|after|with|if|though|although)\b "
+    r"|\w (?:علما|لان|بعد|حيث|بما|طالما|مع) "
+)
+
+
+# What "we need only one of them" does not take back: that they were bought all the same.
+_COMMITS = re.compile(
+    r"\b(?:signed|contracts?|contracted|ordered|orders?|bought|purchased|paid|ow(?:e|ed|es|ing)|"
+    r"due|"
+    r"liable|committed|commitments?|booked|awarded|invoiced|(?:non-|un|ir)?(?:cancel\w*|revoc\w*|"
+    r"refund\w*))\b|(?<!\w)\w{0,3}(?:عقد|عقود|تعاقد|متعاقد|وقعنا|توقيع|دفعنا|مدفوع|اشترينا|شراء|"
+    r"طلبنا|التزام|التزمنا|مستحق|الغاء)\w{0,3}(?!\w)|(?<!\w)(?:موقعان|موقعين|موقعت\w+|"
+    r"وقعت\w*)(?!\w)"
+)
+# "We can afford only one of them" limits the money, and not what is needed.
+_NO_MONEY = re.compile(
+    r"\b(?:afford\w*|budget|money|funds|room|time|space)\b"
+    r"|(?<!\w)(?:\w{0,2}ميزاني\w+|نستطيع|نقدر|يمكننا|تحمل|[يت]كفي)(?!\w)"
+)
+
+
+def _same_script(a: str, b: str) -> bool:
+    return bool(ARABIC.search(a)) == bool(ARABIC.search(b))
+
+
+def _of_all(sentence: str, options: int) -> bool:
+    """Whether a sentence speaks of the options as a group: with one of the words for it, or by
+    the names of two of them."""
+
+    named = {int(n) for n in re.findall(r"§(\d+)", sentence)}
+    if len(named & set(range(options))) > 1:
+        return True
+    rest = _OF_KIND.sub(" ", _WHICH_IT_IS.sub(" ", sentence))
+    return any(m["all"] for m in _GROUP.finditer(rest))
+
+
+def _leaves_it_open(sentence: str) -> bool:
+    """Whether all of a sentence is a remark that is known to say nothing about how many of the
+    options are needed."""
+
+    said = " ".join(_PRICED.sub(" ", sentence).split()).strip(" .!;،,")
+    joined = re.sub(rf"(?:both |all )?{GROUP}", _TOGETHER, said)
+    return any(p.fullmatch(s) for p in _SETTLED for s in {said, joined}) and not (
+        _JUST_LOOKS.fullmatch(said)
+    )
+
+
+def _remarks(sentence: str) -> list[str]:
+    """What a sentence says: all of it, or what it says beside what it asks."""
+
+    whole = _IF_ANY.sub("", sentence)
+    question = bool(re.search(r"[?؟]", whole))
+    first = _ASKS_US.match(whole)
+    if not question and (first is None or first["asks"]):
+        return [sentence]
+    out = []
+    for clause in _CLAUSE.split(_AND_ASKS.sub(", ", _WHICH_OF.sub("which", whole))):
+        part = clause.strip(" .!?؟")
+        asks = _ASKS_US.match(part) or re.search(r"\b(?:which|whether|what)\b", part)
+        if not asks:
+            named = " ".join(_PRICED.sub(" ", part).split())
+            if not re.fullmatch(rf"{_OR}|(?:{_FOR_THEM.pattern}) ?", named):
+                out.append(part)
+            continue
+        # "Should we choose §0 or §1 now both contracts are signed?"
+        end = max((m.end() for m in re.finditer(r"§\d+", part)), default=None)
+        if end is None:
+            start = asks.end()
+            end = max((m.end() for m in _WHAT_TO_DO.finditer(part, start)), default=len(part))
+        out.append(_FOR_THEM.sub(" ", part[end:]))
+    return out
+
+
+_TOO = re.compile(r"\b(?:also|too|as well|already|now|the)\b|(?<!\w)(?:ايضا|كذلك)(?!\w)|[^\w\s§]")
+
+
+def _alike(sentences: list[str]) -> set[str]:
+    """The sentences that say the same of two options, one at a time: "the contract for §0 is
+    signed. The contract for §1 is signed too." """
+
+    same: dict[str, dict[str, str]] = {}
+    for sentence in sentences:
+        if len(names := re.findall(r"§\d+", sentence)) == 1:
+            key = _TOO.sub(" ", sentence.replace(names[0], "§"))
+            same.setdefault(" ".join(key.split()), {})[names[0]] = sentence
+    return {s for rows in same.values() if len(rows) > 1 for s in rows.values()}
+
+
+def of_extras(sentence: str, plans: bool) -> bool:
+    """Whether "both" in a sentence that names nothing is said of the costs besides the options
+    (``beside``). "Both options" are the options, unless other plans have to be paid too."""
+
+    if "§" in sentence or not _COMES_TOO.search(sentence):
+        return False
+    if plans and len(called(sentence)) > 1:
+        return True
+    m = _PLURAL.search(sentence)
+    return m is not None and (plans or not re.match(r" (?:\w+ )?options\b", sentence[m.end() :]))
+
+
+_NEEDS_IT = re.compile(
+    r"\b(?:needs?|requires?)(?= (?:about |around )?¤)|(?<!\w)[نيت](?:حتاج|تطلب)(?= (?:الي )?¤)"
+)
+_APIECE = re.compile(r"[,،;:()]|\b(?:and|but|while|whereas|or)\b|(?<!\w)و(?= ?(?:§|¤))")
+
+
+def _beyond_figures(remark: str, known: frozenset[str]) -> str:
+    """The remark without what only gives the cost of an option: "§0 needs ¤", "¤ for §1"."""
+
+    if "¤" not in remark:
+        return remark
+    clauses = _APIECE.split(_NEEDS_IT.sub(" ", remark))
+    return " , ".join(c for c in clauses if leftover(c, known))
+
+
+def _takes_back(remark: str) -> bool:
+    """Whether a remark on the options may stand against "we need only one of them"."""
+
+    rest = remark.replace("كل منهما", " ")  # "each of them" alone is no duty
+    return bool(_DENIES.search(rest) or _COMMITS.search(remark))
+
+
+def about_named(
+    text: str,
+    names: list[str],
+    figures: Iterable[str],
+    costs: list[str] | None = None,
+    *,
+    plans: bool = False,
+) -> Told:
+    """What the text says of the options named, all of them together. ``figures``: the names of all
+    amounts given; ``costs``: those that are none of the options, which "both" may be said of as
+    well; ``plans``: whether some of them are plans. What is said of such a cost, or of one option,
+    is not read here."""
+
+    first, extras = len(names), costs or []
+    known = _FIGURE | leftover(" ".join(map(plain, (*names, *figures))), _FIGURE | _SAYS)
+    # "The drainage plan now both contracts are signed": a remark that was read into the name.
+    if any((m := _TAIL.search(plain(n))) and _of_all(n[m.end() :], first) for n in names):
+        return Told("other")
+    sentences = [the_plans_are_all(s, names) for s in marked_sentences(text, [*names, *extras])]
+    # "نحتاج إلى خطة السلامة وخطة الصرف" beside options that are named in English. What is needed
+    # whichever option is chosen is none of them.
+    foreign = {
+        s
+        for s in sentences
+        if "§" not in s
+        and len(theirs := called(s)) > 1
+        and not any(_same_script(n, theirs[0]) for n in names)
+    }
+    sentences = [s for s in sentences if not (s in foreign and whichever(s))]
+    alike = _alike([s for s in sentences if _beyond_figures(s, known) == s])
+    chosen: list[str] = []
+    others: list[str] = []
+    doubt = False
+    for whole in sentences:
+        sentence = _beyond_figures(whole, known)
+        if any(int(n) >= first for n in re.findall(r"§(\d+)", sentence)):
+            # "§2 is needed, but both options are under contract"
+            on = {n for n in re.findall(r"§(\d+)", sentence) if int(n) < first}
+            if len(on) > 1 and not (
+                _comes_too(sentence, by_option=True) or _APART.search(sentence)
+            ):
+                others.append(sentence)
+            parts = [
+                p for p in re.split(r"[,;:]|\b(?:but|while|whereas)\b", sentence) if "§" not in p
+            ]
+        else:
+            parts = [sentence] if _stated(sentence) else _remarks(sentence)
+        for part in parts:
+            m = _stated(part)
+            if m:
+                chosen.append(part)
+            for said in [p for p in (m["before"], m["after"]) if p] if m else [part]:
+                if not (_of_all(said, first) or whole in alike or whole in foreign):
+                    continue
+                if _leaves_it_open(said) or _held(said) or (extras and of_extras(said, plans)):
+                    continue
+                others.append(said)
+                doubt |= bool(chosen and not m)
+    sure = [s for s in chosen if _NOT_BOTH.search(s) and not _NO_MONEY.search(s)]
+    if others and (doubt or not sure or any(_takes_back(s) for s in others)):
+        return Told("other", tuple(chosen))
+    return Told("one" if chosen else "nothing", tuple(chosen))
 
 
 # -- what has to be paid besides -------------------------------------------------------------------
@@ -635,4 +1018,4 @@ def beside(
     return Besides(needed, inside, frozenset(apart), unpriced or amounts.left_open(" ".join(rest)))
 
 
-__all__ = ["Besides", "about", "beside", "binds", "whichever"]
+__all__ = ["Besides", "about", "about_named", "beside", "whichever"]

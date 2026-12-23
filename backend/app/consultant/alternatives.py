@@ -424,6 +424,29 @@ _ALL_COSTS = re.compile(
 )
 
 
+def _broken_plural(noun: str) -> str:
+    """The plural keeps the letters of the word and changes what stands between them."""
+
+    root = [re.escape(c) for c in noun if c not in "\u0627\u0648\u064a\u0647\u0626"]
+    return "[\u0627\u0648\u064a\u0626]{0,2}".join(root) + (f"{root[-1]}?" if root else "-")
+
+
+def the_plans_are_all(sentence: str, labels: list[str]) -> str:
+    """ "الخطط" (the plans), when the names are those of plans, written as "all of them", like
+    "the options" in English. "One of the plans" and "which of the plans" are not all of them."""
+
+    heads = {head for head in (_split(label)[0] for label in labels) if ARABIC.search(head)}
+    for noun in {*heads, "خطه"}:
+        one = {noun, noun.removesuffix("\u0647")}
+        sentence = re.sub(
+            rf"(?<!اي )(?<!احدي )(?<!احد )(?<!افضل )(?<!من )(?<!\w)(?:هذه |تلك )?"
+            rf"[وف]?ال(?P<many>{_broken_plural(noun)}(?:ات)?)(?!\w)",
+            lambda m, one=one: m[0] if m["many"] in one else "كلها",  # type: ignore[misc]
+            sentence,
+        )
+    return sentence
+
+
 def _counted_arabic(noun: str, text: str) -> str:
     """ "الخطتين" and "كلتا الخطتين" (the two plans), "جميع الخطط" (all the plans) and "كل خطة"
     (each plan), said in the words that the patterns know."""
@@ -432,9 +455,7 @@ def _counted_arabic(noun: str, text: str) -> str:
     dual = rf"(?<!\w)[وفبل]?(?:ال|لل){re.escape(stem)}(?P<case>ان|ين)(?!\w)"
     text = re.sub(dual, lambda m: f"الاثن{m['case']}", text)
     text = re.sub(rf"(?<!\w)كل {re.escape(noun)}(?: منهما| منها)?(?!\w)", "كل منهما", text)
-    # The plural keeps the letters of the word and changes what stands between them.
-    root = [re.escape(c) for c in noun if c not in "\u0627\u0648\u064a\u0647\u0626"]
-    many = "[\u0627\u0648\u064a\u0626]{0,2}".join(root) + (f"{root[-1]}?" if root else "-")
+    many = _broken_plural(noun)
     counted = rf"ال{many}(?:ات)? (?:الثلاث|الاربع|الخمس)\w?"
     return re.sub(
         rf"(?<!\w)(?:(?:كل|جميع|كافه) (?:هذه )?ال{many}(?:ات)?|{counted})(?!\w)", "كلها", text

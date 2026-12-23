@@ -617,6 +617,21 @@ def not_options(labels: list[str]) -> Pair:
     )
 
 
+def only_one_or_all(names: list[str]) -> Pair:
+    """Options that the employee names and says something of that may mean that taking one of them
+    does not leave the others out: how many are needed is asked, and nothing is compared."""
+
+    shown, shown_ar = _join([en(n) for n in names], "en"), _join([f"«{n}»" for n in names], "ar")
+    return (
+        f"What you say of {shown} leaves open whether you need only one of them. They were not "
+        "compared or added together, and none is preferred. Say whether only one of them is "
+        "needed, or whether you need or have already committed to more than one.",
+        f"ما ذكرتَه عن {shown_ar} لا يوضح هل تحتاج إلى واحد منها فقط. لم تُقارن ولم تُجمع معًا، "
+        "ولم يُفضَّل أي منها. وضّح هل المطلوب واحد منها فقط، أم أنك تحتاج إلى أكثر من واحد أو "
+        "ملتزم به بالفعل.",
+    )
+
+
 def needed_together(labels: list[str]) -> Pair:
     """Costs that the employee says are all needed, or are parts of one plan."""
 
@@ -1099,6 +1114,10 @@ def missing(key: str, **p: str) -> tuple[str, str]:
         "options": (
             "the options being considered and the cost of each",
             "الخيارات المطروحة وتكلفة كل منها",
+        ),
+        "only_one": (
+            "whether only one of the options being considered is needed, or more than one",
+            "هل المطلوب واحد فقط من الخيارات المطروحة أم أكثر من واحد",
         ),
         "step_cost": (
             "the expected cost of this decision",

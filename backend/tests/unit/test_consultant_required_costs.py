@@ -244,10 +244,20 @@ def test_what_a_price_includes_in_arabic(said: str) -> None:
      "Whichever option we choose, the work must finish by June 2027.",
      "Whichever option we choose must fit the approved budget.",
      "Just one of these will be funded.",
-     "Both are backed by the finance team."],
+     "Both were compared by the finance team."],
 )  # fmt: skip
 def test_nothing_else_has_to_be_paid(said: str, field: str) -> None:
     settled(*told(said, field=field, more=""))
+
+
+@pytest.mark.parametrize("field", FIELDS)
+def test_what_is_said_of_both_options_and_is_not_understood_is_asked(field: str) -> None:
+    """Not an expense, and it may mean that both are done: "backed by the finance team"."""
+
+    draft = told("Both are backed by the finance team.", field=field, more="")[0]
+    assert draft.options == [] and draft.preferred is None and not worked_out(draft)
+    settled(*told("Both are backed by the finance team. We need only one of them.", field=field,
+                  more=""))  # fmt: skip
 
 
 NOT_INCLUDED = [
@@ -301,7 +311,7 @@ def test_included_by_one_option_only() -> None:
      # What another one costs, and that one of the two is enough, name no duty to pay for it.
      ("We need EUR 900,000 for the Cairo depot.", ""),
      ("Just one of these will be funded.", "Cairo depot: EUR 900,000."),
-     ("Both are backed by the finance team.", "Cairo depot: EUR 900,000."),
+     ("Both were compared by the finance team.", "Cairo depot: EUR 900,000."),
      ("The safety plan belongs to another project.", "Safety plan: EUR 90,000."),
      ("The safety plan is not part of this decision.", "Safety plan: EUR 90,000."),
      ("The safety plan is paid from a separate budget.", "Safety plan: EUR 90,000.")],

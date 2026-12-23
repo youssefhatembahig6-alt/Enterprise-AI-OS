@@ -558,6 +558,12 @@ BESIDE = [
     "We need a decision and a start date.",
     "Both are required to have an inspection.",
 ]
+UNKNOWN = {
+    "Both were costed by the same contractor.",
+    "Both plans include the same components.",
+    "Each plan is made up of three parts.",
+    "Both are required to have an inspection.",
+}
 
 
 @pytest.mark.parametrize("said", APART)
@@ -578,8 +584,16 @@ def test_plans_known_only_from_their_costs_are_asked_about(said: str) -> None:
     _, draft, brief = weigh(f"{WHICH} {given} {said}")
     assert draft.options == [] and draft.preferred is None and "savings" not in worked_out(draft)
     assert "whether they are alternatives" in brief["recommendation"]["text"]
-    # The same words beside a choice that the question names.
-    _, draft, _ = weigh(f"Should we choose the Brindle plan or the Orlop plan? {given} {said}")
+    # The same words beside a choice that the question names. What is not known to leave that choice
+    # open is asked about, and "only one of them" settles it.
+    named = f"Should we choose the Brindle plan or the Orlop plan? {given} {said}"
+    if said in UNKNOWN:
+        _, draft, _ = weigh(named)
+        assert draft.options == [] and draft.preferred is None and not worked_out(draft)
+        if "required" in said:  # which "only one" may not take back
+            return
+        named += " We need only one of them."
+    _, draft, _ = weigh(named)
     assert draft.preferred is not None and "Orlop plan" in draft.preferred
     assert results(draft) == {"60000.00", "430000.00", "490000.00"}
 
