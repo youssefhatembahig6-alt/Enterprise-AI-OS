@@ -425,6 +425,31 @@ def test_trp_07_shows_both_limits_to_who_can_open_both(
     assert "910" not in one.raw and "Expense claim guide" not in one.raw
 
 
+def test_doc_15_both_policy_versions_reach_the_model_and_are_published(
+    seeded: Any, documents_db: DbHarness, use: Any
+) -> None:
+    """The rules do not take this question; both versions must still be found and cited."""
+
+    client = seeded[0]
+    question = "In the pilot vendor onboarding policy, who approves a new vendor worth USD 12,000?"
+    quotes = [VENDOR.format(limit=n).split("\n\n")[1] for n in ("11,000", "26,000")]
+    quotes = [q + " Finance Director." for q in quotes]
+
+    def step(messages: list[dict[str, str]]) -> str:
+        found = [json.loads(answers(q)(messages))["sentences"][0] for q in quotes]
+        return json.dumps({"answerable": True, "sentences": found})
+
+    model = use({"answer": [step] * 2})
+    token = login(client, documents_db, FINANCE_READER)
+    stream = ask(client, token, question, mode="documents")
+    assert stream.done["outcome"] == "published", stream.raw
+    assert "USD 11,000" in words(stream) and "USD 26,000" in words(stream)
+    titles = {f.data["title"].split("] ")[-1] for f in stream.of("citation")}
+    assert titles == {f"Pilot vendor onboarding policy v{n}" for n in (1, 2)}
+    assert model.embeds and model.checks  # the ordinary path, with its checks
+    no_leak(stream)
+
+
 def test_ops_04_door_rules_alone_are_refused(
     seeded: Any, documents_db: DbHarness, use: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
