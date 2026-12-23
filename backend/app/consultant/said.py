@@ -139,7 +139,7 @@ _WHO = (
 _CAN = (
     r"(?:can|could|may|must|should|shall|will|would|only|just|simply|have to|has to|need to|"
     r"needs to|want to|wants to|would like to|(?:are|is) (?:going|able|free|allowed) to|"
-    r"intends? to|plans? to|have decided to|(?:has |have )?(?:asked|told|wants|allows) us to)"
+    r"intends? to|plans? to|ha(?:ve|s) decided to|(?:has |have )?(?:asked|told|wants|allows) us to)"
 )
 _DO = (
     r"(?:choose|pick|select|do|take|fund|finance|buy|purchase|build|open|afford|approve|accept|"
@@ -222,9 +222,11 @@ _CHOICE_AR = (
     rf"|(?:ميزانيتنا|الميزانيه) (?:تكفي|لا تكفي الا) ل{_ONE_AR}"
     rf"|(?:لن|لا) (?:{_DO_AR}|نحتاج(?: الي)?|نريد) (?:سوي|الا|غير) {_ONE_AR}"
     rf"|{_PICK_AR} ?(?:تكفي|يكفي|كافيه|كاف|كافي)"
-    r"|(?:الاثنان|الاثنين|هما|هي|كلاهما|هذه) (?:بدائل|بديلان|بديلتان|(?:بديلان |خياران )?"
+    r"|(?:الاثنان|الاثنين|هما|هي|كلاهما|كلها|هذه) (?:بدائل|بديلان|بديلتان|(?:بديلان |خياران )?"
     r"(?:متنافسان|متنافستان))"
-    rf"|{_CAN_AR}(?:اختيار|نختار|نقرر|نفاضل) بين (?:الاثنين|كلها|هما|§\d+ و ?§\d+)"
+    rf"|{_CAN_AR}(?:ال)?(?:اختيار|نختار|نقرر|نفاضل|مفاضله) "
+    r"بين(?:هما|ها| (?:الاثنين|كلها|هما|"  # noqa: RUF001
+    r"§\d+ و ?§\d+))"
     rf"|{_CAN_AR}(?:{_DO_AR} )?(?:اما )?§\d+ (?:او|واما|ام) §\d+"
     # "معا" (together) can mean "at the same time", except of a need or a payment.
     rf"|(?:لا|لن) (?:نستطيع|يمكننا|نقدر|نريد|ننوي)(?: ان| علي)? "
@@ -420,7 +422,7 @@ _ON = (
 )
 _WHEN = (
     r"(?: (?:carefully|closely|thoroughly|in detail|again|already|now|first|briefly|recently|"
-    r"yesterday|today|side by side|with each other))*"
+    r"yesterday|today|at length|side by side|with each other))*"
     rf"(?: (?:last|this|next|in|on|by|with|for|against|before|at|during|from|using) {_ON}+)?"
 )
 _LOOK = (
@@ -523,7 +525,7 @@ _SETTLED = tuple(
         rf"(?: of (?:{_REF}))?",
         rf"either(?: one| option)?(?: of (?:{_REF}))? (?:(?:would|will|can|could) )?(?:solves?|"
         rf"meets?|fix(?:es)?|suits?|serves?|satisf(?:y|ies)|answers?) {_ON}+",
-        rf"(?:{_REF}) compete for {_ON}+",
+        rf"(?:{_REF}) (?:compete for|differ(?: (?:only|mainly|mostly))? (?:in|on|by)) {_ON}+",
         rf"(?:neither(?: one| option)? depends|§\d+ does not depend) on {_THE_OTHER}",
         rf"(?:each|either|both|they|§\d+)(?: one| option)? can be {_DONE} without {_THE_OTHER}",
         rf"(?:{_REF}) are (?:not (?:linked|connected|related)|(?:not parts of one \w+)|(?:(?:two|"
@@ -578,13 +580,14 @@ _SETTLED = tuple(
         # The same in Arabic.
         rf"(?:{_BY_AR}(?:س?[اتني]?(?:قارن|فاضل|حتار|درس|راجع|ناقش|قيم(?!ه)|عاين|حلل|بحث|زار|زر)"  # noqa: RUF001
         rf"\w{{0,3}}|(?:{STUDY_AR})\w*)(?: (?!و|\w*اثن)\w+){{0,2}}?(?: بين)? (?:{_REF_AR}))(?: "
-        r"(?:في|من "
-        r"قبل|مع|قبل|بعد|خلال|امس|اليوم|الان|جيدا|بعنايه)(?: (?!و)\w+){0,4})?",
+        r"(?:في|من قبل|مع|قبل|بعد|خلال|امس|اليوم|الان|جيدا|بعنايه|مطولا|الاسبوع|الشهر|العام)"
+        r"(?: (?!و)\w+){0,4})?",
         r"(?:يجب|ينبغي|لا بد)(?: من)? ان [يت](?:لتزم|ستوفي|توافق|راعي|طابق)\w{0,2} "
-        rf"(?:{_REF_AR}) "
-        r"(?:(?!و)\w+ ?){1,5}",
+        rf"(?:{_REF_AR}) (?:(?!و)\w+ ?){{1,5}}",
         r"§\d+ (?:هو |هي )?ا\w{2,3} (?:\w+ ){0,3}?من §\d+",  # noqa: RUF001
         r"§\d+ [يت]ستغرق (?:\w+ ){1,4}?و ?§\d+(?: \w+){1,4}",
+        rf"(?:لا|لن) (?:يمكن|يمكننا|نستطيع|نقدر)(?: علي| ان)? {_DO_AR} اكثر من واحده?"
+        r"(?: (?:منهما|منها|من (?:الاثنين|كلها)))?",
         rf"[يت]ستغرق (?:{_REF_AR})(?: (?!و)\w+){{1,4}}",
     )
 )  # fmt: skip
