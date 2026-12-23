@@ -39,7 +39,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -155,6 +155,8 @@ class Gathered:
     missing: list[tuple[str, str]] = field(default_factory=list)
     fake: bool = False
     web: tuple[str, str] | None = None  # approved query and its approval ID (PR 6)
+    decision: bool = True  # options are weighed: say receivables are not a cost of theirs
+    narrowed: frozenset[str] = frozenset()  # sources of which only what is relevant was kept
 
 
 def _state(outcomes: list[str]) -> str:
@@ -234,11 +236,13 @@ def gather(
     calc_start: int,
     cancelled: Callable[[], bool] = lambda: False,
     web: tuple[str, str] | None = None,
+    decision: bool = True,
 ) -> Gathered:
     """Read each selected connector once, within the service's own budgets. ``web`` is
-    the employee's approved public query and its approval ID (nothing else is searched)."""
+    the employee's approved public query and its approval ID (nothing else is searched).
+    ``decision``: whether the question weighs options."""
 
-    out = Gathered()
+    out = Gathered(decision=decision)
     out.web = web
     ids = _Ids(evidence_start, calc_start)
 
@@ -301,15 +305,7 @@ def _docs(
             by_uuid[str(view["id"])] = item.id
             out.items.append(item)
         for estimate in _estimates(rows):
-            out.costs.append(
-                calc.Input(
-                    estimate.label,
-                    estimate.value,
-                    "money",
-                    estimate.currency,
-                    by_uuid.get(str(estimate.ref)),
-                )
-            )
+            out.costs.append(replace(estimate, ref=by_uuid.get(str(estimate.ref))))
     return _state(outcomes)
 
 
@@ -415,15 +411,24 @@ def _odoo(
             )
             out.calculations.append(c)
             refs = list(c.refs)
+            owed = (
+                "not revenue, not cash received and not a cost of this decision; it is "
+                "excluded from the option costs."
+                if out.decision
+                else "not revenue and not cash received."
+            )
+            owed_ar = (
+                "وليس إيرادًا ولا نقدًا محصّلًا ولا تكلفة لهذا القرار، ولذلك استُبعد من تكاليف الخيارات."
+                if out.decision
+                else "وليس إيرادًا ولا نقدًا محصّلًا."
+            )
             out.signals.append(
                 Signal(
                     f"Odoo shows {c.shown()} still open on {len(parts)} posted customer "
                     f"invoice{'s' if len(parts) != 1 else ''} in {cur}. This is money owed "
-                    "to the company (a receivable), not revenue, not cash received and not a "
-                    "cost of this decision; it is excluded from the option costs.",
+                    f"to the company (a receivable), {owed}",
                     f"يُظهر Odoo مبلغ {c.shown()} مفتوحًا على {len(parts)} من فواتير العملاء "
-                    f"المرحّلة بعملة {cur}. هذا مستحق للشركة وليس إيرادًا ولا نقدًا محصّلًا ولا "
-                    "تكلفة لهذا القرار، ولذلك استُبعد من تكاليف الخيارات.",
+                    f"المرحّلة بعملة {cur}. هذا مستحق للشركة {owed_ar}",
                     "calculated",
                     refs,
                     [c.id],
@@ -438,6 +443,8 @@ def _odoo(
             and Decimal(i.facts.get("amount_residual", "0")) > 0
             and date.fromisoformat(i.facts["due_date"]) < today
         ]
+        # The longest overdue first, so the three shown are the three that matter most.
+        overdue.sort(key=lambda i: (i.facts["due_date"], i.facts["record"]))
         for i in overdue[:3]:
             c = calc.days_past(
                 ids.calc(),

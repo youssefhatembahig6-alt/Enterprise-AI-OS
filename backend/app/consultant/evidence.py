@@ -231,35 +231,33 @@ def distinguishing(passages: list[dict[str, Any]], topics: list[str], ignore: se
     return {w for w in wanted if sum(w in words for words in docs.values()) < len(docs)}
 
 
-def title_subject(title: str, topics: list[str], ignore: set[str]) -> bool:
+# Words a title shares with many questions without naming what either is about (stems).
+_GENERIC_TITLE = frozenset(
+    "expan plans plan proje sales offic finan costs cost issue risks repor docum polic "  # noqa: SIM905
+    "hiring hirin phase delay strat regis proce rollo marke".split()
+)
+# A cost table decides which options exist and what they cost, so its title must name the
+# subject itself: "budget", "forecast" or "launch" would fit any decision.
+_GENERIC_COSTS = (_GENERIC_TITLE - {"marke"}) | frozenset(
+    "forec budge estim optio compa summa draft versi launc openi busin quart annua plann "  # noqa: SIM905
+    "decis inves appro".split()
+)
+
+
+def title_subject(
+    title: str, topics: list[str], ignore: set[str], generic: frozenset[str] = _GENERIC_TITLE
+) -> bool:
     """A named subject in the title stays relevant even in a focused result set."""
-    generic = {
-        "expan",
-        "plans",
-        "plan",
-        "proje",
-        "sales",
-        "offic",
-        "finan",
-        "costs",
-        "cost",
-        "issue",
-        "risks",
-        "repor",
-        "docum",
-        "polic",
-        "hiring",
-        "hirin",
-        "phase",
-        "delay",
-        "strat",
-        "regis",
-        "proce",
-        "rollo",
-        "marke",
-    }
+
     named = auth.scope_words(" ".join(topics)) - generic - {w.lower()[:5] for w in ignore}
     return bool(_stems(title) & named)
+
+
+def prices_subject(title: str, topics: list[str], ignore: set[str]) -> bool:
+    """The costs of a document apply to this decision: its title names the same subject. A
+    forecast for one office never prices, or adds options to, another decision."""
+
+    return title_subject(title, topics, ignore, _GENERIC_COSTS)
 
 
 def _about(title: str, body: str, subject: set[str]) -> bool:

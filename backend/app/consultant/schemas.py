@@ -44,6 +44,19 @@ EvidenceType = Literal[
     "web_search",
 ]
 MAX_TEXT = 300
+# What the question asked for (``intent.Operation``), kept with the brief.
+OperationKey = Literal[
+    "figure",
+    "ranking",
+    "comparison",
+    "policy_check",
+    "choice",
+    "explanation",
+    "scenario",
+    "source_summary",
+    "clarify",
+]
+SecondaryKey = Literal["advice", "explanation", "ranking", "comparison", "policy_check"]
 
 
 class AssumptionIn(BaseModel):
@@ -268,6 +281,9 @@ class Brief(BaseModel):
     status: Status
     objective: str
     decision_type: str
+    # Absent from briefs published before questions were read by operation.
+    operation: OperationKey | None = None
+    also: list[SecondaryKey] = Field(default_factory=list)
     as_of: str
     language: Literal["en", "ar"] = "en"
     recommendation: Recommendation | None
