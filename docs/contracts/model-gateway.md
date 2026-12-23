@@ -96,16 +96,32 @@ Timeouts: connect `MODEL_CONNECT_TIMEOUT_SECONDS` (5), per-chunk read `MODEL_REA
 
 The workflow passes a `CancelToken`; a watcher thread sets it when `cancel_requested` is stored. The chat loop checks it per chunk and leaves the `httpx` stream context, closing the connection; the gateway then closes its upstream vLLM stream, which aborts the request (M1 measured `num_requests_running` returning to 0 within 0.28 s).
 
+## A busy gateway
+
+`429 busy` means that the gateway is up and every chat slot is in use. It ran nothing, so the backend asks again (`GatewayBusy`, never `GatewayUnavailable`):
+
+- **Waits**: about 1, 2, 4 and 8 s, then every 8 s, each up to a quarter shorter or longer. At most 8 repeats.
+- **Budget**: at most 30 s of waiting, refused requests included, since the gateway last took a request of the same question. All model calls of one question share it, so several stages cannot add up their waits. Waiting done while the question is read, before its run exists, counts too (`report_runs.stats.busy_spent`).
+- **Deadline**: a wait never goes past the call's own `MODEL_CALL_DEADLINE_SECONDS`.
+- **`Retry-After`** (seconds or an HTTP date) is optional. The backend never asks sooner than it says, and gives up at once when it is longer than what is left of the budget. The gateway does not send it now. A gateway or tunnel that starts to send it needs no backend change, and older backends ignore it.
+- **Cancelling** ends a wait at once.
+- **Not repeated**: an answer that has started. A tunnel failure keeps its own single repeat, which busy waiting does not multiply.
+
+When the budget ends, an optional stage falls back as it does for an outage: the question's rules, the calculated sentences, the Consultant's fixed rules, a report without its summary (`withheld_model_busy`), an English answer. Otherwise the run ends with `model_busy`. `report_runs.stats.model_busy` counts the refused requests and the seconds waited apart from `model_calls`, which holds only answered calls.
+
+Only chats wait. A 429 on another route is classed as busy and handled as that stage handles any model failure.
+
 ## Typed failures
 
 | Exception | Cause | Run outcome |
 | --- | --- | --- |
 | `GatewayNotConfigured` | No `LLM_BASE_URL` or token in gateway mode | `failed`, `error: model_unavailable` |
-| `GatewayUnavailable` | Connect error, 5xx, 404, 429, engine error chunk | same; during drafting only the narrative is withheld |
+| `GatewayUnavailable` | Connect error, 5xx, 404, engine error chunk | same; during drafting only the narrative is withheld |
 | `GatewayTimeout` | Connect/read timeout or deadline | same |
 | `GatewayAuthError` | 401/403 | same |
 | `GatewayProtocolError` | Malformed JSON, missing finish reason, wrong result count or vector size, a request the gateway refused | same (checker: narrative withheld) |
 | `GatewayRevisionMismatch` | Served model/revision/engine differs from the pinned configuration; an embedding response states another identity or none; the gateway answers `model_mismatch` | `failed`, `model_unavailable` |
+| `GatewayBusy` | 429 until the waiting budget ended | `failed`, `error: model_busy`; during drafting only the narrative is withheld |
 | `InferenceCancelled` | User cancelled | `cancelled` |
 
 ## Fake mode

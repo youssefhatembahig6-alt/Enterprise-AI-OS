@@ -63,11 +63,11 @@ Six SSE events from the primary specification, section "Streaming", persisted pe
 
 | Event | M2 use | Payload | When |
 | --- | --- | --- | --- |
-| `status` | Progress steps only | `step` (`accepted, translation` (an Arabic chat question; the label holds its English reading)`, reading` (a freely worded chat question; the label holds what it was understood as)`, authorization, routing, sql_generation, sql_validation, query_execution, query_verification, report_drafting, report_verification, answer_translation` (the checked answer put into Arabic)`, publication`), `state` (`completed` or `retrying`), `label`, `inference`, optional `attempt`/`max_attempts`/`period`, `inference_label` in fake mode | Throughout |
+| `status` | Progress steps only | `step` (`accepted, translation` (an Arabic chat question; the label holds its English reading)`, reading` (a freely worded chat question; the label holds what it was understood as)`, authorization, routing, sql_generation, sql_validation, query_execution, query_verification, report_drafting, report_verification, answer_translation` (the checked answer put into Arabic)`, model_wait` (every slot of the model is in use)`, publication`), `state` (`completed`, `retrying` or, for `model_wait` only, `waiting`; it is `completed` once the model takes the question), `label`, `inference`, optional `attempt`/`max_attempts`/`period`, `inference_label` in fake mode | Throughout |
 | `token` | Pieces of the **verified** answer | `{message_id, part: "table", title, table, definition}` (a comparison has one row per period, named in `table.row_labels`, and evidence of its own for each) then `{message_id, part: "text", index, text, citations}` per verified sentence. For an Arabic chat question the table part also has `arabic` (its figures as one fixed Arabic sentence) | Publication transaction only |
 | `citation` | Evidence references | `{citation_id, evidence_id, row, column, label}` | Publication transaction only |
 | `approval_required` | Reserved for wave 3 | — | Never in M2 |
-| `error` | Failure | `{code, message}`: `model_unavailable`, `reports_unavailable`, `access_revoked`, `cancelled`, `internal_error` | Before `done` on failure |
+| `error` | Failure | `{code, message}`: `model_unavailable`, `model_busy`, `reports_unavailable`, `access_revoked`, `cancelled`, `internal_error` | Before `done` on failure |
 | `done` | Terminal, exactly once (unique index) | `{message_id, outcome, verification, abstention, inference}`; `abstention = {code, message}` with codes `no_accessible_data`, `unsupported_request`, `clarification_needed`, `period_unavailable`, `verification_failed` | Last |
 
 Heartbeats are SSE comments (`: heartbeat`) every 15 s and are not persisted. Before verification only `status` (and heartbeats) are sent. A refused stream ends with an unpersisted `error` (`access_revoked`, no `id`). Denied users and users whose tenant has no data receive the same `no_accessible_data` abstention.
@@ -75,6 +75,17 @@ Heartbeats are SSE comments (`: heartbeat`) every 15 s and are not persisted. Be
 **Replay and live streams.** `GET /runs/{id}/events` re-authenticates the session and checks ownership (else 404). Each `token`, `citation` and published `done` is re-authorized individually against current PostgreSQL state immediately before it is yielded, including events from the same fetched batch. After a revocation, no further content is sent; the stream ends with one unpersisted `error: access_revoked`. The denial is committed as a `report.replay` audit event (`decision: deny`, the private reason, the run id) before that frame is sent. Live streams also re-check the session every 5 s.
 
 **Resuming.** A client that knows the run id and loses the connection, including a read error in the middle of the body, reads `GET /runs/{id}/events?after=<id of the last event it applied>` and never repeats the POST. The web client ignores any event id it has already applied, makes at most 5 attempts, and stops on a user abort, on any HTTP error response and on a stream-level `error` (no event id).
+
+**Before the run exists.** The model translates and reads a question before its run is created, so `POST /chat` can take a while to answer when the model is busy ([waiting rules](model-gateway.md#a-busy-gateway)). Until then the caller can use its own `client_request_id`:
+
+| Route | Reply |
+| --- | --- |
+| `GET /api/v1/chat/requests/{client_request_id}` | `{state}`: `reading`, or `waiting` while the model is busy. 404 once the run exists, for an unknown id and for another person's request |
+| `POST /api/v1/chat/requests/{client_request_id}/cancel` | 202. Stops the reading and any wait at once, or cancels the run the request has become. 404 as above |
+
+A question that is stopped here, or that the busy model could not read in time, gets a normal 200 stream with two events, `error` (`cancelled` or `model_busy`) and `done`, and no `X-Run-ID`. Nothing is saved, so asking again leaves no second copy. This covers an Arabic question that was not translated and a question the fixed rules cannot place without the model. Any other question goes to the handler that the rules choose. If that run would then ask for a clarification, call the request unsupported or find no sources, it ends with `model_busy` instead, because the wording was never read. Access refusals do not change.
+
+The API process keeps this state in memory, and the API runs as one process. With several, a state request that reaches another process gets 404 and the chat shows its usual progress text.
 
 ## Evidence
 
@@ -88,7 +99,7 @@ Heartbeats are SSE comments (`: heartbeat`) every 15 s and are not persisted. Be
 | --- | --- |
 | `figures_verified_narrative_dev_checked` | Query meaning and join multiplicity verified; every figure equals evidence exactly; each narrative sentence passed deterministic claim checks and scored ≥ 0.5 entailment from the **development NLI baseline** (uncalibrated; not the M7 trained checker) |
 | `figures_verified_sentences_calculated` | Same deterministic verification of every query; the sentences of a comparison, an average or a stated amount were calculated from the verified rows by fixed rules (`narrative` = `calculated`); no model wrote them and no checker is needed |
-| `figures_verified_structured_only` | Same deterministic verification; no narrative shown because the checker or model was unavailable, or no draft passed within the repair bound (`narrative` = `withheld_checker_unavailable`, `withheld_model_unavailable` or `withheld_failed_verification`) |
+| `figures_verified_structured_only` | Same deterministic verification; no narrative shown because the checker or model was unavailable, or no draft passed within the repair bound (`narrative` = `withheld_checker_unavailable`, `withheld_model_unavailable`, `withheld_model_busy` or `withheld_failed_verification`) |
 
 `verification.inference_mode` is `gateway` or `fake`; fake runs also carry `inference_label` and are never model evidence.
 

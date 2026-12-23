@@ -479,6 +479,27 @@
         "title": "ChatRequest",
         "type": "object"
       },
+      "ChatRequestState": {
+        "additionalProperties": false,
+        "description": "A question that has no run yet (``/chat/requests/{client_request_id}``).",
+        "properties": {
+          "state": {
+            "description": "reading: the model is translating or reading the question. waiting: every slot of the model is in use and the question waits for a free one. cancelled: the answer to a cancel request.",
+            "enum": [
+              "reading",
+              "waiting",
+              "cancelled"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "ChatRequestState",
+        "type": "object"
+      },
       "CitationOut": {
         "additionalProperties": false,
         "properties": {
@@ -8530,7 +8551,7 @@
     },
     "/api/v1/chat": {
       "post": {
-        "description": "Route the question, create the handler's run and stream its events. Only status\nevents are sent before the result passes verification. The exchange is saved to the\ncaller's own conversation (X-Conversation-ID) in the transaction that creates the run;\na retry with the same ``client_request_id`` gets the first request's run, handler and\nconversation and saves nothing, also when the enabled packs have changed since.\n\nA mostly Arabic question is first put into English by the model. The model then reads\nwhat the question means (``app.chat.understanding``), also with the last questions of the\nconversation, and fixed rules check the reading and choose the handler; a General reply\nstill gets the original question. When one message asks several things, this run answers\nthe first and ``X-Next-Questions`` (percent-encoded JSON) names the others, which the\nclient asks next as questions of their own.",
+        "description": "Route the question, create the handler's run and stream its events. Only status\nevents are sent before the result passes verification. The exchange is saved to the\ncaller's own conversation (X-Conversation-ID) in the transaction that creates the run;\na retry with the same ``client_request_id`` gets the first request's run, handler and\nconversation and saves nothing, also when the enabled packs have changed since.\n\nA mostly Arabic question is first put into English by the model. The model then reads\nwhat the question means (``app.chat.understanding``), also with the last questions of the\nconversation, and fixed rules check the reading and choose the handler; a General reply\nstill gets the original question. When one message asks several things, this run answers\nthe first and ``X-Next-Questions`` (percent-encoded JSON) names the others, which the\nclient asks next as questions of their own.\n\nUntil the run exists, ``/chat/requests/{client_request_id}`` says whether the question\nwaits for a busy model, and its ``/cancel`` stops it. A question that is stopped by then,\nor that needs the reading a busy model could not give, gets an ``error`` and a ``done``\nevent, no run and no saved turn.",
         "operationId": "chat_api_v1_chat_post",
         "requestBody": {
           "content": {
@@ -8600,6 +8621,142 @@
           }
         ],
         "summary": "Chat",
+        "tags": [
+          "reports"
+        ]
+      }
+    },
+    "/api/v1/chat/requests/{client_request_id}": {
+      "get": {
+        "description": "Whether the caller's own question is being read, or waits for a busy model, before its\nrun exists. 404 once the run exists or the request ended.",
+        "operationId": "chat_request_state_api_v1_chat_requests__client_request_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_request_id",
+            "required": true,
+            "schema": {
+              "title": "Client Request Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatRequestState"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Chat Request State",
+        "tags": [
+          "reports"
+        ]
+      }
+    },
+    "/api/v1/chat/requests/{client_request_id}/cancel": {
+      "post": {
+        "description": "Stops the caller's own question by its ``client_request_id``: while it is being read,\nwhich ends any wait for the model at once, or else the run it already became.",
+        "operationId": "cancel_chat_request_api_v1_chat_requests__client_request_id__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_request_id",
+            "required": true,
+            "schema": {
+              "title": "Client Request Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatRequestState"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Cancel Chat Request",
         "tags": [
           "reports"
         ]
