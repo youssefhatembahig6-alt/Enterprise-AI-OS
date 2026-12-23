@@ -309,7 +309,7 @@ def about(text: str, names: list[str], figures: Iterable[str]) -> Told:
     labels = [plain(f) for f in figures if not says_more(f)]
     known = _FIGURE | leftover(" ".join(labels), _FIGURE)
     subject = {bare(w) for w in plain(main_question(text)).strip(" ?؟.").split()}
-    asked, chosen, others, doubt = False, [], [], False
+    asked, chosen, others, of_them = False, [], [], []
     for whole in marked_sentences(text, names):
         sentence = _for_what(whole, subject)
         if _REQUEST.fullmatch(sentence) or _only_figures(sentence, known):
@@ -318,13 +318,19 @@ def about(text: str, names: list[str], figures: Iterable[str]) -> Told:
             asked = True
             if not _only_asks(sentence, known):
                 others.append(sentence)
+                of_them += [part for part in _remarks(sentence) if _of_all(part, len(names))]
         elif m := _stated(sentence):
             chosen.append(sentence)
             others += [part for part in (m["before"], m["after"]) if part]
         elif not _TO_CHOOSE.fullmatch(sentence.strip(" .!")):
             others.append(sentence)
-            doubt |= bool(chosen and (_OF_THEM.search(sentence) or _ALL.search(sentence)))
-    if chosen and not (doubt or any(_DENIES.search(s) for s in others)):
+    of_them += [
+        s
+        for s in others
+        if not re.search(r"[?؟]", s)
+        and (_OF_THEM.search(s) or _ALL.search(s) or _of_all(s, len(names)))
+    ]
+    if chosen and not (any(map(_DENIES.search, others)) or any(map(_takes_back, of_them))):
         return Told("one", tuple(chosen))
     return Told("other" if others or chosen else "nothing")
 
@@ -648,6 +654,46 @@ _COMMITS = re.compile(
     r"طلبنا|التزام|التزمنا|مستحق|الغاء)\w{0,3}(?!\w)|(?<!\w)(?:موقعان|موقعين|موقعت\w+|"
     r"وقعت\w*)(?!\w)"
 )
+# Words that tell nothing by themselves, and who may speak of the options.
+_SMALL = _words(
+    "the an our my us we they them their it its this that these those is are was were be been has "
+    "have had in on at of for to by from with as about after one two three both each all either "
+    "also too very quite so plan plans option options project projects proposal proposals own "
+    "same some many first second last next week month year today yesterday monday tuesday "
+    "wednesday thursday friday saturday sunday team staff colleagues manager managers director "
+    "directors board council committee management engineer engineers contractor consultant "
+    "consultants employees customers residents mayor everyone people "
+    "في من لكل علي الي عن مع بشان حول هذا هذه يوم قبل بعد لنا لدينا لديهما لها له عليهما كل "
+    "كلا كلتا كلاهما كلتاهما هما منهما اثنان اثنين اثنتان اثنتين خطه خطتان خطتين خطط خيار "
+    "خياران خيارين مشروع مشروعان مشروعين فريق فريقنا موظفون موظفين زملائي مدير مجلس اداره "
+    "مهندس مهندسون مهندسونا حصلت مهندسين مقاول مستشار عملاء سكان جميع قرار عام اسبوع شهر ماضي "
+    "موقع خاص نفسه جدا ايضا"
+)
+# An opinion, a quality, or how the options were drawn up and presented. No word belongs here that
+# can say that they were ordered, agreed or have to be paid for: one that is missing costs a
+# question, and one too many a wrong recommendation.
+_OPINION = re.compile(
+    r"\b(?:matters?|likes?|loves?|prefers?|favou?rs?|supports?|supported by|backed by the finance "
+    r"team|supporters?|critics?|views?|opinions?|remarks?|comments?|questions?|doubts?|concerns?|"
+    r"asked for clarification|disagrees?|differ|overlap|happy|pleased|enthusiastic|excited|"
+    r"looks?|seems?|sounds?|on paper|good(?: fit)?|strong|weak|attractive|interesting|promising|"
+    r"popular|useful|sensible|reasonable|practical|realistic|feasible|workable|viable|safe|modern|"
+    r"ambitious|important|similar|alike|different|complex|simple|complete solution|solutions?|"
+    r"(?:dis)?advantages?|strengths?|weakness(?:es)?|benefits?|merits?|drawbacks?|pros|cons|"
+    r"(?:carry|carries) some risks?|within our skills|include the same components|made up of|parts|"
+    r"(?:well )?(?:designed|written|prepared|explained|presented|proposed|suggested|costed)|drew|"
+    r"wrote|received|arrived|(?:result of )?a study|need approval|"
+    r"would like to do both one day|annex|agenda|own manager)\b"
+    r"|(?<!\w)(?:و|ال|لل)?(?:(?:مهم|جيد|مناسب|واقعي|معقول|عملي|امن|واعد|مختلف|متشابه|مشروح|متحمس)"
+    r"(?:\u0647|ان|ين|تان|تين|ون)?|سهل\w* التنفيذ|قابل\w* للتنفيذ|مقبول\u0647?|[يت](?:عجب|"
+    r"حب|دعم|فضل)(?:ون|ان)?|لست متاكدا|اريد توصيه|يريد رؤيه|حل(?: كامل)?|عيوب|مزايا|"
+    r"مميزات|ملاحظات|عدد الاصوات|الموافقه المبدئيه|جدول اعمال|الصفحه \w+|اعد|اعداد|اقترح|"
+    r"عرض(?= ال)|استلمنا|اطلع|مدير خاص)(?!\w)"
+)
+_WORD_IN = re.compile(r"[^\W\d_]{2,}")
+_TO_HAVE = re.compile(r"\bha(?:ve|s|d) (?:both|all|them|each|either|these|those|the|§)")
+
+
 # "We can afford only one of them" limits the money, and not what is needed.
 _NO_MONEY = re.compile(
     r"\b(?:afford\w*|budget|money|funds|room|time|space)\b"
@@ -787,10 +833,24 @@ _ONLY_ONE_AT_THE_END = re.compile(r",? and (?=(?:only|just) one\b)")
 
 
 def _takes_back(remark: str) -> bool:
-    """Whether a remark on the options may stand against "we need only one of them"."""
+    """Whether a remark on the options may stand against "we need only one of them", said before it
+    or after it. That one is enough does not say that the other one need not be paid for, so only a
+    remark that is known to be about something else is settled by it."""
 
     rest = remark.replace("كل منهما", " ")  # "each of them" alone is no duty
-    return bool(_DENIES.search(rest) or _COMMITS.search(remark))
+    return bool(_DENIES.search(rest)) or not _of_no_cost(rest)
+
+
+def _of_no_cost(remark: str) -> bool:
+    """Whether every word of a remark is known, and each of its parts gives an opinion of the
+    options, describes them or says who presented them."""
+
+    parts = [p for p in re.split(r"[,،;:]|\b(?:and|but|while)\b", remark) if _WORD_IN.search(p)]
+    if _TO_HAVE.search(remark):  # "it is important to have both"
+        return False
+    return bool(parts) and all(
+        _OPINION.search(p) and not leftover(_OPINION.sub(" ", p), _SMALL) for p in parts
+    )
 
 
 def about_named(
@@ -825,7 +885,6 @@ def about_named(
     alike = _alike([s for s in sentences if _beyond_figures(s, known) == s])
     chosen: list[str] = []
     others: list[str] = []
-    doubt = False
     for whole in sentences:
         sentence = _beyond_figures(whole, known)
         if any(int(n) >= first for n in re.findall(r"§(\d+)", sentence)):
@@ -852,9 +911,8 @@ def about_named(
                 if _leaves_it_open(every) or _held(said) or (extras and of_extras(said, plans)):
                     continue
                 others.append(said)
-                doubt |= bool(chosen and not m)
     sure = [s for s in chosen if _NOT_BOTH.search(s) and not _NO_MONEY.search(s)]
-    if others and (doubt or not sure or any(_takes_back(s) for s in others)):
+    if others and (not sure or any(map(_takes_back, others))):
         return Told("other", tuple(chosen))
     return Told("one" if chosen else "nothing", tuple(chosen))
 

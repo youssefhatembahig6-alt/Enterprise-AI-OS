@@ -409,3 +409,114 @@ def test_question_and_form_say_the_same() -> None:
     for said in (*REPORTED, *UNKNOWN, *CHOICE, *APART, *UNDERSTOOD, "Both matter to us."):
         for origin in EXPLICIT:
             assert outcome(*say(origin, "question", said)) == outcome(*say(origin, "form", said))
+
+
+# -- needing one of them does not say that only one has to be paid (Codex review 9) ----------------
+
+ONE, ONE_AR = "We need only one of them.", "نحتاج إلى واحدة منهما فقط."
+LIABLE = [
+    "Both plans are payable in full.",
+    "We are in debt for both plans.",
+    # None of these was reported, and no list of words for a debt is the reason that they are asked.
+    "We are on the hook for both plans.",
+    "The supplier will bill us for the two plans.",
+    "Neither deposit can be recovered.",
+    "Both plans are flimmered.",
+    "Both plans are popular and payable in full.",
+    "Both plans are supported by a loan.",
+    "It is important to have both.",
+    "الخطتان مستحقتا الدفع بالكامل.",
+    "علينا ديون للخطتين.",
+    "سيخصم البنك قيمة الخطتين من حسابنا.",
+    "كلتا الخطتين مزبرقتان.",
+    "الخطتان للتنفيذ.",
+]
+HARMLESS = [
+    "Both plans matter to us.",
+    "Both look good on paper.",
+    "Both plans have strong supporters.",
+    "كلاهما مهم لنا.",
+    "الموظفون يدعمون الخطتين.",
+]
+
+
+def in_every_place(origin: str, said: str, one: str, rows: Any = TWO, **extra: Any
+                   ) -> list[tuple[Draft, dict[str, Any]]]:  # fmt: skip
+    """The two sentences in both orders: in the question, in the form, and one in each."""
+
+    return [
+        ask(origin, rows, f"{said} {one}", **extra),
+        ask(origin, rows, f"{one} {said}", **extra),
+        ask(origin, rows, constraints=[said, one], **extra),
+        ask(origin, rows, constraints=[one, said], **extra),
+        ask(origin, rows, said, constraints=[one], **extra),
+        ask(origin, rows, one, constraints=[said], **extra),
+    ]
+
+
+def one_of(said: str) -> str:
+    return ONE if said.isascii() else ONE_AR
+
+
+@pytest.mark.parametrize("origin", ORIGINS)
+@pytest.mark.parametrize("said", LIABLE)
+def test_what_has_to_be_paid_is_asked_wherever_only_one_is_said(said: str, origin: str) -> None:
+    for rows in (TWO, TWO_AR) if origin in ("question", "form", "names") else (TWO,):
+        answers = in_every_place(origin, said, one_of(said), rows)
+        for draft, brief in answers:
+            nothing_chosen(draft, brief)
+        assert len({outcome(*a) for a in answers}) == 1
+
+
+@pytest.mark.parametrize("origin", ORIGINS)
+@pytest.mark.parametrize("said", HARMLESS)
+def test_a_harmless_remark_is_settled_wherever_only_one_is_said(said: str, origin: str) -> None:
+    answers = in_every_place(origin, said, one_of(said))
+    for draft, _ in answers:
+        chosen(draft)
+    assert len({outcome(*a) for a in answers}) == 1
+
+
+@pytest.mark.parametrize("origin", EXPLICIT)
+@pytest.mark.parametrize("said", LIABLE[:2])
+def test_the_order_makes_no_difference_through_recalculations(said: str, origin: str) -> None:
+    changes: dict[str, str] = {}
+    for aid, value in ((CHEAP, "410000"), (DEAR, "300000"), (DEAR, "700000")):
+        changes[aid] = value
+        for draft, brief in in_every_place(origin, said, ONE, overrides=changes):
+            nothing_chosen(draft, brief)
+        one = ask(origin, TWO, ONE, overrides=changes)[0]
+        for draft, _ in in_every_place(origin, HARMLESS[0], ONE, overrides=changes):
+            assert draft.preferred == one.preferred and worked_out(draft) == worked_out(one)
+            assert draft.options
+
+
+@pytest.mark.parametrize("said", [
+    "Although both plans are payable in full, we need only one of them.",
+    "We need only one of them, although both plans are payable in full.",
+    "We need only one of them, but we are in debt for both.",
+    "We are in debt for both plans and need only one of them.",
+])  # fmt: skip
+def test_both_in_one_sentence(said: str) -> None:
+    for origin in ORIGINS:
+        for field in FIELDS:
+            nothing_chosen(*say(origin, field, said))
+
+
+def test_a_translated_debt_and_only_one() -> None:
+    for typed, reading in (("الخطتان مستحقتا الدفع بالكامل.", LIABLE[0]),
+                           ("علينا ديون للخطتين.", LIABLE[1])):  # fmt: skip
+        for ar, en in ((f" {typed} {ONE_AR}", f" {reading} {ONE}"),
+                       (f" {ONE_AR} {typed}", f" {ONE} {reading}")):  # fmt: skip
+            nothing_chosen(*weigh(ENGLISH.format(en), wrote=ARABIC.format(ar))[1:])
+    chosen(weigh(ENGLISH.format(f" {HARMLESS[0]} {ONE}"),
+                 wrote=ARABIC.format(f" {ONE_AR} كلاهما مهم لنا."))[1])  # fmt: skip
+
+
+def test_a_debt_for_both_options_beside_a_needed_expense() -> None:
+    besides = "We must also pay for both the safety plan and the drainage plan."
+    owed = "The Brindle plan and the Orlop plan are payable in full."
+    for said in (f"{owed} {ONE}", f"{ONE} {owed}", f"{besides} {owed} {ONE}",
+                 f"{ONE} {besides} {owed}"):  # fmt: skip
+        for draft, _ in two_ways(said):
+            assert draft.preferred is None and draft.options == [] and not worked_out(draft)

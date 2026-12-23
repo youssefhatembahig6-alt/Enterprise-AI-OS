@@ -590,6 +590,47 @@ def test_what_is_said_of_both_options_is_asked_about_before_they_are_compared(
     assert {"remaining_budget", "savings"} <= {c["kind"] for c in settled["calculations"]}
 
 
+@pytest.mark.parametrize("said", ["Both plans are payable in full.", "علينا ديون للخطتين."])
+def test_only_one_is_needed_does_not_settle_a_debt_in_any_order(
+    env: Env, model: UseModel, said: str
+) -> None:
+    """It was asked about when it came after "we need only one of them", and compared when it came
+    before, in the question and in the form."""
+
+    one, harmless = "We need only one of them.", "Both plans matter to us."
+    token = env.token(EXEC)
+
+    def ask(inside: str, limits: list[str]) -> tuple[str, dict[str, Any]]:
+        model(talkative())
+        question = BOTH_NEEDED.format(OFFICE, inside, PLAN_COSTS)
+        form = {"sources": ["documents", "policies"], "constraints": limits}
+        stream = env.consult(EXEC, question, consultant=form)
+        return str(stream.run_id), brief_of(stream)
+
+    def places(remark: str) -> list[tuple[str, list[str]]]:
+        return [(f"{remark} {one} ", []), (f"{one} {remark} ", []), ("", [remark, one]),
+                (f"{one} ", [remark]), (f"{remark} ", [one])]  # fmt: skip
+
+    for inside, limits in places(said):
+        run, brief = ask(inside, limits)
+        for value in ("1000000", ""):
+            assert brief["options"] == [] and brief["missing"]
+            assert brief["recommendation"]["preferred_option"] is None
+            assert not {c["kind"] for c in brief["calculations"]} & {"remaining_budget", "savings"}
+            if value:
+                r = env.client.post(
+                    f"/api/v1/consultant/runs/{run}/recalculate",
+                    json={"changes": [{"id": "a2", "value": value}]},
+                    headers=auth(token),
+                )
+                assert r.status_code == 202, r.text
+                brief = brief_of(replay(env.client, token, r.json()["run_id"]))
+    for inside, limits in places(harmless)[:3]:
+        brief = ask(inside, limits)[1]
+        assert "rainage" in brief["recommendation"]["preferred_option"]
+        assert {"remaining_budget", "savings"} <= {c["kind"] for c in brief["calculations"]}
+
+
 BESIDES = (
     "Should we choose the Brindle plan or the Orlop plan for the Riyadh office? {}Safety plan: "
     "$90,000. Drainage plan: $80,000. Brindle plan: $1,900,000. Orlop plan: $1,750,000."
