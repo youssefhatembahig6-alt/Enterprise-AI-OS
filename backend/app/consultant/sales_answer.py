@@ -52,6 +52,9 @@ class SalesRead:
     missing: list[Pair] = field(default_factory=list)
     basis: list[str] = field(default_factory=list)  # what ``leads`` rests on
     periods: tuple[Period, ...] = ()  # those asked for, whether or not the data covers them
+    unreal: bool = False  # the question names a date that does not exist
+    # Why a target that was found is not compared, and the evidence that says so.
+    target: tuple[Pair, tuple[str, ...]] | None = None
 
 
 def _value(key: str, value: Decimal, currency: str) -> Pair:

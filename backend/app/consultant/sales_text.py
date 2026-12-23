@@ -6,9 +6,12 @@ cause, a profit or a forecast: the sales records hold none of them.
 
 from __future__ import annotations
 
+import calendar
+from collections.abc import Sequence
 from datetime import date
 
 from app.consultant import render
+from app.consultant.calendar_rules import Unreal
 from app.consultant.render import Pair
 from app.reporting.contracts import Period
 
@@ -379,6 +382,49 @@ def not_covered(period: str, covered: str, several: bool = False) -> tuple[Pair,
     )
 
 
+_WHY = {
+    "quarter": ("a year has four quarters", "للسنة أربعة أرباع"),
+    "half": ("a year has two halves", "للسنة نصفان"),
+    "month": ("a year has twelve months", "للسنة اثنا عشر شهرًا"),
+}
+
+
+def _why_unreal(date_: Unreal) -> Pair:
+    if date_.unit != "day":
+        return _WHY[date_.unit]
+    if not date_.month:
+        return _WHY["month"]
+    name = calendar.month_name[date_.month]
+    if date_.month == 2 and date_.year:
+        name = f"{name} {date_.year}"
+    days = calendar.monthrange(date_.year or 2000, date_.month)[1]
+    return f"{name} has {days} days", f"عدد أيام {render.iso(name)} هو {days}"
+
+
+def not_a_date(found: Sequence[Unreal]) -> tuple[Pair, Pair]:
+    """(the sentence, the missing item) of dates that no calendar holds."""
+
+    names = [d.name for d in found]
+    why = [_why_unreal(d) for d in found]
+    en = "; ".join(dict.fromkeys(e for e, _ in why))
+    ar = "؛ ".join(dict.fromkeys(a for _, a in why))
+    listed, listed_ar = render.listed(names, "en"), render.listed(names, "ar")
+    one = len(names) == 1
+    return (
+        (
+            f"{listed} {'does' if one else 'do'} not exist ({en}), so no sales were read and no "
+            f"other period was used in {'its' if one else 'their'} place. Which "
+            f"{'date or period' if one else 'dates or periods'} did you mean?",
+            f"{listed_ar}: لا وجود لذلك في التقويم ({ar})، لذلك لم تُقرأ أي مبيعات ولم تُستخدم أي "
+            "فترة أخرى بدلًا من ذلك. ما التاريخ أو الفترة المقصودة؟",
+        ),
+        (
+            f"the real date or period meant by {listed}",
+            f"التاريخ أو الفترة الصحيحة المقصودة بـ {listed_ar}",
+        ),
+    )
+
+
 NO_SALES: tuple[Pair, Pair] = (
     (
         "No verified sales figures are available to you for this question, so none is stated.",
@@ -447,6 +493,52 @@ def against_target(actual: Pair, target: Pair, gap: str, reached: str, way: int)
     return (
         f"{en}: the target was missed by {gap}.",
         f"{ar}: لم يتحقق المستهدف بفارق {render.iso(gap)}.",
+    )
+
+
+_TARGET_APART: dict[str | None, Pair] = {
+    "rate": (
+        "but its document gives it for another length of time or as a rate, and it was not "
+        "multiplied or divided",
+        "لكن مستنده يذكره لمدة زمنية أخرى أو كمعدل، ولم يُضرب أو يُقسَّم",
+    ),
+    "part": (
+        "but its document may limit it to a part of the company or of the period",
+        "لكن مستنده قد يقصره على جزء من الشركة أو من الفترة",
+    ),
+    "status": (
+        "but a document says that it was withdrawn or changed, or that it is not final",
+        "لكن أحد المستندات يذكر أنه سُحب أو تغيّر أو أنه ليس نهائيًا",
+    ),
+    "measure": (
+        "but its document describes a measure other than net sales before tax",
+        "لكن مستنده يصف مقياسًا آخر غير صافي المبيعات قبل الضريبة",
+    ),
+    "unclear": (
+        "but its document says something about it that may change what it covers",
+        "لكن مستنده يذكر عنه ما قد يغيّر ما يغطيه",
+    ),
+    "unread": (
+        "but its document could not be read whole to check what the target covers",
+        "لكن تعذّرت قراءة مستنده كاملًا للتحقق مما يغطيه المستهدف",
+    ),
+    None: (
+        "but the documents give more than one amount for it",
+        "لكن المستندات تذكر له أكثر من مبلغ",
+    ),
+}
+
+
+def target_apart(why: str | None, period: str) -> Pair:
+    """Why a target that was found is not set beside the sales. ``why``: one of
+    ``target_scope.Why``, or None when two targets disagree."""
+
+    en, ar = _TARGET_APART[why]
+    return (
+        f"A sales target for {period} was found, {en}, so actual sales are not compared with a "
+        "target.",
+        f"عُثر على مستهدف مبيعات عن {render.iso(period)}، {ar}، لذلك لا تُقارن المبيعات الفعلية "
+        "بمستهدف.",
     )
 
 

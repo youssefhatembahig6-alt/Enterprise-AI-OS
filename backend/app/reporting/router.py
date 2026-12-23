@@ -303,6 +303,12 @@ def _normalize_arabic_dates(text: str) -> str:
     return " ".join(folded.split())
 
 
+def english_dates(text: str) -> str:
+    """The text with its Arabic digits, months and quarters as the English words read here."""
+
+    return _normalize_arabic_dates(text)
+
+
 # Day-level dates: "3 Feb 2026", "February 3, 2026", "2026-02-03", and ranges of them
 # ("from 3 Feb to 17 Mar 2026", "3-17 March 2026", "March 3 to 17, 2026"). They are read
 # before months and quarters, so "17 Mar 2026" is never taken for the whole of March.

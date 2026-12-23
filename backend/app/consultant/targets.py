@@ -1,23 +1,27 @@
 """Actual sales against a target, only when a readable document states a comparable one.
 
 A target is comparable when one approved line gives one amount of the company's whole net sales,
-in the currency of the verified figure, for exactly the period asked about. A proposal, a line
-about one region or product, another measure, another year or two lines that disagree are not
-compared: the brief then says that no comparable target was found.
+in the currency of the verified figure, for exactly the period asked about, and nothing else in
+its document makes it something else (``target_scope``). A proposal, an amount per month, a line
+or a section about one region or product, another measure, another year, a target taken back or
+two lines that disagree are not compared, and no amount is multiplied or divided to fit: the
+brief then says why.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 
-from app.consultant import asked, calc, dates, render
+from app.consultant import calc, dates, render
 from app.consultant import sales_text as say
 from app.consultant.decide import Draft, SalesFact
 from app.consultant.evidence import Item
 from app.consultant.sales_answer import SalesRead
+from app.consultant.target_scope import Reader, Why, doubt, without_rates
 from app.consultant.understand import MONEY, parse_money
 from app.consultant.words import cue, plain
 from app.reporting.contracts import Period
@@ -30,16 +34,6 @@ _NOT_SETTLED = cue(
     r"unapproved|superseded|previous|old|stretch|not",
     "مسوده", "مقترح", "مقترحه", "مبدئي", "غير",
 )  # fmt: skip
-# Words that a line about the whole company's sales target may hold; any other one ("Gulf",
-# "gross", "new customers", "per branch") makes it a target of something else.
-_KNOWN = frozenset(
-    """
-    approved official board set sets fiscal calendar full annual yearly quarterly monthly is was
-    be at of the our for in million thousand billion m bn k usd eur egp gbp sar aed kwd qar goal
-    goals quota target targets status final confirmed executive management committee by on dated
-    معتمد معتمده رسمي مستهدف مستهدفات هدف مليون الف مجلس اداره سنوي ربع سنوي شهري كامل
-    """.split()  # noqa: SIM905 - a word list
-)
 _SENTENCE = re.compile(r"(?<=[.;؛])\s+|\n+|\s\|\s")
 
 
@@ -48,7 +42,12 @@ def _settled(item: Item, wanted: Period, today: date) -> bool:
     line reading "approved" in a draft, an approval still to come, or one that ended before
     the period began."""
 
-    if item.source_type not in ("document", "policy") or item.status not in _APPROVED:
+    if item.source_type not in ("document", "policy"):
+        return False
+    if item.status not in _APPROVED and not (
+        # The status may be another target's, in the next sentence; each is read by itself.
+        item.context.authority == "approved" and len(_lines(item)) > 1
+    ):
         return False
     said = item.context.dates
     return (
@@ -62,10 +61,9 @@ def _lines(item: Item) -> list[str]:
     return [part.strip() for part in _SENTENCE.split(item.shown or item.quote) if part.strip()]
 
 
-def _stated(
-    item: Item, wanted: Period, first: date, last: date, own: tuple[str, ...]
-) -> list[tuple[Decimal, str]]:
-    """The comparable (amount, currency) that a passage gives for ``wanted``."""
+def _stated(item: Item, wanted: Period, first: date, last: date) -> list[tuple[str, Decimal, str]]:
+    """The lines of a passage that give an amount as a sales target for ``wanted``:
+    (line, amount, currency)."""
 
     out = []
     for line in _lines(item):
@@ -75,15 +73,76 @@ def _stated(
         amounts = [parse_money(m) for m in MONEY.finditer(line)]
         if len(amounts) != 1 or not amounts[0][1]:
             continue
-        read = dates.resolve(MONEY.sub(" ", line), first, last)
+        read = dates.resolve(without_rates(MONEY.sub(" ", line)), first, last)
         if read is None or read.latest or read.relative:
             continue
         if [(p.start, p.end) for p in read.periods] != [(wanted.start, wanted.end)]:
             continue
-        if asked.order_part(plain(MONEY.sub(" ", line)), own, _KNOWN):
-            continue
-        out.append((amounts[0][0], str(amounts[0][1])))
+        out.append((line, amounts[0][0], str(amounts[0][1])))
     return out
+
+
+def documents(items: Sequence[Item]) -> list[str]:
+    """The documents to read whole before a target is compared; none when no line states one."""
+
+    found = [i for i in items if i.source_type in ("document", "policy") and i.document_id]
+    if not any(_TARGET.search(plain(i.shown or i.quote)) for i in found):
+        return []
+    return list(dict.fromkeys(str(i.document_id) for i in found))
+
+
+def _passages(items: Sequence[Item]) -> dict[str, str]:
+    """The lines that were retrieved of each document, when it was not read whole."""
+
+    out: dict[str, str] = {}
+    for item in items:
+        key = str(item.document_id or item.title)
+        out[key] = f"{out[key]}\n{item.quote}" if key in out else item.quote
+    return out
+
+
+@dataclass(frozen=True)
+class _Found:
+    amount: Decimal
+    currency: str
+    item: Item
+    why: Why | None  # what speaks against comparing it
+    said_by: str | None  # the other document that does
+
+
+def _targets(
+    items: Sequence[Item], reader: Reader, texts: Mapping[str, str] | None
+) -> list[_Found]:
+    whole = _passages(items) if texts is None else texts
+    out = []
+    for item in items:
+        if not _settled(item, reader.wanted, reader.today):
+            continue
+        key = str(item.document_id or item.title)
+        for line, amount, currency in _stated(item, reader.wanted, *reader.data):
+            against = doubt(
+                line, amount, reader, title=item.title,
+                headings=[str(h) for h in item.heading_path or ()], text=whole.get(key),
+                others={k: t for k, t in whole.items() if k != key},
+            )  # fmt: skip
+            why, said_by = against or (None, None)
+            out.append(_Found(amount, currency, item, why, said_by))
+    return out
+
+
+def _not_compared(
+    read: SalesRead, wanted: Period, found: Sequence[_Found], items: Sequence[Item]
+) -> None:
+    """Say why the target that was found is not set beside the sales, and cite what says so."""
+
+    against = next((f for f in found if f.why == "status"), None)
+    against = against or next((f for f in found if f.why), found[0])
+    ids = [against.item.id]
+    if against.said_by:
+        ids += [i.id for i in items if str(i.document_id or i.title) == against.said_by][:1]
+    elif against.why is None:  # two amounts for one target
+        ids += [f.item.id for f in found if f.amount != against.amount][:1]
+    read.target = (say.target_apart(against.why, wanted.label), tuple(ids))
 
 
 def compare(
@@ -94,22 +153,24 @@ def compare(
     data: tuple[date, date],
     today: date,
     own: tuple[str, ...] = (),
+    texts: Mapping[str, str] | None = None,
 ) -> None:
     """Close the ``target`` gap when one approved target and the verified sales of the same
-    period can be set side by side; leave it open otherwise."""
+    period can be set side by side; leave it open, and say why, otherwise. ``texts``: the
+    documents of ``items`` read whole; one that is not there could not be read."""
 
     if "target" not in read.gaps or len(read.periods) != 1:
         return
     (wanted,) = read.periods
-    found = [
-        (amount, currency, item)
-        for item in items
-        if _settled(item, wanted, today)
-        for amount, currency in _stated(item, wanted, *data, own)
-    ]
-    if len({(amount, currency) for amount, currency, _ in found}) != 1:
+    every = _targets(items, Reader(wanted, data, today, own), texts)
+    if not every:
         return
-    amount, currency, item = found[0]
+    found = [f for f in every if f.why is None]
+    changed = any(f.why == "status" for f in every)
+    if changed or len({(f.amount, f.currency) for f in found}) != 1:
+        _not_compared(read, wanted, every, items)
+        return
+    amount, currency, item = found[0].amount, found[0].currency, found[0].item
     fact = next(
         (
             s
@@ -154,4 +215,4 @@ def compare(
     read.gaps = tuple(g for g in read.gaps if g != "target")
 
 
-__all__ = ["compare"]
+__all__ = ["compare", "documents"]

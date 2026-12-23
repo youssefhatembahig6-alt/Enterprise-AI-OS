@@ -58,7 +58,14 @@ from app.consultant.evidence import (
     title_subject,
 )
 from app.consultant.findings import add_changes, conclude, of_subject, on_subject
-from app.consultant.sales import SALES_GAPS, asked_number, asks_debtors, customer_hints, only_owed
+from app.consultant.sales import (
+    SALES_GAPS,
+    asked_number,
+    asks_debtors,
+    customer_hints,
+    impossible_dates,
+    only_owed,
+)
 from app.consultant.sales import read as read_sales
 from app.consultant.sales_answer import (
     SalesRead,
@@ -587,6 +594,8 @@ class ConsultantWorkflow(ReportWorkflow):
             only = bool(register) and only_owed(frame.question)
             unread = SalesRead(gaps=register, lacking=[] if only else [say.NO_SALES])
             return {"sales": [], "sql": [], "coverage": "none", "read": unread}
+        if (no_date := self._no_such_date(state, frame)) is not None:
+            return {"sales": [], "sql": [], "coverage": "none", "read": no_date}
         dataset["data_end"] = dataset["reference_date"]
         dataset["reference_date"] = cov.cutoff(dataset["reference_date"], self._today())
         first, last = dataset["first_date"], dataset["reference_date"]
@@ -649,6 +658,34 @@ class ConsultantWorkflow(ReportWorkflow):
             "coverage": coverage,
             "read": read,
             "state": {"profile": profile, "dataset": dataset, "sales_periods": periods},
+        }
+
+    def _no_such_date(self, state: ConsultState, frame: Frame) -> SalesRead | None:
+        """What is said instead of any figure when the question names a date that no calendar
+        holds. Only the employee knows which one was meant: nothing is read in its place."""
+
+        unreal = impossible_dates(frame.question, frame.operation, frame.also, frame.typed)
+        if not unreal:
+            return None
+        self._stats_for(state)["sales"] = {"unreal": [d.name for d in unreal]}
+        owed = tuple(g for g in frame.gaps if g == "register_receivables")
+        return SalesRead(gaps=owed, lacking=[say.not_a_date(unreal)], unreal=True)
+
+    def _target_texts(self, state: ConsultState, items: list[Item]) -> dict[str, str]:
+        """The documents that were found, read whole, when one of them states a target: what it
+        covers may be said anywhere in it. Access is decided again before anything is read, and
+        only the version that was found is."""
+
+        from app.documents import checked  # noqa: PLC0415 - avoid cycle
+
+        ids = targets.documents(items)
+        if not ids:
+            return {}
+        made = {str(i.document_id): i.generation for i in items}
+        with self._tx(state) as conn:
+            found = checked.read(conn, state["user_id"], tuple(UUID(i) for i in ids)).sources
+        return {
+            str(s.document_id): s.text for s in found if made[str(s.document_id)] == s.generation
         }
 
     def _sales_result(
@@ -791,7 +828,7 @@ class ConsultantWorkflow(ReportWorkflow):
             held = state["dataset"]
             targets.compare(
                 draft, items, sales, read, (held["first_date"], held["reference_date"]),
-                today, state.get("own") or (),
+                today, state.get("own") or (), self._target_texts(state, items),
             )  # fmt: skip
         conclude(
             draft,

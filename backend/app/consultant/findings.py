@@ -317,6 +317,12 @@ def _open_gaps(frame: Frame, read: SalesRead, stated: set[str]) -> list[str]:
     ]
 
 
+def _open(gap: str, read: SalesRead) -> tuple[render.Pair, tuple[str, ...]]:
+    """What is said of an open gap, and the evidence that it rests on, if any."""
+
+    return read.target if gap == "target" and read.target else (render.GAPS[gap][0], ())
+
+
 def _add_missing(out: _Leads, draft: Draft, lacking: list[render.Pair], read: SalesRead) -> None:
     lacking += [item for _, item in read.lacking] + read.missing
     if read.lacking and (general := render.missing("sales"))[0] in draft.missing:
@@ -345,6 +351,8 @@ def conclude(
 
     read = read or SalesRead(gaps=frame.gaps)
     if not frame.factual:
+        if read.unreal:
+            _add_missing(_Leads(), draft, [], read)
         return
     out = _Leads()
     needed = [k for k in frame.evidence if k != "web_search"]
@@ -354,7 +362,7 @@ def conclude(
     register_only = read.overdue and coverage.get("odoo") not in ("complete", "partial")
     gaps = _open_gaps(frame, read, stated | ({"overdue_amount"} if register_only else set()))
     for gap in (g for g in gaps if g not in _AFTER):
-        out.add(render.GAPS[gap][0])
+        out.add(*_open(gap, read))
     if "odoo" in needed and odoo_read and not _NOT_THE_OPEN_TOTAL & set(gaps):
         _odoo(out, frame, draft, external, coverage["odoo"], today)
     _sales(out, frame, draft, sales, read)
@@ -366,7 +374,7 @@ def conclude(
     if stated and out.answered:
         out.said[:0] = [render.stated(key) for key in MEASURES if key in stated]
     for gap in (g for g in _AFTER if g in gaps):
-        out.add(render.GAPS[gap][0])
+        out.add(*_open(gap, read))
     if frame.operation == "explanation" and draft.facts and not sales:
         out.found(render.CAUSE_ONLY_IF_STATED)
     elif draft.facts and not out.answered and (not out.said or gaps == ["target"]):

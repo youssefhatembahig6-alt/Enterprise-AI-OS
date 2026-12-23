@@ -18,6 +18,7 @@ from itertools import pairwise
 from typing import Literal
 
 from app.consultant import asked, dates, intent
+from app.consultant.calendar_rules import Unreal, impossible
 from app.consultant.words import cue, plain
 from app.reporting import analysis as an
 from app.reporting import requirements as req
@@ -345,6 +346,8 @@ def _order(
         nouns = [entities[0][0]]  # "rank the Gulf and Europe"
     if asked.order_part(bare, own, _ORDER_WORDS) or len(nouns) != 1:
         return None
+    if dates.numbers_left(text) - {str(_limit(bare))}:
+        return None  # "in June 205": a number that is neither a date nor how many are asked for
     (dimension,) = nouns
     # "Is the Gulf our strongest region": its place among all of them.
     alone = [d for d, _ in entities].count(dimension) == 1
@@ -414,7 +417,9 @@ def _figure(
     if dimension or entities:  # "how many units of the router": units are counted, by product
         text = _UNITS_OF.sub(" units ", text)
     bounds = _BOUNDS if dated.bounded else frozenset()
-    if known is not None and asked.sales_part(text, own, _MEASURE_WORDS | known | bounds):
+    if known is not None and (
+        asked.sales_part(text, own, _MEASURE_WORDS | known | bounds) or dates.numbers_left(text)
+    ):
         return "sales_scope"
     held = [d for d, _ in entities]
     beside = {d for d in held if held.count(d) > 1}
@@ -456,6 +461,31 @@ def _moves(operation: str, also: Sequence[str], question: str) -> bool:
     return operation == "explanation" and bool(_GROWN.search(plain(question)))
 
 
+def _parts(question: str, operation: str, also: Sequence[str]) -> tuple[str, str | None, str]:
+    """What the question says about figures, its request for an order, and the text whose
+    dates are the figures' dates: what to do next says nothing about them, unless it is all
+    that is asked."""
+
+    about = intent.about_figures(question)
+    ordered = "ranking" in (operation, *also)
+    parts = asked.clauses(question)
+    order = next((c for c in parts if intent.asks_order(c)), question) if ordered else None
+    return about, order, about or (order if order is not None else question)
+
+
+def impossible_dates(
+    question: str, operation: str, also: Sequence[str], typed: str = ""
+) -> tuple[Unreal, ...]:
+    """The dates of the sales asked for that do not exist. ``typed``: the Arabic question that
+    ``question`` is the translation of; a translation may turn 31 June into a real day."""
+
+    found = impossible(_parts(question, operation, also)[2])
+    if not found and typed:
+        about = intent.about_figures(typed) if operation in intent.DECISIONS else typed
+        found = impossible(about)
+    return found
+
+
 def read(
     question: str,
     operation: str,
@@ -477,17 +507,13 @@ def read(
     ):
         return Reading(gaps=frozenset({"register_receivables"}))
     deciding = operation in intent.DECISIONS
-    about = intent.about_figures(question)
+    about, order, text = _parts(question, operation, also)
     parts = asked.clauses(question)
-    ordered = "ranking" in (operation, *also)
-    order = next((c for c in parts if intent.asks_order(c)), question) if ordered else None
     entities = _entities(question, vocab) if not deciding else ()
     held = [d for d, _ in entities]
     beside = any(held.count(d) > 1 for d in held)
     target = "target" in gaps
     change = (deciding or _moves(operation, also, question)) and not beside and not target
-    # What to do next says nothing about the figures' dates, unless it is all that is asked.
-    text = about or (order if order is not None else question)
     ahead: tuple[Period, ...] = ()
     growth = order is not None and bool(_GROWN.search(dates.without(plain(order))))
     if growth:
@@ -537,6 +563,7 @@ __all__ = [
     "asked_number",
     "asks_debtors",
     "customer_hints",
+    "impossible_dates",
     "only_owed",
     "read",
 ]

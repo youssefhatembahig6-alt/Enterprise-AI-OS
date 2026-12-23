@@ -12,10 +12,15 @@ import re
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 
+from app.consultant.amounts import DIGITS
+from app.consultant.calendar_rules import impossible, in_numbers
 from app.consultant.words import arabic, plain
 from app.reporting.contracts import Period
 from app.reporting.router import (
+    DayMention,
+    day_mentions,
     day_period,
+    english_dates,
     extract_periods,
     natural_relative_period,
     next_to,
@@ -40,7 +45,8 @@ _LISTED = (
 _RANGE = r"\s*(?:[-\u2013\u2014]|\b(?:to|through|thru|until|till?|الي|حتي)\b)\s*(?:the )?"
 # One or more parts that share the year at the end: "Q1", "July to September", "May and June".
 _WRITTEN = re.compile(
-    rf"\b\d{{4}}-\d\d-\d\d\b|\b{_PART}(?:(?:{_LISTED}|{_RANGE}){_PART})*,?\s*(?:of |in )?{_YEAR}\b"
+    r"\b\d{4}-\d{1,2}-\d{1,2}\b"
+    rf"|\b{_PART}(?:(?:{_LISTED}|{_RANGE}){_PART})*,?\s*(?:of |in )?{_YEAR}\b"
     rf"|\b{_YEAR}[- /]?[qh][1-4]\b"
 )
 _AR_BOUND = arabic(
@@ -121,7 +127,10 @@ def _rest(text: str) -> tuple[str, int, bool]:
 
 
 def _any(text: str) -> bool:
-    return bool(_NAMED.search(text) or _NAMED_AR.search(text) or _MAY.search(text))
+    return bool(
+        _NAMED.search(text) or _NAMED_AR.search(text) or _MAY.search(text)
+        or in_numbers(text) or impossible(text)
+    )  # fmt: skip
 
 
 def named(question: str) -> bool:
@@ -139,11 +148,21 @@ def beyond_today(question: str) -> bool:
 def without(text: str) -> str:
     """``text`` (already ``plain``) without the dates it names, "than the month before" too."""
 
-    text = _PERIOD_BEFORE.sub(" ", _YEAR_EARLIER.sub(" ", text))
+    text = _DAYS.sub(" ", _PERIOD_BEFORE.sub(" ", _YEAR_EARLIER.sub(" ", text)))
     rest, _, _ = _rest(_CALLED.sub("", text))
     for pattern in (_NAMED, _NAMED_AR, _MAY):
         rest = pattern.sub(" ", rest)
     return rest
+
+
+# A number in figures: "20255", "12.5", "3-7"; not one that is part of a word or a percentage.
+_FIGURES = re.compile(r"(?<![\w.,-])\d+(?:[.,/-]\d+)*(?![\w%])")
+
+
+def numbers_left(text: str) -> set[str]:
+    """The numbers of ``text`` (already ``plain``) that belong to none of its dates."""
+
+    return set(_FIGURES.findall(without(_DAYS.sub(" ", _english_months(text.translate(DIGITS))))))
 
 
 def unread(question: str, comparison: bool) -> bool:
@@ -194,6 +213,10 @@ _FIRST_LETTERS = (
     "nov",
     "dec",
 )
+# "للربع الأول" (for the first quarter) is "الربع الأول".
+_AR_FOR = re.compile(r"(?<!\w)لل(?=(?:ربع|نصف|شهر|عام|سنة|سنه|فترة|فتره)(?!\w))")
+# "June 25", "June 205": a day, a year or a slip. No month is read from it.
+_MONTH_AND_NUMBER = re.compile(rf"\b(?:{_MONTHS}|may)\b\.?,? (?:of |in )?\d")
 _LONE_YEAR = re.compile(rf"(?<![\d,.-]){_YEAR}(?![\d,]\d|-\d)")
 _YEARS_RANGE = re.compile(
     rf"(?<!\d)({_YEAR})\s*(?:[-\u2013\u2014]|\b(?:to|through|until|till?)\b)\s*({_YEAR})(?!\d)"
@@ -215,6 +238,11 @@ _PERIOD_BEFORE = re.compile(
     r"|\b(?:the )?(?:previous|prior|preceding) (?:month|quarter|year|period)\b"
     r"|\b(?:month|quarter)[- ]o(?:n|ver)[- ](?:month|quarter)\b"
     r"|(?<!\w)[بل]?(?:ال)?(?:شهر|ربع|فتره) (?:ال)?(?:سابق|سابقه)(?!\w)"
+)
+_ON_DAYS = r"\d{1,2}(?:st|nd|rd|th)?"
+_DAYS = re.compile(
+    rf"\b{_ON_DAYS}(?:(?:{_RANGE}|\s+and\s+){_ON_DAYS})?\s+(?:of\s+)?(?:{_MONTHS}|may)\b\.?"
+    rf"|\b(?:{_MONTHS}|may)\b\.?\s+(?:the\s+)?{_ON_DAYS}(?:(?:{_RANGE}|\s+and\s+){_ON_DAYS})?\b"
 )
 # "By month" and "over time" ask for steps, not for a date.
 _STEPS = re.compile(
@@ -287,13 +315,15 @@ def _limited(text: str, first: date, last: date) -> list[Period] | None:
     """The days "since", "until", "before" or "after" one written period; None for other
     words around it ("early May 2026", "except Q1 2026")."""
 
-    written = list(_WRITTEN.finditer(text)) or list(_LONE_YEAR.finditer(text))
+    dated = list(_WRITTEN.finditer(text))
+    written = dated or list(_LONE_YEAR.finditer(text))
     if len(written) != 1:
         return None
     m = written[0]
-    found = extract_periods(m.group(0)) or [
+    # A written date that is not read is not its year instead: "up to 31 April 2025".
+    found = extract_periods(m.group(0)) if dated else [
         p for y in _LONE_YEAR.findall(m.group(0)) if (p := span((int(y), 1), (int(y), 12)))
-    ]
+    ]  # fmt: skip
     if len(found) != 1:
         return None
     at, before, after = found[0], text[: m.start()], text[m.end() :]
@@ -327,9 +357,12 @@ def _years(text: str, found: list[Period], change: bool) -> list[Period]:
 
 def resolve(question: str, first: date, last: date, change: bool = False) -> Asked | None:
     """The periods ``question`` asks for, given the days the sales records cover; None when a
-    date in it stays unread. ``change``: it asks how a figure moved, so that one month or
-    quarter alone is set beside the one before it."""
+    date in it stays unread, or does not exist. ``change``: it asks how a figure moved, so that
+    one month or quarter alone is set beside the one before it."""
 
+    if impossible(question):
+        return None
+    question = _AR_FOR.sub("\u0627\u0644", question.translate(DIGITS))
     text = _english_months(plain(question))
     steps = _STEPS.sub(" ", text)
     yearly = bool(_YEAR_EARLIER.search(steps))
@@ -341,10 +374,18 @@ def resolve(question: str, first: date, last: date, change: bool = False) -> Ask
             return None
         return Asked(tuple(limited), bounded=True)
     found = extract_periods(question)
+    days = _yearless_days(question, first, last)
+    if days is None:
+        return None
+    if days:
+        found, steps = [m.period for m in days if m.period], _without_days(steps, days)
+    left = _WRITTEN.sub(" ", steps)
+    if (left != steps and not found) or in_numbers(left) or _MONTH_AND_NUMBER.search(left):
+        return None  # a date is written there, and it was not read
     yearless = _yearless(steps, found)
     years = _years(steps, found, change)
-    rest = _LONE_YEAR.sub(" ", _YEARLESS.sub(" ", _WRITTEN.sub(" ", steps)))
-    latest = relative = False
+    rest = _LONE_YEAR.sub(" ", _YEARLESS.sub(" ", left))
+    latest, relative = bool(days), False
     if yearless:
         if found or len(years) > 1:
             return None
@@ -369,6 +410,34 @@ def resolve(question: str, first: date, last: date, change: bool = False) -> Ask
         if other is not None:
             return replace(asked, periods=(other, found[0]), before=True)
     return asked if not (yearly or beside) or len(found) == 1 else None
+
+
+def _yearless_days(question: str, first: date, last: date) -> list[DayMention] | None:
+    """The days written without a year ("5 March", "3 to 17 March"), each in the latest year
+    whose days the data holds; none when every day has its year; None when they cannot be placed
+    or their range runs backwards."""
+
+    text = english_dates(plain(question))
+    open_ = [m for m in day_mentions(text) if m.period is None]
+    if not open_:
+        return []
+    if re.search(rf"\b{_YEAR}\b", text) or any(_BOUND.search(text[: m.start]) for m in open_):
+        return None
+    for year in range(last.year, first.year - 1, -1):
+        placed = day_mentions(f"{text} ; {year}")
+        if placed and all(m.period and first <= m.period.start and m.period.end <= last
+                          for m in placed):  # fmt: skip
+            # "Since 5 March" and "from 5 March" name only where a stretch begins.
+            begins = any(m.period and m.period.start == m.period.end
+                         and _SINCE.search(text[: m.start]) for m in placed)  # fmt: skip
+            return None if begins else placed
+    return None
+
+
+def _without_days(text: str, days: list[DayMention]) -> str:
+    """``text`` without its days; the month they are of belongs to them."""
+
+    return " " if not days else _DAYS.sub(" ", text)
 
 
 def _bounded(text: str) -> bool:
