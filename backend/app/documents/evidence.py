@@ -34,6 +34,12 @@ def matches_field(question: str, context: str) -> bool:
     return not requested or any(field.search(context) for field in requested)
 
 
+def same_field(question: str, one: str, other: str) -> bool:
+    """Whether the question and both passages are about one field ("receipts")."""
+
+    return any(f.search(question) and f.search(one) and f.search(other) for f in _FIELDS_RE)
+
+
 _UNSPECIFIC = frozenset(
     [
         "the",

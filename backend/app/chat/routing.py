@@ -31,6 +31,7 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
+from app.documents import coverage
 from app.legal.extract import question_clause_kinds
 from app.reporting import snapshot
 from app.reporting.provenance import needs_other_source
@@ -277,6 +278,10 @@ _RECORD_FACT = re.compile(
 def _company_handler(text: str, order: OrderRequest) -> tuple[Handler, str] | None:
     """The company handler the question names, or None when it names none."""
 
+    if reason := coverage.recognised(text):
+        # A figure of a named report, budgets against spend, a role's holder, access to a
+        # place: read from the records themselves, never answered from the sales register.
+        return "documents", reason
     if _LEGAL.search(text):
         if question_clause_kinds(text) or _CONTRACT_TERMS.search(text):
             return "legal", "contract_terms"
@@ -370,6 +375,7 @@ _RULES_DECIDE = frozenset(
         "sales_rep_figures",
         "margin_figures",
     }
+    | coverage.REASONS
 )
 
 
@@ -412,6 +418,8 @@ def is_settled(question: str) -> bool:
     route = route_chat(question, None)
     if route.reason in ("empty", "greeting", "small_talk", "definition", "fiscal_sales"):
         return True
+    if route.reason in coverage.REASONS:
+        return coverage.is_whole(question)
     if route.route == "report" and needs_other_source(question):
         return True  # keep both sources together through routing
     if route.reason == "sales_data_terms" and (

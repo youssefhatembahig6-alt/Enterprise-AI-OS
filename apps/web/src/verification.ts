@@ -23,6 +23,12 @@ const REPORT_LABEL_PREFIX = "figures_verified_";
 export function verificationText(done: DonePayload): VerificationLine | null {
   const v = done.verification;
   if (!v) return null;
+  if (v.label === DOCUMENT_LABEL && v.claims === "fixed_rules") {
+    return {
+      tone: "ok",
+      text: "Every sentence with a source number quotes exact passages of documents you can access (re-checked at publication). The records were read and compared by fixed rules; no model wrote the answer. Sentences without a number say what was read and what is missing.",
+    };
+  }
   if (v.label === DOCUMENT_LABEL && v.uncited_sentences) {
     return {
       tone: "ok",
@@ -116,7 +122,10 @@ export function answerChecks(view: RunView): AnswerCheck[] {
         text: v.uncited_sentences ? "Cited sentences quote a source you can open" : "Every sentence quotes a source you can open",
         warn: false,
       });
-      pills.push({ text: "Claims checked (development checker)", warn: false });
+      pills.push({
+        text: v.claims === "fixed_rules" ? "Compared by fixed rules · no model" : "Claims checked (development checker)",
+        warn: false,
+      });
     } else {
       pills.push({ text: "Verification details unavailable", warn: true });
     }

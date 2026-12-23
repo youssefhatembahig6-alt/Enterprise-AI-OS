@@ -29,6 +29,7 @@ _CURRENCIES = {
     "egyptian pound": "EGP",
 }
 _CODE = r"(?:USD|EUR|GBP|EGP|AED|SAR|QAR|KWD|BHD|OMR|JOD|CAD|AUD|JPY|CHF|INR|CNY)"
+CURRENCY_CODE = _CODE
 _MONEY = rf"(?:US\$|[$€£₹]|{_CODE}|(?:dollar|euro|dirham|riyal|egyptian pound)s?\b)"
 _COUNT = (
     r"(?:employees?|hires?|orders?|customers?|invoices?|items?|units?|months?|weeks?|"

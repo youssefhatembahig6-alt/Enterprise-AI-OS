@@ -98,7 +98,9 @@ def build_components(
         )
     deps = WorkflowDeps(app_engine=app_engine, executor=executor, model=model, settings=settings)
     documents = DocumentAnswerWorkflow(
-        WorkflowDeps(app_engine=app_engine, executor=None, model=model, settings=settings),
+        # Used only to set a report's own figure beside the order register's (TRP-06), after
+        # the permission on the dataset is decided for the employee.
+        WorkflowDeps(app_engine=app_engine, executor=executor, model=model, settings=settings),
         qdrant,
         lambda: collection_name(settings, model),
     )

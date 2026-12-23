@@ -112,13 +112,19 @@ def quoted_from(quote: str, result: object) -> bool:
 
 
 def quote_source(conn: Connection, ctx: AccessContext, quote: str) -> UUID | None:
-    """The newest of the caller's own published answers that ``quote`` was taken from."""
+    """The newest of the caller's own answers that ``quote`` was taken from: published ones,
+    and refusals that speak of documents ("Which report do you mean: ...")."""
 
     rows = conn.execute(
         text(
-            "SELECT id, result FROM report_runs"
-            " WHERE tenant_id = :t AND owner_user_id = :u AND result IS NOT NULL"
-            " ORDER BY created_at DESC LIMIT :n"
+            "SELECT r.id, coalesce(r.result, (SELECT e.payload -> 'abstention'"
+            "   FROM report_run_events e WHERE e.tenant_id = r.tenant_id AND e.run_id = r.id"
+            "    AND e.event_type = 'done')) AS result"
+            " FROM report_runs r"
+            " WHERE r.tenant_id = :t AND r.owner_user_id = :u AND (r.result IS NOT NULL"
+            "   OR (r.status = 'abstained' AND EXISTS (SELECT 1 FROM report_run_sources s"
+            "       WHERE s.tenant_id = r.tenant_id AND s.run_id = r.id)))"
+            " ORDER BY r.created_at DESC LIMIT :n"
         ),
         {"t": ctx.tenant_id, "u": ctx.user_id, "n": _RUNS_SEARCHED},
     ).all()

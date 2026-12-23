@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -190,16 +191,19 @@ def dataset_info(conn: Connection, user_id: UUID | None = None) -> dict[str, Any
 def record_sources(
     conn: Connection, run_id: UUID, tenant_id: UUID, document_ids: list[UUID]
 ) -> None:
-    """The uploaded files whose orders a published result may include (migration 0025)."""
+    """The documents a result says something about without citing them (migration 0025): the
+    uploaded files whose orders a figure may include, and the documents behind a note, a gap
+    or a refusal (plan PR 7). The result is shown only while all of them may be read."""
 
-    for document_id in dict.fromkeys(document_ids):
-        conn.execute(
-            text(
-                "INSERT INTO report_run_sources (tenant_id, run_id, document_id)"
-                " VALUES (:t, :r, :d) ON CONFLICT DO NOTHING"
-            ),
-            {"t": tenant_id, "r": run_id, "d": document_id},
-        )
+    if not document_ids:
+        return
+    conn.execute(
+        text(
+            "INSERT INTO report_run_sources (tenant_id, run_id, document_id)"
+            " SELECT :t, :r, d FROM unnest(CAST(:ids AS uuid[])) AS d ON CONFLICT DO NOTHING"
+        ),
+        {"t": tenant_id, "r": run_id, "ids": sorted(set(document_ids))},
+    )
 
 
 def run_sources(conn: Connection, run_id: UUID) -> list[UUID]:
@@ -338,6 +342,45 @@ def append_event(
         },
     )
     return int(seq)
+
+
+def append_events(
+    conn: Connection,
+    run_id: UUID,
+    tenant_id: UUID,
+    events: Sequence[tuple[EventType, dict[str, Any]]],
+) -> int:
+    """Several events of one run in their order, with two statements. Returns the last
+    sequence number."""
+
+    last = int(
+        conn.execute(
+            text(
+                "UPDATE report_runs SET last_seq = last_seq + :n, updated_at = clock_timestamp()"
+                " WHERE id = :id RETURNING last_seq"
+            ),
+            {"id": run_id, "n": len(events)},
+        ).scalar_one()
+    )
+    if events:
+        conn.execute(
+            text(
+                "INSERT INTO report_run_events"
+                " (tenant_id, run_id, seq, event_type, version, payload)"
+                " SELECT :t, :r, :first + each.n, each.type, :v, CAST(each.payload AS jsonb)"
+                " FROM unnest(CAST(:types AS text[]), CAST(:payloads AS text[]))"
+                " WITH ORDINALITY AS each(type, payload, n) ORDER BY each.n"
+            ),
+            {
+                "t": tenant_id,
+                "r": run_id,
+                "first": last - len(events),
+                "v": EVENT_VERSION,
+                "types": [event.value for event, _ in events],
+                "payloads": [json.dumps(payload, sort_keys=True) for _, payload in events],
+            },
+        )
+    return last
 
 
 @dataclass(frozen=True, slots=True)

@@ -103,6 +103,8 @@ export interface Verification {
   uncited_sentences?: number;
   relevance?: string;
   quotes?: string;
+  /** Documents: "fixed_rules" when no model wrote or judged the sentences. */
+  claims?: string;
   /** M8 general replies: the served chat model that produced it (gateway mode). */
   model?: { name: string | null; revision: string | null };
   checker: null | {

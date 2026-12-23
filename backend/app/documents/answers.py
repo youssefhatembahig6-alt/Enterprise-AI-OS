@@ -31,7 +31,8 @@ import operator
 import re
 import uuid
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from itertools import combinations
 from typing import Any, TypedDict
@@ -44,19 +45,26 @@ from app.chat.arabic import to_arabic
 from app.config import ModelMode, RelevanceFilter, RetrievalMode
 from app.documents import (
     access,
+    access_steps,
+    checked,
+    coverage,
     evidence,
     financial_math,
+    named_report,
     numeric,
     quarterly,
     ranking,
     reconciliations,
     record_facts,
+    report_total,
     store,
 )
 from app.documents import worked as wk
 from app.documents.identifiers import IDENTIFIER, asked_kinds, asks_identifier, of_kind
 from app.documents.qdrant import Hit, QdrantClient, SparseVector
+from app.reporting import analysis as an
 from app.reporting import store as runs
+from app.reporting.access import authorize_dataset
 from app.reporting.contracts import (
     STEP_LABELS,
     TERMINAL_STATUSES,
@@ -68,12 +76,17 @@ from app.reporting.contracts import (
     Step,
     VerificationLabel,
 )
+from app.reporting.coverage import cutoff
+from app.reporting.executor import QueryError
 from app.reporting.model_client import FAKE_LABEL, InferenceCancelled, ModelError
 from app.reporting.prompts import MalformedOutput, _json_object
-from app.reporting.workflow import ReportWorkflow, RunState, WorkflowDeps
+from app.reporting.sql_guard import SqlRejected
+from app.reporting.workflow import SUPPORTED_REPORT, ReportWorkflow, RunState, WorkflowDeps
+from app.repositories.audit import record_audit_events
 from app.tenancy.config import pack_enabled
 
 ANSWER_MAX_TOKENS = 400
+REGISTER_COLUMN = "net_sales"  # of the order register's stored result
 PROMPT_SLACK = 300  # the chat template, and the feedback of a repair
 
 
@@ -173,11 +186,18 @@ class DocState(TypedDict, total=False):
     answer_feedback: list[str]
     sentences: list[dict[str, Any]]
     checker_scores: list[float]
-    planned: list[dict[str, Any]]  # legal pack: deterministic sentences from retrieval
+    planned: list[dict[str, Any]]  # deterministic sentences from retrieval (legal, coverage)
+    arabic: dict[str, str]  # the fixed Arabic of sentences written by rules
+    notes: list[str]  # which records were read, and what they leave open (no citation)
     unverified: list[str]  # asked services no verified sentence addresses
     unstated: list[str]  # asked parts the cited documents do not state, said as such
     unanswered: list[str]  # asked parts no published sentence addresses (review Dec 10)
     partial: dict[str, Any] | None  # sentences verification left out, and the parts unsaid
+    # Documents the answer speaks of without citing them, with the generation that was read
+    # (None: any). They must still be readable when it is published and whenever it is shown.
+    consulted: dict[UUID, int | None]
+    named: bool  # the answer comes from one named report and nothing else
+    register: dict[str, Any] | None  # the order register's figure beside the report's
 
 
 def _stem(term: str) -> str:
@@ -1352,14 +1372,10 @@ def report_figure_note(sentences: list[dict[str, Any]]) -> str | None:
         title = str(passage.get("title", "")).split("] ", 1)[-1]
         if (
             not passage.get("dataset_bound")
-            and _SALES_REPORT_TITLE.search(title)
+            and _SALES_REPORT_TITLE.search(title.replace("_", " "))
             and _SALES_FIGURE.search(sentence.get("text", ""))
         ):
-            return (
-                f'These figures are quoted from "{title}" as that report states them. They are '
-                "not the company's sales records; ask for fulfilled sales for the period to see "
-                "the authoritative figures."
-            )
+            return named_report.own_figures(title)[0]
     return None
 
 
@@ -1419,6 +1435,15 @@ _ABSENCE = re.compile(
     r"|\bno\s+(?:information|mention|details?)\s+(?:is|are|was|were|about|on|of|regarding)\b",
     re.I,
 )
+
+
+def _generations(
+    sentences: Sequence[dict[str, Any]], by_id: dict[str, dict[str, Any]]
+) -> dict[UUID, int | None]:
+    """The documents that sentences cite, each with the generation it was read in."""
+
+    cited = [by_id[c] for s in sentences for c in s.get("cites") or [] if c in by_id]
+    return {UUID(p["document_id"]): p["generation"] for p in cited}
 
 
 def absence_gaps(verified: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
@@ -2620,6 +2645,79 @@ def with_source_notes(verified: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [*verified, *added]
 
 
+_THRESHOLD = re.compile(
+    r"\b(?:above|over|exceed\w*|more than|greater than|at least|or more|threshold|minimum|"
+    r"up to|below|under)\b",
+    re.I,
+)
+_LIMIT_ASKED = re.compile(
+    r"\b(?:thresholds?|limits?|minimum|maximum|cap|above|over|under|below|how (?:much|large|high)|"
+    r"when|what amount|need\w*|require\w*)\b",
+    re.I,
+)
+
+
+def competing_rules(
+    question: str, verified: list[dict[str, Any]], passages: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """A second document's limit for the same thing, word for word. "Receipts are required
+    above USD 25" in one policy is not the whole answer when a guide the employee can open
+    says EGP 750: both are shown, each with its document, and neither is chosen."""
+
+    added: list[dict[str, Any]] = []
+    for sentence in verified if _LIMIT_ASKED.search(question) else ():
+        passage, quote = sentence.get("passage"), sentence.get("quote", "")
+        limit = _limit(quote)
+        if passage is None or limit is None:
+            continue
+        for other in passages:
+            if other["document_id"] in {
+                passage["document_id"],
+                *(v["passage"]["document_id"] for v in [*verified, *added] if "passage" in v),
+            }:
+                continue
+            for piece in _PIECE.finditer(other["span_text"]):
+                text_ = piece.group(0).strip()
+                theirs = _limit(text_)
+                if (
+                    theirs is None
+                    or theirs & limit
+                    or len(text_) > MAX_QUOTE_CHARS
+                    or not evidence.same_field(question, quote, text_)
+                ):
+                    continue
+                start = other["char_start"] + piece.start()
+                start += len(piece.group(0)) - len(piece.group(0).lstrip())
+                said = " ".join(text_.replace("**", "").lstrip("-*\u2022 ").split())
+                added.append(
+                    {
+                        "text": f"{checked.name_of(other['title'])}: {said}",
+                        "cites": [other["source_id"]],
+                        "quote": text_,
+                        "passage": other,
+                        "char_start": start,
+                        "char_end": start + len(text_),
+                        "compared": None,
+                        "window": None,
+                        "source_note": True,
+                    }
+                )
+                break
+    return added[:MAX_SOURCE_ADDITIONS]
+
+
+def _limit(quote: str) -> set[checked.Money] | None:
+    """The amounts of money of a sentence that states a limit, or None when it has none.
+    The same number in another currency is another limit."""
+
+    if not _THRESHOLD.search(quote):
+        return None
+    try:
+        return {checked.money(a) for a in checked.AMOUNT.findall(quote)} or None
+    except financial_math.NotWorked:
+        return None
+
+
 class DocumentAnswerWorkflow(ReportWorkflow):
     """Document answers. Subclasses (legal, code; M5) reuse eligibility, the access
     recheck before text, the publication boundary and per-event re-authorization, and
@@ -2703,6 +2801,18 @@ class DocumentAnswerWorkflow(ReportWorkflow):
             run = runs.load_run(conn, state["run_id"])
             scope = run.source_scope if run is not None else "company"
             elig = access.eligible(conn, user_id, self.kind, scope)
+        named = False
+        extra: dict[str, Any] = {}
+        if self.kind == "documents":
+            # Whole records first (budgets, a role's holders, a procedure, a named report).
+            found, only = self._from_records(state, elig)
+            if found is not None and not only:
+                return found
+            if found is not None and only:
+                named, extra = True, found  # one named report: search only its passages
+                with self._tx(state) as conn:
+                    points = tuple(store.active_point_ids(conn, list(only)))
+                elig = replace(elig, document_ids=only, point_ids=points)
         rerank = self.kind == "documents" and settings.document_rerank
         limit = settings.retrieval_top_k
         if rerank:
@@ -2834,7 +2944,9 @@ class DocumentAnswerWorkflow(ReportWorkflow):
         relevant = relevance_filter(
             settings.relevance_filter, settings.relevance_min_score, state["question"], passages
         )
-        if self.kind == "documents" and relevant:
+        if named:
+            relevant = relevant or list(passages)
+        elif self.kind == "documents" and relevant:
             relevant = [
                 p for p in relevant if evidence.requested_source(state["question"], p["title"])
             ]
@@ -2849,7 +2961,7 @@ class DocumentAnswerWorkflow(ReportWorkflow):
             relevant = [
                 p
                 for p in relevant
-                if evidence.requested_source(state["question"], p["title"])
+                if (named or evidence.requested_source(state["question"], p["title"]))
                 and evidence.matches_field(
                     state["question"], p["title"] + " " + p["prefix"] + p["span_text"]
                 )
@@ -2875,14 +2987,28 @@ class DocumentAnswerWorkflow(ReportWorkflow):
                 relevant = reconciliations.aging_excerpt(question, relevant)
         for i, p in enumerate(relevant, start=1):
             p["source_id"] = f"s{i}"
-        stats = self._stats_for(state)
-        stats["retrieval"] = {
+        self._retrieved(
+            state,
+            elig,
+            {
+                "eligible_points": len(elig.point_ids),
+                "hits": len(hits),
+                "passages": len(relevant),
+                "dropped": dropped,
+            },
+        )
+        if not relevant:
+            private = "no_eligible_documents" if not elig.point_ids else "no_usable_passages"
+            return {"terminal": self._abstain(AbstentionCode.NO_SOURCES, private), "passages": []}
+        return {**extra, "passages": self.fit(state["question"], relevant)}
+
+    def _retrieved(self, state: DocState, elig: access.Eligibility, found: dict[str, Any]) -> None:
+        """What retrieval did, in the run's statistics and the audit log."""
+
+        self._stats_for(state)["retrieval"] = {
             "policy_epoch": elig.policy_epoch,
             "eligible_documents": len(elig.document_ids),
-            "eligible_points": len(elig.point_ids),
-            "hits": len(hits),
-            "passages": len(relevant),
-            "dropped": dropped,
+            **found,
         }
         with self._tx(state) as conn:
             self._audit(
@@ -2896,16 +3022,177 @@ class DocumentAnswerWorkflow(ReportWorkflow):
                     "run_id": str(state["run_id"]),
                     "eligible_documents": len(elig.document_ids),
                     "denied_documents": len(elig.denied),
-                    "passages": len(relevant),
+                    "passages": found["passages"],
                     "policy_epoch": elig.policy_epoch,
                 },
             )
         # Same status whether or not anything was found (indistinguishable refusals).
         self._status(state, Step.RETRIEVAL, "completed")
-        if not relevant:
-            private = "no_eligible_documents" if not elig.point_ids else "no_usable_passages"
-            return {"terminal": self._abstain(AbstentionCode.NO_SOURCES, private), "passages": []}
-        return {"passages": self.fit(state["question"], relevant)}
+
+    def _from_records(
+        self, state: DocState, elig: access.Eligibility
+    ) -> tuple[dict[str, Any] | None, tuple[UUID, ...]]:
+        """The state after an answer or refusal made from whole records by fixed rules, and
+        the only documents to search when the model has to answer from them. (None, ()) when
+        nothing changes for the question."""
+
+        with self._tx(state) as conn:
+            plan = coverage.plan(
+                conn, state["user_id"], elig, state["question"], datetime.now(UTC).date()
+            )
+            if plan is None:
+                return None, ()
+            try:
+                passages, planned = checked.passages(conn, plan)
+            except LookupError as exc:
+                self._stat(state, "rejections", f"answer:{exc}")
+                refusal = self._abstain(AbstentionCode.NO_SOURCES, str(exc))
+                return {"terminal": refusal, "passages": []}, ()
+        consulted: dict[UUID, int | None] = {d.document_id: d.generation for d in plan.consulted}
+        found = {
+            "method": "authorized_record_scan",
+            "eligible_points": len(elig.point_ids),
+            "hits": 0,
+            "passages": len(passages),
+            "dropped": {},
+            **plan.stats,
+        }
+        if plan.refusal is not None:
+            code, private, messages = plan.refusal
+            self._retrieved(state, elig, found)
+            terminal = {**self._abstain(code, private), "messages": messages}
+            return {"terminal": {**terminal, "consulted": consulted}, "passages": []}, ()
+        if plan.only:
+            self._stat(state, "named_report", True)
+            return {
+                "named": True,
+                "arabic": dict(plan.gaps),
+                "unstated": [english for english, _ in plan.gaps],
+                "consulted": consulted,
+            }, plan.only
+        self._retrieved(state, elig, found)
+        notes, gaps = list(plan.notes), list(plan.gaps)
+        register: dict[str, Any] | None = None
+        if plan.stated is not None:
+            register = self._register(state, plan.stated)
+            if register is not None:
+                notes = [named_report.BOTH_SOURCES, *register["said"][1:], *notes[1:]]
+                consulted.update(dict.fromkeys(register["uploads"]))
+            else:
+                gaps.append(named_report.why_not(plan.stated))
+        compared = register["said"][:1] if register is not None else []
+        return {
+            "named": "report" in plan.stats,
+            "passages": passages,
+            "planned": planned,
+            "register": register,
+            "consulted": consulted,
+            "arabic": {
+                **dict([*notes, *gaps, *compared]),
+                **{p["text"]: p["arabic"] for p in planned if p["arabic"]},
+            },
+            "notes": [english for english, _ in notes],
+            "unstated": [english for english, _ in gaps],
+        }, ()
+
+    def _register(self, state: DocState, stated: checked.Stated) -> dict[str, Any] | None:
+        """The order register's net sales for the period of a report's figure, and how the two
+        compare. The sales workflow's own steps produce it, without a model: the permission
+        on the dataset, the fixed plan, the SQL checks and a stored evidence row. None when
+        any of them does not hold; the employee is told the same in every case."""
+
+        if self.deps.executor is None or not named_report.comparable(stated):
+            return None
+        with self._tx(state) as conn:
+            profile = runs.load_profile(conn, SUPPORTED_REPORT)
+            if profile is None or not pack_enabled(conn, "report"):
+                return None
+            decision = authorize_dataset(conn, state["user_id"], profile.resource_id)
+            self._audit(
+                conn,
+                state,
+                event_type="report.authorize",
+                action="dataset.query",
+                resource_id=profile.resource_id,
+                decision="allow" if decision.allowed else "deny",
+                reason=decision.reason.value,
+                details={"run_id": str(state["run_id"]), "stage": "comparison"},
+            )
+            dataset = runs.dataset_info(conn, state["user_id"]) if decision.allowed else None
+        if dataset is None:
+            return None
+        dataset["data_end"] = dataset["reference_date"]
+        dataset["reference_date"] = cutoff(dataset["reference_date"], self._today())
+        period = stated.period
+        question = named_report.register_question(period)[0]
+        wanted = {"measures": ["net_sales"], "periods": {"each": [period.label]}, "dims": []}
+        # The sales workflow's state for a question of its own: this run's question is about
+        # the report.
+        local: Any = {
+            **{k: state[k] for k in ("run_id", "tenant_id", "user_id", "inference_mode")},  # type: ignore[literal-required]
+            "question": question,
+            "profile": profile,
+            "dataset": dataset,
+        }
+        try:
+            planned = an.read_plan(json.dumps(wanted), question, an.Vocab({}))
+            if [(p.start, p.end) for p in planned.periods] != [(period.start, period.end)]:
+                return None
+            if not self._covered(local, planned):
+                return None
+            currencies = [code for code, _ in self._currencies(local, planned)]
+            if len(currencies) != 1:
+                return None  # no orders, or amounts that cannot be added together
+            part = self._analyse_one(local, planned, currencies[0])
+        except (an.PlanRejected, an.PlanUnsupported, SqlRejected, QueryError) as exc:
+            self._stat(state, "rejections", f"register:{type(exc).__name__}")
+            return None
+        if part.get("zero") or len(part.get("groups") or []) != 1:
+            return None
+        value = part["groups"][0].values["net_sales"]
+        said = named_report.compared(stated, value, currencies[0])
+        if not said:
+            return None
+        evidence_id, digest = part["evidence"][0]
+        return {
+            "stated": stated,
+            "said": said,
+            "currency": currencies[0],
+            "evidence_id": evidence_id,
+            "digest": digest,
+            "resource_id": profile.resource_id,
+            "report_key": profile.report_key,
+            "uploads": [
+                u["document_id"]
+                for u in dataset.get("uploads") or []
+                if u["start"] <= period.end and period.start <= u["end"]
+            ],
+        }
+
+    def _register_holds(self, state: DocState, register: dict[str, Any]) -> bool:
+        """Whether the comparison still follows from its two sources: the stored evidence row
+        with its hash, and the amount in the sentence quoted from the report."""
+
+        with self._tx(state) as conn:
+            row = runs.load_evidence(conn, UUID(register["evidence_id"]), state["user_id"])
+        if (
+            row is None
+            or row.run_id != state["run_id"]
+            or not row.recomputed_sha256() == row.result_sha256 == register["digest"]
+            or row.row_count != 1
+        ):
+            return False
+        names = [c["name"] for c in row.columns]
+        if REGISTER_COLUMN not in names:
+            return False
+        value = Decimal(str(row.rows[0][names.index(REGISTER_COLUMN)]))
+        stated = register["stated"]
+        cited = {p["source_id"]: p["span_text"] for p in state["passages"]}
+        return (
+            stated.amount in state["planned"][0]["text"]
+            and stated.quote in [cited[c] for c in state["planned"][0]["cites"]]
+            and named_report.compared(stated, value, register["currency"]) == register["said"]
+        )
 
     def fit(self, question: str, passages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """The best-ranked passages whose prompt fits the model's context with room for the
@@ -2929,6 +3216,9 @@ class DocumentAnswerWorkflow(ReportWorkflow):
 
     def draft(self, state: DocState) -> dict[str, Any]:
         attempt = state.get("answer_attempt", 0) + 1
+        if planned := state.get("planned"):
+            self._status(state, Step.ANSWER_DRAFTING, "completed", attempt=attempt)
+            return {"answer_attempt": attempt, "sentences": planned, "answer_feedback": []}
         if attempt == 1 and self.kind == "documents":
             facts = record_facts.draft(state["question"], state["passages"])
             if not facts and record_facts.ambiguous(state["question"], state["passages"]):
@@ -3000,7 +3290,72 @@ class DocumentAnswerWorkflow(ReportWorkflow):
 
         return scores
 
+    def _verify_planned(self, state: DocState) -> dict[str, Any]:
+        """Sentences made by rules: the cited versions are read again, every quote must be
+        exactly its span, and every amount and name must follow from the quotes."""
+
+        by_id = {p["source_id"]: p for p in state["passages"]}
+        ids = list({UUID(p["document_id"]) for p in by_id.values()})
+        with self._tx(state) as conn:
+            texts = store.load_texts(conn, ids, checked.MAX_CHARS)
+        wrong: str | None = None
+        for passage in by_id.values():
+            now = texts.get(UUID(passage["document_id"]))
+            if (
+                now is None
+                or (now.version, now.generation) != (passage["version"], passage["generation"])
+                or now.text_sha256 != passage["text_sha256"]
+                or now.canonical_text[passage["char_start"] : passage["char_end"]]
+                != passage["span_text"]
+            ):
+                wrong = "the cited version changed"
+        sentences = []
+        for planned in state["planned"]:
+            cited = [by_id[c] for c in planned["cites"]]
+            wrong = wrong or checked.problem(planned, [p["span_text"] for p in cited])
+            if state.get("named") and wrong is None:
+                wrong = next(
+                    filter(
+                        None, (report_total.misread(planned["text"], p["span_text"]) for p in cited)
+                    ),
+                    None,
+                )
+            first, *others = [
+                {"passage": p, "char_start": p["char_start"], "char_end": p["char_end"]}
+                for p in cited
+            ]
+            sentences.append(
+                {
+                    "text": planned["text"],
+                    "cites": planned["cites"],
+                    "quote": cited[0]["span_text"],
+                    **first,
+                    "also": others,
+                }
+            )
+        if (register := state.get("register")) is not None and wrong is None:
+            if not self._register_holds(state, register):
+                wrong = "the comparison does not follow from its sources"
+            # It cites both: the report's own sentence and the register's stored result.
+            first = {k: v for k, v in sentences[0].items() if k != "evidence"}
+            evidence_ref = {
+                "evidence_id": register["evidence_id"],
+                "row": 0,
+                "column": REGISTER_COLUMN,
+                "label": f"Net sales, {register['stated'].period.label}",
+            }
+            sentences.insert(1, {**first, "text": register["said"][0][0], "evidence": evidence_ref})
+        if wrong is not None:
+            self._stat(state, "rejections", f"answer:{wrong}")
+            return {
+                "terminal": self._abstain(AbstentionCode.VERIFICATION_FAILED, "records_changed")
+            }
+        self._status(state, Step.ANSWER_VERIFICATION, "completed")
+        return {"sentences": sentences, "checker_scores": [], "answer_feedback": []}
+
     def verify(self, state: DocState) -> dict[str, Any]:  # noqa: PLR0915 - one checking pass
+        if self.kind == "documents" and state.get("planned"):
+            return self._verify_planned(state)
         by_id = {p["source_id"]: p for p in state["passages"]}
         feedback: list[str] = []
         verified: list[dict[str, Any]] = []
@@ -3035,6 +3390,18 @@ class DocumentAnswerWorkflow(ReportWorkflow):
             checked = _check_sentence(
                 sentence, by_id, state["question"], verified, services, derived
             )
+            if isinstance(checked, dict) and state.get("named"):
+                # A report's figure: its sign, and a total rather than a change or last year's.
+                read = checked["passage"]
+                others = [by_id[c] for c in checked["cites"] if by_id[c] is not read]
+                quotes = [(checked["quote"], read), *((p["span_text"], p) for p in others)]
+                wrong = [
+                    report_total.misread(
+                        checked["text"], q, p["span_text"], report_total.title_words(p["title"])
+                    )
+                    for q, p in quotes
+                ]
+                checked = next((w for w in wrong if w), checked)
             if isinstance(checked, str):
                 feedback.append(f"sentence {index}: {checked}")
             elif checked is not None:
@@ -3147,6 +3514,15 @@ class DocumentAnswerWorkflow(ReportWorkflow):
                 # One more draft; on the last one the checked sentences stand as they are.
                 self._stat(state, "rejections", "answer:identifier_not_named")
                 return {"answer_feedback": [unnamed], "checker_scores": values}
+        if self.kind == "documents" and (
+            gap := access_steps.only_the_door(
+                state["question"], [v["text"] for v in [*verified, *worked]]
+            )
+        ):
+            # What happens at the door is not how to ask for access.
+            refusal = self._abstain(AbstentionCode.NO_SOURCES, "access_part_absent")
+            consulted = _generations([*verified, *worked], by_id)
+            return {"terminal": {**refusal, "messages": gap, "consulted": consulted}}
         if self.kind == "documents" and undated_event(
             state["question"], [v["text"] for v in [*verified, *worked]]
         ):
@@ -3166,6 +3542,7 @@ class DocumentAnswerWorkflow(ReportWorkflow):
             verified = with_negative_verdict(state["question"], verified)
             before = len(verified)
             verified = with_source_notes(verified)
+            verified = [*verified, *competing_rules(state["question"], verified, state["passages"])]
             if len(verified) > before:
                 self._stat(state, "source_additions", len(verified) - before)
         # A service no verified sentence addresses is said to be unverified, never denied:
@@ -3173,10 +3550,16 @@ class DocumentAnswerWorkflow(ReportWorkflow):
         unverified = unverified_services(state["question"], verified) if services else []
         documents = self.kind == "documents"
         gaps: list[str] = []
+        consulted = dict(state.get("consulted") or {})
         if documents:
+            everything = verified
             verified, gaps = absence_gaps(verified)
+            if gaps:
+                # "The policy does not say ..." stays without its citation: the document it
+                # was read in still decides who may see it.
+                consulted |= _generations(everything, by_id)
         unstated = None if gaps or not documents else unstated_expiry(state["question"], verified)
-        said = [*gaps, *([unstated] if unstated else [])]
+        said = [*gaps, *([unstated] if unstated else []), *(state.get("unstated") or [])]
         # Asked parts nothing published addresses, not even a stated gap: always checked,
         # not only when verification left a sentence out (review Dec 10, F3).
         missing = [
@@ -3193,6 +3576,7 @@ class DocumentAnswerWorkflow(ReportWorkflow):
             "answer_feedback": [],
             "unverified": unverified,
             "unstated": said,
+            "consulted": consulted,
             "unanswered": [] if partial is not None else missing,
             "partial": partial,
         }
@@ -3264,21 +3648,36 @@ class DocumentAnswerWorkflow(ReportWorkflow):
         """Published sentences ``{text, citations}`` and the citations they reference."""
 
         cited: dict[str, dict[str, Any]] = {}
+        # One number per passage in an answer made by rules: its first sentence may cite every
+        # record, and each later one some of them again.
+        numbers: dict[tuple[str, int, int], str] | None = {} if state.get("planned") else None
+
+        def cite(passage: dict[str, Any], start: int, end: int) -> str:
+            span = (passage["document_id"], start, end)
+            if numbers is not None and span in numbers:
+                return numbers[span]
+            cid = f"c{len(cited) + 1}"
+            cited[cid] = self.citation(cid, passage, start, end)
+            if numbers is not None:
+                numbers[span] = cid
+            return cid
+
         answer = []
         for sentence in state["sentences"]:
-            cid = f"c{len(cited) + 1}"
-            passage = sentence["passage"]
-            cited[cid] = self.citation(cid, passage, sentence["char_start"], sentence["char_end"])
-            ids = [cid]
+            ids = [cite(sentence["passage"], sentence["char_start"], sentence["char_end"])]
             for also in sentence.get("also", []):
-                extra = f"c{len(cited) + 1}"
-                cited[extra] = self.citation(
-                    extra, also["passage"], also["char_start"], also["char_end"]
-                )
-                ids.append(extra)
+                ids.append(cite(also["passage"], also["char_start"], also["char_end"]))
+            if (row := sentence.get("evidence")) is not None:
+                cid = f"c{len(cited) + 1}"
+                cited[cid] = {"citation_id": cid, **row}
+                ids.append(cid)
             answer.append({"text": sentence["text"], "citations": ids})
-        if self.kind == "documents" and (note := report_figure_note(state["sentences"])):
-            answer.append({"text": note, "citations": []})
+        notes = state.get("notes") or []
+        for said in notes:
+            answer.append({"text": said, "citations": []})
+        own = self.kind == "documents" and not notes and report_figure_note(state["sentences"])
+        if own:
+            answer.append({"text": own, "citations": []})
         for item in state.get("unverified") or []:
             answer.append({"text": not_verified_sentence(item), "citations": []})
         for said in state.get("unstated") or []:
@@ -3325,10 +3724,17 @@ class DocumentAnswerWorkflow(ReportWorkflow):
         }
         if self.kind == "documents":
             verification["relevance"] = "question_matched"
+        if self.kind == "documents" and state.get("planned"):
+            # Quoted and compared by fixed rules: no model wrote it and no checker judged it.
+            verification["claims"] = "fixed_rules"
+            verification["checker"] = None
+            if state.get("register") is not None:
+                verification["figures"] = "exact_decimal_match_to_evidence"
         if mode == "fake":
             verification["inference_label"] = FAKE_LABEL
         # Sentences with no quote: what the documents checked do not state or confirm.
         uncited = len(state.get("unverified") or []) + len(state.get("unstated") or [])
+        uncited += len(state.get("notes") or [])
         partial = state.get("partial")
         if partial is not None:
             uncited += 1
@@ -3359,12 +3765,22 @@ class DocumentAnswerWorkflow(ReportWorkflow):
         with self._tx(state) as conn:
             if not runs.asked_in_arabic(conn, state["run_id"]):
                 return None
-        arabic = to_arabic(
-            self.deps.model,
-            sentences,
-            self._token(state),
-            lambda code: self._stat(state, "rejections", f"arabic:{code}"),
+        fixed = state.get("arabic") or {}
+        rest = [s for s in sentences if s not in fixed]
+        translated = (
+            to_arabic(
+                self.deps.model,
+                rest,
+                self._token(state),
+                lambda code: self._stat(state, "rejections", f"arabic:{code}"),
+            )
+            if rest
+            else []
         )
+        arabic = None
+        if translated is not None:
+            said = {**fixed, **dict(zip(rest, translated, strict=True))}
+            arabic = [said[s] for s in sentences]
         if arabic is not None:
             self._status(state, Step.ANSWER_TRANSLATION, "completed")
         return arabic
@@ -3373,7 +3789,12 @@ class DocumentAnswerWorkflow(ReportWorkflow):
         message_id = uuid.uuid4()
         answer, cited = self.build_answer(state)
         arabic = self._arabic(state, [s["text"] for s in answer])  # before the locks below
-        doc_ids = sorted({UUID(c["document_id"]) for c in cited.values()})
+        quoted = [c for c in cited.values() if "document_id" in c]
+        register = state.get("register")
+        # Every document the answer cites, names or speaks of, with the generation it was read
+        # in: the consulted ones carry no citation, and need the same permission.
+        used: dict[UUID, int | None] = {UUID(c["document_id"]): c["generation"] for c in quoted}
+        uncited = {i: g for i, g in (state.get("consulted") or {}).items() if i not in used}
         mode = state["inference_mode"]
         verification = self.verification(state, mode)
         result = {
@@ -3392,33 +3813,38 @@ class DocumentAnswerWorkflow(ReportWorkflow):
                 return {"terminal": {"kind": "cancel", "code": ErrorCode.CANCELLED}}
             if not pack_enabled(conn, self.kind):
                 return {"terminal": self._disabled("publication")}
-            locked = store.lock_documents(conn, doc_ids)
-            for citation in cited.values():
-                doc = locked.get(UUID(citation["document_id"]))
-                decision = access.can_read(conn, state["user_id"], UUID(citation["document_id"]))
-                if (
-                    doc is None
-                    or doc.deleted_at is not None
-                    or not decision.allowed
-                    or doc.active_generation != citation["generation"]
-                ):
-                    reason = decision.reason.value if not decision.allowed else "document_changed"
-                    self._audit(
-                        conn,
-                        state,
-                        event_type="document.publish",
-                        action="resource.read",
-                        resource_id=UUID(citation["document_id"]),
-                        decision="deny",
-                        reason=reason,
-                        details={"run_id": str(state["run_id"]), "policy_epoch": epoch},
-                    )
-                    return {"terminal": self._revoked(reason, "publication")}
+            closed = self._closed(conn, state, {**used, **uncited}, "publication")
+            if closed is not None:
+                return {"terminal": closed}
             rid, tid = state["run_id"], state["tenant_id"]
-            for citation in cited.values():
-                store.insert_source(
+            if register is not None:
+                # The register's figure has its own permission, decided again like a report's.
+                if not pack_enabled(conn, "report"):
+                    return {"terminal": self._disabled("publication")}
+                decision = authorize_dataset(conn, state["user_id"], register["resource_id"])
+                self._audit(
                     conn,
-                    tid,
+                    state,
+                    event_type="report.publish",
+                    action="dataset.query",
+                    resource_id=register["resource_id"],
+                    decision="allow" if decision.allowed else "deny",
+                    reason=decision.reason.value,
+                    details={"run_id": str(rid), "policy_epoch": epoch},
+                )
+                if not decision.allowed:
+                    return {"terminal": self._revoked(decision.reason.value, "publication")}
+                runs.update_run(
+                    conn,
+                    rid,
+                    resource_id=register["resource_id"],
+                    report_key=register["report_key"],
+                )
+            runs.record_sources(conn, rid, tid, list(uncited))
+            store.insert_sources(
+                conn,
+                tid,
+                [
                     store.SourceRow(
                         run_id=rid,
                         citation_id=citation["citation_id"],
@@ -3430,68 +3856,65 @@ class DocumentAnswerWorkflow(ReportWorkflow):
                         char_end=citation["char_end"],
                         text_sha256=citation["text_sha256"],
                         quote_sha256=hashlib.sha256(citation["quote"].encode()).hexdigest(),
-                    ),
-                )
-            label = {"inference_label": FAKE_LABEL} if mode == "fake" else {}
-            runs.append_event(
-                conn,
-                rid,
-                tid,
-                EventType.STATUS,
-                {
-                    "step": Step.PUBLICATION.value,
-                    "state": "completed",
-                    "label": STEP_LABELS[Step.PUBLICATION],
-                    "inference": mode,
-                    **label,
-                },
+                    )
+                    for citation in quoted
+                ],
             )
-            for index, sentence in enumerate(answer):
-                runs.append_event(
-                    conn,
-                    rid,
-                    tid,
-                    EventType.TOKEN,
+            label = {"inference_label": FAKE_LABEL} if mode == "fake" else {}
+            events: list[tuple[EventType, dict[str, Any]]] = [
+                (
+                    EventType.STATUS,
                     {
-                        "message_id": str(message_id),
-                        "part": "text",
-                        "index": index,
-                        "text": sentence["text"],
-                        "citations": sentence["citations"],
-                        **({"arabic": arabic[index]} if arabic else {}),
+                        "step": Step.PUBLICATION.value,
+                        "state": "completed",
+                        "label": STEP_LABELS[Step.PUBLICATION],
+                        "inference": mode,
+                        **label,
                     },
                 )
+            ]
+            for index, sentence in enumerate(answer):
+                token = {
+                    "message_id": str(message_id),
+                    "part": "text",
+                    "index": index,
+                    "text": sentence["text"],
+                    "citations": sentence["citations"],
+                    **({"arabic": arabic[index]} if arabic else {}),
+                }
+                events.append((EventType.TOKEN, token))
             for citation in cited.values():
                 payload = {k: v for k, v in citation.items() if k not in ("point_id", "generation")}
-                runs.append_event(conn, rid, tid, EventType.CITATION, payload)
-            runs.append_event(
+                events.append((EventType.CITATION, payload))
+            done = {
+                "message_id": str(message_id),
+                "outcome": Outcome.PUBLISHED.value,
+                "verification": verification,
+                "abstention": None,
+                "inference": mode,
+            }
+            runs.append_events(conn, rid, tid, [*events, (EventType.DONE, done)])
+            record_audit_events(
                 conn,
-                rid,
-                tid,
-                EventType.DONE,
-                {
-                    "message_id": str(message_id),
-                    "outcome": Outcome.PUBLISHED.value,
-                    "verification": verification,
-                    "abstention": None,
-                    "inference": mode,
-                },
+                [
+                    (
+                        UUID(citation["document_id"]),
+                        {
+                            "run_id": str(rid),
+                            "policy_epoch": epoch,
+                            "version": citation["version"],
+                        },
+                    )
+                    for citation in quoted
+                ],
+                request_id=None,
+                tenant_id=tid,
+                user_id=state["user_id"],
+                event_type="document.publish",
+                action="resource.read",
+                decision="allow",
+                reason="cited",
             )
-            for citation in cited.values():
-                self._audit(
-                    conn,
-                    state,
-                    event_type="document.publish",
-                    action="resource.read",
-                    resource_id=UUID(citation["document_id"]),
-                    decision="allow",
-                    reason="cited",
-                    details={
-                        "run_id": str(rid),
-                        "policy_epoch": epoch,
-                        "version": citation["version"],
-                    },
-                )
             runs.update_run(
                 conn,
                 rid,
