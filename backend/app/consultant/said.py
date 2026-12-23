@@ -213,7 +213,7 @@ _DO_AR = (
 _CAN_AR = (
     r"(?:(?:نحن|يجب|ينبغي|علينا|يمكننا|يمكن|نستطيع|نريد|نود|نحتاج|فقط|ان|الي|علي|قررنا|نقدر) )*"
 )
-_BOTH_AR = r"(?:(?:كلا|كلتا|كلي|كلتي) )?(?:الاثنين|كليهما|كلتيهما)"
+_BOTH_AR = r"(?:(?:كلا|كلتا|كلي|كلتي) )?(?:الاثنين|الاثنتين|كليهما|كلتيهما)"
 _CHOICE_AR = (
     rf"{_CAN_AR}(?:{_DO_AR} |نحتاج (?:الي )?|نريد |يلزمنا |اختر |اختاروا )(?:فقط )?{_PICK_AR}"
     rf"(?:،? و?ليس {_BOTH_AR}(?: معا)?)?"
@@ -375,7 +375,8 @@ _GROUP = re.compile(
     r"|(?<!\w)(?:و|ف|ب|ل|ك)?(?:كلا|كلتا|هاتان|هاتين|هذان|هذين|كلها|جميعها|كل منها|كل شيء|"
     r"(?:ال|لل)?اثن(?:ان|ين|تان|تين)|ال\w{3,}ت(?:ان|ين)|\w*هما|الكل|"
     # "العقدين" (the two contracts), and not "الموظفين" (the staff) or "القوانين" (the laws)
-    r"ال[^\Wمتا][^\Wا](?:(?!ا)\w){1,4}ين|ال\w{3,}ان \w{3,}(?:ان|ا)|"  # noqa: RUF001
+    r"ال[^\Wمتا][^\Wا](?:(?!ا)\w){1,4}ين|"  # noqa: RUF001
+    r"ال\w{3,}ان (?!هذا|هنا|لنا|جدا|كما|مما|الا|اذا|ايضا|غدا)\w{2,}(?:ان|ا)|"  # noqa: RUF001
     r"الاولي? (?:\w+ )*و?الثانيه?|"
     r"(?:ال)?(?:عقود|طلبيات|فواتير|دفعات|التزامات|اتفاقيات|اتفاقات|مشتريات)|"
     rf"(?:و|ف|ب|ل)?(?:كل|جميع) (?:{_KIND_AR}|ال(?:خطط|خيارات|عروض|مشاريع|مشروعات|مواقع|بدائل))|"
@@ -598,16 +599,20 @@ _SAYS = _words(
 _JUST_LOOKS = re.compile(rf"(?:{_REF_AR})")  # the group alone is no remark
 # A question, or a request, says nothing itself. What is said beside it does: before a comma, in a
 # clause of its own ("given that both are signed"), or after the options that it names.
+# "اخبرنا" is "tell us", and "we told" them beside a noun.
 _ASKS_US = re.compile(
     r"(?:(?:and|but|so|then|or|also|please|kindly|now|hi|hello|و|من فضلك|لو سمحت) ?)*(?:"
     r"(?P<asks>which|what|how|why|who|when|where|whether|should|shall|do|does|did|is|are|can|could|"
     r"would|will|may|و?(?:اي\w*|هل|ما|ماذا|كيف|متي|لماذا|من|بم|بماذا))"
-    r"|recommend|advise|suggest|choose|pick|select|decide|tell|show|help|explain|compare|rank|list|"
+    r"|recommend|advise|study|look at|check|consider|weigh|suggest|choose|pick|select|decide|tell|"
+    r"show|help|explain|compare|rank|list|"
     r"summari[sz]e|evaluate|assess|review|calculate|analy[sz]e|outline|describe|"
     r"give (?:me|us) (?!both|all|them|each)|"
-    r"و?(?:قارن|اشرح|انصح\w*|ساعد\w*|اختر|رتب|حلل|قيم|وضح|اخبر\w*))\b"
+    r"و?(?:قارن|لخص|اعرض|اشرح|انصح\w*|ساعد\w*|اختر|رتب|حلل|قيم|وضح|اخبر\w*(?! ال)))\b"
 )
 _AND_ASKS = re.compile(r"(?<!\w)و(?=(?:ما|ماذا|كيف|اي\w{0,3}|متي)(?!\w))")
+# "Pick one of them and pay for both."
+_AND_DO = re.compile(r" and (?=(?:pay for|\w+) (?:both|them|all|either|each|the (?:two|three))\b)")
 _FOR_THEM = re.compile(
     r"\b(?:for|in|at|of|between|among|from|about|to|on) (?:both|either|all|each|every|these|those|"
     r"them|the (?:two|three|four)|options)\b(?: (?:the|of|two|three|them|these|those|options?))*"
@@ -615,7 +620,7 @@ _FOR_THEM = re.compile(
 )
 _WHAT_TO_DO = re.compile(
     r"\b(?:choose|pick|select|take|do|buy|approve|recommend|prefer|better|best|advise|suggest|go "
-    r"for)"
+    r"for)(?: (?:only |just )?one(?: of (?:them|these|both|the (?:two|three)))?)?"
     r"\b|(?<!\w)(?:نختار|تنصح\w*|افضل|نفعل|نعتمد|توصي)(?!\w)"
 )
 # What rules out that all of them are done. "We are choosing between them" only asks again.
@@ -635,7 +640,8 @@ _TAIL = re.compile(
 
 # What "we need only one of them" does not take back: that they were bought all the same.
 _COMMITS = re.compile(
-    r"\b(?:signed|contracts?|contracted|ordered|orders?|bought|purchased|paid|ow(?:e|ed|es|ing)|"
+    r"\b(?:signed|contracts?|contracted|ordered|(?<!in )orders?|bought|purchased|paid|ow(?:e|ed|"
+    r"es|ing)|"
     r"due|"
     r"liable|committed|commitments?|booked|awarded|invoiced|(?:non-|un|ir)?(?:cancel\w*|revoc\w*|"
     r"refund\w*))\b|(?<!\w)\w{0,3}(?:عقد|عقود|تعاقد|متعاقد|وقعنا|توقيع|دفعنا|مدفوع|اشترينا|شراء|"
@@ -684,9 +690,13 @@ def _remarks(sentence: str) -> list[str]:
     if not question and (first is None or first["asks"]):
         return [sentence]
     out = []
-    for clause in _CLAUSE.split(_AND_ASKS.sub(", ", _WHICH_OF.sub("which", whole))):
+    parted = _AND_DO.sub(", ", _AND_ASKS.sub(", ", _WHICH_OF.sub("which", whole)))
+    for clause in _CLAUSE.split(parted):
         part = clause.strip(" .!?؟")
         asks = _ASKS_US.match(part) or re.search(r"\b(?:which|whether|what)\b", part)
+        # In a request: "compare both and do both", "check both contracts that we signed".
+        if not question and (_COMMITS.search(part) or re.match(rf"{_AUX}\b", part)):
+            asks = None
         if not asks:
             named = " ".join(_PRICED.sub(" ", part).split())
             if not re.fullmatch(rf"{_OR}|(?:{_FOR_THEM.pattern}) ?", named):
@@ -695,8 +705,11 @@ def _remarks(sentence: str) -> list[str]:
         # "Should we choose §0 or §1 now both contracts are signed?"
         end = max((m.end() for m in re.finditer(r"§\d+", part)), default=None)
         if end is None:
+            # "Tell the suppliers that both are approved."
             start = asks.end()
-            end = max((m.end() for m in _WHAT_TO_DO.finditer(part, start)), default=len(part))
+            told = None if question else re.search(r"\bthat\b", part)
+            rest = told.end() if told else len(part)
+            end = max((m.end() for m in _WHAT_TO_DO.finditer(part, start)), default=rest)
         out.append(_FOR_THEM.sub(" ", part[end:]))
     return out
 

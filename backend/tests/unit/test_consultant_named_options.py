@@ -155,6 +155,9 @@ UNKNOWN = [
     "سنزبرق كامل قيمة الخطتين.",
     "زبرقنا الأولى والثانية بعد شهر.",
     "المورّدان زبرقا الدفعة الأولى.",
+    "المشروعان بدآ في مارس.",
+    "أخبرنا الموردين بزبرقة الخطتين.",
+    "Tell the suppliers that both are flimmered.",
     "خطة السلامة مزبرقة وخطة الصرف كذلك.",
 ]
 
@@ -186,6 +189,9 @@ def test_other_commitments(said: str, field: str, origin: str) -> None:
      "plan?",
      "Should we choose the safety plan or the drainage plan, given that both are under contract?",
      "Should we choose the safety plan or the drainage plan now both contracts are signed?",
+     "Should we choose the safety plan or the drainage plan? Pick one of them and pay for both.",
+     "Should we choose the safety plan or the drainage plan? Compare both and do both.",
+     "Should we choose the safety plan or the drainage plan? Check both contracts we signed.",
      "Now that we owe both, should we choose the safety plan or the drainage plan?",
      "Both plans are already under contract. The safety plan or the drainage plan?",
      "We owe the full price of both plans. We are choosing between the two.",
@@ -242,6 +248,7 @@ CHOICE = [
     "Nothing has been signed yet, and only one will go ahead.",
     "The board has decided to fund one of them.",
     "لا نستطيع تحمل تكلفة الاثنين.",
+    "لا نريد الاثنتين.",
     "لا يمكن اعتماد أكثر من واحد منهما.",
     "علينا الاختيار بينهما.",
     "الخطط بدائل.",
@@ -318,7 +325,11 @@ def test_an_arabic_question_keeps_its_choice() -> None:
      "Should we choose the safety plan or the drainage plan, and what are the risks of both?",
      "Tell us whether the safety plan or the drainage plan is better for the two depots.",
      "We have two offers: the safety plan and the drainage plan. Which one should we choose?",
-     "We are considering the safety plan and the drainage plan. Which one should we choose?"],
+     "We are considering the safety plan and the drainage plan. Which one should we choose?",
+     "Should we choose the safety plan or the drainage plan? Please compare both and explain the "
+     "risks of each.",
+     "Should we choose the safety plan or the drainage plan? Outline how both would affect us.",
+     "Should we choose the safety plan or the drainage plan? Evaluate both and recommend one."],
 )  # fmt: skip
 def test_asking_about_both_is_not_a_remark(question: str) -> None:
     rows = " Safety plan: EUR 680,000. Drainage plan: EUR 390,000."
