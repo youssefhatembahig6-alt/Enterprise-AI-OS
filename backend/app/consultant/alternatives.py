@@ -212,7 +212,7 @@ _ENDS = (
 )
 _WEIGHED = rf"(?!(?:{_STUDY}|look|pric|cost|ask|check|sign|quot|not\b|never\b)\w*)"
 # What is done with a plan, said of "the two plans": they can also be chosen between or ranked.
-DO = (
+_DO = (
     r"(?:implement|do|build|fund|finance|deliver|complete|carry out|execute|undertake|adopt|"
     r"pursue|perform|install|finish|start|launch|proceed with|go ahead with|pay for|include|have)"
 )
@@ -265,15 +265,15 @@ _TOGETHER = tuple(
         # "We need both the safety plan and the drainage plan", "we must do both"
         r"\b(?:needs?|requires?|want|must have|have to have|insists? on|depends? on|"
         rf"rel(?:y|ies) on|calls? for|demands?) (?:(?:to {_WEIGHED}\w+ )?(?:for )?{_MANY}"
-        rf"|(?:to {DO} )?{_PAIR}){_ENDS}",
+        rf"|(?:to {_DO} )?{_PAIR}){_ENDS}",
         # "We are obliged to do both", "it is necessary to implement the two plans"
         rf"\b(?:{NEEDED}|{_BOUND_TO}|no (?:choice|option|alternative) but) "
         r"(?:for (?:\w+ ){1,2})?"
-        rf"(?:to|that (?:\w+ ){{1,2}}?)\s*(?:{_WEIGHED}\w+ (?:out |with )?{_MANY}|{DO} {_PAIR})"
+        rf"(?:to|that (?:\w+ ){{1,2}}?)\s*(?:{_WEIGHED}\w+ (?:out |with )?{_MANY}|{_DO} {_PAIR})"
         rf"{_ENDS}",
         r"\b(?:must|will|shall|have to|has to|need to|needs to|going to|are|plan to|intend to) "
         rf"(?:(?:all )?{_WEIGHED}(?:be )?\w+ (?:for |in |on |out |with |ahead with )?{_MANY}"
-        rf"|{DO} {_PAIR}){_ENDS}",
+        rf"|{_DO} {_PAIR}){_ENDS}",
         # "It cannot open without both", "... unless both are done", "the one depends on the other"
         rf"\b{_NEVER} (?:\w+ ){{1,5}}?(?:without (?:{_MANY}|{_PAIR}){_ENDS}"
         rf"|(?:unless|until|before) (?:{_MANY}|{_PAIR}) (?:are|is|have|has|get)\b)",
@@ -287,8 +287,7 @@ _TOGETHER = tuple(
         rf"(?<!\w)(?:(?:ال)?{NEEDED_AR}|(?:ملزم|مجبر|مضطر)\w*) (?:ان )?(?!{STUDY_AR})\w+ "
         rf"{_MANY}{_ENDS}",
         rf"(?<!\w)(?:لا|لن|ليس)(?: \w+){{1,5}}? (?:بدون|دون|من غير|الا ب|الا مع) ?{_MANY}{_ENDS}",
-        # "Committed to delivering both", "both go ahead", "both will be carried out"
-        rf"\b{_WEIGHED}(?!(?:choos|pick|select|decid)\w*)\w+ing (?:out |on |with )?{_MANY}{_ENDS}",
+        # "Both go ahead", "both will be carried out"
         rf"(?<! of ){_WHO} (?:(?:will|shall|are to|are going to) )?(?:both |all )?(?:"
         rf"go ahead|proceed|be {_WEIGHED}(?:\w+ed|done|built|bought|carried out|undertaken))(?!\w)",
         # "Both are required", "the safety plan is mandatory"
@@ -478,7 +477,7 @@ def marked_sentences(text: str, labels: list[str]) -> list[str]:
 
 _ALONE = (
     re.compile(rf"{_NAME} {_IS}{NEEDED}\b{_FOR_ITSELF}"),
-    re.compile(rf"\b(?:must|have to|has to|need to|{_BOUND_TO} to) {DO} {_NAME}(?! (?:or|nor) )"),
+    re.compile(rf"\b(?:must|have to|has to|need to|{_BOUND_TO} to) {_DO} {_NAME}(?! (?:or|nor) )"),
     re.compile(
         rf"{_NAME} {NEEDED_AR}|(?<!\w)(?:يجب|علينا|لا بد من) (?!{STUDY_AR})\w+ {_NAME}(?! او )"
     ),
@@ -685,7 +684,6 @@ def _marked(label: str) -> bool:
 
 __all__ = [
     "CONTAINER",
-    "DO",
     "EARLIER",
     "ESTIMATE",
     "GROUP",

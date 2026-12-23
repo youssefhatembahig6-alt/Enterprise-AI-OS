@@ -14,7 +14,6 @@ from typing import NamedTuple
 
 from app.consultant import amounts
 from app.consultant.alternatives import (
-    DO,
     GROUP,
     NEEDED,
     NEEDED_AR,
@@ -326,10 +325,10 @@ def about(text: str, names: list[str], figures: Iterable[str]) -> Told:
 
 # -- what binds options that were named ------------------------------------------------------------
 
-# Options that are named stand, whatever is said of both of them ("both look good"). They do not
-# when it is a duty, a promise or a need that holds all of them, however it is put, unless it is
-# one that each has to meet ("both must comply with the code") or one that ends in a choice
-# ("we cannot do both").
+# Options that are named stand beside a remark on both of them ("both look good", "we visited
+# both"), beside what each has to meet ("both must comply with the code") and beside what ends in a
+# choice ("we cannot do both"). They do not beside a duty or a need that holds all of them, or when
+# something is done to both of them, whoever asks for it ("the ministry told us to carry out both").
 _THEM_ALL = (
     r"(?:both(?! (?:\w+ and|prices?|quotes?|costs?|totals?|figures?)\b)|"
     r"the (?:two|three|four|other)|all (?:two|three|four|of (?:them|these|those))|كلاهما|كليهما|"
@@ -338,15 +337,7 @@ _THEM_ALL = (
 # "Skipping one is not an option", "they only make sense together".
 _WHOLE = (
     r"\b(?:leaving|dropping|skipping|omitting|cutting) (?:out )?(?:one|either|any)\b|"
-    r"\b(?:they|these|those)\b.*\bonly\b.*\btogether\b"
-)
-# Who asks for it does not matter: "the ministry told us to carry out both". What the sentence is
-# only about does not say that it is done: "funding both is out of the question".
-_ALL_DONE = re.compile(
-    rf"^(?!.*\b(?:can|could|able|may|might|would|if|whether|how|cost|time|favou?r)\b).*\w "
-    rf"(?!have|include)(?:{DO}|(?:implement|do|build|fund|deliver|perform|install|finish|start|"
-    r"launch|financ|complet|execut|undertak|adopt|pursu)ing|carrying out|(?:proceed|go)ing "
-    rf"(?:ahead )?with|paying for) {_THEM_ALL}"
+    r"\b(?:they|these|those) (?:\w+ ){0,3}?only (?:\w+ ){0,3}?together\b"
 )
 _BINDS = re.compile(
     rf"\b(?:must|shall|needs?|ha(?:ve|s) to|{NEEDED}|cannot|can't|only if|expect\w*|wants?|"
@@ -357,10 +348,28 @@ _BINDS = re.compile(
 )
 _WEIGH = (
     r"(?:compar|consider|review|evaluat|assess|weigh|stud|discuss|analy|look|see|pric|cost|ask|check|"
-    r"quot|visit|inspect|present|read|talk|hear|decid|choos|rank|tell|told|inform)\w*"
+    r"quot|visit|inspect|present|read|talk|hear|decid|choos|rank)\w*"
+)
+# What is done to both of them holds them together, unless they are only looked at, talked about or
+# liked, or it is only possible. What they are or have themselves ("both carry some risk") does not.
+_VIEWED = (
+    rf"(?:{_WEIGH}|(?:lik|lov|valu|prefer|support|back|favou?r|prais|critici|propos|suggest|"
+    r"recommend|describ|mention|design|dr[ae]w|wrote|written|writ|saw|seen|met|knew|know|tell|told|"
+    r"inform|about|objection|objects?|opposed|agrees?)\w*)"
+)
+_DONE_TO = re.compile(
+    r"^(?!.*\b(?:can|could|able|may|might|would|if|whether|how|cost|time)\b)"
+    rf"(?!.*\b{_VIEWED} (?:(?!to (?!both|all|the)|we\b)\w+ ){{0,3}}?{_THEM_ALL})"
+    r"(?:.*[^\W_] )?(?!(?:and|but|that|as|since|because|while|although|are|were|is|was|have|has|"
+    r"had|they|we|these|those|which|neither) )[a-z]+ (?!the other)"
+    rf"{_THEM_ALL}(?! (?!this\b)\w+(?:s|ed)\b)"
+    rf"|(?:^|[,:;] ?|\band ){_THEM_ALL} (?:go|happen|proceed|start|begin|follow|continue)\b"
+    r"|(?<=\w )(?:ب|ل|وب|ول)?(?:تنفيذ|انجاز|بناء|تمويل|اكمال|استكمال|شراء|اتمام|تسليم|اقامه|انشاء)"
+    rf" {_THEM_ALL}"
 )
 _EACH_MEETS = re.compile(
-    rf"\b{_WEIGH} (?:\w+ ){{0,3}}?{_THEM_ALL}|\b(?:quotes?|prices?|figures?|offers?|details|views?)"
+    rf"\b{_WEIGH} (?:(?!to\b)\w+ ){{0,3}}?{_THEM_ALL}|\b(?:about|tell|told|inform) {_THEM_ALL}"
+    r"|\b(?:quotes?|prices?|figures?|offers?|details|views?)"
     rf" (?:\w+ )?(?:for|on|of) {_THEM_ALL}|\b(?:than|whether|skip|drop) {_THEM_ALL}"
     rf"|^if (?!.*\bnot\b)|\b(?:can|could) (?:\w+ ){{1,4}}?without {_THEM_ALL}"
     rf"|(?<!\w)(?:{STUDY_AR})\w* (?:\w+ )?{_THEM_ALL}"
@@ -370,8 +379,9 @@ _EACH_MEETS = re.compile(
     r"some|more|approval|permission|time|\d+)|(?:do|does|did|are|is|were|was|has|have) not)\b"
 )
 _NOT_ALL = re.compile(
-    r"\b(?:cannot|can't|not|never|no need|unable|won't|don't|nobody|no one)\b(?! (?:\w+ ){0,3}?"
-    rf"(?:without|unless|until|drop|skip|omit|leave|cut|one or))(?: \w+){{1,5}}? {_THEM_ALL}"
+    r"\b(?:cannot|can't|not|never|neither|no need|unable|won't|don't|nobody|no one)\b"
+    r"(?! (?:\w+ ){0,3}?(?:without|unless|until|drop|skip|omit|leave|cut|one or))"
+    rf"(?: \w+){{1,5}}? {_THEM_ALL}"
     rf"|(?<!\w)(?:لا|لن|ليس\w*)(?: \w+){{1,4}}? {_THEM_ALL}(?! (?:بدون|دون))"
 )
 
@@ -383,7 +393,7 @@ def binds(text: str, names: list[str]) -> bool:
     group = re.compile(rf"(?<!\w){_THEM_ALL}|{_WHOLE}")
     return any(
         group.search(s)
-        and (_BINDS.search(s) or _ALL_DONE.search(s) or re.search(_WHOLE, s))
+        and (_BINDS.search(s) or _DONE_TO.search(s) or re.search(_WHOLE, s))
         and not (re.search(r"[?؟]", s) or whichever(s) or _stated(s) or _held(s))
         and not (_EACH_MEETS.search(s) or _NOT_ALL.search(s))
         for s in marked_sentences(text, names)
@@ -456,7 +466,7 @@ _UNSURE = re.compile(
 )
 _WHICHEVER = (
     r"whichever|whatever|regardless|irrespective|no matter|either way|(?:in|for|to|with|under|of) "
-    r"(?:any|either|both|every|each) (?:cases?|options?)|also|too|as well|additionally|"
+    r"(?:any|either|both|every|each) (?:cases?|options?)|also|too(?! \w)|as well|additionally|"
     r"in addition|on top|extra"
 )
 _WHICHEVER_AR = (

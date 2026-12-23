@@ -100,6 +100,9 @@ JOINT = [
      "Leaving one of them out would breach our permit.",
      "The ministry has instructed us to carry out both.", "Skipping one is not an option.",
      "They only make sense together.",
+     "Head office told us to deliver both this year.", "We signed up for both.",
+     "There is no choice between them: both go in.", "We owe the city both of them.",
+     "The bank finances both.", "طلبت الإدارة تنفيذ كليهما.",
      "لا بد من تنفيذ كليهما.", "لا يمكن أن يعمل أحدهما بدون الآخر."],
 )  # fmt: skip
 def test_named_options_that_are_all_to_be_done(said: str, field: str, origin: str) -> None:
@@ -245,7 +248,9 @@ def test_a_constraint_about_something_else_keeps_the_choice(limit: str, origin: 
     ["Both look good on paper.", "We will compare both before the meeting.",
      "Both must pass an inspection.", "We cannot do both.", "Staff prefer neither.",
      "The staff council must be told about both.", "Management would like to do both one day.",
-     "Funding both is out of the question.",
+     "Funding both is out of the question.", "Both carry some risk.", "Both matter to us.",
+     "The mayor visited both.", "The engineer drew both.", "Doing both would be too much.",
+     "The board asked us to look at both.", "كلاهما مناسب للموقع.",
      "Neither depends on the other.", "The quotes for both are valid until May.",
      "Both need approval.", "We do not intend to do both.", "لن ننفذ الاثنين."],
 )  # fmt: skip
