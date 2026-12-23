@@ -144,7 +144,7 @@ _CAN = (
 _DO = (
     r"(?:choose|pick|select|do|take|fund|finance|buy|purchase|build|open|afford|approve|accept|"
     r"adopt|carry out|implement|pay for|go (?:with|for|ahead with)|proceed with|invest in|"
-    r"commit to|sign|live with|settle (?:on|for)|decide on|"
+    r"commit to|sign(?: up)?(?: for)?|live with|settle (?:on|for)|decide on|"
     r"have (?:the |enough )?(?:(?:money|budget|room|funds|staff|time|space) )?for)"
 )
 _DONE = (
@@ -225,8 +225,8 @@ _CHOICE_AR = (
     rf"|{_CAN_AR}(?:اختيار|نختار|نقرر|نفاضل) بين (?:الاثنين|كلها|هما|§\d+ و ?§\d+)"
     rf"|{_CAN_AR}(?:{_DO_AR} )?(?:اما )?§\d+ (?:او|واما|ام) §\d+"
     # "معا" (together) can mean "at the same time", except of a need or a payment.
-    rf"|(?:لا|لن) (?:نستطيع|يمكننا|نقدر|نريد|ننوي)(?: ان| علي)? (?:{_PAY_AR} {_BOTH_AR}(?: معا)?"
-    rf"|{_DO_AR} {_BOTH_AR})"
+    rf"|(?:لا|لن) (?:نستطيع|يمكننا|نقدر|نريد|ننوي)(?: ان| علي)? "
+    rf"(?:{_PAY_AR} (?:(?:تكلفه|كلفه|تكاليف|ثمن) )?{_BOTH_AR}(?: معا)?|{_DO_AR} {_BOTH_AR})"
     rf"|(?:(?:ال\w+ )?لا (?:نحتاج|نريد|[يت](?:تطلب|حتاج|ستلزم))(?: الي)?(?: تنفيذ)?|(?:ليس من "
     rf"الضروري|ليس ضروريا|لا (?:داعي|ضروره|حاجه)) (?:الي |ل)?{_DO_AR}) {_BOTH_AR}(?: معا)?"
 )
@@ -370,7 +370,9 @@ _GROUP = re.compile(
     r"(?:ال|لل)?اثن(?:ان|ين|تان|تين)|ال\w{3,}ت(?:ان|ين)|\w*هما|الكل|"
     # "العقدين" (the two contracts), and not "الموظفين" (the staff) or "القوانين" (the laws)
     r"ال[^\Wمتا][^\Wا](?:(?!ا)\w){1,4}ين|ال\w{3,}ان \w+ان|"  # noqa: RUF001
-    r"(?:ال)?(?:عقود|طلبيات|فواتير|دفعات|التزامات|اتفاقيات|اتفاقات|مشتريات))(?!\w)"
+    r"(?:ال)?(?:عقود|طلبيات|فواتير|دفعات|التزامات|اتفاقيات|اتفاقات|مشتريات)|"
+    rf"(?:و|ف|ب|ل)?(?:كل|جميع) (?:{_KIND_AR}|ال(?:خطط|خيارات|عروض|مشاريع|مشروعات|مواقع|بدائل))|"
+    r"^ال(?:خطط|خيارات|عروض|مشاريع|مشروعات|بدائل))(?!\w)"
     r"|^(?:و|ف)?(?:هي|انها)(?!\w)|^(?:(?!ال\w+(?:ه|ات)(?!\w))\w+ )*(?:علي|من|ل|ب|في|الي)ها(?!\w)"  # noqa: RUF001
     r"|(?<!ال)(?<!\w)(?:و|ب|ل)?الاخري?(?!\w)"
     r"|(?<!\w)واحده?(?: \w+)? (?:لا|لن|ليس\w*)(?!\w)|(?<!\w)(?:لا|لن) [يت]كفي "
@@ -720,6 +722,10 @@ def _beyond_figures(remark: str, known: frozenset[str]) -> str:
     return " , ".join(c for c in clauses if leftover(c, known))
 
 
+# "Nothing is signed yet, and only one will go ahead."
+_ONLY_ONE_AT_THE_END = re.compile(r",? and (?=(?:only|just) one\b)")
+
+
 def _takes_back(remark: str) -> bool:
     """Whether a remark on the options may stand against "we need only one of them"."""
 
@@ -773,7 +779,8 @@ def about_named(
                 p for p in re.split(r"[,;:]|\b(?:but|while|whereas)\b", sentence) if "§" not in p
             ]
         else:
-            parts = [sentence] if _stated(sentence) else _remarks(sentence)
+            halves = [sentence] if _stated(sentence) else _ONLY_ONE_AT_THE_END.split(sentence)
+            parts = [p for half in halves for p in ([half] if _stated(half) else _remarks(half))]
         for part in parts:
             m = _stated(part)
             if m:

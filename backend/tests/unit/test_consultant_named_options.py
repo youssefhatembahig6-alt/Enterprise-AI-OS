@@ -149,6 +149,7 @@ UNKNOWN = [
     "لا يمكن زبرقة أي منهما.",
     "زبرقنا خطة السلامة وخطة الصرف.",
     "الخطط مزبرقة.",
+    "زبرقنا أمر شراء لكل خطة.",
 ]
 
 
@@ -226,6 +227,9 @@ CHOICE = [
     "Both plans have strong supporters, but we can choose only one.",
     "We have not signed for either of them yet.",
     "Neither plan has been ordered.",
+    "We will sign for just one.",
+    "Nothing has been signed yet, and only one will go ahead.",
+    "لا نستطيع تحمل تكلفة الاثنين.",
     "نحتاج إلى خطة واحدة فقط.",
     "لا نستطيع تمويل الخطتين.",
     "هما بديلان.",
@@ -320,6 +324,7 @@ def test_a_harmless_remark_may_be_asked_about(said: str, field: str, origin: str
      "We owe the full price of both plans. One plan is enough.",
      "Both plans are under contract. We can afford only one plan.",
      "The contracts are signed. We need only one of them.",
+     "Both plans are signed, and only one will go ahead.",
      "تم التعاقد على الخطتين بالفعل. نحتاج إلى خطة واحدة فقط."],
 )  # fmt: skip
 def test_what_was_committed_to_is_owed_however_many_are_needed(
