@@ -180,6 +180,10 @@ def test_a_plan_nobody_explains_is_asked_about() -> None:
     [("The Brindle plan requires the safety plan and the drainage plan.", "feasible"),
      ("If we choose the Brindle plan, the safety plan and the drainage plan are mandatory.",
       "feasible"),
+     ("The safety plan and the drainage plan are mandatory only if we take the Brindle plan.",
+      "feasible"),
+     ("The Brindle plan cannot be used without the safety plan and the drainage plan.",
+      "feasible"),
      ("The Orlop plan requires the safety plan and the drainage plan.", "unknown"),
      ("If we choose the Orlop plan, the safety plan and the drainage plan are mandatory.",
       "unknown")],
@@ -239,7 +243,8 @@ def test_what_a_price_includes_in_arabic(said: str) -> None:
      # Said of the choice and of the work, not of another cost.
      "Whichever option we choose, the work must finish by June 2027.",
      "Whichever option we choose must fit the approved budget.",
-     "Just one of these will be funded."],
+     "Just one of these will be funded.",
+     "Both are backed by the finance team."],
 )  # fmt: skip
 def test_nothing_else_has_to_be_paid(said: str, field: str) -> None:
     settled(*told(said, field=field, more=""))
@@ -296,6 +301,7 @@ def test_included_by_one_option_only() -> None:
      # What another one costs, and that one of the two is enough, name no duty to pay for it.
      ("We need EUR 900,000 for the Cairo depot.", ""),
      ("Just one of these will be funded.", "Cairo depot: EUR 900,000."),
+     ("Both are backed by the finance team.", "Cairo depot: EUR 900,000."),
      ("The safety plan belongs to another project.", "Safety plan: EUR 90,000."),
      ("The safety plan is not part of this decision.", "Safety plan: EUR 90,000."),
      ("The safety plan is paid from a separate budget.", "Safety plan: EUR 90,000.")],
@@ -328,6 +334,20 @@ def test_a_total_does_not_say_that_it_holds_a_required_expense(said: str, field:
     beside = "" if field == "form" else f" {said}"
     open_cost(*weigh(f"{DEPOTS}{beside} {TOTALS}", **limits)[1:])
     settled(*weigh(f"{DEPOTS} {TOTALS}")[1:])
+
+
+@pytest.mark.parametrize("field", FIELDS)
+def test_what_is_said_to_be_for_something_else_is_left_out_under_any_name(field: str) -> None:
+    for said, sure in (
+        ("The archive move is part of a different project.", True),
+        ("The archive move has nothing to do with this decision.", True),
+        # Not said for certain, or denied, or needed all the same.
+        ("The archive move may be part of a different project.", False),
+        ("The archive move is not paid from another budget.", False),
+        ("The archive move is part of a different project but we must pay for it.", False),
+    ):
+        draft, brief = told(said, field=field, more="Archive move: EUR 90,000.")
+        settled(draft, brief) if sure else open_cost(draft, brief)
 
 
 @pytest.mark.parametrize("figures", [MORE, ""])

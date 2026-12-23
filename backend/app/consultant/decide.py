@@ -504,12 +504,12 @@ def _costs(frame: Frame) -> _Costs:
     options = [n for n in frame.alternatives if _arabic(n)]
     written = " ; ".join((main_question(frame.typed), *options)), [a.own or a.label for a in given]
     for a in given:
-        if a.said in ("needed", "inside"):  # whatever its name says that it is about
-            (out.own if a.said == "needed" else out.inside).append(a)
+        if a.said:  # whatever its name says that it is about
+            {"needed": out.own, "inside": out.inside, "apart": out.other}[a.said].append(a)
             continue
         read = about(a.label, asked, labels, frame.words(frame.question))
         own = about(a.own, *written, frame.words(frame.typed)) if a.own and frame.typed else read
-        if own == "other" and is_plan(a.own or a.label) and a.said != "apart":
+        if own == "other" and is_plan(a.own or a.label):
             own = "unknown"  # another plan can be a part of the same decision
         rows[own].append(a)
         if own == "asked" and read in ("other", "unknown"):

@@ -376,6 +376,10 @@ _APART = re.compile(
     r"|(?<!\w)(?:(?:مشروع|قرار|قسم|فرع) اخر|ميزانيه (?:اخري|مستقله|منفصله)|لا علاقه|"
     r"(?:ليس|ليست) جزءا من (?:هذا|القرار))(?!\w)"
 )
+_UNSURE = re.compile(
+    r"\b(?:not|never|if|whether|unless|may|might|could|perhaps|probably|possibly|unclear|unsure|"
+    r"think|should)\b|(?<!\w)(?:لا|ليس\w*|قد|ربما|هل|اذا|لو|نظن|نعتقد)(?!\w)"
+)
 _WHICHEVER = (
     r"whichever|whatever|regardless|irrespective|no matter|either way|(?:in|for|to|with|under|of) "
     r"(?:any|either|both|every|each) (?:cases?|options?)|also|too|as well|additionally|"
@@ -386,11 +390,12 @@ _WHICHEVER_AR = (
     r"الحالات)|سواء|ايضا|كذلك|\w{0,2}الاضافه|اضافه الي|علاوه علي|فوق ذلك"
 )
 _PAY = (
-    r"(?:pay (?:for |the |an? |our |their )|(?:buy|fund|finance|purchase|cover) |"
+    r"(?:pay (?:for|the|an?|our|their)|(?:to|must|we|will|also) (?:buy|fund|finance|purchase|"
+    r"cover)|"
     r"be (?:paid|funded|financed|bought|covered))"
 )
 _COMES_TOO = re.compile(
-    rf"\b(?:{_WHICHEVER}|{NEEDED}|{_PAY.strip()})(?!\w)|(?<!\w)(?:{_WHICHEVER_AR}|{NEEDED_AR}|"
+    rf"\b(?:{_WHICHEVER}|{NEEDED}|{_PAY})(?!\w)|(?<!\w)(?:{_WHICHEVER_AR}|{NEEDED_AR}|"
     r"(?:ال)?(?:دفع|تمويل|شراء)|[نس]\w?دفع|لا يمكن (?:تجنب|تاجيل|الاستغناء))(?!\w)"
 )
 # "Every option needs it".
@@ -408,6 +413,7 @@ _GIVES = re.compile(
     r"(?:needed|required) (?:for|to)\b|(?<!\w)(?:[نيت]حتاج|دفع|[يت]لزم\w*|[يت]تطلب|مطلوب\w*)"
     r"(?: \w+)?(?: الي)? ¤"
 )
+_MUST = re.compile(rf"\b{NEEDED}\b|(?<!\w){NEEDED_AR}")
 _PLURAL = re.compile(
     r"(?<!one of )\b(?:both|all|these|those|they|them|the (?:two|three|four))\b(?! (?:\w+ )?§)"
     r"|(?<!\w)(?:كلاهما|كلتاهما|كلها|هما|جميعها)(?!\w)"
@@ -416,6 +422,7 @@ _PLURAL = re.compile(
 _WITH_IT = re.compile(
     r"\b(?:if|when|once|only|with|under|for) (?:we )?(?:\w+ )?(?P<if>§\d+)"
     r"|(?P<needs>§\d+) (?:\w+ ){0,2}?(?:needs?|requires?|depends? on|calls? for|comes? with|"
+    r"(?:cannot|can't|can not) (?:\w+ ){1,3}?without|"
     r"[يت]حتاج|[يت]تطلب|[يت]ستلزم)(?!\w)"
     r"|(?<!\w)(?:اذا|لو|مع|في حال\w*) (?:\w+ )?(?P<ar>§\d+)"
 )
@@ -471,7 +478,7 @@ def _required(sentence: str) -> bool:
     if re.search(r"[?؟]|§", sentence):
         return bool(_ON_TOP_OF.search(sentence))
     thing = amounts.PART.search(sentence) or _SOMETHING.search(sentence)
-    paid = re.search(rf"\b{_PAY}|(?<!\w)(?:دفع|تمويل|شراء|ندفع)(?!\w)", sentence)
+    paid = re.search(rf"\b{_PAY}\b|(?<!\w)(?:دفع|تمويل|شراء|ندفع)(?!\w)", sentence)
     return bool(
         _ON_TOP_OF.search(sentence)
         or (whichever(sentence) and _HAS_TO.search(sentence) and (paid or thing))
@@ -510,11 +517,15 @@ def beside(
                 inside[n] = inside.get(n, frozenset()) | (on or every)
             continue
         duty = bool(_HAS_TO.search(sentence))
-        if rows.isdisjoint(plans):  # something else by its name: more has to be said
+        if re.search(r"[?؟]", sentence):  # "Should we fund it?" is not "we fund it"
+            duty = bool(whichever(sentence) or _MUST.search(sentence))
+        elif rows.isdisjoint(plans):  # something else by its name: more has to be said
             duty = _comes_too(sentence, by_option=bool(on))
         rest.append(re.sub(r"\balso\b", " ", sentence) if rows and duty else sentence)
         if rows:
-            if _APART.search(sentence) and not duty:
+            if (m := _APART.search(sentence)) and not (
+                duty or _UNSURE.search(sentence[: m.start()])
+            ):
                 apart |= rows
             elif duty:
                 one = _WITH_IT.search(sentence)

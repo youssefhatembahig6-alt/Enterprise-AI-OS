@@ -81,9 +81,28 @@ JOINT = [
     "The two plans must be implemented together.",
     "The drainage plan depends on the safety plan.",
     "The plans are mandatory.",
+    "Both will be carried out.",
+    "We are not choosing between them.",
     "يجب تنفيذ الخطتين معًا.",
     "لا يمكننا اختيار خطة واحدة فقط من هاتين الخطتين.",
 ]
+
+
+@pytest.mark.parametrize("origin", ORIGINS)
+@pytest.mark.parametrize("field", ["question", "form"])
+@pytest.mark.parametrize(
+    "said",
+    ["We are committed to delivering both of them.", "Dropping either one is not permitted.",
+     "Management has already ruled that both go ahead.",
+     "Our licence is conditional on completing both."],
+)  # fmt: skip
+def test_named_options_that_are_all_to_be_done(said: str, field: str, origin: str) -> None:
+    """What a first run on unseen wordings showed: named options were still weighed."""
+
+    if field == "form":
+        nothing_chosen(*ask(origin, TWO, constraints=[said]))
+    else:
+        nothing_chosen(*ask(origin, TWO, said))
 
 
 @pytest.mark.parametrize("origin", ORIGINS)
@@ -182,6 +201,8 @@ NEUTRAL = [
     "Both plans must comply with the fire code.",
     "The chosen plan must be reviewed by the insurer.",
     "We can afford only one plan.",
+    "We are considering both.",
+    "If both go ahead, we need more people.",
     "يجب الانتهاء قبل يونيو 2027.",
     "يجب أن يوافق مجلس الإدارة على القرار.",
 ]

@@ -287,6 +287,10 @@ _TOGETHER = tuple(
         rf"(?<!\w)(?:(?:ال)?{NEEDED_AR}|(?:ملزم|مجبر|مضطر)\w*) (?:ان )?(?!{_STUDY_AR})\w+ "
         rf"{_MANY}{_ENDS}",
         rf"(?<!\w)(?:لا|لن|ليس)(?: \w+){{1,5}}? (?:بدون|دون|من غير|الا ب|الا مع) ?{_MANY}{_ENDS}",
+        # "Committed to delivering both", "both go ahead", "both will be carried out"
+        rf"\b{_WEIGHED}(?!(?:choos|pick|select|decid)\w*)\w+ing (?:out |on |with )?{_MANY}{_ENDS}",
+        rf"(?<! of ){_WHO} (?:(?:will|shall|are to|are going to) )?(?:both |all )?(?:"
+        rf"go ahead|proceed|be {_WEIGHED}(?:\w+ed|done|built|bought|carried out|undertaken))(?!\w)",
         # "Both are required", "the safety plan is mandatory"
         rf"{_WHO} {_IS}{NEEDED}\b{_FOR_ITSELF}",
         rf"{_WHO} (?:must|have to|has to|need to|needs to) {_ALSO}(?:be {_WEIGHED}\w+|"
@@ -319,7 +323,8 @@ _LINKED = re.compile(
     r"\b(?:done|delivered|built|bought|funded|go|goes|belong|come|comes|work) (?:hand in hand|"
     r"together)\b|\bcomplement(?:ary|s? (?:each other|one another))\b|\bone without the other\b|"
     r"\b(?:as|are) (?:a|one) (?:single )?(?:package|bundle|set)\b|\binseparable\b|"
-    r"\bnot (?:really )?(?:a |an )?(?:choice|question of|either[- ]or)\b|"
+    r"\bnot (?:really )?(?:a |an )?(?:choice|question of|either[- ]or|(?:choosing|deciding|"
+    r"picking|selecting) between)\b|"
     r"\bnot (?:really |real |actually )?(?:alternatives|competing|mutually exclusive|options|"
     r"rivals|choices)\b|\b(?:neither|none|no)(?: of (?:them|these|those|the)(?: two| three)?)?"
     r"(?: (?:plans?|one|options?))? "
@@ -370,6 +375,9 @@ _NO_CHOICE = re.compile(
     r"|(?:ال)?(?:اختيار|اكتفاء|تنفيذ|تمويل|شراء) (?:ب)?(?:\w+ )?(?:ب)?(?:واحده?|احد\w*)"
     r"(?: (?:فقط|منهما|منها|من))"
     r"|(?:ل|ال|ب)?(?:اسقاط|ترك|حذف|الغاء|استبعاد|تاجيل|تجاهل) (?:اي|احد\w*|واحد\w*|كل))"
+    # "Dropping either one is not permitted"
+    rf"|\b{_OMIT} (?:out )?(?:either|any|one)(?: (?:one|option|of (?:them|these|the two)))? "
+    rf"(?:is|would be) {_NOT_FREE}"
 )
 # "The Orlop plan includes the safety plan": only what is inside it is no option.
 _HOLDS = re.compile(
@@ -387,7 +395,9 @@ _DENIED = re.compile(
 )
 
 
-_ACT = re.compile(r"\w+ (?:the|an?|our) (?=\w)|س?ن\w{3,} (?=\w+ \w)")
+_ACT = re.compile(
+    r"\w+ (?:(?:for|with|ahead|on|in) ){0,2}(?:the|an?|our) (?=\w)|س?ن\w{3,} (?=\w+ \w)"
+)
 
 
 def _mentions(label: str) -> list[str]:
