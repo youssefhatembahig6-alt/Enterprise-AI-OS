@@ -32,6 +32,11 @@ test("offline, fake, checking, backend and session states", () => {
   const qwenDown = statusButton({ kind: "status", status: status({ error: "chat_server_down" }) });
   assert.equal(qwenDown.label, "Real model offline");
   assert.match(qwenDown.title, /Qwen chat server is not running/);
+  // A 429 from the gateway: it is up, so it is neither offline nor unreachable.
+  const busy = statusButton({ kind: "status", status: status({ error: "busy" }) });
+  assert.equal(busy.label, "Model busy");
+  assert.match(busy.title, /is up, but busy/);
+  assert.doesNotMatch(busy.title, /reached/);
   assert.equal(statusButton({ kind: "checking" }).label, "Checking model connection…");
   assert.equal(statusButton({ kind: "backend_offline" }).label, "Backend offline");
   assert.equal(statusButton({ kind: "session_ended" }).label, "Session ended");

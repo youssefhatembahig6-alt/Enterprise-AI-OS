@@ -305,8 +305,8 @@ test("an access refusal inside the resumed stream is final", async () => {
 
 test("an error while showing an event is not treated as a lost connection", async () => {
   const calls = serve(() => stream(sse(STATUS, DONE)));
-  const { failure } = await turn(undefined, () => {
-    throw new Error("render bug");
+  const { failure } = await turn(undefined, (view) => {
+    if (view.steps.length) throw new Error("render bug");
   });
   assert.notEqual(failure, null);
   assert.deepEqual(calls, [POST]);

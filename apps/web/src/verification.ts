@@ -73,6 +73,7 @@ export function verificationText(done: DonePayload): VerificationLine | null {
     withheld_checker_unavailable: "the claim checker was unavailable",
     withheld_failed_verification: "no summary passed verification",
     withheld_model_unavailable: "the model was unavailable for the summary",
+    withheld_model_busy: "the model was busy with other questions",
   };
   return {
     tone: "warn",

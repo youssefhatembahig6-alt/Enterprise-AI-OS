@@ -6,12 +6,15 @@
  */
 
 import { ApiError } from "./api.js";
-import { resumeReport, startReport, type AskMode, type ChatStart, type ReportEvent, type SourceScope } from "./reports.js";
+import { chatRequestWaits, resumeReport, startReport, type AskMode, type ChatStart, type ReportEvent, type SourceScope } from "./reports.js";
 import { applyEvent, EMPTY_RUN, newRequestId, type RunView } from "./runView.js";
 import type { ConsultantInput } from "./consultant.js";
 import type { DashboardRequest } from "./dashboard.js";
 
 const MAX_RECONNECTS = 5;
+
+/** How often to ask whether a question that has no run yet waits for a busy model. */
+const WAIT_CHECK_MS = 2000;
 
 /** The wait before reconnect ``attempt`` (1, 2, ...); a user abort ends it at once. */
 function backoff(attempt: number, signal: AbortSignal): Promise<void> {
@@ -25,6 +28,26 @@ function backoff(attempt: number, signal: AbortSignal): Promise<void> {
     const timer = setTimeout(finish, Math.min(1000 * attempt, 4000));
     signal.addEventListener("abort", finish);
   });
+}
+
+/** The server reads a question before its run and its events exist. Until ``signal`` says
+ * that the answer has started, tell ``onWaiting`` whether the reading waits for the model.
+ * Only a notice: when it cannot be read, the question itself goes on. */
+function watchWaiting(
+  token: string,
+  requestId: string,
+  signal: AbortSignal,
+  onWaiting: (waiting: boolean) => void,
+): void {
+  let asking = false;
+  const timer = setInterval(async () => {
+    if (asking) return;
+    asking = true;
+    const waits = await chatRequestWaits(token, requestId, signal).catch(() => false);
+    asking = false;
+    if (!signal.aborted) onWaiting(waits);
+  }, WAIT_CHECK_MS);
+  signal.addEventListener("abort", () => clearInterval(timer));
 }
 
 /** An event the view already contains (a replay may overlap what was shown). */
@@ -45,22 +68,35 @@ export async function executeRun(
   consultant: ConsultantInput | null = null,
   dashboard: DashboardRequest | null = null,
 ): Promise<string | null> {
-  let view: RunView = EMPTY_RUN;
+  const requestId = newRequestId();
+  let view: RunView = { ...EMPTY_RUN, requestId };
+  const started = new AbortController();
+  const showWaiting = (waiting: boolean) => {
+    if (Boolean(view.waiting) === waiting) return;
+    view = { ...view, waiting };
+    onView(view);
+  };
   const onEvent = (event: ReportEvent) => {
     if (alreadyApplied(view, event)) return;
     view = applyEvent(view, event);
     onView(view);
   };
   try {
+    onView(view); // from now on the question can be stopped
+    watchWaiting(token, requestId, started.signal, showWaiting);
     const { runId, ended } = await startReport(
       token,
       question,
-      newRequestId(),
+      requestId,
       onEvent,
       signal,
       mode,
       conversationId,
-      onStart,
+      (start) => {
+        started.abort();
+        showWaiting(false);
+        onStart?.(start);
+      },
       quote,
       sources,
       consultant,
@@ -94,6 +130,8 @@ export async function executeRun(
           : err.message;
     }
     return "Could not reach the API.";
+  } finally {
+    started.abort();
   }
 }
 

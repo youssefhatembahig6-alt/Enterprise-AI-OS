@@ -25,6 +25,10 @@ export interface Sentence {
 
 export interface RunView {
   runId: string | null;
+  /** The client_request_id of a question asked here: names it before it has a run. */
+  requestId?: string;
+  /** Every slot of the model is in use and the question waits for a free one. */
+  waiting?: boolean;
   lastId: number;
   steps: Step[];
   title: string | null;
@@ -73,7 +77,7 @@ export function newRequestId(): string {
 }
 
 export function applyEvent(view: RunView, event: ReportEvent): RunView {
-  const next: RunView = { ...view, reconnecting: false };
+  const next: RunView = { ...view, reconnecting: false, waiting: false };
   if (event.id !== null) next.lastId = Math.max(view.lastId, event.id);
   const d = event.data;
   if (typeof d.inference_label === "string") next.fakeLabel = d.inference_label;
@@ -91,6 +95,7 @@ export function applyEvent(view: RunView, event: ReportEvent): RunView {
         attempt: typeof d.attempt === "number" ? d.attempt : undefined,
         maxAttempts: typeof d.max_attempts === "number" ? d.max_attempts : undefined,
       };
+      next.waiting = step.step === "model_wait" && step.state === "waiting";
       const others = view.steps.filter((s) => s.step !== step.step);
       next.steps = [...others, step];
       break;

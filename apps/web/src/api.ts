@@ -101,9 +101,28 @@ export interface ModelStatus {
   checked_at: number;
 }
 
+/** What the chat says while every slot of the model is in use. A busy model is up: these
+ * never say that it could not be reached. */
+const BUSY_TEXT = {
+  waiting: { en: "The AI model is busy. Waiting for a free slot…", ar: "نموذج الذكاء الاصطناعي مشغول. في انتظار مكان متاح…" },
+  waited: { en: "Waited for the AI model, which was busy", ar: "تم الانتظار لأن نموذج الذكاء الاصطناعي كان مشغولًا" },
+  chip: { en: "Model busy", ar: "النموذج مشغول" },
+  failed: {
+    en: "The AI model is busy with other questions. Please try again in a minute.",
+    ar: "نموذج الذكاء الاصطناعي مشغول بأسئلة أخرى. يُرجى المحاولة مرة أخرى بعد دقيقة.",
+  },
+  kept: { en: "Nothing was lost — your question is still here.", ar: "لم يُفقد شيء، وسؤالك ما زال هنا." },
+} as const;
+
+export function busyText(part: keyof typeof BUSY_TEXT, ar: boolean): string {
+  return BUSY_TEXT[part][ar ? "ar" : "en"];
+}
+
 /** Plain-language reason for a model failure class (backend ModelError.code). */
 export function modelFailureText(detail: string | null | undefined): string | null {
   switch (detail) {
+    case "busy":
+      return "the model is busy with other questions";
     case "not_configured":
       return "no model gateway is configured on the server";
     case "unavailable":

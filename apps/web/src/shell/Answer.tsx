@@ -6,7 +6,7 @@
  */
 import { useEffect, useState } from "react";
 import { actions, type Provider, type Recipient } from "../actions";
-import { ApiError, modelFailureText } from "../api";
+import { ApiError, busyText, modelFailureText } from "../api";
 import type { Turn } from "../chatState";
 import {
   formatClockTime,
@@ -390,11 +390,11 @@ export function Answer({
 
   const steps = (
     <div className="steps" aria-live="polite">
-      {view.steps.map((s) => (
-        <div key={s.step} className={s.state === "retrying" ? "w" : "d"}>
-          {s.state === "retrying" ? "↻" : "✓"}{" "}
+      {view.steps.filter((s) => !(live && s.step === "model_wait" && s.state === "waiting")).map((s) => (
+        <div key={s.step} className={["retrying", "waiting"].includes(s.state) ? "w" : "d"}>
+          {["retrying", "waiting"].includes(s.state) ? "↻" : "✓"}{" "}
           <span>
-            {ar && PROGRESS_AR[s.label] ? PROGRESS_AR[s.label] : s.label}
+            {s.step === "model_wait" ? busyText("waited", ar) : ar && PROGRESS_AR[s.label] ? PROGRESS_AR[s.label] : s.label}
             {s.state === "retrying" && s.attempt ? ` (repair ${s.attempt - 1} of ${(s.maxAttempts ?? 3) - 1})` : ""}
           </span>
         </div>
@@ -405,6 +405,7 @@ export function Answer({
           <span>
             {view.reconnecting ? (ar ? "جارٍ إعادة الاتصال…" : "Reconnecting…")
               : turn.reopening ? (ar ? "جارٍ التحقق من صلاحياتك…" : "Re-checking your access…")
+              : view.waiting ? busyText("waiting", ar)
               : ar ? "جارٍ التفكير" : "Thinking"}
             {!turn.reopening && turn.startedAtMs != null ? (
               <>
@@ -413,9 +414,9 @@ export function Answer({
               </>
             ) : null}
           </span>
-          {view.runId && !turn.reopening ? (
+          {(view.runId || view.requestId) && !turn.reopening ? (
             <button type="button" className="linkish" onClick={onCancel}>
-              Cancel
+              {ar ? "إلغاء" : "Cancel"}
             </button>
           ) : null}
         </div>
@@ -464,6 +465,7 @@ export function Answer({
     </div>
   );
 
+  const modelBusy = view.error?.code === "model_busy";
   if (kind === "error" && !stopped) {
     return (
       <>
@@ -472,7 +474,7 @@ export function Answer({
           <div className="hd">
             {handlerLabel ? <span className="chip acc">{handlerLabel}</span> : null}
             <span className="chip crit">
-              {saved && view.error?.code === "access_revoked" ? "Hidden" : view.error?.code?.startsWith("model") ? "Model unavailable" : "Didn't finish"}
+              {saved && view.error?.code === "access_revoked" ? "Hidden" : modelBusy ? busyText("chip", ar) : view.error?.code?.startsWith("model") ? "Model unavailable" : "Didn't finish"}
             </span>
             {answerMeta}
           </div>
@@ -482,14 +484,15 @@ export function Answer({
               {steps}
             </details>
           ) : null}
-          <p className="txt" role="alert">
+          <p className="txt" role="alert" dir={modelBusy ? "auto" : undefined}>
             {saved && view.error?.code === "access_revoked"
               ? "You no longer have access to this answer, so it is hidden."
+              : modelBusy ? busyText("failed", ar)
               : (failure ?? view.error?.message ?? "The request did not complete.")}
             {modelFailureText(view.error?.detail) ? ` Reason: ${modelFailureText(view.error?.detail)}.` : ""}
             {view.error?.code ? <span className="muted small"> ({view.error.code}{view.error.detail ? ` · ${view.error.detail}` : ""})</span> : null}
           </p>
-          <p className="muted small">Nothing was lost — your question is still here.</p>
+          <p className="muted small" dir="auto">{busyText("kept", modelBusy && ar)}</p>
           <div className="acts" dir="ltr">
             <button type="button" onClick={onRetry}>
               <Icon k="redo" /> Try again
@@ -519,7 +522,7 @@ export function Answer({
           ) : null}
           {checked ? <span className="chip ok">✓ {arabic ? "تم التحقق" : "Checked"}</span> : null}
           {kind === "refusal" ? <span className="chip warn">{view.dashboard && view.done?.abstention?.code === "unsupported_request" ? "outside this view" : "limited by your access"}</span> : null}
-          {stopped ? <span className="chip warn">Stopped</span> : null}
+          {stopped ? <span className="chip warn">{ar ? "تم الإيقاف" : "Stopped"}</span> : null}
           {pills
             .filter((p) => p.warn && p.text !== "No sources used")
             .map((p) => (
