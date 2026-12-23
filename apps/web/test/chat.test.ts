@@ -435,3 +435,16 @@ test("an Arabic question keeps the Arabic reply beside the exact English quote",
   ]);
   assert.equal(report.arabicSummary, "المبيعات المنفذة");
 });
+
+test("an Arabic quote keeps its own words beside the English it was checked against", () => {
+  const quote = "مدة ضمان كل جهاز سنتان من تاريخ الشراء.";
+  const translation = "Each device has a warranty of two years from purchase.";
+  const cited: ReportEvent = {
+    id: 2,
+    event: "citation",
+    data: { citation_id: "c1", document_id: "d1", title: "Devices", version: 1, quote, translation },
+  };
+  const [citation] = quotedPassages(fold([status(1, "accepted"), cited]));
+  assert.equal(must(citation).quote, quote);
+  assert.equal(must(citation).translation, translation);
+});

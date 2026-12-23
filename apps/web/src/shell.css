@@ -222,7 +222,8 @@ dialog :is(textarea, input[type=text], input:not([type])) { unicode-bidi: plaint
 .eaios-shell .src .sh { display: flex; gap: 8px; align-items: center; min-width: 0; }
 .eaios-shell .src .sh b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; font-weight: 600; }
 .eaios-shell .src .sdet { font-size: 12px; margin: 2px 0 0 26px; }
-.eaios-shell .src .squote { margin-top: 8px; font-size: 12.5px; }
+.eaios-shell .src .squote { margin-top: 8px; font-size: 12.5px; max-height: 30vh; overflow: auto; white-space: pre-line; }
+.eaios-shell .src .qtrans { margin-top: 6px; font-size: 12px; }
 .eaios-shell .src .mquote { margin-top: 8px; padding: 10px; background: var(--surface2); border-radius: 8px; font-size: 12.5px; max-height: 30vh; overflow: auto; }
 .eaios-shell .src .sbtn { margin-top: 8px; }
 .eaios-shell .src .sbody { margin-top: 8px; display: flex; flex-direction: column; gap: 8px; font-size: 12.5px; }

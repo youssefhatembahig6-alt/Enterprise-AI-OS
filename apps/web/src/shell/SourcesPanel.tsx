@@ -13,6 +13,15 @@ import { citationMeta, citationName } from "./citations";
 import { isArabic } from "./text";
 import { Icon } from "./ui";
 
+/** What an Arabic quote says in English, for a reader of an English answer. */
+function QuoteTranslation({ citation }: { citation: Citation }) {
+  return citation.translation ? (
+    <p className="qtrans muted" dir="ltr">
+      Machine translation: {citation.translation}
+    </p>
+  ) : null;
+}
+
 function SourceCard({
   token,
   runId,
@@ -65,6 +74,7 @@ function SourceCard({
               “<mark>{citation.quote}</mark>”
             </div>
           ) : null}
+          <QuoteTranslation citation={citation} />
           <button type="button" className="btn sm sbtn" onClick={onOpen}>
             {doc ? "Open passage" : "Show SQL"}
           </button>
@@ -105,6 +115,7 @@ function DocumentCard({
           <mark>{citation.quote}</mark>
         </div>
       ) : null}
+      {open ? null : <QuoteTranslation citation={citation} />}
       <button type="button" className="btn sm sbtn" aria-expanded={open} onClick={onToggle}>
         {open ? "Close document" : "Open document"}
       </button>
