@@ -589,10 +589,17 @@ _SAID_BY = re.compile(
 )
 
 
+# "Juniper bid" is the name of an offer; in "the contractor bid ¤ for it" someone gives a figure.
+_NAMED_BID = re.compile(r"\b[A-Z][\w'-]* [Bb]ids?\W*$")
+
+
 def _about(label: str) -> str:
     """What a cost is for, without the words that only say it is a cost, or who says so."""
 
-    return amounts.COST_WORD.sub(" ", _SAYS.sub(" ", _SAID_BY.sub(" ", _low(label))))
+    said_by = _SAID_BY.sub(" ", _low(label))
+    return amounts.COST_WORD.sub(
+        " ", said_by if _NAMED_BID.search(label) else _SAYS.sub(" ", said_by)
+    )
 
 
 def _shared(label: str, name: str) -> set[str]:

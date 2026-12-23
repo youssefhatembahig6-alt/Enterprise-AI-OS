@@ -14,6 +14,7 @@ from typing import NamedTuple
 
 from app.consultant import amounts
 from app.consultant.alternatives import (
+    DO,
     GROUP,
     NEEDED,
     NEEDED_AR,
@@ -331,9 +332,21 @@ def about(text: str, names: list[str], figures: Iterable[str]) -> Told:
 # ("we cannot do both").
 _THEM_ALL = (
     r"(?:both(?! (?:\w+ and|prices?|quotes?|costs?|totals?|figures?)\b)|"
-    r"the (?:two|three|four|other)|all (?:two|three|four|of (?:them|these|those))|"
-    r"(?:leaving|dropping|skipping|omitting|cutting) (?:out )?(?:one|either|any)|كلاهما|كليهما|"
+    r"the (?:two|three|four|other)|all (?:two|three|four|of (?:them|these|those))|كلاهما|كليهما|"
     r"كلتاهما|كلتيهما|الاثن\w+|كلها|جميعها|احدهما|احداهما|الاخر\w?)(?!\w)"
+)
+# "Skipping one is not an option", "they only make sense together".
+_WHOLE = (
+    r"\b(?:leaving|dropping|skipping|omitting|cutting) (?:out )?(?:one|either|any)\b|"
+    r"\b(?:they|these|those)\b.*\bonly\b.*\btogether\b"
+)
+# Who asks for it does not matter: "the ministry told us to carry out both". What the sentence is
+# only about does not say that it is done: "funding both is out of the question".
+_ALL_DONE = re.compile(
+    rf"^(?!.*\b(?:can|could|able|may|might|would|if|whether|how|cost|time|favou?r)\b).*\w "
+    rf"(?!have|include)(?:{DO}|(?:implement|do|build|fund|deliver|perform|install|finish|start|"
+    r"launch|financ|complet|execut|undertak|adopt|pursu)ing|carrying out|(?:proceed|go)ing "
+    rf"(?:ahead )?with|paying for) {_THEM_ALL}"
 )
 _BINDS = re.compile(
     rf"\b(?:must|shall|needs?|ha(?:ve|s) to|{NEEDED}|cannot|can't|only if|expect\w*|wants?|"
@@ -344,7 +357,7 @@ _BINDS = re.compile(
 )
 _WEIGH = (
     r"(?:compar|consider|review|evaluat|assess|weigh|stud|discuss|analy|look|see|pric|cost|ask|check|"
-    r"quot|visit|inspect|present|read|talk|hear|decid|choos|rank)\w*"
+    r"quot|visit|inspect|present|read|talk|hear|decid|choos|rank|tell|told|inform)\w*"
 )
 _EACH_MEETS = re.compile(
     rf"\b{_WEIGH} (?:\w+ ){{0,3}}?{_THEM_ALL}|\b(?:quotes?|prices?|figures?|offers?|details|views?)"
@@ -367,10 +380,10 @@ def binds(text: str, names: list[str]) -> bool:
     """Whether the text says that a duty or a need holds all of the options named, so that taking
     one of them may not be open."""
 
-    group = re.compile(rf"(?<!\w){_THEM_ALL}")
+    group = re.compile(rf"(?<!\w){_THEM_ALL}|{_WHOLE}")
     return any(
         group.search(s)
-        and _BINDS.search(s)
+        and (_BINDS.search(s) or _ALL_DONE.search(s) or re.search(_WHOLE, s))
         and not (re.search(r"[?؟]", s) or whichever(s) or _stated(s) or _held(s))
         and not (_EACH_MEETS.search(s) or _NOT_ALL.search(s))
         for s in marked_sentences(text, names)

@@ -98,6 +98,8 @@ JOINT = [
      "Both are going to happen.", "The investors expect us to finish both.",
      "One cannot work without the other.", "It is not a matter of one or the other.",
      "Leaving one of them out would breach our permit.",
+     "The ministry has instructed us to carry out both.", "Skipping one is not an option.",
+     "They only make sense together.",
      "لا بد من تنفيذ كليهما.", "لا يمكن أن يعمل أحدهما بدون الآخر."],
 )  # fmt: skip
 def test_named_options_that_are_all_to_be_done(said: str, field: str, origin: str) -> None:
@@ -212,6 +214,19 @@ NEUTRAL = [
 ]
 
 
+@pytest.mark.parametrize("kind", ["bid", "offer", "building", "workshop"])
+@pytest.mark.parametrize("origin", ["question", "form"])
+def test_whatever_the_options_are_called(origin: str, kind: str) -> None:
+    """The cost of the "Juniper bid" was not read as the cost of the option of that name."""
+
+    rows = ((f"Juniper {kind}", 692_000), (f"Marigold {kind}", 601_500))
+    preferred = ask(origin, rows)[0].preferred
+    assert preferred is not None and "arigold" in preferred
+    for said in ("Both have to be finished by December.", "Neither can be left out."):
+        nothing_chosen(*ask(origin, rows, said))
+        nothing_chosen(*ask(origin, rows, constraints=[said]))
+
+
 @pytest.mark.parametrize("origin", EXPLICIT)
 @pytest.mark.parametrize("limit", NEUTRAL)
 def test_a_constraint_about_something_else_keeps_the_choice(limit: str, origin: str) -> None:
@@ -229,6 +244,8 @@ def test_a_constraint_about_something_else_keeps_the_choice(limit: str, origin: 
     "said",
     ["Both look good on paper.", "We will compare both before the meeting.",
      "Both must pass an inspection.", "We cannot do both.", "Staff prefer neither.",
+     "The staff council must be told about both.", "Management would like to do both one day.",
+     "Funding both is out of the question.",
      "Neither depends on the other.", "The quotes for both are valid until May.",
      "Both need approval.", "We do not intend to do both.", "لن ننفذ الاثنين."],
 )  # fmt: skip
