@@ -27,20 +27,25 @@ from app.documents import financial_math, language
 _WORD = re.compile(r"[^\W_]+")
 _TOTAL = re.compile(
     r"(?<!\w)(?:(?P<part>sub)[- ]?)?(?:totals?|tot|ttl)(?!\w)"
-    r"|(?<!\w)[وب]?(?:ال)?(?:مجموع|اجمالي|جمله)(?!\w)"
+    r"|(?<!\w)[وب]?(?:ال)?(?:مجموع|اجمالي(?:ه|ات)?|جمله)(?!\w)"  # noqa: RUF001
 )
 # Other words for a sum. Each has another meaning too ("combined printer", "concrete
 # aggregate", "جمع النفايات"), so the words beside it decide: see ``_kind``.
 _SUM = re.compile(
-    r"(?<!\w)(?:(?P<said>sums?|summation|aggregates?)|(?P<joint>(?:ال)?مجمعه?)|(?P<after>combined|altogether|together|summed"
+    r"(?<!\w)(?:(?P<said>sums?|summation|aggregates?)|(?P<joint>(?:ال)?(?:مجمعه?|حصيله))|(?P<after>combined|altogether|together|summed"
     r"|aggregated|معا|سويا|(?:ال)?مجتمع(?:ه|ين))|(?P<only>\w*(?:summe|totaa?l(?:e|es)?)"  # noqa: RUF001
     r"|(?:ins)?gesamt|somme|totaux|suma|somma|toplam|итого|всего"
     r"|(?:ال)?(?:حاصل|محصله)|مجمل|اجمال|\N{GREEK SMALL LETTER SIGMA})"
-    r"|overall|all|everything|cumulative|(?:ال)?(?:جمع|جميع)|كافه|كل)(?!\w)|(?P<sign>∑)"
+    r"|overall|all|everything|cumulative|(?:ال)?(?:جمع|جميع|كليه?)|كافه|كل)(?!\w)|(?P<sign>∑)"
 )
 _SAID = frozenset(("sum", "sums", "summation", "aggregate", "aggregates"))
 _SUM_OF = re.compile(
     r"(?<!\w)(?:sums?|summation|aggregates?)(?:\s*:|\s+(?:of|for|from|over|total)(?!\w))"
+)
+# "Stationery total", "إجمالي القرطاسية": the total of what it names. "Total station" may be an
+# instrument.
+_TOTAL_OF = re.compile(
+    r"(?<!\w)(?:sub[- ]?)?totals?(?:\W*$|\s*:|\s+(?:of|for)(?!\w))|(?:مجموع|اجمالي)\s+\w"
 )
 # "All items", which stands for the whole table or for all that is above it.
 _EVERY = re.compile(r"(?<!\w)(?:all|overall|everything|(?:ال)?جميع|كافه|كل|مجمل)(?!\w)")
@@ -109,6 +114,7 @@ _PLAIN = (
 _NO_ITEM = frozenset(
     language.fold(
         "net gross due payable result whole entire full صافي الصافي مستحق المستحق الناتج"
+        " summary ملخص"
         " stationery supplies equipment materials furniture hardware software services utilities"
         " accessories consumables tools goods products travel training maintenance operating"
         " capital other others misc miscellaneous sundry general office"
@@ -258,6 +264,7 @@ def label(grid: Grid, row: int) -> Label | None:
         if found is None or (total is not None and found.kind != "total"):
             part = total is not None and (bool(total["part"]) or bool(_PART_AR.search(text)))
             near = kind is not None or bool(_words(text) & _NEAR)
+            near |= bool(group and _TOTAL_OF.search(text))
             named = (group,) if group else ()
             every = bool(_EVERY.search(text))
             found = Label(n, part, named, False, unit, kind or "total", near, every)

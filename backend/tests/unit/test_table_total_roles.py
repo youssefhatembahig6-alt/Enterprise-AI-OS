@@ -57,6 +57,14 @@ OTHERS = [
     "Total so far",
     "∑",
     "Zwischensumme",
+    "Stationery total",
+    "Total of stationery",
+    "Summed amount (US dollars)",
+    "Aggregate of 2 rows",
+    "التكلفة الكلية",
+    "مجموع الموارد البشرية",
+    "إجمالي القرطاسية",
+    "حصيلة الموارد البشرية",
     "حاصل جمع التكاليف",
     "الحاصل (دولار)",
     "محصلة الموارد البشرية",
@@ -74,6 +82,14 @@ def test_a_total_by_another_name_is_not_added_again(monkeypatch: Patch, label: s
     said = text(total(monkeypatch, file(label)))
     assert "adds up to USD 35 (all 3 rows)" in said, said
     assert "50" not in said and "total row is not counted again" in said
+
+
+@pytest.mark.parametrize("label", ["Total cost", "Total (USD)", "التكلفة الإجمالية", "الإجمالية"])
+def test_a_plain_total_is_for_the_whole_table(monkeypatch: Patch, label: str) -> None:
+    items = file(label)
+    assert "outside the file's own total" in refused(total(monkeypatch, items))
+    said = text(total(monkeypatch, [*items[:3], items[4], [label, "35"]]))
+    assert "adds up to USD 35 (all 3 rows)" in said
 
 
 @pytest.mark.parametrize("label", ["Sum of costs", "HR aggregate", "Sum (USD)", "حاصل الجمع"])
