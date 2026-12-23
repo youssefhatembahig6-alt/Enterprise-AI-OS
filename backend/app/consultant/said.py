@@ -184,7 +184,8 @@ _CHOICE = (
     r"(?: (?:to|of) (?:each other|one another))?"
     rf"|(?:{_THESE}|they) (?:compete|(?:exclude|replace|rule out|compete with) (?:each other|"
     r"one another))"
-    rf"|(?:it (?:is|will be) )?(?:{_OR}|(?:either )?one(?: option)? or the other)"
+    rf"|(?:it (?:is|will be|must be|has to be|can only be) )?"
+    rf"(?:{_OR}|(?:either )?one(?: option)? or the other)"
     r"(?:,? (?:but )?not both)?"
     r"|(?:our|the) (?:options|alternatives|choices) are (?:either )?§\d+(?:,? §\d+)*,? (?:and|or) "
     r"§\d+"
@@ -373,6 +374,7 @@ _GROUP = re.compile(
     r"(?:ال|لل)?اثن(?:ان|ين|تان|تين)|ال\w{3,}ت(?:ان|ين)|\w*هما|الكل|"
     # "العقدين" (the two contracts), and not "الموظفين" (the staff) or "القوانين" (the laws)
     r"ال[^\Wمتا][^\Wا](?:(?!ا)\w){1,4}ين|ال\w{3,}ان \w{3,}(?:ان|ا)|"  # noqa: RUF001
+    r"الاولي? (?:\w+ )*و?الثانيه?|"
     r"(?:ال)?(?:عقود|طلبيات|فواتير|دفعات|التزامات|اتفاقيات|اتفاقات|مشتريات)|"
     rf"(?:و|ف|ب|ل)?(?:كل|جميع) (?:{_KIND_AR}|ال(?:خطط|خيارات|عروض|مشاريع|مشروعات|مواقع|بدائل))|"
     r"^ال(?:خطط|خيارات|عروض|مشاريع|مشروعات|بدائل))(?!\w)"
@@ -537,6 +539,9 @@ _SETTLED = tuple(
         r"already|been) )*"
         rf"{_AGREED}(?: (?:anything|any \w+|an? \w+))?(?: (?:for|with|on|to))? "
         rf"(?:either|any)(?: (?:one|option))?(?: of (?:{_REF}))?(?: (?:yet|so far))?",
+        rf"{_BY} (?:have|has) (?:made |given )?no (?:commitments?|contracts?|orders?|obligations?) "
+        rf"(?:to|for|on|with) (?:either|any)(?: (?:one|option))?(?: of (?:{_REF}))?"
+        r"(?: (?:yet|so far))?",
         rf"(?:neither(?: one| option)?(?: of (?:{_REF}))?|nothing|none of (?:{_REF})) (?:(?:is|"
         r"has|was|"
         rf"been|yet) )+{_AGREED}(?: (?:yet|so far))?",

@@ -541,6 +541,55 @@ def test_a_constraint_of_the_form_counts_as_much_as_the_question(
             brief = brief_of(replay(env.client, token, run))
 
 
+OWED = [
+    "We owe the full price of both plans.",
+    "We signed non-cancellable orders for both plans.",
+    "Both plans are already under contract.",
+    "تم التعاقد على الخطتين بالفعل.",
+]
+
+
+@pytest.mark.parametrize("field", ["question", "form"])
+@pytest.mark.parametrize("said", OWED)
+def test_what_is_said_of_both_options_is_asked_about_before_they_are_compared(
+    env: Env, model: UseModel, said: str, field: str
+) -> None:
+    """The cheaper one was preferred, with a saving, while both had to be paid. The answer that
+    only one is needed does not take a contract back; without one, it settles the question."""
+
+    def ask(*sentences: str) -> tuple[str, dict[str, Any]]:
+        model(talkative())
+        beside = "" if field == "form" else "".join(f"{s} " for s in sentences)
+        limits = {"constraints": list(sentences)} if field == "form" else {}
+        form = {"sources": ["documents", "policies"], **limits}
+        stream = env.consult(EXEC, BOTH_NEEDED.format(OFFICE, beside, PLAN_COSTS), consultant=form)
+        return str(stream.run_id), brief_of(stream)
+
+    token = env.token(EXEC)
+    run, brief = ask(said)
+    for aid, value in (("a1", "1600000"), ("a2", "1000000"), ("", "")):
+        answer = brief["recommendation"]
+        assert brief["options"] == [] and answer["preferred_option"] is None
+        assert "whether you need only one of them" in answer["text"] and brief["missing"]
+        assert not {c["kind"] for c in brief["calculations"]} & {"remaining_budget", "savings"}
+        if aid:
+            r = env.client.post(
+                f"/api/v1/consultant/runs/{run}/recalculate",
+                json={"changes": [{"id": aid, "value": value}]},
+                headers=auth(token),
+            )
+            assert r.status_code == 202, r.text
+            run = r.json()["run_id"]
+            brief = brief_of(replay(env.client, token, run))
+    only_one = "We need only one of them."
+    assert ask(said, only_one)[1]["recommendation"]["preferred_option"] is None
+    harmless = "Both plans matter to us."
+    assert ask(harmless)[1]["recommendation"]["preferred_option"] is None
+    settled = ask(harmless, only_one)[1]
+    assert "rainage" in settled["recommendation"]["preferred_option"]
+    assert {"remaining_budget", "savings"} <= {c["kind"] for c in settled["calculations"]}
+
+
 BESIDES = (
     "Should we choose the Brindle plan or the Orlop plan for the Riyadh office? {}Safety plan: "
     "$90,000. Drainage plan: $80,000. Brindle plan: $1,900,000. Orlop plan: $1,750,000."

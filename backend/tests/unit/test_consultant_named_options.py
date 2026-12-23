@@ -153,6 +153,7 @@ UNKNOWN = [
     "الخطط مزبرقة.",
     "زبرقنا أمر شراء لكل خطة.",
     "سنزبرق كامل قيمة الخطتين.",
+    "زبرقنا الأولى والثانية بعد شهر.",
     "المورّدان زبرقا الدفعة الأولى.",
     "خطة السلامة مزبرقة وخطة الصرف كذلك.",
 ]
@@ -229,6 +230,8 @@ CHOICE = [
     "The two plans are mutually exclusive.",
     "One plan is enough.",
     "It is one or the other.",
+    "It has to be one or the other, not both.",
+    "We have made no commitment to either.",
     "We do not need both plans.",
     "Both plans have strong supporters, but we can choose only one.",
     "We have not signed for either of them yet.",
