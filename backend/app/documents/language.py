@@ -74,10 +74,15 @@ FOLD_FROM = "٠١٢٣٤٥٦٧٨٩" + "أإآٱىة" + "ـ" + "".join(map(chr, [*
 _FOLD = str.maketrans(FOLD_FROM[: len(FOLD_TO)], FOLD_TO, FOLD_FROM[len(FOLD_TO) :])
 
 
-def fold(text_: str) -> str:
-    """Lower case, digits as 0-9, and one spelling of each Arabic word."""
+_MARKS = frozenset(map(ord, "\u066a\u066b\u066c\u2212"))
+_DIGITS = {code: to for code, to in AR_NUM_TRANS.items() if code not in _MARKS}
 
-    return text_.lower().translate(AR_NUM_TRANS).translate(_FOLD)
+
+def fold(text_: str, *, marks: bool = True) -> str:
+    """Lower case, digits as 0-9, and one spelling of each Arabic word. With ``marks`` the
+    Arabic percent, decimal and thousands marks become "%", "." and "," as well."""
+
+    return text_.lower().translate(AR_NUM_TRANS if marks else _DIGITS).translate(_FOLD)
 
 
 # Function words and question words, folded.
@@ -215,10 +220,15 @@ _FIXED = {
 }
 _SCALES = {"الف": 1000, "الاف": 1000, "الفا": 1000, "مليون": 1_000_000, "ملايين": 1_000_000}
 _HUNDREDS = re.compile("^(ثلاث|اربع|خمس|ست|سبع|ثمان|تسع)(?:مائه|مئه)$")
-# A noun in the dual says "two" itself: two years, two days, two weeks, twice.
+# A noun in the dual says "two" itself: two years, two days, for two weeks, twice. "موظفين" is
+# far more often "employees" than two of them.
 _DUAL = re.compile(
-    "^(?:ال)?(?:يوم|شهر|سنت|عام|اسبوع|ساعت|دقيقت|مرت|دفعت|نسخت|ليلت|موظف|دولار|ربع)(?:ان|ين)$"
+    "^[وف]?(?:بال|لل|ال|[بلك])?(?:(?:يوم|شهر|سنت|عام|اسبوع|ساعت|دقيقت|مرت|دفعت|نسخت|ليلت|دولار"
+    "|ربع)(?:ان|ين)|موظفان)$"
 )
+
+
+_WEEKDAY_NUMBERS = frozenset({"الاحد", "الاثنين"})
 
 
 def _tens(word: str) -> int | None:
@@ -237,6 +247,8 @@ def _number(words: list[str], i: int) -> tuple[int, int] | None:
 
     word = words[i]
     after = words[i + 1] if i + 1 < len(words) else ""
+    if word.lstrip("وف") in _WEEKDAY_NUMBERS:
+        return None  # Sunday and Monday, not "one" and "two"
     if word not in _FIXED:
         # "وخمسة", "بخمسة", "الخمسة", "والثلاثون"
         joined = word[1:] if word[:1] in "وفبلك" else word
@@ -259,20 +271,17 @@ def _number(words: list[str], i: int) -> tuple[int, int] | None:
     return (found, 1) if found else None
 
 
-def number_words(text_: str) -> set[str]:
-    """Numbers an Arabic text writes as words: "خمسة" is 5, "خمسة وعشرون" is 25 and neither
-    5 nor 20, "ثلاثة آلاف" is 3000, and "سنتان" (two years) has a 2."""
+def arabic_numbers(words: list[str]) -> list[tuple[int, int, int]]:
+    """The numbers that folded Arabic words write: (where, how many words, value)."""
 
-    words = _TERM.findall(fold(text_))
-    found: set[str] = set()
+    found: list[tuple[int, int, int]] = []
     i = 0
     while i < len(words):
         read = _number(words, i)
         if read is None:
-            if _DUAL.match(words[i]):
-                found.add("2")
             i += 1
             continue
+        start = i
         value, size = read
         i += size
         if value < 1000 and i < len(words) and words[i] in _SCALES:
@@ -285,8 +294,25 @@ def number_words(text_: str) -> set[str]:
                 break
             value += rest[0]
             i += rest[1]
-        found.add(str(value))
+        found.append((start, i - start, value))
     return found
+
+
+def is_dual(word: str) -> bool:
+    """Whether a folded noun says "two" itself: "سنتان", "يومين", "مرتين"."""
+
+    return _DUAL.match(word) is not None
+
+
+def number_words(text_: str) -> set[str]:
+    """Numbers an Arabic text writes as words: "خمسة" is 5, "خمسة وعشرون" is 25 and neither
+    5 nor 20, "ثلاثة آلاف" is 3000, and "سنتان" (two years) has a 2."""
+
+    words = _TERM.findall(fold(text_))
+    found = arabic_numbers(words)
+    used = {i for start, size, _ in found for i in range(start, start + size)}
+    duals = {"2" for i, word in enumerate(words) if i not in used and is_dual(word)}
+    return {str(value) for _, _, value in found} | duals
 
 
 _ENGLISH_ONES = {
@@ -302,24 +328,37 @@ _ENGLISH_TENS = {
 _ENGLISH_SCALES = {"hundred": 100, "thousand": 1000, "million": 1_000_000, "billion": 10**9}
 
 
-def english_number_words(text_: str) -> set[str]:
-    """Numbers an English text writes as words: "twenty-five" is 25, "three thousand" 3000."""
+def english_numbers(words: list[str]) -> list[tuple[int, int, int]]:
+    """The numbers that lower-case English words write: (where, how many words, value). A
+    hyphen between two of them may be a word of its own ("twenty - five")."""
 
-    words = re.findall(r"[a-z]+", text_.lower())
-    found: set[str] = set()
+    found: list[tuple[int, int, int]] = []
     i = 0
     while i < len(words):
+        start = i
         value = _ENGLISH_ONES.get(words[i]) or _ENGLISH_TENS.get(words[i])
-        after = words[i + 1] if i + 1 < len(words) else ""
-        if words[i] in _ENGLISH_TENS and 0 < _ENGLISH_ONES.get(after, 0) < 10:
-            value = _ENGLISH_TENS[words[i]] + _ENGLISH_ONES[after]
-            i += 1
+        after = i + 2 if words[i + 1 : i + 2] == ["-"] else i + 1
+        if words[i] in _ENGLISH_TENS and 0 < _ENGLISH_ONES.get("".join(words[after:][:1]), 0) < 10:
+            value = _ENGLISH_TENS[words[i]] + _ENGLISH_ONES[words[after]]
+            i = after
         i += 1
         if value is None and words[i - 1] in _ENGLISH_SCALES:
             value, i = 1, i - 1
         while value is not None and i < len(words) and words[i] in _ENGLISH_SCALES:
             value *= _ENGLISH_SCALES[words[i]]
             i += 1
+        if value is not None and value >= 100 and value % 100 == 0 and i < len(words):
+            # "one hundred and twenty", as Arabic says "مائة وعشرون"
+            rest = i + 1 if words[i] == "and" else i
+            less = english_numbers(words[rest : rest + 3])
+            if less and less[0][0] == 0 and less[0][2] < 100:
+                value, i = value + less[0][2], rest + less[0][1]
         if value is not None:
-            found.add(str(value))
+            found.append((start, i - start, value))
     return found
+
+
+def english_number_words(text_: str) -> set[str]:
+    """Numbers an English text writes as words: "twenty-five" is 25, "three thousand" 3000."""
+
+    return {str(value) for _, _, value in english_numbers(re.findall(r"[a-z]+", text_.lower()))}

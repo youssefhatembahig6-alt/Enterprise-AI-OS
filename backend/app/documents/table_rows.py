@@ -9,15 +9,16 @@ Three kinds of question are answered from them by fixed rules, and only when eve
 the question is understood: what a named row says, the first or last row (of a kind), and the
 total of one column. A total covers every row of the table or there is none: a blank amount, a
 cell that is not an amount, mixed ways of writing numbers or a table with broken rows refuse
-it, currencies are never added together, and the file's own total rows are left out of the
-sum. Each answer cites the stored lines, and ``problem`` makes it again from them.
+it, currencies are never added together, and rows that add up others (``table_totals``) are
+left out of the sum. A header like "Cost (USD thousands)" gives its amounts their currency and
+size. Each answer cites the stored lines, and ``problem`` makes it again from them.
 """
 
 from __future__ import annotations
 
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from decimal import Decimal
 from functools import cached_property
 from typing import Any
@@ -25,7 +26,7 @@ from uuid import UUID
 
 from sqlalchemy import Connection
 
-from app.documents import access, checked, financial_math, language, store
+from app.documents import access, checked, financial_math, language, store, table_totals
 from app.documents.checked import Plan, Said, Source, Span, Statement
 from app.reporting.contracts import AbstentionCode
 
@@ -182,8 +183,8 @@ def _amounts(values: Sequence[str]) -> bool:
     for value in values:
         try:
             financial_math.column([value])
-        except financial_math.NotWorked as exc:
-            good += "ambiguous" in str(exc)
+        except financial_math.NotWorked:
+            good += financial_math.meant_as_number(value)
         else:
             good += 1
     return good * 2 > len(values)
@@ -474,29 +475,67 @@ def _value(table: Table, row: Row, n: int) -> str:
     return f"{row.cells[n]} {row.cells[unit]}".strip()
 
 
-def _name_of(table: Table, row: Row) -> str:
-    """What the row is about: its name rather than its code ("WA-01"), when it has both."""
+def _naming_cells(table: Table, row: Row) -> list[int]:
+    """The cells that say which row this is: its name rather than its code ("WA-01"), when it
+    has both, and more of them while other rows have the same ("HR, Pen"). A total row is
+    always called one."""
 
     names = [n for n in range(len(row.cells)) if _naming(table, n) and row.cells[n]]
     if not names:
-        return next((c for c in row.cells if c), "")
+        return [n for n, c in enumerate(row.cells) if c][:1]
     codes = all(re.fullmatch(r"\S*\d\S*", r.cells[names[0]]) for r in table.rows)
-    return row.cells[names[1] if codes and len(names) > 1 else names[0]]
+    used = [names[1] if codes and len(names) > 1 else names[0]]
+    for n in names:
+        if any(all(r.cells[u] == row.cells[u] for u in used) for r in table.rows if r is not row):
+            used += [n] if n not in used else []
+    grid = _grid(table, -1)
+    index = next(i for i, r in enumerate(table.rows) if r is row)
+    try:
+        total = table_totals.label(grid, index)
+    except table_totals.Unclear:
+        total = None
+    if total is not None and total.column not in used:
+        used.append(total.column)
+    return sorted(used)
+
+
+def _name_of(table: Table, row: Row) -> str:
+    return ", ".join(row.cells[n] for n in _naming_cells(table, row))
+
+
+def _above(table: Table, columns: Sequence[int]) -> tuple[str, str]:
+    """What the lines above the table say about the unit of its amounts, in both languages,
+    when one of the columns has amounts and does not say it itself."""
+
+    if not table.caption or not any(table.kinds[n] & {"money", "budget"} for n in columns):
+        return "", ""
+    try:
+        if financial_math.declared(table.caption) == ("", 1):
+            return "", ""
+    except financial_math.NotWorked:
+        pass  # unclear, and then the reader has to see it
+    said = " ".join(table.caption.split())
+    return (
+        f" The file says above the table: “{said}”.",
+        f" ويذكر الملف فوق الجدول: «{_isolated(said)}».",
+    )
 
 
 def _row_said(table: Table, index: int, columns: Sequence[int], place: str) -> Statement | None:
     """One row: what it is about, then the asked columns, or all of them. None when the file
     leaves an asked one blank."""
 
-    row, name = table.rows[index], _name_of(table, table.rows[index])
-    shown = [n for n in dict.fromkeys(columns) if row.cells[n] != name]
+    row, named = table.rows[index], _naming_cells(table, table.rows[index])
+    name = ", ".join(row.cells[n] for n in named)
+    said = {name, *(row.cells[n] for n in named)}
+    shown = [n for n in dict.fromkeys(columns) if row.cells[n] not in said]
     if not columns:
         unit = _currency_column(table)
         amounts = any(kinds & {"money", "budget"} for kinds in table.kinds)
         shown = [
             n
             for n, c in enumerate(row.cells)
-            if c and c != name and not (n == unit and amounts)  # said with the amount
+            if c and c not in said and not (n == unit and amounts)  # said with the amount
         ]
     if not shown or not name or any(not row.cells[n] for n in shown):
         return None
@@ -508,23 +547,22 @@ def _row_said(table: Table, index: int, columns: Sequence[int], place: str) -> S
         "last": ("the last such row of ", "آخر صف مطابق في "),
     }
     where, where_ar = before.get(place, ("", ""))
+    above = _above(table, shown)
     return Statement(
-        text=f"{name}: {english} ({where}{table.name}).",
-        arabic=f"{_isolated(name)}: {arabic} ({where_ar}{table.name_ar}).",
+        text=f"{name}: {english} ({where}{table.name}).{above[0]}",
+        arabic=f"{_isolated(name)}: {arabic} ({where_ar}{table.name_ar}).{above[1]}",
         spans=(
             Span(table.source, row.start, row.end),
-            Span(table.source, table.header.start, table.header.end),
+            Span(
+                table.source,
+                table.start if above[0] else table.header.start,
+                table.header.end,
+            ),
         ),
         rows={**table.at, "form": "row", "row": index, "columns": list(columns), "place": place},
     )
 
 
-_OWN_TOTAL = re.compile(
-    r"(?P<part>sub[- ]?)?(?:grand\s+)?totals?(?:\s+(?:cost|costs|amount|value|price|budget|usd|egp"
-    r"|eur|sar|aed))?\s*:?|(?:ال)?(?:اجمالي|مجموع)(?:\s+(?P<part_ar>فرعي|الفرعي|جزيي|الجزيي)"
-    r"|\s+(?:الكلي|العام|التكلفه|المبلغ))?\s*:?"
-)
-_LIKE_TOTAL = re.compile(r"(?:sub[- ]?|grand\s+)?totals?\b|(?:ال)?(?:اجمالي|مجموع)(?!\w)")
 # "Unit price", "Rate per day": such amounts are not parts of one sum.
 _PER_ONE = re.compile(
     r"\b(?:unit|per|each|rate|average|avg|percent\w*|share|cumulative|running|balance)\b|%"
@@ -532,54 +570,126 @@ _PER_ONE = re.compile(
 )
 
 
-def _parts(table: Table) -> tuple[list[Row], list[Row]]:
-    """The rows to add up, and the file's own total rows among them, which would count
-    everything twice."""
+def _grid(table: Table, amount: int) -> table_totals.Grid:
+    """The table as ``table_totals`` reads it, around the column that is added up."""
 
-    body: list[Row] = []
-    own: list[Row] = []
-    for row in table.rows:
-        first = next((c for c in row.cells if c), "")
-        label = " ".join(language.fold(first).split())
-        if _OWN_TOTAL.fullmatch(label):
-            own.append(row)
-        elif _LIKE_TOTAL.match(label):
-            raise NotAdded(
-                f"I can't add up {table.name}: the row “{first}” may be a total itself.",
-                f"لا يمكنني جمع {table.name_ar}: قد يكون الصف «{first}» إجماليًا في ذاته.",
-            )
-        else:
-            body.append(row)
-    return body, own
+    currency = _currency_column(table)
+    text = {
+        n
+        for n in range(len(table.header.cells))
+        if n not in (amount, currency)
+        and any(r.cells[n] and not _number(r.cells[n]) for r in table.rows)
+    }
+    return table_totals.Grid(
+        header=table.header.cells,
+        cells=[
+            # A number in such a column is no label.
+            tuple("" if n in text and c and _number(c) else c for n, c in enumerate(r.cells))
+            for r in table.rows
+        ],
+        keys=[r.keys for r in table.rows],
+        amount=amount,
+        text=frozenset(text),
+        naming=frozenset(n for n in text if _naming(table, n)),
+    )
 
 
-def _units(table: Table, n: int, rows: Sequence[Row], cells: Sequence[str]) -> list[str]:
-    """The currency of each row: in the cell, in a column of its own or in the header."""
+def _uncertain(table: Table, exc: table_totals.Unclear) -> NotAdded:
+    """The row that may add up others, as the employee is told it."""
 
+    row = table.rows[exc.row]
+    name = _name_of(table, row) if any(row.cells) else ""
+    said = {
+        "label": ("may be a total itself", "قد يكون إجماليًا في ذاته"),
+        "rows": (
+            "may be a total itself, and its amount is not what the rows around it add up to",
+            "قد يكون إجماليًا في ذاته، ولا يطابق مبلغه مجموع الصفوف المجاورة",
+        ),
+        "blank": (
+            "has no full label and may be a total of the others",
+            "بلا اسم كامل وقد يكون إجماليًا للصفوف الأخرى",
+        ),
+        "outside": ("stands outside the file's own total", "يقع خارج إجمالي الملف نفسه"),
+    }[exc.why]
+    return NotAdded(
+        f"I can't add up {table.name}: the row “{name}” {said[0]}.",
+        f"لا يمكنني جمع {table.name_ar}: الصف «{name}» {said[1]}.",
+    )
+
+
+@dataclass(frozen=True)
+class _Amounts:
+    """One column as exact amounts: each in its currency and at its full size."""
+
+    values: list[Decimal | None]
+    units: list[str]
+    factors: list[int]  # what the stored number was multiplied by
+
+
+def _amounts_of(table: Table, n: int, labels: dict[int, table_totals.Label]) -> _Amounts:
+    """The column with the currency and the size that the cell, the row, the header and the
+    lines above the table give it. They may not disagree, and rows that are added up must all
+    have a currency or none."""
+
+    header = table.header.cells[n]
+    given = [i for i, r in enumerate(table.rows) if r.cells[n]]
+    try:
+        figures = dict(
+            zip(given, financial_math.column([table.rows[i].cells[n] for i in given]), strict=True)
+        )
+    except financial_math.NotWorked as exc:
+        raise NotAdded(
+            f"I can't add up “{header}” in {table.name}: {exc}.",
+            f"لا يمكنني جمع «{header}» في {table.name_ar}: بعض خلاياه لا تُقرأ كمبالغ واضحة.",
+        ) from exc
+    try:
+        unit, factor = financial_math.measure(header)
+        above = ("", 1)
+        if table.caption and table.kinds[n] & {"money", "budget"}:
+            above = financial_math.declared(table.caption)
+        if factor != 1 and above[1] not in (1, factor):
+            raise financial_math.NotWorked("two sizes are named")
+    except financial_math.NotWorked as exc:
+        raise NotAdded(
+            f"I can't add up “{header}” in {table.name}: the column has an unclear unit.",
+            f"لا يمكنني جمع «{header}» في {table.name_ar}: وحدة العمود غير واضحة.",
+        ) from exc
+    factor = factor if factor != 1 else above[1]
     column = _currency_column(table)
-    header = " ".join(re.findall(checked.CURRENCY, table.header.cells[n]))
-    in_header = financial_math.unit_of(header) if header else ""
-    units = []
-    for row, cell in zip(rows, cells, strict=True):
-        said = {cell} if cell else set()
-        if column is not None and row.cells[column]:
-            said.add(financial_math.unit_of(row.cells[column]))
-        if in_header:
-            said.add(in_header)
-        if len(said) > 1 or "%" in said:
+    values: list[Decimal | None] = [None] * len(table.rows)
+    units, factors = [""] * len(table.rows), [factor] * len(table.rows)
+    for i, figure in figures.items():
+        row = table.rows[i]
+        beside, size = _currency(row.cells[column]) if column is not None else ("", 1)
+        own = [figure.unit, labels[i].unit if i in labels else "", beside, unit]
+        said = [u for u in own if u] or [u for u in (above[0],) if u]
+        # A total row is taken at its word: the currency it names itself is its currency.
+        if "%" in said or size not in (1, factor) or (i not in labels and len(set(said)) > 1):
             raise NotAdded(
                 f"I can't add up {table.name}: the row “{_name_of(table, row)}” has an unclear"
                 " unit.",
                 f"لا يمكنني جمع {table.name_ar}: وحدة الصف «{_name_of(table, row)}» غير واضحة.",
             )
-        units.append(said.pop() if said else "")
-    if "" in units and any(units):
-        row = rows[units.index("")]
+        values[i] = financial_math.scaled(figure.value, factor)
+        units[i] = said[0] if said else ""
+    body = [i for i in figures if i not in labels]
+    if any(units[i] for i in body) and (without := [i for i in body if not units[i]]):
+        name = _name_of(table, table.rows[without[0]])
         raise NotAdded(
-            f"I can't add up {table.name}: the row “{_name_of(table, row)}” states no currency.",
-            f"لا يمكنني جمع {table.name_ar}: الصف «{_name_of(table, row)}» لا يذكر العملة.",
+            f"I can't add up {table.name}: the row “{name}” states no currency.",
+            f"لا يمكنني جمع {table.name_ar}: الصف «{name}» لا يذكر العملة.",
         )
-    return units
+    return _Amounts(values, units, factors)
+
+
+def _currency(cell: str) -> tuple[str, int]:
+    """What a cell of the currency column says: a known currency, or else its own words."""
+
+    try:
+        unit, factor = financial_math.measure(cell)
+    except financial_math.NotWorked:
+        unit, factor = "", 1
+    return (unit or " ".join(cell.split()).upper(), factor)
 
 
 def _total_said(table: Table, n: int) -> list[Statement]:
@@ -602,54 +712,127 @@ def _total_said(table: Table, n: int) -> list[Statement]:
             f"I can't add up “{header}” in {table.name}: its amounts are not parts of one total.",
             f"لا يمكنني جمع «{header}» في {table.name_ar}: مبالغه ليست أجزاء من إجمالي واحد.",
         )
-    body, own = _parts(table)
-    if blank := [r for r in body if not r.cells[n]]:
-        name = _name_of(table, blank[0])
-        raise NotAdded(
-            f"I can't add up “{header}” in {table.name}: the row “{name}” has no amount.",
-            f"لا يمكنني جمع «{header}» في {table.name_ar}: الصف «{name}» بلا مبلغ.",
-        )
+    grid = _grid(table, n)
     try:
-        figures = financial_math.column([r.cells[n] for r in [*body, *own] if r.cells[n]])
-    except financial_math.NotWorked as exc:
-        raise NotAdded(
-            f"I can't add up “{header}” in {table.name}: {exc}.",
-            f"لا يمكنني جمع «{header}» في {table.name_ar}: بعض خلاياه لا تُقرأ كمبالغ واضحة.",
-        ) from exc
-    if not body:
-        raise NotAdded(
-            f"{table.name} has only total rows.", f"{table.name_ar} يحتوي على إجماليات فقط."
-        )
-    values = [f.value for f in figures[: len(body)]]
-    units = _units(table, n, body, [f.unit for f in figures[: len(body)]])
-    span = Span(table.source, table.header.start, table.end)
+        found = {i: table_totals.label(grid, i) for i in range(len(table.rows))}
+        labels = {i: said for i, said in found.items() if said is not None}
+        body = [r for i, r in enumerate(table.rows) if i not in labels]
+        if blank := [r for r in body if not r.cells[n]]:
+            name = _name_of(table, blank[0])
+            raise NotAdded(
+                f"I can't add up “{header}” in {table.name}: the row “{name}” has no amount.",
+                f"لا يمكنني جمع «{header}» في {table.name_ar}: الصف «{name}» بلا مبلغ.",
+            )
+        if not body:
+            raise NotAdded(
+                f"{table.name} has only total rows.", f"{table.name_ar} يحتوي على إجماليات فقط."
+            )
+        amounts = _amounts_of(table, n, labels)
+        parts = table_totals.split(grid, labels, amounts.values, amounts.units)
+    except table_totals.Unclear as exc:
+        raise _uncertain(table, exc) from exc
+    above = _above(table, [n])
+    span = Span(table.source, table.start if above[0] else table.header.start, table.end)
     out: list[Statement] = []
-    for unit in dict.fromkeys(units):
-        mine = [i for i, u in enumerate(units) if u == unit]
-        summed = [(body[i], values[i]) for i in mine]
-        said = _sum_words(table, header, unit, summed, len(body))
-        if len(out) == 0 and len(set(units)) == 1 and (split := _by_status(table, unit, summed)):
-            said = (f"{said[0]} {split[0]}", f"{said[1]} {split[1]}")
+    units = list(dict.fromkeys(amounts.units[i] for i in parts.body))
+    for unit in units:
+        summed = [
+            (table.rows[i], value)
+            for i in parts.body
+            if amounts.units[i] == unit and (value := amounts.values[i]) is not None
+        ]
+        said = [_sum_words(table, n, unit, summed, amounts.factors[parts.body[0]], parts)]
+        if len(units) == 1 and (split := _by_status(table, unit, summed)):
+            said.append((f" {split[0]}", f" {split[1]}"))
+        said += _own_words(amounts, parts, unit, units)
+        if unit == units[-1]:
+            said.append(above)
+            if parts.own:
+                count = len(parts.own)
+                rows = "total row is" if count == 1 else f"{count} total rows are"
+                said.append(
+                    (
+                        f" The file's {rows} not counted again.",
+                        f" لم تُحسب صفوف الإجمالي في الملف مرة أخرى ({count}).",
+                    )
+                )
+            said += [_alike_words(table, table.rows[i]) for i in parts.alike[:MAX_ALIKE]]
         out.append(
             Statement(
-                text=said[0],
-                arabic=said[1],
+                text="".join(s[0] for s in said),
+                arabic="".join(s[1] for s in said),
                 spans=(span,),
                 rows={**table.at, "form": "total", "column": n, "unit": unit},
             )
         )
-    grand = [r for r in own if r.cells[n] and not _is_part(r)]
-    if len(grand) == 1 and len(out) == 1:
-        stated = figures[[r for r in [*body, *own] if r.cells[n]].index(grand[0])].value
-        if stated != (computed := financial_math.total(values)):
-            own_total = _money(units[0], stated)
-            less = "less" if stated < computed else "more"
-            out[0] = replace(
-                out[0],
-                text=f"{out[0].text} The file's own total row says {own_total}, which is {less}"
-                " than its rows add up to.",
-                arabic=f"{out[0].arabic} أما صف الإجمالي في الملف نفسه فيذكر"
-                f" {_isolated(own_total)}، وهو لا يطابق مجموع الصفوف.",
+    return out
+
+
+MAX_ALIKE = 3
+
+
+def _alike_words(table: Table, row: Row) -> Said:
+    name = _name_of(table, row)
+    return (
+        f" The row “{name}” was counted, and has the same amount as the rows above it together:"
+        " if it is a total, the sum is too high.",
+        f" حُسب الصف «{name}»، ومبلغه يساوي مجموع الصفوف التي فوقه: إن كان إجماليًا فالمجموع أعلى"
+        " من الصحيح.",
+    )
+
+
+def _own_words(
+    amounts: _Amounts, parts: table_totals.Parts, unit: str, units: Sequence[str]
+) -> list[Said]:
+    """What the file's own total of the whole table says, where that is not the sum. Amounts
+    in different currencies, or one without a currency, are never held against each other."""
+
+    out: list[Said] = []
+    for i in parts.whole:
+        value, own = amounts.values[i], amounts.units[i]
+        if value is None or (own != unit and (own in units or unit != units[-1])):
+            continue  # said with the sum in its currency, or with the last one
+        stated = _money(own, value)
+        summed = financial_math.total(
+            [
+                v
+                for j in parts.body
+                if amounts.units[j] == unit and (v := amounts.values[j]) is not None
+            ]
+        )
+        wrong = i in parts.differ
+        lead, lead_ar = (
+            f" The file's own total row says {stated}",
+            f" أما صف الإجمالي في الملف نفسه فيذكر {_isolated(stated)}",
+        )
+        if own == unit and wrong:
+            less = "less" if value < summed else "more"
+            out.append(
+                (
+                    f"{lead}, which is {less} than its rows add up to.",
+                    f"{lead_ar}، وهو لا يطابق مجموع الصفوف.",
+                )
+            )
+        elif own and unit and own != unit:
+            out.append(
+                (
+                    f"{lead}, in another currency, so the two are not compared.",
+                    f"{lead_ar} بعملة أخرى، لذلك لا تصح المقارنة بينهما.",
+                )
+            )
+        elif own and not unit:
+            end = (
+                (", which its rows do not add up to.", "، وهو لا يطابق مجموع الصفوف.")
+                if wrong
+                else (", and the rows name no currency.", "، ولا تذكر الصفوف العملة.")
+            )
+            out.append((lead + end[0], lead_ar + end[1]))
+        elif unit and not own and wrong:
+            out.append(
+                (
+                    f"{lead} and names no currency, so it is not compared with this sum.",
+                    f"{lead_ar} دون ذكر العملة، لذلك لا يُقارن بهذا المجموع.",
+                )
             )
     return out
 
@@ -675,20 +858,21 @@ def _by_status(
     return f"By “{header}”: {english}.", f"حسب «{header}»: {arabic}."
 
 
-def _is_part(row: Row) -> bool:
-    m = _OWN_TOTAL.fullmatch(" ".join(language.fold(next(c for c in row.cells if c)).split()))
-    return m is not None and bool(m["part"] or m["part_ar"])
-
-
 def _money(unit: str, value: Decimal) -> str:
     return f"{unit} {financial_math.grouped(value)}".strip()
 
 
 def _sum_words(
-    table: Table, header: str, unit: str, rows: Sequence[tuple[Row, Decimal]], every: int
+    table: Table,
+    n: int,
+    unit: str,
+    rows: Sequence[tuple[Row, Decimal]],
+    factor: int,
+    parts: table_totals.Parts,
 ) -> tuple[str, str]:
     """The total in words, with what a reader has to know about it."""
 
+    header, every = table.header.cells[n], len(parts.body)
     said = _money(unit, financial_math.total([v for _, v in rows]))
     count = f"{len(rows)} rows" if len(rows) != 1 else "1 row"
     if len(rows) < every:
@@ -700,9 +884,21 @@ def _sum_words(
         )
     english = f"“{header}” in {table.name} adds up to {said} ({count})."
     arabic = f"مجموع «{header}» في {table.name_ar} هو {_isolated(said)} ({count_ar})."
+    if factor != 1:
+        stored = [financial_math.scaled(v, factor, back=True) for _, v in rows]
+        cells = financial_math.grouped(financial_math.total(stored))
+        size = f"{factor:,}"
+        english += f" The file gives these amounts in units of {size}: its cells add up to {cells}."
+        arabic += (
+            f" المبالغ في الملف بوحدات من {_isolated(size)}، ومجموع خلاياه {_isolated(cells)}."
+        )
     if not unit and "money" in {k for w in _split(header) for k in _kinds(w)}:
-        english += " The file names no currency."
-        arabic += " ولا يذكر الملف العملة."
+        elsewhere = f"{table.source.name} {table.sheet} {table.caption}"
+        own = any(financial_math.names_money(c) for r in table.rows for c in r.cells if c)
+        if not own:
+            named = financial_math.names_money(elsewhere)
+            english += f" The {'rows name' if named else 'file names'} no currency."
+            arabic += " ولا تذكر الصفوف العملة." if named else " ولا يذكر الملف العملة."
     seen: dict[tuple[str, ...], list[Decimal]] = {}
     for row, value in rows:
         seen.setdefault(row.cells, []).append(value)

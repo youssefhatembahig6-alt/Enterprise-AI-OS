@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal, DecimalException, localcontext
 
-from app.documents.numeric import AR_NUM_TRANS
+from app.documents.language import fold
 
 OPERATIONS = ("add", "subtract", "multiply", "divide", "percent_change")
 SCALES = {
@@ -349,53 +349,258 @@ def _verify(
 
 # -- one column of a table -------------------------------------------------------------------
 
+_MORE = "(?:ات|\u0627)?"  # دولارات, دولارا
+# The currencies a table names, over folded text. The first that fits is the one meant, so a
+# longer name stands before the shorter one in it, and None is money that has no code here.
+_NAMED: tuple[tuple[str, str | None], ...] = (
+    (r"(?:ca|c)\$|canadian dollars?", "CAD"),
+    (r"(?:au|a)\$|australian dollars?", "AUD"),
+    (r"(?:hk|nz|sg|s|nt|r)\$|(?:hong kong|new zealand|singapore|taiwan) dollars?", None),
+    (r"(?:us )?cents?|pence|pennies|piast(?:re|er)s?|fils|halalas?|قرش|قروش|هلله|هللات|فلس", None),
+    (rf"us ?\$|usd|\$|(?:u\.?s\.? |american )?dollars?|دولار{_MORE}(?: امريكي)?", "USD"),
+    (r"eur|euros?|€|يورو", "EUR"),
+    (r"e£|egp|egyptian pounds?", "EGP"),
+    (rf"gbp|£|british pounds?|(?:pounds? )?sterling|جنيه{_MORE} استرليني", "GBP"),
+    (rf"جنيه{_MORE}(?: مصري)?", "EGP"),
+    (rf"qar|qatari riyals?|ريال{_MORE} قطري", "QAR"),
+    (rf"omr|omani rials?|ريال{_MORE} عماني", "OMR"),
+    (rf"(?:yemeni|iranian) rials?|ريال{_MORE} (?:يمني|ايراني)", None),
+    (rf"sar|(?:saudi )?(?:riyals?|rials?)|ريال{_MORE}(?: سعودي)?", "SAR"),
+    (r"moroccan dirhams?|(?:درهم|دراهم) مغربي\w*", None),
+    (r"aed|(?:uae |emirati )?dirhams?|(?:درهم|دراهم)(?: اماراتي)?", "AED"),
+    (rf"kwd|kuwaiti dinars?|دينار{_MORE} كويتي", "KWD"),
+    (rf"bhd|bahraini dinars?|دينار{_MORE} بحريني", "BHD"),
+    (rf"jod|jordanian dinars?|دينار{_MORE} اردني", "JOD"),
+    (rf"dinars?|دينار{_MORE}", None),
+    (r"₹|inr|(?:indian )?rupees?", "INR"),
+    (r"cad|aud|jpy|chf|cny", ""),  # the word itself
+)
+_CURRENCY = "(?:" + "|".join(pattern for pattern, _ in _NAMED) + ")"
+# "ر.س", "ج.م", "LE": read before the text is folded, which would make "le" of any "Le" and one
+# letter of the last letters of the Emirates and Jordan.
+_SHORT_AR = {
+    **{"ج.م": "جنيه مصري", "ر.س": "ريال سعودي", "د.إ": "درهم اماراتي", "ر.ق": "ريال قطري"},
+    **{"ر.ع": "ريال عماني", "د.ك": "دينار كويتي", "د.ب": "دينار بحريني", "د.أ": "دينار اردني"},
+}
+_SHORT = re.compile(
+    r"(?<![\w.])(?:(?P<pound>L\.?E\.?)|(?P<a>[جرد])\s?\.\s?(?P<b>[مسإقعكبأ])\.?)(?!\w)"
+)
+
+
+def _fold(text: str, *, marks: bool = True) -> str:
+    """``fold``, with the short names of currencies written out."""
+
+    def name(m: re.Match[str]) -> str:
+        return "EGP" if m["pound"] else _SHORT_AR.get(f"{m['a']}.{m['b']}", m.group(0))
+
+    return fold(_SHORT.sub(name, text), marks=marks)
+
+
+_SCALES_NAMED: tuple[tuple[str, int], ...] = (
+    (r"thousands?|k|['\u2019]?000['\u2019]?s?|الفا?|الاف", 1000),
+    (r"millions?|mn|mm|m|ملايين|مليون", 10**6),
+    (r"billions?|bn|مليارات|مليار", 10**9),
+    (r"hundreds?|مئات", 100),
+    (r"lakhs?", 10**5),
+    (r"crores?", 10**7),
+)
+_SCALE = "(?:" + "|".join(pattern for pattern, _ in _SCALES_NAMED) + ")"
+# "USD thousands", "$000s", "kUSD", "x 1,000", "بالألف دولار". A letter alone ("m") is a scale
+# only beside a currency; otherwise it could be metres.
+_JOINED = r"(?:ب(?:ال)?|لل|ال)?"
+_MEASURE = re.compile(
+    rf"(?<![a-z\u0621-\u064a])(?P<before>k|mn|mm|m|bn)?{_JOINED}(?P<currency>{_CURRENCY})"
+    r"(?P<after>k|mn|mm|m|bn|['\u2019]?000['\u2019]?s?)?(?![a-z\u0621-\u064a\d])"
+    rf"|(?<![\w,.]){_JOINED}(?P<scale>{_SCALE})(?!\w)"
+    r"|(?<![\w,.])(?P<times>[x\u00d7*]\s*)?1[,.]?000(?P<more>[,.]?000)?(?P<plural>['\u2019]?s)?(?!\w)"
+)
+_LETTER_SCALES = frozenset({"k", "m", "mm", "mn", "bn"})
+
+
+def _named(word: str) -> str:
+    for pattern, code in _NAMED:
+        if re.fullmatch(pattern, word):
+            if code is None:
+                break
+            return code or word.upper()
+    raise NotWorked("a currency is not clear")
+
+
+def _factor(word: str) -> int:
+    return next(value for pattern, value in _SCALES_NAMED if re.fullmatch(pattern, word))
+
+
+def measure(text: str) -> tuple[str, int]:
+    """The currency a header names and what its amounts are multiplied by: ("USD", 1000) for
+    "Cost (USD thousands)" and ("", 1) for "Cost". ``NotWorked`` when it names two of them,
+    or one that is not clear."""
+
+    folded = " ".join(_fold(text).split())
+    units: set[str] = set()
+    factors: set[int] = set()
+    letters: set[int] = set()
+    for m in _MEASURE.finditer(folded):
+        if m["currency"]:
+            units.add(_named(m["currency"]))
+            factors |= {_factor(w) for w in (m["before"], m["after"]) if w}
+        elif m["scale"] in _LETTER_SCALES:
+            letters.add(_factor(m["scale"]))
+        elif m["scale"]:
+            # "a grant of 2 million USD" is an amount and no scale.
+            if not re.search(r"\d\s*$", folded[: m.start()]):
+                factors.add(_factor(m["scale"]))
+        elif (
+            m["times"]
+            or m["plural"]
+            or re.search(rf"{_CURRENCY}\s*$", folded[: m.start()])
+            or re.match(rf"\s*{_JOINED}{_CURRENCY}", folded[m.end() :])
+        ):
+            factors.add(10**6 if m["more"] else 1000)
+    if letters and not units:
+        raise NotWorked("a unit is not clear")
+    factors |= letters
+    if len(units) > 1 or len(factors) > 1:
+        raise NotWorked("two units are named")
+    return next(iter(units), ""), next(iter(factors), 1)
+
+
+def without_measure(text: str) -> str:
+    """The text without the currencies and scales it names."""
+
+    return _MEASURE.sub(" ", _fold(text))
+
+
+# "All figures in USD thousands", "Amounts: EGP", "(in thousands)", "المبالغ بالألف جنيه".
+_DECLARES = re.compile(
+    r"(?:(?<!\w)(?:in|figures|amounts|values|prices|costs|currency|units?|are|is|المبالغ|الارقام"
+    r"|القيم|الاسعار|التكاليف|العمله|الوحده)\s*[:=]?|\(|^)\s*(?=(?P<rest>[^.;)،]{1,40}))"
+)
+
+
+def declared(text: str) -> tuple[str, int]:
+    """The ``measure`` that a line above a table gives for its amounts, or ("", 1). A line
+    that only mentions money ("bought from the 2 million USD grant") declares nothing."""
+
+    folded = " ".join(_fold(text).split())
+    found = {
+        measure(m["rest"])
+        for m in _DECLARES.finditer(folded)
+        if _MEASURE.match(m["rest"])  # right after the word that announces it
+    } - {("", 1)}
+    if len(found) > 1:
+        raise NotWorked("two units are named")
+    return next(iter(found), ("", 1))
+
+
+def names_money(text: str) -> bool:
+    """Whether a text names any currency at all."""
+
+    return re.search(rf"(?<!\w){_JOINED}{_CURRENCY}(?!\w)", _fold(text)) is not None
+
+
 _SIGN = r"[-\u2212]"
 _CELL = re.compile(
-    rf"(?P<open>\()?\s*(?P<sign>{_SIGN})?\s*(?P<prefix>{_MONEY})?\s*(?P<after>{_SIGN})?\s*"
-    rf"(?P<number>\d[\d.,\u00a0\u202f ]*)\s*(?P<suffix>{_MONEY}|%)?\s*(?P<close>\))?",
-    re.I,
+    rf"(?:(?P<outside>{_CURRENCY})\s*(?=\())?"
+    rf"(?P<open>\()?\s*(?P<sign>{_SIGN})?\s*(?P<prefix>{_CURRENCY})?\s*(?P<after>{_SIGN})?\s*"
+    r"(?P<number>\d(?:[\d.,\u066b\u066c ]*\d)?)"
+    rf"\s*(?P<suffix>{_CURRENCY}|%|\u066a)?\s*(?P<close>\))?"
 )
 # What a cell says about how its column writes numbers: 1,234.56 or 1.234,56.
 _POINT = re.compile(r"\d{1,3}(?:,\d{3})+\.\d+|\d{1,3}(?:,\d{3}){2,}|0\.\d+|\d+\.(?!\d{3}$)\d+")
 _COMMA = re.compile(r"\d{1,3}(?:\.\d{3})+,\d+|\d{1,3}(?:\.\d{3}){2,}|0,\d+|\d+,(?!\d{3}$)\d+")
+_ARABIC_POINT, _ARABIC_GROUP = "\u066b", "\u066c"
+
+
+def _marks(number: str) -> tuple[str, str] | None:
+    """The grouping and the decimal mark that a number settles on its own, or None: a space
+    and the Arabic marks have one meaning, whatever the rest of the column does."""
+
+    others = {c for c in number if c in ".,"}
+    if _ARABIC_GROUP in number:
+        return _ARABIC_GROUP, _ARABIC_POINT if _ARABIC_POINT in number else "."
+    if _ARABIC_POINT in number:
+        return next(iter(others), ","), _ARABIC_POINT
+    if " " in number:
+        return " ", next(iter(others), ".")
+    return None
+
+
+def _read(number: str, group: str, mark: str) -> Decimal:
+    """The value of a number written with these marks, digit by digit. Anything that is not
+    a whole number in threes, or without grouping, with one decimal part is refused."""
+
+    whole, found, rest = number.partition(mark)
+    parts = whole.split(group)
+    if (
+        not all(re.fullmatch(r"[0-9]+", part) for part in parts)
+        or (found and not re.fullmatch(r"[0-9]+", rest))
+        or (len(parts) > 1 and not re.fullmatch(r"[1-9][0-9]{0,2}", parts[0]))
+        or any(len(part) != 3 for part in parts[1:])
+    ):
+        raise NotWorked("a cell is not one amount")
+    return Decimal("".join(parts) + (f".{rest}" if rest else ""))
 
 
 def column(cells: Sequence[str]) -> list[Figure]:
     """The amounts of one table column, in order. The column has to write its numbers in one
     way: "1.234" next to nothing that settles it could be a thousand or one and a bit, and
-    then nothing may be added up."""
+    then nothing may be added up. A minus and brackets both make an amount negative, also
+    together, and a space only groups thousands."""
 
     parts = []
     for cell in cells:
-        m = _CELL.fullmatch(" ".join(cell.translate(AR_NUM_TRANS).split()))
-        if m is None or bool(m["open"]) != bool(m["close"]) or (m["sign"] and m["after"]):
-            raise NotWorked("a cell is not one amount")
-        if m["prefix"] and m["suffix"]:
-            raise NotWorked("two units on one amount")
-        parts.append((m, re.sub(r"[\s\u00a0\u202f]", "", m["number"])))
-    points = any(_POINT.fullmatch(number) for _, number in parts)
-    commas = any(_COMMA.fullmatch(number) for _, number in parts)
-    if points and commas:
-        raise NotWorked("the column writes its numbers in two ways")
-    if not points and not commas and any("." in number for _, number in parts):
-        raise NotWorked("the separators of the column are ambiguous")
-    group, mark = (".", ",") if commas else (",", ".")
-    out = []
-    for m, number in parts:
-        whole, _, rest = number.partition(mark)
-        grouped = whole.split(group)
+        # A space of another kind is a space; two in a row are no grouping.
+        plain = re.sub(r"[\u00a0\u2009\u202f]", " ", _fold(cell.strip(), marks=False))
+        m = _CELL.fullmatch(plain)
         if (
-            (rest and not rest.isdigit())
-            or not all(g.isdigit() for g in grouped)
-            or (len(grouped) > 1 and not re.fullmatch(r"[1-9]\d{0,2}", grouped[0]))
-            or any(len(g) != 3 for g in grouped[1:])
+            m is None
+            or bool(m["open"]) != bool(m["close"])
+            or (m["sign"] and m["after"])
+            or sum(bool(m[name]) for name in ("outside", "prefix", "suffix")) > 1
         ):
             raise NotWorked("a cell is not one amount")
-        value = Decimal("".join(grouped) + ("." + rest if rest else ""))
-        negative = bool(m["open"]) != bool(m["sign"] or m["after"])
-        unit = _unit(m["prefix"] or m["suffix"] or "")
+        parts.append((m, m["number"]))
+    free = [number for _, number in parts if _marks(number) is None]
+    # "1 234,50" settles the others too: its comma is a decimal mark.
+    free += [n.replace(" ", "") for _, n in parts if " " in n and _ARABIC_GROUP not in n]
+    points = any(_POINT.fullmatch(number) for number in free)
+    commas = any(_COMMA.fullmatch(number) for number in free)
+    if points and commas:
+        raise NotWorked("the column writes its numbers in two ways")
+    if not points and not commas and any(n for n in free if "." in n and _marks(n) is None):
+        raise NotWorked("the separators of the column are ambiguous")
+    usual = (".", ",") if commas else (",", ".")
+    out = []
+    for m, number in parts:
+        value = _read(number, *(_marks(number) or usual))
+        negative = bool(m["open"] or m["sign"] or m["after"])
+        raw = m["outside"] or m["prefix"] or m["suffix"] or ""
+        unit = "%" if raw in ("%", "\u066a") else _named(raw) if raw else ""
         out.append(Figure(value.copy_negate() if negative else value, unit))
     return out
+
+
+_DIGITS_ONLY = re.compile(
+    r"[(\s+\-\u2212]*\d(?:[\d\s.,'\u2019\u066b\u066c]|(?<!\d)[-\u2212]|[-\u2212](?!\d))*[)\s]*(?:[cd]r\.?)?"
+)
+
+
+def meant_as_number(cell: str) -> bool:
+    """Whether a cell holds only digits, signs, separators and a currency, so that it stands
+    for an amount also when it is not a sound one: "1 2", "1,23,456", "10-", "10.00 CR"."""
+
+    bare = re.sub(_CURRENCY, " ", _fold(cell, marks=False)).strip()
+    return _DIGITS_ONLY.fullmatch(bare) is not None
+
+
+def scaled(value: Decimal, factor: int, *, back: bool = False) -> Decimal:
+    """The amount times ``factor`` (a power of ten), or divided by it again, digit for digit:
+    5.5 thousand is 5500 and not 5500.0."""
+
+    places = len(str(factor)) - 1
+    with localcontext() as context:
+        context.prec = 60
+        return value.scaleb(-places if back else places)
 
 
 def total(values: Sequence[Decimal]) -> Decimal:
