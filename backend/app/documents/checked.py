@@ -122,6 +122,7 @@ class Stated:
     amount: str  # as written
     label: str  # what the document calls it
     period: Period
+    quote: str = ""  # the cited words, which may qualify the amount
 
 
 @dataclass(frozen=True, slots=True)

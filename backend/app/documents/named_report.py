@@ -26,8 +26,8 @@ from decimal import Decimal
 from uuid import UUID
 
 from app.documents import checked, editions, financial_math
-from app.documents.checked import Money, Plan, Said, Source, Stated, Statement, Unread
-from app.documents.report_total import Total, total
+from app.documents.checked import Money, Plan, Said, Source, Span, Stated, Statement, Unread
+from app.documents.report_total import Total, notes_on_figures, total, unqualified
 from app.reporting.contracts import AbstentionCode, Period
 from app.reporting.router import _MONTH_RE, _MONTHS, extract_periods
 
@@ -502,10 +502,12 @@ def plan(
         if ask.total and ask.single and own_period:
             stated = total(source, period, question, company)
         if stated is None:
+            told = _told(kept, periods, ask, company)
             return Plan(
                 only=tuple(s.document_id for s in kept),
                 stats=stats,
-                gaps=(_not_compared(ask),) if compare else (),
+                gaps=(*told, *((_not_compared(ask),) if compare else ())),
+                consulted=tuple(kept) if told else (),
             )
         figures.append(stated)
     notes = [own_figures(kept[0].name)]
@@ -555,12 +557,16 @@ def plan(
         )
     comparable = compare and one and dated is not None
     return Plan(
-        tuple(_stated(figures, dated)),
+        (*_stated(figures, dated), *_basis(figures)),
         tuple(notes),
         gaps=(_not_compared(ask),) if compare and not comparable else (),
         stats=stats,
         consulted=(*kept, *aside, *others),
-        stated=Stated(figures[0].amount, figures[0].label, dated) if comparable and dated else None,
+        stated=(
+            Stated(figures[0].amount, figures[0].label, dated, figures[0].span.quote)
+            if comparable and dated
+            else None
+        ),
     )
 
 
@@ -621,6 +627,42 @@ def _which(kept: list[Source]) -> Plan:
             ),
         ),
     )
+
+
+def _note(span: Span) -> str:
+    return " ".join(span.quote.replace("**", "").split())
+
+
+def _on_figures(span: Span) -> Said:
+    note = _note(span)
+    return (
+        f"The report says of its figures: \u201c{note}\u201d",
+        f"يذكر التقرير عن أرقامه: \u201c{note}\u201d",
+    )
+
+
+def _basis(figures: list[Total]) -> list[Statement]:
+    """What the report adds to its figures ("preliminary until the audit"), once each."""
+
+    said = {_on_figures(span): span for figure in figures for span in figure.basis}
+    return [
+        Statement(english, (span,), arabic, facts=(_note(span),))
+        for (english, arabic), span in said.items()
+    ]
+
+
+def _told(kept: list[Source], periods: list[Period | None], ask: Ask, company: str) -> list[Said]:
+    """What the report says of its figures, when the model has to find the total: it may not
+    see that sentence."""
+
+    if not ask.total:
+        return []
+    spans = [
+        span
+        for source, period in zip(kept, periods, strict=True)
+        for span in notes_on_figures(source, period, company)
+    ]
+    return list(dict.fromkeys(_on_figures(span) for span in spans))
 
 
 def _stated(figures: list[Total], dated: Period | None) -> list[Statement]:
@@ -690,15 +732,30 @@ def not_compared(period: Period) -> Said:
 
 
 def comparable(stated: Stated) -> bool:
-    """Whether the report's figure is of the kind the register keeps. Gross sales are not."""
+    """Whether the report's figure is of the kind the register keeps: the company's actual
+    sales. Gross sales are not, nor is an amount that the cited words call a forecast, a
+    target or a part of the sales."""
 
-    return "gross" not in stated.label.split()
+    return not _gross(stated) and (not stated.quote or unqualified(stated.quote, stated.amount))
+
+
+def _gross(stated: Stated) -> bool:
+    return "gross" in stated.label.split()
+
+
+def why_not(stated: Stated) -> Said:
+    """Why the two figures are not compared. A gross figure is said to be one; every other
+    reason is given in the same words."""
+
+    return NOT_COMPARABLE if _gross(stated) else not_compared(stated.period)
 
 
 def compared(stated: Stated, register: Decimal, currency: str) -> list[Said]:
     """The register's net sales for the report's period and how they stand to the report's
     figure, or nothing when the two are in different currencies."""
 
+    if not comparable(stated):
+        return []
     try:
         value, unit = checked.money(stated.amount)
     except financial_math.NotWorked:

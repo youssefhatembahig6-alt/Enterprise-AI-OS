@@ -3078,12 +3078,11 @@ class DocumentAnswerWorkflow(ReportWorkflow):
             if register is not None:
                 notes = [named_report.BOTH_SOURCES, *register["said"][1:], *notes[1:]]
                 consulted.update(dict.fromkeys(register["uploads"]))
-            elif named_report.comparable(plan.stated):
-                gaps.append(named_report.not_compared(plan.stated.period))
             else:
-                gaps.append(named_report.NOT_COMPARABLE)
+                gaps.append(named_report.why_not(plan.stated))
         compared = register["said"][:1] if register is not None else []
         return {
+            "named": "report" in plan.stats,
             "passages": passages,
             "planned": planned,
             "register": register,
@@ -3188,8 +3187,10 @@ class DocumentAnswerWorkflow(ReportWorkflow):
             return False
         value = Decimal(str(row.rows[0][names.index(REGISTER_COLUMN)]))
         stated = register["stated"]
+        cited = {p["source_id"]: p["span_text"] for p in state["passages"]}
         return (
             stated.amount in state["planned"][0]["text"]
+            and stated.quote in [cited[c] for c in state["planned"][0]["cites"]]
             and named_report.compared(stated, value, register["currency"]) == register["said"]
         )
 
@@ -3312,6 +3313,13 @@ class DocumentAnswerWorkflow(ReportWorkflow):
         for planned in state["planned"]:
             cited = [by_id[c] for c in planned["cites"]]
             wrong = wrong or checked.problem(planned, [p["span_text"] for p in cited])
+            if state.get("named") and wrong is None:
+                wrong = next(
+                    filter(
+                        None, (report_total.misread(planned["text"], p["span_text"]) for p in cited)
+                    ),
+                    None,
+                )
             first, *others = [
                 {"passage": p, "char_start": p["char_start"], "char_end": p["char_end"]}
                 for p in cited
@@ -3384,8 +3392,15 @@ class DocumentAnswerWorkflow(ReportWorkflow):
             )
             if isinstance(checked, dict) and state.get("named"):
                 # A report's figure: its sign, and a total rather than a change or last year's.
-                quotes = [checked["quote"], *(by_id[c]["span_text"] for c in checked["cites"][1:])]
-                wrong = [report_total.misread(checked["text"], q) for q in quotes]
+                read = checked["passage"]
+                others = [by_id[c] for c in checked["cites"] if by_id[c] is not read]
+                quotes = [(checked["quote"], read), *((p["span_text"], p) for p in others)]
+                wrong = [
+                    report_total.misread(
+                        checked["text"], q, p["span_text"], report_total.title_words(p["title"])
+                    )
+                    for q, p in quotes
+                ]
                 checked = next((w for w in wrong if w), checked)
             if isinstance(checked, str):
                 feedback.append(f"sentence {index}: {checked}")

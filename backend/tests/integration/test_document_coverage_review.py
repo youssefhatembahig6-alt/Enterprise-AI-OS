@@ -100,6 +100,35 @@ DOCS: dict[str, tuple[str, str, str]] = {
     ),
 }
 
+# Months that the register has orders for, so only the report's own words stand against a
+# comparison.
+QUALIFIED = {
+    "August 2024": "(forecast)",
+    "September 2024": "(target)",
+    "October 2024": "(budget)",
+    "November 2024": "(projected)",
+    "January 2025": "(gross)",
+    "February 2025": "(North America only)",
+    "March 2025": "(not actual)",
+}
+PLAIN_MONTH, NOTED_MONTH, UNSETTLED_MONTH = "December 2024", "April 2025", "June 2025"
+FORECASTS = "The figures below are forecasts."
+UNSETTLED = f"{UNSETTLED_MONTH} figures are preliminary until the year-end audit."
+
+
+def monthly(month: str, after: str = "", note: str = "") -> tuple[str, str, str]:
+    title = f"NileTech Monthly Sales Report {month}"
+    total = f"Total revenue was $125,000.00{after and f' {after}'}."
+    return FINANCE, title, "\n\n".join(filter(None, [f"# {title}", note, total])) + "\n"
+
+
+DOCS |= {month: monthly(month, after) for month, after in QUALIFIED.items()}
+DOCS |= {
+    PLAIN_MONTH: monthly(PLAIN_MONTH),
+    NOTED_MONTH: monthly(NOTED_MONTH, note=FORECASTS),
+    UNSETTLED_MONTH: monthly(UNSETTLED_MONTH, note=UNSETTLED),
+}
+
 
 @pytest.fixture(scope="module")
 def review_db() -> Iterator[DbHarness]:
@@ -512,6 +541,95 @@ def test_a_gross_figure_is_not_compared_with_net_sales(
     dataset = str(review_db.foundation.tenants["niletech"].resources["sales-reporting"].id)
     with denied(review_db, dataset, "dataset.query"):  # said before any permission is read
         assert words(ask(client, token, trp_06("Q4 2025"))) == words(stream)
+
+
+def in_month(month: str) -> str:
+    return (
+        f"What was {month} revenue according to the monthly sales report, and does it match the"
+        " order register?"
+    )
+
+
+def drafts(*said: str) -> list[str]:
+    quote = "Total revenue was $125,000.00"  # cut before what the report adds to it
+    return [
+        json.dumps(
+            {"answerable": True, "sentences": [{"text": t, "cites": ["s1"], "quote": quote}]}
+        )
+        for t in said
+    ]
+
+
+def test_a_plain_monthly_total_is_compared(seeded: Seeded, review_db: DbHarness, use: Any) -> None:
+    client, _ = seeded
+    model = use({})
+    stream = ask(client, login(client, review_db, READER), in_month(PLAIN_MONTH))
+    assert "$125,000.00" in words(stream) and "does not match" in words(stream), stream.raw
+    assert len(columns(stream)) == 1 and model.calls == []
+
+
+@pytest.mark.parametrize(("month", "qualifier"), QUALIFIED.items())
+def test_a_qualified_total_keeps_its_words_and_is_not_compared(
+    seeded: Seeded, review_db: DbHarness, use: Any, month: str, qualifier: str
+) -> None:
+    client, _ = seeded
+    token = login(client, review_db, READER)
+    bare = f"Total revenue in {month} was $125,000.00."
+    model = use({"answer": drafts(bare, bare, bare)})
+    dropped = ask(client, token, in_month(month))
+    assert model.calls and bare not in dropped.raw and "$125,000.00" not in words(dropped)
+    whole = f"Total revenue in {month} was $125,000.00 {qualifier}."
+    use({"answer": drafts(bare, whole)})  # the first draft is sent back with the reason
+    kept = ask(client, token, in_month(month))
+    assert kept.done["outcome"] == "published", kept.raw
+    assert f"$125,000.00 {qualifier}" in words(kept) and words(kept).count(LIMITATION) == 1
+    for stream in (dropped, kept):
+        assert not columns(stream) and "net sales of" not in stream.raw
+        assert "does not match" not in stream.raw and "same amount" not in stream.raw
+
+
+def test_a_note_that_all_figures_are_forecasts_is_said_with_the_figure(
+    seeded: Seeded, review_db: DbHarness, use: Any
+) -> None:
+    client, ids = seeded
+    use({"answer": drafts(f"Total revenue in {NOTED_MONTH} was $125,000.00.")})
+    token = login(client, review_db, READER)
+    stream = ask(client, token, in_month(NOTED_MONTH))
+    assert stream.done["outcome"] == "published", stream.raw
+    assert FORECASTS in words(stream) and words(stream).count(LIMITATION) == 1
+    assert not columns(stream) and "does not match" not in stream.raw
+    with denied(review_db, ids[NOTED_MONTH]):
+        assert FORECASTS not in replay(client, token, str(stream.run_id)).raw
+
+
+def test_preliminary_figures_are_compared_and_said_to_be_preliminary(
+    seeded: Seeded, review_db: DbHarness, use: Any
+) -> None:
+    client, _ = seeded
+    model = use({})
+    stream = ask(client, login(client, review_db, READER), in_month(UNSETTLED_MONTH))
+    assert UNSETTLED in words(stream) and "does not match" in words(stream), stream.raw
+    assert len(columns(stream)) == 1 and model.calls == []
+    assert len(stream.of("citation")) == 3  # the total, the register's row and the note
+
+
+def test_a_comparison_whose_quote_is_qualified_is_not_published(
+    seeded: Seeded, review_db: DbHarness, use: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The last check reads the cited words again, so a total taken wrongly stops there."""
+
+    client, _ = seeded
+    use({})
+
+    def before(node: str, state: Any) -> None:
+        if node == "verify" and state.get("planned"):
+            passage = state["passages"][0]
+            passage["span_text"] = passage["span_text"].replace(".00.", ".00 (forecast).")
+
+    monkeypatch.setattr(workflow(client).deps, "before_node", before)
+    monkeypatch.setattr("app.documents.answers.checked.problem", lambda *_: None)
+    stream = ask(client, login(client, review_db, READER), in_month(PLAIN_MONTH))
+    assert stream.done["outcome"] != "published" and "$125,000.00" not in words(stream)
 
 
 def test_the_register_is_not_shown_in_place_of_a_report_that_cannot_be_opened(
