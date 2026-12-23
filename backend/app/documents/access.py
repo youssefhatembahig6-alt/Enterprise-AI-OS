@@ -163,9 +163,43 @@ def can_administer(subject: Subject, tenant_id: UUID, department: str) -> Decisi
     return evaluate(subject, Action.RESOURCE_ADMIN.value, proposed)
 
 
-def can_administer_document(conn: Connection, user_id: UUID, document_id: UUID) -> Decision:
-    subject = load_subject(conn, user_id)
-    meta = load_resource_meta(conn, document_id)
+def administer_decision(subject: Subject | None, meta: ResourceMeta | None) -> Decision:
+    """Metadata administration of one document. Never implies reading it."""
+
     if subject is None or meta is None:
         return Decision.deny(Reason.NOT_FOUND)
     return evaluate(subject, Action.RESOURCE_ADMIN.value, meta)
+
+
+def can_administer_document(conn: Connection, user_id: UUID, document_id: UUID) -> Decision:
+    return administer_decision(load_subject(conn, user_id), load_resource_meta(conn, document_id))
+
+
+@dataclass(frozen=True, slots=True)
+class DocumentAccess:
+    """The two separate rights of one user on one document."""
+
+    read: Decision
+    administer: Decision
+
+
+def documents_access(
+    conn: Connection, user_id: UUID, docs: list[store.DocumentRow]
+) -> dict[UUID, DocumentAccess]:
+    """``can_read`` and ``can_administer_document`` for many documents, with a fixed number
+    of statements: the subject once, then the metadata of every document and required
+    dataset together. The decisions are the same functions; only the loading is batched.
+    Metadata that was not found denies both rights."""
+
+    if not docs:
+        return {}
+    subject = load_subject(conn, user_id)
+    required = {d.required_dataset_id for d in docs if d.required_dataset_id is not None}
+    metas = load_resource_metas(conn, [d.id for d in docs] + list(required))
+    return {
+        d.id: DocumentAccess(
+            read=document_decision(subject, metas.get(d.id), d.required_dataset_id, metas),
+            administer=administer_decision(subject, metas.get(d.id)),
+        )
+        for d in docs
+    }
