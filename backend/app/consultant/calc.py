@@ -10,9 +10,9 @@ no verified conversion rule, so amounts in different currencies are reported sid
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
-from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation
+from decimal import ROUND_HALF_EVEN, ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Literal
 
 MONEY_PLACES = Decimal("0.01")
@@ -196,20 +196,75 @@ def savings(cid: str, cheaper: Input, dearer: Input) -> Calculation:
     )
 
 
+def difference(cid: str, before: Input, after: Input, label: str) -> Calculation:
+    """after - before, in one currency."""
+
+    currency = _same_currency(before, after)
+    result = money(after.value - before.value)
+    return Calculation(
+        cid,
+        "difference",
+        f"{label}: {'+' if result > 0 else ''}{show(result, 'money', currency)}",
+        "after - before",
+        (before, after),
+        result,
+        "money",
+        currency,
+    )
+
+
+def rate(percent: Decimal, moved: Decimal) -> str:
+    """A percentage without its sign. A change too small for one decimal is not "0%"."""
+
+    return "<0.1%" if percent == 0 and moved != 0 else show(abs(percent), "percent")
+
+
 def percent_change(cid: str, before: Input, after: Input, label: str) -> Calculation:
+    """Rounded half up, as in the verified sales reports: one change reads the same in both."""
+
     _same_currency(before, after)
     if before.value == 0:
         raise CalculationError("zero_base")
-    result = pct((after.value - before.value) / before.value * 100)
+    result = ((after.value - before.value) * 100 / before.value).quantize(
+        PERCENT_PLACES, rounding=ROUND_HALF_UP
+    )
     return Calculation(
         cid,
         "percent_change",
-        f"{label}: {'+' if result > 0 else ''}{show(result, 'percent')}",
+        f"{label}: {'+' if result > 0 else '-' if result < 0 else ''}"
+        f"{rate(result, after.value - before.value)}",
         "(after - before) / before x 100",
         (before, after),
         result,
         "percent",
+        rounding="half-up to 0.1, applied to the result only",
     )
+
+
+def share(cid: str, part: Input, whole: Input, label: str) -> Calculation:
+    """What percentage ``part`` is of ``whole``, rounded half up."""
+
+    _same_currency(part, whole)
+    if whole.value == 0:
+        raise CalculationError("zero_base")
+    result = (part.value * 100 / whole.value).quantize(PERCENT_PLACES, rounding=ROUND_HALF_UP)
+    return Calculation(
+        cid,
+        "share",
+        f"{label}: {show(result, 'percent')}",
+        "part / whole x 100",
+        (part, whole),
+        result,
+        "percent",
+        rounding="half-up to 0.1, applied to the result only",
+    )
+
+
+def in_arabic(c: Calculation, label: str) -> Calculation:
+    """The same calculation with its Arabic label; a change keeps its sign."""
+
+    sign = "+" if c.kind in ("difference", "percent_change") and c.result > 0 else ""
+    return replace(c, label_ar=f"{label}: {sign}{c.shown()}")
 
 
 def scaled(cid: str, base: Input, change_pct: Decimal, label: str) -> Calculation:

@@ -930,14 +930,16 @@ def test_an_order_by_amount_is_declined_with_the_invoices_read(env: Env, live: L
 @pytest.mark.parametrize(
     ("question", "gap"),
     [
-        ("Show me the top five products by sales.", "grouped_sales"),
-        ("How much were sales in May?", "periods"),
-        ("What were sales last month?", "periods"),
-        ("What were sales in the first quarter?", "periods"),
-        ("What were sales in Egypt in Q2 2026?", "sales_scope"),
+        # Consultant sales analysis (plan PR 2) answers the top products, May, last month, the
+        # first quarter and one country: test_consultant_sales.py. These are still not there.
+        ("Which customer grew most from Q1 to Q2 2026?", "grouped_sales"),
+        ("What were sales after the launch?", "periods"),
+        ("What were sales to new customers in Q1 2026?", "sales_scope"),
+        ("What were sales by salesperson in Q1 2026?", "sales_scope"),
+        ("Which region grew fastest?", "two_periods"),
     ],
 )
-def test_what_is_not_calculated_runs_no_query(
+def test_what_is_not_calculated_gives_no_figure(
     env: Env, model: UseModel, question: str, gap: str
 ) -> None:
     fake = talkative()
@@ -945,21 +947,28 @@ def test_what_is_not_calculated_runs_no_query(
     stream = env.consult(FINANCE, question, consultant={"sources": EVERY})
     brief = brief_of(stream)
     stats = run_stats(env, stream.run_id)
-    assert stats["plan"] == {"steps": [], "connectors": [], "gaps": [gap]}
-    assert "sales" not in stats and not brief["evidence"] and not brief["calculations"]
+    assert stats["plan"]["connectors"] == [] and set(stats["plan"]["steps"]) <= {"sales"}
+    assert stats["sales"]["gaps"] == [gap] and stats["sales"]["requests"] == []
+    assert not brief["evidence"] and not brief["calculations"]
     assert states(brief)["sales_reports"] == "unavailable"
     assert brief["status"] == "insufficient_evidence" and brief["missing"]
-    assert "Q1 2026" not in json.dumps(brief) and purposes(fake) == []
+    assert "USD" not in json.dumps(brief) and purposes(fake) == []
 
 
-def test_an_arabic_relative_date_is_not_replaced(env: Env, model: UseModel) -> None:
+def test_an_arabic_relative_date_is_counted_from_the_end_of_the_data(
+    env: Env, model: UseModel
+) -> None:
     fake = evaluation.translator("How much were sales last month?")
     model(fake)
     stream = env.consult(FINANCE, "كم كانت المبيعات الشهر الماضي؟", consultant={"sources": EVERY})
     brief = brief_of(stream)
-    assert run_stats(env, stream.run_id)["plan"]["gaps"] == ["periods"]
-    assert "لم تُستخدم أي فترة أخرى" in brief["arabic"]["recommendation/text"]
-    assert not brief["evidence"] and purposes(fake) == ["translate"]
+    stats = run_stats(env, stream.run_id)
+    # As in the Chat, and said so: June 2026 is the last month that the records hold.
+    assert stats["sales"]["gaps"] == [] and stats["sales"]["asked"] == ["June 2026"]
+    assert "June 2026" in brief["recommendation"]["text"]
+    assert any("counted back from the last day of the sales data" in f["text"]
+               for f in brief["facts"])  # fmt: skip
+    assert brief["evidence"] and purposes(fake) == ["translate"]
 
 
 def test_undated_and_company_wide_sales_are_still_answered(env: Env) -> None:
@@ -983,11 +992,11 @@ def test_orders_are_answered_with_orders(env: Env) -> None:
 
 
 def test_a_first_request_is_answered_when_the_second_is_not_calculated(env: Env) -> None:
-    question = "What were sales in Q1 2026 and Q2 2026, and which product sold the most?"
+    question = "What were sales in Q1 2026 and Q2 2026, and which salesperson sold the most?"
     stream = env.consult(FINANCE, question, consultant={"sources": EVERY})
     brief = brief_of(stream)
     assert (brief["operation"], brief["also"]) == ("figure", ["ranking"])
-    assert run_stats(env, stream.run_id)["plan"]["gaps"] == ["grouped_sales"]
+    assert run_stats(env, stream.run_id)["sales"]["gaps"] == ["grouped_sales"]
     text = brief["recommendation"]["text"]
     assert "Verified net sales:" in text and "cannot rank customers, products" in text
 

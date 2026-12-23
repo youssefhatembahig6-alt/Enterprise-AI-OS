@@ -29,9 +29,9 @@ import json
 import logging
 import time
 import uuid
+from collections.abc import Sequence
 from dataclasses import replace
-from datetime import UTC, datetime
-from decimal import Decimal
+from datetime import UTC, date, datetime
 from itertools import pairwise
 from typing import Any, TypedDict
 from uuid import UUID
@@ -44,10 +44,10 @@ from app.chat.arabic import to_arabic
 from app.config import ModelMode
 from app.consultant import brief as briefs
 from app.consultant import connectors as live
-from app.consultant import guard
+from app.consultant import guard, intent, targets
 from app.consultant import judge as jd
+from app.consultant import sales_text as say
 from app.consultant import store as requests_store
-from app.consultant.calc import Input, percent_change
 from app.consultant.decide import Draft, SalesFact, decide
 from app.consultant.evidence import (
     Conflict,
@@ -57,8 +57,16 @@ from app.consultant.evidence import (
     reconcile,
     title_subject,
 )
-from app.consultant.findings import conclude, of_subject, on_subject, skips_sales
-from app.consultant.intent import about_figures, asks_budget
+from app.consultant.findings import add_changes, conclude, of_subject, on_subject
+from app.consultant.sales import SALES_GAPS, asked_number, customer_hints, only_owed
+from app.consultant.sales import read as read_sales
+from app.consultant.sales_answer import (
+    SalesRead,
+    advise,
+    explain_dates,
+    facts_of,
+    receivables,
+)
 from app.consultant.schemas import ConsultantInput
 from app.consultant.understand import (
     FRAME_SCHEMA,
@@ -71,24 +79,31 @@ from app.consultant.understand import (
 from app.documents.store import budget_passages, document_heads
 from app.integrations.policy import evidence_still_allowed
 from app.reporting import analysis as an
+from app.reporting import coverage as cov
+from app.reporting import snapshot
 from app.reporting import store as runs
 from app.reporting.access import authorize_dataset
 from app.reporting.contracts import (
     TERMINAL_STATUSES,
+    AbstentionCode,
     ErrorCode,
     EventType,
     Outcome,
+    Period,
     RunStatus,
     Step,
     VerificationLabel,
 )
+from app.reporting.executor import QueryError
 from app.reporting.model_client import (
     FAKE_LABEL,
     GatewayProtocolError,
     GatewayUnavailable,
     ModelError,
 )
-from app.reporting.router import extract_periods
+from app.reporting.router import day_period
+from app.reporting.sales_request import SalesRequest, build
+from app.reporting.sql_guard import SqlRejected
 from app.reporting.workflow import SUPPORTED_REPORT, ReportWorkflow, WorkflowDeps
 from app.tenancy.config import load_settings, pack_enabled
 
@@ -123,12 +138,42 @@ class ConsultState(TypedDict, total=False):
     names: dict[str, str]
     arabic: bool
     model_ok: bool
-    default_periods: bool
+    sales_read: SalesRead
+    sales_periods: tuple[Period, ...]  # the days the verified figures cover
+    own: tuple[str, ...]  # the company's own name
     # The sales analysis reuses the report workflow's helpers, which read these.
     profile: Any
     dataset: dict[str, Any]
     plan_attempt: int
     external: live.Gathered
+
+
+# "Which product fell most": each one in two periods is read, and only a few are stated.
+_COMPARED_GROUPS = 3 * an.MAX_GROUPS
+
+
+def _outside(periods: Sequence[Period], first: date, last: date) -> tuple[Any, Any]:
+    names = " and ".join(p.label for p in periods)
+    return say.not_covered(names, day_period(first, last).label, len(periods) > 1)
+
+
+def _only_cited(
+    sales: list[SalesFact], sql: list[briefs.SqlEvidence]
+) -> tuple[list[SalesFact], list[briefs.SqlEvidence]]:
+    """Each sentence once, and the saved queries that one of them rests on."""
+
+    # Two currencies of one question give the same sentence about the days they cover.
+    seen: set[str] = set()
+    once = []
+    for fact in sales:
+        if fact.lead is not None or fact.text not in seen:
+            once.append(fact)
+        seen.add(fact.text)
+    sales = once
+    kept = sorted({fact.source for fact in sales})
+    for fact in sales:
+        fact.source = kept.index(fact.source)
+    return sales, [sql[n] for n in kept]
 
 
 class ConsultantWorkflow(ReportWorkflow):
@@ -281,8 +326,8 @@ class ConsultantWorkflow(ReportWorkflow):
 
         A source is read when the question's operation needs it (``frame.evidence``), the
         employee selected it and its pack is on; each read then checks access itself. A
-        source the question does not need stays ``not_requested``; one it needs that the
-        brief cannot use yet is ``unavailable``, whoever asks, and named as missing."""
+        source the question does not need stays ``not_requested``. What the question's words
+        alone leave open (``frame.gaps``) is settled when the sales records are read."""
 
         if state.get("clarify"):
             return {"steps": [], "coverage": {}}
@@ -307,9 +352,7 @@ class ConsultantWorkflow(ReportWorkflow):
         else:
             coverage["policies"] = "not_requested"
         if "sales_reports" in frame.sources and "sales_reports" in needed:
-            if skips_sales(frame):
-                coverage["sales_reports"] = "unavailable"
-            elif "sales_reports" in enabled and self.deps.executor is not None:
+            if "sales_reports" in enabled and self.deps.executor is not None:
                 steps.append(("sales", frame.question))
                 coverage["sales_reports"] = "none"
             else:
@@ -322,10 +365,12 @@ class ConsultantWorkflow(ReportWorkflow):
             steps.append(("connectors", ",".join(chosen)))
         for key in live.CONNECTOR_KEYS:
             coverage[key] = "unavailable" if key in chosen else "not_requested"
+        kinds = [kind for kind, _ in steps]
         self._stats_for(state)["plan"] = {
-            "steps": [kind for kind, _ in steps],
+            "steps": kinds,
             "connectors": list(chosen),
-            "gaps": list(frame.gaps),
+            # What a sales read settles is recorded with that read.
+            "gaps": [g for g in frame.gaps if not ("sales" in kinds and g in SALES_GAPS)],
         }
         return {"steps": steps, "coverage": coverage}
 
@@ -366,7 +411,8 @@ class ConsultantWorkflow(ReportWorkflow):
         items: list[Item] = []
         sales: list[SalesFact] = []
         sql: list[briefs.SqlEvidence] = []
-        default_periods = False
+        read = SalesRead(gaps=frame.gaps)
+        extra: dict[str, Any] = {}
         with self._tx(state) as conn:
             epoch, company = conn.execute(text("SELECT policy_epoch, name FROM tenants")).one()
         epoch = int(epoch)
@@ -380,7 +426,7 @@ class ConsultantWorkflow(ReportWorkflow):
                 step = Step.CONSULT_POLICIES if kind == "policies" else Step.CONSULT_EVIDENCE
                 started = time.monotonic()
                 passages = self._documents(state, query)
-                if kind == "documents" and (frame.budgeted or asks_budget(frame.question)):
+                if kind == "documents" and (frame.budgeted or intent.asks_budget(frame.question)):
                     related = [
                         p
                         for p in passages
@@ -414,20 +460,23 @@ class ConsultantWorkflow(ReportWorkflow):
                 self._status(state, step, "completed")
             elif kind == "sales":
                 started = time.monotonic()
-                got = self._sales(state, frame, now, epoch, start=len(items) + 1)
+                got = self._sales(state, frame, now, epoch, (str(company),))
                 self._timing(state, "sql_analysis", time.monotonic() - started)
                 if "terminal" in got:
                     return got
                 sales, sql = got["sales"], got["sql"]
                 coverage["sales_reports"] = got["coverage"]
-                default_periods = bool(got.get("default_periods"))
+                read = got["read"]
+                extra = got.get("state") or {}
                 self._status(state, Step.CONSULT_EVIDENCE, "completed")
         for n, item in enumerate(items, start=1):
             item.id = f"e{n}"
         base = len(items)
-        for n, (fact, ev) in enumerate(zip(sales, sql, strict=True), start=1):
-            fact.evidence_id = ev.id = f"e{base + n}"
-        external = self._connectors(state, now, len(items) + len(sales))
+        for n, ev in enumerate(sql, start=1):
+            ev.id = f"e{base + n}"
+        for fact in sales:
+            fact.evidence_id = sql[fact.source].id
+        external = self._connectors(state, now, len(items) + len(sql))
         priced = {
             i.id for i in external.items if prices_subject(i.title, list(frame.topics), ignore)
         }
@@ -450,7 +499,9 @@ class ConsultantWorkflow(ReportWorkflow):
             "sql": sql,
             "coverage": coverage,
             "external": external,
-            "default_periods": default_periods,
+            "sales_read": read,
+            "own": (str(company),),
+            **extra,
         }
 
     def _connectors(self, state: ConsultState, now: datetime, start: int) -> live.Gathered:
@@ -487,99 +538,229 @@ class ConsultantWorkflow(ReportWorkflow):
         self._status(state, Step.CONSULT_EVIDENCE, "completed")
         return external
 
+    # The report workflow's checked execution, with the Consultant's own way to end.
+
+    def _query(self, state: Any, sql: str) -> Any:
+        stats = self._stats_for(state)
+        stats["sales_queries"] = int(stats.get("sales_queries", 0)) + 1
+        return super()._query(state, sql)
+
+    def _sql_checked(self, state: Any) -> None:
+        """The brief reports its own steps, not those of each query."""
+
+    def _fall_back(self, state: Any, why: str, reason: str = "") -> dict[str, Any]:
+        """A figure that did not pass a check is left out. The report's own way back, a
+        simpler question read by the model, would answer something else than was asked."""
+
+        self._stat(state, "rejections", {"stage": "sales_query", "why": why[:120]})
+        return {"terminal": self._abstain(AbstentionCode.VERIFICATION_FAILED, why)}
+
     def _sales(
-        self, state: ConsultState, frame: Frame, now: datetime, epoch: int, start: int
+        self,
+        state: ConsultState,
+        frame: Frame,
+        now: datetime,
+        epoch: int,
+        own: tuple[str, ...],
     ) -> dict[str, Any]:
-        """Verified sales figures for the periods the question names (or, when it names
-        none, the last two quarters the data covers), through the report workflow's own
-        plan, SQL checks, authorization and evidence rows."""
+        """Verified sales figures for exactly what the question asks (``sales.read``), through
+        the report workflow's own plan, SQL checks, authorization and evidence rows. A period
+        the data does not hold is never replaced by another one."""
 
         with self._tx(state) as conn:
             profile = runs.load_profile(conn, SUPPORTED_REPORT)
-            if profile is None:
-                return {"sales": [], "sql": [], "coverage": "none"}
-            decision = authorize_dataset(conn, state["user_id"], profile.resource_id)
-            if not decision.allowed:
-                # Same coverage word as "no data": never reveals that a dataset exists.
-                return {"sales": [], "sql": [], "coverage": "none"}
-            runs.update_run(
-                conn,
-                state["run_id"],
-                resource_id=profile.resource_id,
-                report_key=profile.report_key,
+            allowed = (
+                profile is not None
+                and authorize_dataset(conn, state["user_id"], profile.resource_id).allowed
             )
-            dataset = runs.dataset_info(conn, state["user_id"])
-        if dataset is None:
-            return {"sales": [], "sql": [], "coverage": "none"}
-        dataset["data_end"] = dataset["reference_date"]
-        end = dataset["reference_date"]
-        asked = extract_periods(about_figures(frame.question))
-        periods = [p for p in asked if p.start <= end]
-        if len(periods) < min(len(asked), 2):
-            # A period after the data: no figures for it, never another period's instead.
-            return {"sales": [], "sql": [], "coverage": "none"}
-        default = not asked
-        if len(periods) == 1:
-            labels = [periods[0].label]
-        elif len(periods) < 2:
-            year, quarter = end.year, (end.month - 1) // 3 + 1
-            last = an.read_period(f"Q{quarter} {year}")
-            if last is not None and last.end > end:
-                quarter, year = (quarter - 1, year) if quarter > 1 else (4, year - 1)
-            before = (quarter - 1, year) if quarter > 1 else (4, year - 1)
-            labels = [f"Q{before[0]} {before[1]}", f"Q{quarter} {year}"]
-        else:
-            labels = [p.label for p in periods[:2]]
-        plan_text = json.dumps(
-            {"measures": ["net_sales", "orders"], "periods": {"each": labels}, "dims": []}
-        )
-        try:
-            planned = an.read_plan(plan_text, frame.question, an.Vocab({}))
-        except (an.PlanRejected, an.PlanUnsupported) as exc:
-            self._stat(state, "rejections", {"stage": "sales_plan", "reason": str(exc)[:120]})
-            return {"sales": [], "sql": [], "coverage": "unavailable"}
-        local: dict[str, Any] = {**state, "profile": profile, "dataset": dataset}
-        part = self._analyse_one(local, planned, profile.currency)  # type: ignore[arg-type]
-        if "terminal" in part:
-            terminal = part["terminal"]
-            if terminal.get("code") is ErrorCode.ACCESS_REVOKED:
-                return {"terminal": terminal}
-            return {"sales": [], "sql": [], "coverage": "unavailable"}
-        if "found" not in part:
-            return {"sales": [], "sql": [], "coverage": "unavailable"}
-        values: dict[str, tuple[Decimal, str | None]] = {
-            g.label: (g.values["net_sales"], profile.currency)
-            for g in part["groups"]
-            if "net_sales" in g.values
-        }
-        orders = {
-            g.label: Decimal(g.values["orders"]) for g in part["groups"] if "orders" in g.values
-        }
-        evidence_uuid = part["evidence"][0][0] if part["evidence"] else ""
-        sales = []
-        sql = []
-        for fact in part["found"][:6]:
-            sales.append(SalesFact(fact.english, "", values, orders))
-            sql.append(
-                briefs.SqlEvidence(
-                    "",
-                    str(evidence_uuid),
-                    fact.english,
-                    now.isoformat(timespec="seconds"),
-                    f"dataset.query at policy epoch {epoch}",
+            dataset = runs.dataset_info(conn, state["user_id"]) if allowed else None
+            if profile is not None and dataset is not None:
+                runs.update_run(
+                    conn,
+                    state["run_id"],
+                    resource_id=profile.resource_id,
+                    report_key=profile.report_key,
                 )
-            )
-        self._stats_for(state)["sales"] = {
-            "periods": labels,
-            "asked": [p.label for p in asked],
-            "data_end": str(end),
+        if profile is None or dataset is None or dataset.get("first_date") is None:
+            # Same words as "no data": never reveals that a dataset exists.
+            register = tuple(g for g in frame.gaps if g == "register_receivables")
+            only = bool(register) and only_owed(frame.question)
+            unread = SalesRead(gaps=register, lacking=[] if only else [say.NO_SALES])
+            return {"sales": [], "sql": [], "coverage": "none", "read": unread}
+        dataset["data_end"] = dataset["reference_date"]
+        dataset["reference_date"] = cov.cutoff(dataset["reference_date"], self._today())
+        first, last = dataset["first_date"], dataset["reference_date"]
+        # A plan that fails a check is not written again: ``plan_attempt`` is the last one.
+        local: dict[str, Any] = {
+            **state,
+            "profile": profile,
+            "dataset": dataset,
+            "plan_attempt": self.max_drafts,
+            "group_limit": _COMPARED_GROUPS,
+            "question": frame.question if cov.asks_full_year(frame.question) else "",
         }
+        try:
+            vocab = self._vocab(local, customer_hints(frame.question))  # type: ignore[arg-type]
+        except (QueryError, SqlRejected) as exc:
+            self._fall_back(state, f"vocabulary_{exc.code}")
+            unread = SalesRead(gaps=frame.gaps, lacking=[say.NOT_READ])
+            return {"sales": [], "sql": [], "coverage": "unavailable", "read": unread}
+        asked = read_sales(
+            frame.question, frame.operation, frame.also, frame.gaps, vocab, first, last, own
+        )
+        read = SalesRead(gaps=tuple(sorted(asked.gaps)), periods=asked.dated.periods)
+        plans: list[tuple[SalesRequest | None, an.Plan]] = []
+        for wanted in asked.requests:
+            plans += self._sales_plan(local, wanted, asked.dated.before, vocab, read)
+        if "register_receivables" in frame.gaps and "owed_scope" not in frame.gaps:
+            plans += self._register_plans(local, frame, read)
+        sales: list[SalesFact] = []
+        sql: list[briefs.SqlEvidence] = []
+        for request, planned in plans:
+            ended = self._sales_result(local, request, planned, read, sales, sql)
+            if ended is not None:
+                return {"terminal": ended}
+            if request is not None and sales:
+                step = "advice" in frame.also or asked.planned
+                advise(read, request, "explanation" in frame.also, step, asked.ahead)
+        if sales and asked.requests:
+            read.notes = explain_dates(asked.dated, first, last, read.alone)
+        if sales and asked.ahead:
+            read.leads.insert(0, say.nothing_ahead(asked.ahead[0].label, last))
+        sales, sql = _only_cited(sales, sql)
+        for ev in sql:
+            ev.retrieved_at = now.isoformat(timespec="seconds")
+            ev.authorization = f"dataset.query at policy epoch {epoch}"
+        self._stats_for(state)["sales"] = {
+            "requests": [planned.describe() for _, planned in plans],
+            "asked": [p.label for p in asked.dated.periods],
+            "data_end": str(last),
+            "gaps": list(read.gaps),
+        }
+        partial = any(s.partial for s in sql) or (bool(sales) and bool(read.lacking))
+        coverage = "partial" if partial else "complete"
+        if not sales:
+            failed = say.NOT_READ in read.lacking
+            coverage = "unavailable" if failed or set(read.gaps) & SALES_GAPS else "none"
+        periods = tuple(p for _, planned in plans for p in planned.periods)
         return {
             "sales": sales,
             "sql": sql,
-            "coverage": "complete" if sales else "none",
-            "default_periods": default,
+            "coverage": coverage,
+            "read": read,
+            "state": {"profile": profile, "dataset": dataset, "sales_periods": periods},
         }
+
+    def _sales_result(
+        self,
+        local: dict[str, Any],
+        request: SalesRequest | None,
+        planned: an.Plan,
+        read: SalesRead,
+        sales: list[SalesFact],
+        sql: list[briefs.SqlEvidence],
+    ) -> dict[str, Any] | None:
+        """Run one plan and add its sentences and saved queries, one currency at a time; the
+        end of the run when the access was taken away meanwhile."""
+
+        self._check_cancel(local)
+        ran = self.run_plan(local, planned)  # type: ignore[arg-type]
+        if "parts" not in ran:
+            terminal: dict[str, Any] = ran.get("terminal") or {}
+            if terminal.get("code") is ErrorCode.ACCESS_REVOKED:
+                return terminal
+            empty = terminal.get("code") is AbstentionCode.NO_ACCESSIBLE_DATA
+            why = say.NOTHING_SOLD if empty else say.NOT_READ
+            if why not in read.lacking:
+                read.lacking.append(why)
+            return None
+        limits = self._sales_limits(local, planned) if request is not None else []
+        for part in ran["parts"]:
+            if request is not None:
+                sales += facts_of(request, planned, part, len(sql))
+            elif (owed := receivables(planned, part, len(sql))) is not None:
+                sales.append(owed)
+                read.register = True
+                read.gaps = tuple(g for g in read.gaps if g != "register_receivables")
+                if planned.dims == ("customer",):
+                    read.closed = frozenset(("owed_ranking", "owed_customers"))
+                else:  # the overdue part is stated by itself, beside all that is open
+                    read.overdue = True
+            label = f"{briefs.cap(planned.describe())} ({part['currency']})"
+            facts = {"period": planned.whole.label, "currency": str(part["currency"])}
+            sql += [
+                briefs.SqlEvidence(
+                    "", str(evidence_id), label, "", "", facts,
+                    partial=bool(planned.uncovered or limits),
+                )
+                for evidence_id, _ in part["evidence"]
+            ]  # fmt: skip
+        if len(ran["parts"]) > 1:
+            limits.append(say.CURRENCIES_APART)
+        read.limits += [x for x in limits if x not in read.limits]
+        return None
+
+    def _sales_plan(
+        self,
+        local: dict[str, Any],
+        request: SalesRequest,
+        before: bool,
+        vocab: an.Vocab,
+        read: SalesRead,
+    ) -> list[tuple[SalesRequest | None, an.Plan]]:
+        """The checked plan of one request, or nothing when the data does not hold its days."""
+
+        first, last = local["dataset"]["first_date"], local["dataset"]["reference_date"]
+        outside = [p for p in request.periods if self._unavailable(local, p) is not None]  # type: ignore[arg-type]
+        if before and len(outside) == 1 and outside[0] == request.periods[0]:
+            # The month asked about is held; the one before it, which nobody named, is not.
+            read.lacking.append(_outside(outside, first, last))
+            read.alone = True
+            request = replace(request, periods=request.periods[1:], comparison=False)
+        try:
+            planned = build(request, vocab, first, last, local["profile"].included_statuses)
+            clipped = self._clip(local, planned)  # type: ignore[arg-type]
+        except (an.PlanRejected, an.PlanUnsupported) as exc:
+            self._stat(local, "rejections", {"stage": "sales_plan", "why": str(exc)[:120]})
+            read.gaps = tuple(dict.fromkeys((*read.gaps, "sales_scope")))
+            return []
+        if "plan" not in clipped:
+            read.lacking.append(_outside(outside or list(request.periods), first, last))
+            return []
+        return [(request, clipped["plan"])]
+
+    def _register_plans(
+        self, local: dict[str, Any], frame: Frame, read: SalesRead
+    ) -> list[tuple[SalesRequest | None, an.Plan]]:
+        """What is outstanding, and overdue, in the company's own sales records at their fixed
+        snapshot: the shared receivables plans of the reports, never another reading."""
+
+        as_of = local["dataset"].get("invoice_snapshot", local["dataset"]["reference_date"])
+        if as_of > local["dataset"]["reference_date"]:
+            return []
+        kinds = ["outstanding", "overdue"]
+        if intent.asks_overdue(frame.question):
+            kinds.reverse()
+        if "owed_ranking" in frame.gaps or "owed_customers" in frame.gaps:
+            top = min(asked_number(frame.question) or 5, an.MAX_TOP)
+            wanted = [f"top {top} customers by {kinds[0]} invoices"]
+        else:
+            wanted = [f"{kind} invoices" for kind in kinds]
+        found = [snapshot.invoice_plan(q, local["dataset"]["first_date"], as_of) for q in wanted]
+        return [(None, plan) for plan in found if plan is not None]
+
+    def _sales_limits(self, local: dict[str, Any], planned: an.Plan) -> list[tuple[str, str]]:
+        """Orders the figures cannot include, because the records do not say enough of them."""
+
+        try:
+            checks = (
+                (self._incomplete_lines, say.LINES_MISSING),
+                (self._unplaced_orders, say.PLACE_MISSING),
+            )
+            return [text for check, text in checks if check(local, planned)]  # type: ignore[arg-type]
+        except (QueryError, SqlRejected) as exc:
+            self._stat(local, "rejections", {"stage": "sales_limits", "why": exc.code})
+            return [say.LINES_MISSING]
 
     # -- analyse, judge, review -------------------------------------------------------------
 
@@ -591,34 +772,34 @@ class ConsultantWorkflow(ReportWorkflow):
         today = self._now().date()
         conflicts = reconcile(items, today, asked)
         external = state.get("external") or live.Gathered()
-        draft = decide(frame, items, conflicts, sales, today, estimates=external.costs)
-        if sales:
-            external.conflicts += live.sql_conflicts(external, sales[0].values)
+        read = state.get("sales_read") or SalesRead(gaps=frame.gaps)
+        # What a verified query answered is no longer open.
+        known = replace(
+            frame, gaps=tuple(g for g in frame.gaps if g not in SALES_GAPS or g in read.gaps)
+        )
+        draft = decide(known, items, conflicts, sales, today, estimates=external.costs)
+        # Odoo's orders are the whole company's, so only its whole sales are set beside them.
+        company: list[dict[str, Any]] = []
+        for fact in sales:
+            if fact.values and fact.part is None and fact.values not in company:
+                company.append(fact.values)
+                external.conflicts += live.sql_conflicts(external, fact.values)
         live.apply(draft, external)
-        values = sales[0].values if sales else {}
-        if len(values) == 2:
-            (first, (a, cur)), (second, (b, _)) = list(values.items())
-            change = percent_change(
-                f"k{len(draft.calculations) + 1}",
-                Input(f"net sales {first}", a, "money", cur, sales[0].evidence_id),
-                Input(f"net sales {second}", b, "money", cur, sales[0].evidence_id),
-                f"Net sales change from {first} to {second}",
-            )
-            sign = "+" if change.result > 0 else ""
-            draft.calculations.append(
-                replace(
-                    change,
-                    label_ar=f"تغيّر صافي المبيعات من {first} إلى {second}: {sign}{change.shown()}",
-                )
-            )
+        add_changes(draft, sales)
+        if "target" in read.gaps and state.get("dataset"):
+            held = state["dataset"]
+            targets.compare(
+                draft, items, sales, read, (held["first_date"], held["reference_date"]),
+                today, state.get("own") or (),
+            )  # fmt: skip
         conclude(
             draft,
-            frame,
+            known,
             sales,
             external,
             state.get("coverage") or {},
             today,
-            default_periods=bool(state.get("default_periods")),
+            read,
         )
         self._status(state, Step.CONSULT_COMPARE, "completed")
         self._status(state, Step.CONSULT_CALCULATE, "completed")
@@ -640,7 +821,13 @@ class ConsultantWorkflow(ReportWorkflow):
         if (
             state.get("clarify")
             or not state.get("model_ok")
-            or not jd.worth_explaining(state["frame"], state["draft"])
+            or not jd.worth_explaining(
+                state["frame"],
+                state["draft"],
+                only_figures=bool(state.get("sales"))
+                and not state["items"]
+                and not state["external"].items,
+            )
         ):
             self._status(state, Step.CONSULT_REVIEW, "completed")
             return {"judgment": None}
@@ -921,6 +1108,12 @@ class ConsultantWorkflow(ReportWorkflow):
             lost = self._content_still_allowed(conn, state)
             if lost is not None:
                 return {"terminal": self._revoked(lost, "publication")}
+            if state.get("sql"):
+                # The files whose orders the figures may include: each still readable, and
+                # recorded, so that a replay is checked against them too.
+                denied = self._record_uploads(conn, state, state["sales_periods"])
+                if denied is not None:
+                    return {"terminal": self._revoked("upload_access", "publication")}
             rid, tid = state["run_id"], state["tenant_id"]
             for cid, c in cited.items():
                 quote = str(c["quote"])

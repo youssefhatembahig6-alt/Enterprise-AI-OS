@@ -194,7 +194,8 @@ _COMMON = _word_set(
     both either there here what which who whom whose how much many when where why whether if
     total totals overall sum amount amounts figure figures number numbers count value values
     worth current currently now today right still remain remains remaining left yet so far
-    exactly approximately roughly nearly company business firm whole entire combined
+    exactly approximately roughly nearly according explain explained without guess guessing
+    speculate speculating speculation came come comes company business firm whole entire combined
     altogether together please kindly show list give tell display present provide get find see
     view know report state say says my me you your they their them he she want need like let
     help calculate work out check name share send mean equal same actual actually verified net
@@ -206,7 +207,8 @@ _COMMON = _word_set(
     changing grow grew grown growing growth rise rose risen rising fall fell fallen falling
     drop dropped dropping decline declined declining increase increased increasing decrease
     decreased decreasing improve improved improving higher lower more less up down trend
-    trends better worse stronger weaker beat exceed exceeded reach reached happen happened
+    trends flat stable steady stayed staying better worse stronger weaker beat exceed exceeded
+    reach reached happen happened
     happening recent recently latest update updates situation status summary summarise
     summarize overview brief briefing recap short quick usd eur egp gbp sar aed kwd qar
     dollars euros period periods time times date dates quarter quarters quarterly half month
@@ -221,8 +223,9 @@ _COMMON = _word_set(
 )
 _SALES_WORDS = _COMMON | _word_set(
     """
-    sales sale sold sell selling revenue revenues turnover orders order ordered bookings
-    booked made make making generate generated bring brought earn earned achieve achieved took
+    sales sale sold sell selling outsell outsold revenue revenues turnover orders order ordered
+    bookings booked made make making generate generated bring brought earn earned achieve
+    achieved took
     take performance perform performed performing results result records record recorded
     register data database customers clients customer's products items goods buyers buy bought
     purchase purchased spend spent place placed receive received got won مبيعات مبيعاتنا
@@ -272,15 +275,25 @@ def _own(names: tuple[str, ...]) -> frozenset[str]:
     return frozenset(w for n in names for w in plain(n).split())
 
 
-def sales_part(clause: str, names: tuple[str, ...] = ()) -> bool:
+def sales_part(
+    clause: str, names: tuple[str, ...] = (), known: frozenset[str] = frozenset()
+) -> bool:
     """Whether the clause asks for sales of only a part of the company, or for a measure of
-    sales the brief does not state. ``names``: the company's own name, never a part of it."""
+    sales the brief does not state. ``names``: the company's own name, never a part of it.
+    ``known``: further words that a checked query has accounted for."""
 
     text = dates.without(_CAUSE.sub(" ", clause))
     return bool(
         _BROKEN_DOWN.search(text) or _LIMIT.search(text)
-        or leftover(text, _SALES_WORDS | _own(names))
+        or leftover(text, _SALES_WORDS | _own(names) | known)
     )  # fmt: skip
+
+
+def order_part(clause: str, names: tuple[str, ...], known: frozenset[str]) -> bool:
+    """The same for an order of customers, products or places."""
+
+    text = dates.without(clause)
+    return bool(_LIMIT.search(text) or leftover(text, _SALES_WORDS | _own(names) | known))
 
 
 def owed_part(clause: str, names: tuple[str, ...] = ()) -> bool:
@@ -448,6 +461,7 @@ __all__ = [
     "names_someone",
     "narrowed",
     "on_subject",
+    "order_part",
     "other_measure",
     "owed_order",
     "owed_part",

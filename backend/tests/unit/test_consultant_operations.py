@@ -451,18 +451,14 @@ def answer(
     items: list[Item] | None = None,
     **coverage: str,
 ) -> tuple[Frame, Draft, dict[str, Any]]:
-    from app.consultant.findings import conclude
+    from app.consultant.findings import add_changes, conclude
 
     frame = read(question, sources=sources or EVERY)
     external = external or live.Gathered()
     sales = sales or []
     draft = decide(frame, items or [], [], sales, TODAY)
     live.apply(draft, external)
-    if sales and len(sales[0].values) == 2:
-        (p1, (a, cur)), (p2, (b, _)) = sales[0].values.items()
-        draft.calculations.append(calc.percent_change(
-            f"k{len(draft.calculations) + 1}", calc.Input(p1, a, "money", cur, "e1"),
-            calc.Input(p2, b, "money", cur, "e1"), f"Net sales change from {p1} to {p2}"))  # fmt: skip
+    add_changes(draft, sales)
     conclude(draft, frame, sales, external, coverage, TODAY)
     made = briefs.compose(
         frame=frame, items=items or [], sales=sales,
@@ -605,8 +601,21 @@ def sales_of(a: str, b: str) -> list[SalesFact]:
 @pytest.mark.parametrize(
     ("a", "b", "said"),
     [
-        ("800", "1000", "Net sales rose by 25%, from EUR 800 in Q3 2025 to EUR 1,000 in Q4 2025."),
-        ("1000", "800", "Net sales fell by 20%, from EUR 1,000 in Q3 2025 to EUR 800 in Q4 2025."),
+        (
+            "800",
+            "1000",
+            "Net sales rose by EUR 200 (25%), from EUR 800 in Q3 2025 to EUR 1,000 in Q4 2025.",
+        ),
+        (
+            "1000",
+            "800",
+            "Net sales fell by EUR 200 (20%), from EUR 1,000 in Q3 2025 to EUR 800 in Q4 2025.",
+        ),
+        (
+            "0",
+            "800",
+            "Net sales rose by EUR 800, from EUR 0 in Q3 2025 to EUR 800 in Q4 2025. No percentage",
+        ),
         ("800", "800", "Net sales did not change, from EUR 800"),
     ],
 )
@@ -626,7 +635,6 @@ def test_a_change_leads_with_both_sides(a: str, b: str, said: str) -> None:
     "question",
     [
         "Compare January with March.",
-        "Did sales grow from Q3 2025 to Q4 2025?",
         "How did sales change in October 2025?",
     ],
 )

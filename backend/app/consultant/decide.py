@@ -144,6 +144,12 @@ class SalesFact:
     evidence_id: str
     values: dict[str, tuple[Decimal, str | None]]  # period label -> (net sales, currency)
     orders: dict[str, Decimal] = field(default_factory=dict)  # period label -> orders
+    ar: str | None = None  # the rules' own Arabic
+    source: int = 0  # which of the saved queries it came from
+    part: tuple[str, str] | None = None  # whose sales ("Gulf"); None: the whole company's
+    whole: bool = False  # its one period is every day the data covers
+    lead: tuple[str, str] | None = None  # how a brief opens with it, when it answers by itself
+    amounts: tuple[str, ...] = ()  # the verified amounts of money that the lead states
 
 
 @dataclass(frozen=True)
@@ -1444,12 +1450,15 @@ def _findings(
     been read."""
 
     facts = [Stmt(i.shown, "verified_fact", [i.id]) for i in items if not _RISK.search(i.shown)]
-    facts = facts[:8] + [Stmt(s.text, "verified_fact", [s.evidence_id]) for s in sales]
+    facts = facts[:8] + [Stmt(s.text, "verified_fact", [s.evidence_id], ar=s.ar) for s in sales]
     risks = [Stmt(i.shown, "verified_fact", [i.id]) for i in items if _RISK.search(i.shown)][:4]
     missing = _Missing()
     if "sales_reports" in frame.evidence and not frame.gaps and not sales:
         missing.add("sales")
-    causal = frame.operation == "explanation" or {"advice", "explanation"} & set(frame.also)
+    # Why something comes first in an order of past sales is answered by its sales.
+    causal = frame.operation != "ranking" and (
+        frame.operation == "explanation" or bool({"advice", "explanation"} & set(frame.also))
+    )
     if sales and causal:
         missing.add("causes")
     for a in frame.assumptions:
@@ -1477,9 +1486,14 @@ def _findings(
         reconsider_if=[],
         passages=tuple(items),
         verified=tuple(
-            calc.show(value, "money", currency)
-            for s in sales[:1]
-            for value, currency in s.values.values()
+            dict.fromkeys(
+                shown
+                for s in sales
+                for shown in (
+                    *(calc.show(value, "money", currency) for value, currency in s.values.values()),
+                    *s.amounts,
+                )
+            )
         ),
     )
 
@@ -1818,7 +1832,7 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
         for i in items
         if not (i.tier or i.extension) and not _RISK.search(i.shown)
     ][:8]
-    facts += [Stmt(s.text, "verified_fact", [s.evidence_id]) for s in sales]
+    facts += [Stmt(s.text, "verified_fact", [s.evidence_id], ar=s.ar) for s in sales]
     risks = [Stmt(i.shown, "verified_fact", [i.id]) for i in items if _RISK.search(i.shown)][:4]
     missing = _Missing()
     next_steps: list[Stmt] = []

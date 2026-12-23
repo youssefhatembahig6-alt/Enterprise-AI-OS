@@ -53,7 +53,10 @@ _WHY = _cue(
 _WHY_FIRST = re.compile(
     r"^(?:and |so |please |can you |could you )*(?:tell (?:me|us) |explain )?"
     r"(?:why|how come|what (?:is |was |were |are )?(?:the |our )?(?:main |key |real )?"
-    r"(?:caused|causes?|causing|drove|drives?|driving|drivers?|reasons?|behind|led to|explains?))\b"
+    r"(?:caused|causes?|causing|drove|drives?|driving|drivers?|reasons?|behind|led to|explains?)"
+    # "Explain the September increase": what moved, not "explain the price increase policy".
+    r"|explain (?:the |our |this |that )?(?:[\w-]+ ){0,4}(?:increase|decrease|rise|fall|drop|"
+    r"decline|growth|jump|dip|change)(?! (?:in )?(?:\w+ )?(?:polic|rule|process|procedure)))\b"
     rf"|^(?:و)?(?:ما |ما هي |ما هو |ايه )?{_ar('لماذا', 'ليه', 'سبب', 'اسباب')}",
     re.I,
 )
@@ -113,6 +116,8 @@ _RANK = re.compile(
     rf"month|year|of\b))|priorit\w+|attention|focus|(?<!at )(?:most|least)(?!\s+recent)|"
     rf"highest|lowest|largest|biggest|smallest|top|strongest|weakest|worst|longest|oldest|newest|"
     rf"best(?!\s+(?:decision|option|choice|course|way|approach|time|to\b)))\b"
+    r"|\b(?:grew|grow|grows|grown|growing|improved|improving|rose|declined|fell|sold|selling)\s+"
+    r"(?:the\s+)?(?:fastest|slowest|quickest)\b"
     rf"|\b(?:{_ENTITY})\s+(?:that|which|who)\b[^?.;]{{0,40}}?\b(?:(?<!at )(?:most|least)|"
     rf"best|worst|fastest|slowest|highest|lowest|largest|biggest)\b"
     rf"|\b(?:largest|biggest|highest|smallest|lowest|oldest|newest|longest|most \w+) first\b"
@@ -134,7 +139,8 @@ _COMPARE = _cue(
     r"chang(?:e|ed|es|ing)|trends?|the same as|equal to|year[- ]on[- ]year|"
     r"quarter[- ]on[- ]quarter|month[- ]on[- ]month|(?:our|the)?\s*(?:\w+\s+){0,3}targets?|"
     r"higher than|lower than|more than last|less than last|ahead of|behind (?:plan|budget)|"
-    r"(?:go|goes|going|gone|went) (?:up|down)|up or down",
+    r"(?:go|goes|going|gone|went) (?:up|down)|up or down|outsell|outsold|outselling|"
+    r"(?:been|stay(?:ed|ing)?|remain(?:ed|ing)?|held|holding) (?:flat|stable|steady)",
     "قارن", "قارني", "مقارنه", "مقابل", "الفرق", "فرق", "زادت", "ازدادت", "ارتفعت", "ارتفاع",
     "انخفضت", "انخفاض", "نمت", "نمو", "تغير", "تغيرت", "تغيرات", "تراجعت", "المستهدف",
     "اهداف", "اهدافنا", "زياده",
@@ -241,8 +247,8 @@ _MONEY_STEP = _cue(
 # -- subjects and sources -----------------------------------------------------------------------
 
 _SALES = _cue(
-    r"sales|sold|sell|selling|revenues?|turnover|orders?|bookings?|products?|customers?|"
-    r"clients?|accounts?|regions?|markets?|net sales",
+    r"sales|sold|sell|selling|outsell|outsold|revenues?|turnover|orders?|bookings?|products?|"
+    r"customers?|clients?|accounts?|regions?|markets?|net sales",
     "مبيعات", "مبيعاتنا", "ايرادات", "منتجات", "منتج", "منتجاتنا", "عملاء", "عملائنا", "عميل",
     "مناطق", "منطقه", "طلبات", "بعنا",
 )  # fmt: skip
@@ -270,6 +276,11 @@ _SALES_FIGURE = _cue(
 )
 
 
+# "How much did Palm Trading buy": what a customer buys is a sale; what we buy is not.
+_BOUGHT = re.compile(
+    r"\b(?:did|does|has|have) (?!(?:we|our|us|i)\b)(?:[\w&.,'()-]+ ){1,6}?(?:buy|bought)\b"
+    r"|\b(?:buys?|bought|buying) from us\b"
+)
 # Sales records, not only a word for whom or what they are about ("the product launch").
 _SALES_RECORD = _cue(
     r"sales|sold|sells?|selling|revenues?|turnover|orders?|bookings?|buy(?:s|ing)?|bought",
@@ -288,6 +299,9 @@ _PERFORMED = re.compile(
 
 _BEST_PERIOD = re.compile(
     r"\b(?:best|worst|strongest|weakest|highest|lowest) (?:day|week|month|quarter|half|year)s?\b"
+    r"|\b(?:day|week|month|quarter|half|year) (?:was|is|has been) (?:our |the )?"
+    r"(?:best|worst|strongest|weakest|highest|lowest)\b(?=\W*$| (?:for|in|by|since)\b)"
+    r"|(?<!\w)(?:افضل|اسوا|اعلي|ادني|اقوي|اضعف|اقل|اكثر) (?:يوم|اسبوع|شهر|ربع|نصف|عام|سنه)(?!\w)"
 )
 
 # Any of the business records or their work items.
@@ -665,7 +679,7 @@ def _subjects(text: str, operation: str = "figure") -> _Subjects:
         out.unpaid = out.unpaid or unpaid
         if unpaid or _INVOICE.search(money) or _SETTLED.search(money):
             out.owed.append(money)
-        elif (_SALES if numeric else _SALES_RECORD).search(money):
+        elif (_SALES if numeric else _SALES_RECORD).search(money) or _BOUGHT.search(money):
             out.sales.append(part)
         if asked.about_issues(part):
             out.issues.append(part)
@@ -798,7 +812,10 @@ def _evidence(
     if not named and not wanted and not about.others:
         # A period and nothing else ("how did we do last quarter"): the dated records.
         best = _BEST_PERIOD.search(text)
-        dated = dates.named(question) and (operation == "comparison" or _PERFORMED.search(text))
+        moved = operation == "explanation" and _COMPARE.search(text)
+        dated = dates.named(question) and (
+            operation == "comparison" or moved or _PERFORMED.search(text)
+        )
         rest = _BEST_PERIOD.sub(" ", _PERFORMED.sub(" ", text))
         if (best or dated) and asked.general(rest, own):
             wanted.append("sales_reports")
@@ -863,7 +880,10 @@ def read_intent(
     known = bool(_RECORDS.search(low) or named or _DISCOUNT.search(low) or asked.other_measure(low))
     if not given and not priced:
         # "help", "Should we do it?" (nothing named) and "Riyadh office" (nothing asked).
-        nothing_named = words < 2 and not (clear and known)
+        # "Sales in Q1 2030" and "Compare Q1 2026 with Q1 2025" name the figure by its dates.
+        dated = dates.named(question)
+        named_it = (known and (clear or dated)) or (operation == "comparison" and dated)
+        nothing_named = words < 2 and not named_it
         nothing_asked = words < 3 and not known and not clear and operation == "source_summary"
         if nothing_named or nothing_asked:
             return Intent("clarify", named=named)
@@ -938,6 +958,25 @@ def about_figures(question: str) -> str:
     return ". ".join(kept)
 
 
+def asks_order(clause: str) -> bool:
+    """Whether the request is for an order ("the top five customers", "our best month")."""
+
+    return bool(_RANK.search(text := plain(clause)) or _BEST_PERIOD.search(text))
+
+
+def best_period(text: str) -> str:
+    """ "best month" in "What was our best month?", else nothing. ``text`` is ``plain``."""
+
+    found = _BEST_PERIOD.search(text)
+    return found.group(0) if found else ""
+
+
+def about_sales(clause: str, operation: str) -> bool:
+    """Whether one request of the question (``plain``) is about what was sold."""
+
+    return bool(_subjects(clause, operation).sales)
+
+
 def asks_orders(question: str) -> bool:
     """Whether the count of orders is asked for."""
 
@@ -967,11 +1006,14 @@ __all__ = [
     "Operation",
     "Secondary",
     "about_figures",
+    "about_sales",
     "asks_budget",
     "asks_issues",
+    "asks_order",
     "asks_orders",
     "asks_overdue",
     "asks_sales",
+    "best_period",
     "distinct",
     "grounded_options",
     "main_question",

@@ -166,24 +166,50 @@ def test_a_source_that_was_not_selected_is_said_and_never_read(
     assert "attacker.invalid" not in said and "Slack" in read["recommendation"]["text"]
 
 
-def test_a_sales_ranking_runs_no_query_and_says_what_is_missing(env: Env, model: UseModel) -> None:
+def test_a_sales_ranking_is_a_checked_order_for_those_with_access_only(
+    env: Env, model: UseModel
+) -> None:
     fake = talkative()
     model(fake)
     question = "Based on our sales, which three customers should we focus on first, and why?"
+    stream = env.consult(FINANCE, question, consultant={"sources": EVERY})
+    brief = brief_of(stream)
+    assert (brief["operation"], brief["also"]) == ("ranking", ["explanation"])
+    assert brief["options"] == [] and brief["constraints"] == []
+    assert states(brief)["sales_reports"] == "complete"
+    stats = run_stats(env, stream.run_id)
+    assert stats["plan"]["gaps"] == [] and stats["sales"]["gaps"] == []
+    assert brief["evidence"] and {e["source_type"] for e in brief["evidence"]} == {"sql_report"}
+    assert "The 3 named customers with the highest" in brief["recommendation"]["text"]
+    assert "budget" not in json.dumps(brief).lower()
+    assert purposes(fake) == []
+    # Without access no query runs, and nothing tells what the records hold.
+    stream = env.consult(base.EXEC, question, consultant={"sources": EVERY})
+    brief = brief_of(stream)
+    assert brief["status"] == "insufficient_evidence"
+    assert not brief["evidence"] and not brief["calculations"]
+    assert "USD" not in json.dumps(brief) and "sales_queries" not in run_stats(env, stream.run_id)
+
+
+def test_an_order_that_is_not_calculated_runs_no_ranking_and_says_what_is_missing(
+    env: Env, model: UseModel
+) -> None:
+    fake = talkative()
+    model(fake)
+    question = "Which salesperson sold the most in Q1 2026?"
     seen = []
-    # The same answer with and without access to the sales data.
+    # No figure with or without access; what is missing is said only to those with access.
     for who in (FINANCE, base.EXEC):
         stream = env.consult(who, question, consultant={"sources": EVERY})
         brief = brief_of(stream)
-        assert (brief["operation"], brief["also"]) == ("ranking", ["explanation"])
         assert brief["options"] == [] and brief["constraints"] == []
         assert brief["status"] == "insufficient_evidence"
-        assert states(brief)["sales_reports"] == "unavailable"
-        assert run_stats(env, stream.run_id)["plan"]["gaps"] == ["grouped_sales"]
+        assert run_stats(env, stream.run_id)["plan"]["connectors"] == []
         assert not brief["evidence"] and not brief["calculations"]
         assert "budget" not in json.dumps(brief).lower()
         seen.append(brief["recommendation"]["text"])
-    assert seen[0] == seen[1] and "cannot rank customers, products or regions" in seen[0]
+    assert "cannot rank customers, products or regions" in seen[0]
+    assert "No verified sales figures are available to you" in seen[1]
     assert purposes(fake) == []
 
 
@@ -219,7 +245,7 @@ def test_a_period_without_data_is_not_replaced_by_another(env: Env) -> None:
 def test_advice_on_facts_gets_one_model_call_that_cannot_change_the_answer(
     env: Env, model: UseModel
 ) -> None:
-    question = "Compare Q1 2026 with Q2 2026 sales, and what should we do next?"
+    question = "Why did net sales change from Q1 2026 to Q2 2026, and what should we do next?"
     model(FakeModelClient({}))
     plain = brief_of(env.consult(FINANCE, question, consultant={"sources": ["sales_reports"]}))
     fake = talkative()
@@ -231,6 +257,13 @@ def test_advice_on_facts_gets_one_model_call_that_cannot_change_the_answer(
     for part in ("status", "operation", "also", "recommendation", "options", "missing"):
         assert brief[part] == plain[part], part
     assert brief["recommendation"]["action"] == "investigate"
+    # Checked figures alone need no opinion: the rules write the whole answer.
+    fake = talkative()
+    model(fake)
+    question = "Compare Q1 2026 with Q2 2026 sales, and what should we do next?"
+    brief = brief_of(env.consult(FINANCE, question, consultant={"sources": ["sales_reports"]}))
+    assert purposes(fake) == [] and brief["authored_by"] == "rules"
+    assert brief["next_steps"] and brief["recommendation"]["action"] == "investigate"
 
 
 def test_a_costed_choice_still_reads_the_budget_and_takes_one_call(

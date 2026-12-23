@@ -108,12 +108,17 @@ class Judgment:
 _OPTION_TALK = re.compile(r"\b(?:options?|alternatives?)\b|خيار|بديل|بدائل", re.I)
 
 
-def worth_explaining(frame: Frame, draft: Draft) -> bool:
+def worth_explaining(frame: Frame, draft: Draft, only_figures: bool = False) -> bool:
     """Whether a model explanation can add something: always for a decision; for a factual
-    question only when it also asks why or what to do, and something was found."""
+    question only when it also asks why or what to do, and something was found.
+    ``only_figures``: nothing but verified sales was found. The rules then give the figures, what
+    they do not show and the next step, and a model has nothing more to read; only the reasons
+    for a change are worth its questions."""
 
     if not frame.factual:
         return True
+    if only_figures and frame.operation != "explanation":
+        return False
     causal = frame.operation == "explanation" or bool({"advice", "explanation"} & set(frame.also))
     return causal and draft.status != "insufficient_evidence"
 
