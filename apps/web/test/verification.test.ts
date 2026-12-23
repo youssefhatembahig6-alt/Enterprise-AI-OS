@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { DonePayload, Verification } from "../src/reports.js";
-import { GENERAL_LABEL, verificationText } from "../src/verification.js";
+import { GENERAL_LABEL, answerChecks, isChecked, verificationText } from "../src/verification.js";
 import { isMarkdownFile, plainMarkdown, startsLine } from "../src/markdownText.js";
 
 function done(verification: Partial<Verification> & { label: string }): DonePayload {
@@ -66,6 +66,27 @@ test("sales report messages are unchanged", () => {
       },
     );
   }
+});
+
+test("an answer made by fixed rules does not credit the development checker or a model", () => {
+  const byRules = done({
+    label: "answer_quotes_verified_dev_checked",
+    claims: "fixed_rules",
+    uncited_sentences: 1,
+    quotes: "exact_spans_of_cited_versions",
+    relevance: "question_matched",
+  });
+  const line = verificationText(byRules);
+  assert.equal(line?.tone, "ok");
+  assert.match(line?.text ?? "", /compared by fixed rules; no model wrote the answer/);
+  assert.doesNotMatch(line?.text ?? "", /checker/);
+  const view = { done: byRules, fakeLabel: null } as unknown as Parameters<typeof answerChecks>[0];
+  const checks = answerChecks(view);
+  assert.deepEqual(checks.map((c) => c.text), [
+    "Cited sentences quote a source you can open",
+    "Compared by fixed rules · no model",
+  ]);
+  assert.ok(isChecked(view));
 });
 
 test("document (and code) answer message is unchanged", () => {

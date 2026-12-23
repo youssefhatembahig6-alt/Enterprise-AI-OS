@@ -289,14 +289,14 @@ def content_decision(conn: Any, user_id: UUID, run: store.RunRow) -> Decision:
         .scalars()
         .all()
     )
-    for document_id in cited:
-        doc = doc_store.load_document(conn, document_id)
-        if doc is None or doc.deleted_at is not None:
-            return Decision.deny(Reason.RESOURCE_INACTIVE)
-        decision = doc_access.can_read(conn, user_id, document_id)
-        if not decision.allowed:
-            return decision
-    return Decision.allow()
+    # Every cited document is decided now, with one set of statements for all of them: an
+    # answer may cite a record of every department, and this runs before each event.
+    docs = doc_store.load_documents(conn, list(cited))
+    if any(i not in docs or docs[i].deleted_at is not None for i in cited):
+        return Decision.deny(Reason.RESOURCE_INACTIVE)
+    decisions = doc_access.documents_access(conn, user_id, list(docs.values()))
+    denied = (d.read for d in decisions.values() if not d.read.allowed)
+    return next(denied, Decision.allow())
 
 
 def sse_frame(seq: int | None, event: str, payload: dict[str, Any]) -> str:

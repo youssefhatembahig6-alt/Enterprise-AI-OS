@@ -40,6 +40,7 @@ from app.chat.translation import (
 from app.chat.understanding import Reading, read_question
 from app.consultant import store as consultant_store
 from app.consultant.schemas import ConsultantInput, RecalculateIn, RecalculateOut
+from app.documents import named_report
 from app.reporting import store
 from app.reporting.access import authorize_dataset
 from app.reporting.asked import read_fixed
@@ -215,6 +216,15 @@ def _read(
             english = to_english(model, question, cancel)
         except TranslationFailed as exc:
             return _untranslated(exc)
+    if (both := named_report.split_register(english)) and not quote:
+        # "What does the report say, and does it match the register?": this run reads the
+        # report and says so; the register's figure is a question of its own, with its own
+        # permission and evidence.
+        register = both[1]
+        return _Read(
+            english,
+            rest=(named_report.register_question_arabic(register) if arabic else register,),
+        )
     order = classify_order(english)
     if order.kind == "mixed":
         if not order.parts or quote or earlier:

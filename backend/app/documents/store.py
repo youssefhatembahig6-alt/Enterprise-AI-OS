@@ -905,6 +905,132 @@ def document_heads(
     return out
 
 
+@dataclass(frozen=True, slots=True)
+class TextRow:
+    """The whole text of the version a document's active generation was made from."""
+
+    document_id: UUID
+    version: int
+    generation: int
+    canonical_text: str
+    text_sha256: str
+    source_revision: dict[str, Any] | None
+
+
+def documents_matching(
+    conn: Connection, document_ids: list[UUID], patterns: tuple[str, ...], limit: int
+) -> list[UUID]:
+    """Which of ``document_ids`` have every pattern somewhere in their active text: a scan
+    of all of them, not the nearest passages, so it finds every record of a kind and not
+    only the best-ranked five. The caller passes ids it has already found eligible.
+    ``patterns`` are constant PostgreSQL regular expressions, never the employee's words."""
+
+    if not document_ids:
+        return []
+    found = " AND ".join(f"bool_or(c.text ~* :p{i})" for i in range(len(patterns)))
+    rows = conn.execute(
+        text(
+            f"""
+            SELECT c.document_id FROM document_chunks c
+              JOIN documents d ON d.tenant_id = c.tenant_id AND d.id = c.document_id
+                              AND c.generation = d.active_generation
+             WHERE c.document_id = ANY(:ids) AND d.deleted_at IS NULL
+             GROUP BY c.document_id HAVING {found}
+             ORDER BY c.document_id LIMIT :limit
+            """  # noqa: S608 - only the placeholders' names are built here
+        ),
+        {"ids": document_ids, "limit": limit, **{f"p{i}": p for i, p in enumerate(patterns)}},
+    ).all()
+    return [r.document_id for r in rows]
+
+
+def load_documents(conn: Connection, document_ids: list[UUID]) -> dict[UUID, DocumentRow]:
+    """Several documents in one statement."""
+
+    if not document_ids:
+        return {}
+    rows = conn.execute(text(_DOC_SELECT + " WHERE d.id = ANY(:ids)"), {"ids": document_ids}).all()
+    return {r.id: _doc(r) for r in rows}
+
+
+def load_texts(conn: Connection, document_ids: list[UUID], max_chars: int) -> dict[UUID, TextRow]:
+    """The active text of several documents in one statement, without those longer than
+    ``max_chars``. Only for documents the caller has just been found allowed to read."""
+
+    if not document_ids:
+        return {}
+    rows = conn.execute(
+        text(
+            """
+            SELECT v.document_id, v.version, g.generation, v.canonical_text, v.text_sha256,
+                   v.source_revision
+              FROM documents d
+              JOIN document_generations g ON g.tenant_id = d.tenant_id AND g.document_id = d.id
+                                         AND g.generation = d.active_generation
+              JOIN document_versions v ON v.tenant_id = d.tenant_id AND v.document_id = d.id
+                                      AND v.version = g.version
+             WHERE d.id = ANY(:ids) AND d.deleted_at IS NULL AND g.status = 'active'
+               AND char_length(v.canonical_text) <= :max
+            """
+        ),
+        {"ids": document_ids, "max": max_chars},
+    ).all()
+    return {
+        r.document_id: TextRow(
+            document_id=r.document_id,
+            version=r.version,
+            generation=r.generation,
+            canonical_text=r.canonical_text,
+            text_sha256=r.text_sha256,
+            source_revision=r.source_revision,
+        )
+        for r in rows
+    }
+
+
+def chunks_at(conn: Connection, places: list[tuple[UUID, int, int]]) -> list[ChunkRow | None]:
+    """The indexed chunk holding the character at each (document, generation, offset)."""
+
+    if not places:
+        return []
+    rows = conn.execute(
+        text(
+            """
+            SELECT DISTINCT ON (q.n) q.n, c.*
+              FROM unnest(CAST(:docs AS uuid[]), CAST(:gens AS int[]), CAST(:starts AS int[]))
+                   WITH ORDINALITY AS q(doc, gen, start, n)
+              JOIN document_chunks c ON c.document_id = q.doc AND c.generation = q.gen
+                                    AND c.char_start <= q.start AND c.char_end > q.start
+             ORDER BY q.n, c.char_start
+            """
+        ),
+        {
+            "docs": [d for d, _, _ in places],
+            "gens": [g for _, g, _ in places],
+            "starts": [s for _, _, s in places],
+        },
+    ).all()
+    found = {int(r.n) - 1: _chunk(r) for r in rows}
+    return [found.get(i) for i in range(len(places))]
+
+
+def _chunk(r: Any) -> ChunkRow:
+    return ChunkRow(
+        point_id=r.point_id,
+        document_id=r.document_id,
+        version=r.version,
+        generation=r.generation,
+        ordinal=r.ordinal,
+        text=r.text,
+        prefix=r.prefix,
+        char_start=r.char_start,
+        char_end=r.char_end,
+        page=r.page,
+        heading_path=list(r.heading_path or []),
+        element_type=r.element_type,
+    )
+
+
 def load_chunks(conn: Connection, point_ids: list[UUID]) -> dict[UUID, ChunkRow]:
     if not point_ids:
         return {}
@@ -918,23 +1044,7 @@ def load_chunks(conn: Connection, point_ids: list[UUID]) -> dict[UUID, ChunkRow]
         ),
         {"ids": point_ids},
     ).all()
-    return {
-        r.point_id: ChunkRow(
-            point_id=r.point_id,
-            document_id=r.document_id,
-            version=r.version,
-            generation=r.generation,
-            ordinal=r.ordinal,
-            text=r.text,
-            prefix=r.prefix,
-            char_start=r.char_start,
-            char_end=r.char_end,
-            page=r.page,
-            heading_path=list(r.heading_path or []),
-            element_type=r.element_type,
-        )
-        for r in rows
-    }
+    return {r.point_id: _chunk(r) for r in rows}
 
 
 # -- jobs --------------------------------------------------------------------------------
