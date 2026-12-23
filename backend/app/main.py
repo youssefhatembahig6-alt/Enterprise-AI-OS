@@ -34,6 +34,7 @@ from app.api import model as model_api
 from app.api import voice as voice_api
 from app.api.errors import install_error_handlers
 from app.chat.history import ChatHistory
+from app.chat.pending import PendingRequests
 from app.config import Environment, Settings, get_settings
 from app.connectors.dispatch import ManualSyncDispatcher
 from app.connectors.drive import ConnectorConfig, DriveClientFactory, http_client_factory
@@ -172,6 +173,7 @@ def create_app(  # noqa: PLR0915
     app.state.settings = settings
     app.state.engine = engine
     app.state.model = model_client  # M8: /api/v1/model/status
+    app.state.pending_chats = PendingRequests()
     app.state.model_status_cache = model_api.new_cache()
     limiter = LoginRateLimiter(
         redis,

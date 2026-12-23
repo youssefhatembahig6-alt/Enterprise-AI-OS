@@ -1,0 +1,560 @@
+"""Questions asked while every chat slot of the model gateway is in use (BUG-007).
+
+The app runs on real PostgreSQL and Qdrant with the real ``GatewayModelClient``. Only the
+gateway is scripted (``httpx.MockTransport``): it refuses chats with 429 when a test says so
+and otherwise answers with the deterministic double's text, so the figures come from the
+database and the rules. The waits are shortened, except where a test cancels one.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+import uuid
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
+from typing import Any
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from app.config import Settings
+from app.main import create_app
+from app.reporting import model_client as mc
+from app.reporting.model_client import FakeModelClient, GatewayModelClient, fake_embedding
+from tests.integration.conftest import (
+    DbHarness,
+    disposable_database,
+    document_settings,
+    login,
+    owner_exec,
+    tenant_packs,
+)
+from tests.integration.document_support import auth, wait_status
+from tests.integration.report_support import (
+    Stream,
+    ask,
+    assert_only_status_before_publication,
+    wait_for_run,
+)
+from tests.integration.test_consultant import DISCOUNT, DOCS, EXEC, upload
+
+FINANCE = "niletech/finance-reader"
+OTHER = "niletech/sales-reader"
+OUTSIDER = "isolation-test/finance-reader"
+BUSY = httpx.Response(429, json={"error": {"code": "busy"}})
+BUSY_TEXT = "The AI model is busy with other questions. Please try again in a minute."
+ARABIC = {
+    "ما إجمالي الإيرادات؟": "What is the total revenue?",
+    "اعرض أهم العملاء.": "Show the top customers.",
+    "ما سياسة العمل عن بعد؟": "What is the remote work policy?",
+    "ما إجمالي المبيعات في الربع الأول 2026؟": "What were total sales in Q1 2026?",
+}
+
+
+class _Client(GatewayModelClient):
+    """The real client. It only notes which purpose the current thread's request has, which
+    the wire format does not carry and the scripted replies need."""
+
+    now = threading.local()
+
+    def chat(self, messages: list[dict[str, str]], **kw: Any) -> mc.ChatResult:
+        self.now.purpose = kw["purpose"]
+        return super().chat(messages, **kw)
+
+
+class Gateway:
+    """``refuse`` decides on every chat request: a response to send instead of an answer."""
+
+    def __init__(self, settings: Settings) -> None:
+        self._s = settings
+        self._lock = threading.Lock()
+        self.client = _Client(settings, transport=httpx.MockTransport(self))
+        self.reset()
+
+    def reset(self) -> None:
+        self.refuse: Callable[[str], httpx.Response | None] = lambda _purpose: None
+        self.answered: list[str] = []
+        self.refused: list[str] = []
+
+    def busy_first(self, times: int, purpose: str | None = None) -> None:
+        left = [times]
+
+        def refuse(asked: str) -> httpx.Response | None:
+            if left[0] > 0 and purpose in (None, asked):
+                left[0] -= 1
+                return BUSY
+            return None
+
+        self.refuse = refuse
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        path, s = request.url.path, self._s
+        if path == s.model_health_path:
+            pinned = {"model": s.model_chat_name, "revision": s.model_chat_revision}
+            return httpx.Response(200, json={"models": {"chat": pinned}})
+        body = json.loads(request.content)
+        if path == s.model_embed_path:
+            data = []
+            for i, item in enumerate(body["input"]):
+                v = fake_embedding(item)
+                sparse = {"indices": list(v.sparse), "values": list(v.sparse.values())}
+                data.append({"index": i, "embedding": v.dense * 4, "sparse": sparse})
+            served = {"model": s.model_embed_name, "revision": s.model_embed_revision}
+            return httpx.Response(200, json={**served, "data": data})
+        if path == s.model_check_path:
+            result = {"entailment": 0.99, "neutral": 0.005, "contradiction": 0.005}
+            return httpx.Response(200, json={"results": [result] * len(body["pairs"])})
+        assert path == s.model_chat_path, path
+        purpose = _Client.now.purpose
+        with self._lock:
+            refused = self.refuse(purpose)
+            (self.answered if refused is None else self.refused).append(purpose)
+        if refused is not None:
+            return httpx.Response(
+                refused.status_code, content=refused.content, headers=refused.headers
+            )
+        return httpx.Response(200, content=_sse(_reply(purpose, body["messages"])))
+
+
+def _reply(purpose: str, messages: list[dict[str, str]]) -> str:
+    if purpose == "translate" and (english := ARABIC.get(messages[-1]["content"])):
+        return json.dumps({"english": english})
+    text: str = (
+        FakeModelClient()
+        .chat(
+            messages,
+            purpose=purpose,  # type: ignore[arg-type]
+            max_tokens=1,
+        )
+        .text
+    )
+    return text
+
+
+def _sse(text: str) -> bytes:
+    chunks = [
+        {"choices": [{"index": 0, "delta": {"content": text}, "finish_reason": None}]},
+        {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+    ]
+    return ("".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n").encode()
+
+
+class Env:
+    def __init__(self, client: TestClient, db: DbHarness, gateway: Gateway) -> None:
+        self.client, self.db, self.gateway = client, db, gateway
+
+    def token(self, ref: str = FINANCE) -> str:
+        return login(self.client, self.db, ref)
+
+    def saved(self) -> tuple[int, int, int]:
+        """Runs, chat turns and conversations in the database."""
+
+        return tuple(
+            owner_exec(self.db, f"SELECT count(*) FROM {table}").scalar_one()  # noqa: S608
+            for table in ("report_runs", "chat_turns", "chat_conversations")
+        )
+
+    def run(self, run_id: str | None) -> Any:
+        return owner_exec(
+            self.db,
+            "SELECT status, outcome_code, stats, finished_at FROM report_runs WHERE id = :r",
+            {"r": run_id},
+        ).one()
+
+    def request(self, method: str, path: str, token: str) -> httpx.Response:
+        reply: httpx.Response = self.client.request(method, f"/api/v1{path}", headers=auth(token))  # type: ignore[assignment]
+        return reply
+
+
+@pytest.fixture(scope="module")
+def _env(
+    stub_http_url: str, qdrant_url: str, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[Env]:
+    from app.business_data.loader import import_sales_dataset
+    from app.business_data.model import normalize
+    from app.business_data.source import verify_vendored
+
+    with disposable_database(seed=True) as db:
+        source = verify_vendored()
+        import_sales_dataset(db.owner_engine, source, normalize(source), environment="test")
+        settings = document_settings(
+            db,
+            stub_http_url,
+            qdrant_url,
+            str(tmp_path_factory.mktemp("busy")),
+            "busy" + uuid.uuid4().hex[:8],
+            REPORT_DATABASE_URL=db.report_url,
+            INTEGRATIONS_FAKE="true",
+            MODEL_MODE="gateway",
+            LLM_BASE_URL="https://gpu-gateway.example.test",
+            MODEL_GATEWAY_TOKEN="service-token-for-tests-only",
+        )
+        gateway = Gateway(settings)
+        with TestClient(create_app(settings, model=gateway.client)) as client:
+            for _key, name, title, department, classification in DOCS:
+                document = upload(client, db, name, title, department, classification)
+                wait_status(db, document, {"ready"})
+            packs = owner_exec(
+                db,
+                "SELECT enabled_packs FROM tenant_settings WHERE tenant_id = :t",
+                {"t": db.foundation.tenants["niletech"].id},
+            ).scalar_one()
+            with tenant_packs(db, "niletech", sorted({*packs, "consultant", "general"})):
+                yield Env(client, db, gateway)
+            client.app.state.documents._qdrant.delete_collection(  # type: ignore[attr-defined]
+                client.app.state.report_runner.documents_workflow.collection()  # type: ignore[attr-defined]
+            )
+
+
+@pytest.fixture
+def env(_env: Env, monkeypatch: pytest.MonkeyPatch) -> Env:
+    _env.gateway.reset()
+    monkeypatch.setattr(mc, "BUSY_PAUSES", (0.02, 0.04, 0.08, 0.16))
+    monkeypatch.setattr(mc, "BUSY_BUDGET_SECONDS", 0.6)
+    return _env
+
+
+@pytest.fixture
+def long_waits(env: Env, monkeypatch: pytest.MonkeyPatch) -> Env:
+    """The real budget and a first wait of 15 s or more, which no test may sit through."""
+
+    monkeypatch.setattr(mc, "BUSY_PAUSES", (20.0,))
+    monkeypatch.setattr(mc, "BUSY_BUDGET_SECONDS", 30.0)
+    return env
+
+
+def steps(stream: Stream) -> list[tuple[str, str]]:
+    return [(f.data["step"], f.data["state"]) for f in stream.of("status")]
+
+
+def shown(stream: Stream) -> list[Any]:
+    """What the employee gets: the answer and its sources, without ids and times."""
+
+    volatile = ("evidence_id", "run_id", "id", "message_id", "duration_ms", "finished_at")
+
+    def clean(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {k: clean(v) for k, v in value.items() if k not in volatile}
+        return [clean(v) for v in value] if isinstance(value, list) else value
+
+    return [
+        clean(f.data) for f in stream.frames if f.event in ("token", "citation", "error", "done")
+    ]
+
+
+def wait_until(condition: Callable[[], Any], timeout: float = 10.0) -> Any:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if found := condition():
+            return found
+        time.sleep(0.02)
+    raise AssertionError("condition not met in time")
+
+
+# -- a slot frees up within the budget ---------------------------------------------------
+
+VARIANTS = [
+    (FINANCE, "Total sales for June?"),
+    (FINANCE, "Five largest clients?"),
+    (FINANCE, "Compare our latest complete quarters."),
+    (FINANCE, "How much remains unpaid?"),
+    (EXEC, "Summarize the approved memo."),
+    (EXEC, "What leave allowance applies?"),
+    (FINANCE, "Explain the busiest month."),
+    (FINANCE, "ما إجمالي الإيرادات؟"),
+    (FINANCE, "اعرض أهم العملاء."),
+    (EXEC, "ما سياسة العمل عن بعد؟"),
+]
+
+
+@pytest.mark.parametrize(("ref", "question"), VARIANTS, ids=[q for _, q in VARIANTS])
+def test_a_question_under_load_gets_the_answer_it_gets_without(
+    env: Env, ref: str, question: str
+) -> None:
+    token = env.token(ref)
+    calm = ask(env.client, token, question)
+    generations = list(env.gateway.answered)
+    before = env.saved()
+
+    env.gateway.reset()
+    turn = iter(range(1000))
+    env.gateway.refuse = lambda _p: BUSY if next(turn) % 3 < 2 else None  # the third gets a slot
+    loaded = ask(env.client, token, question)
+
+    assert loaded.status_code == 200 and "model_busy" not in loaded.raw
+    assert shown(loaded) == shown(calm)
+    assert env.gateway.answered == generations, "the same generations, none repeated"
+    kept = env.saved()
+    assert kept[1] == before[1] + 1, "one turn"
+    assert kept[0] - before[0] == (1 if loaded.run_id else 0), "at most one run"
+    if generations:
+        assert env.gateway.refused
+
+
+def test_the_wait_is_shown_and_counted_and_the_answer_is_published_once(env: Env) -> None:
+    env.gateway.busy_first(2)
+    stream = ask(env.client, env.token(), "What were sales in Q1 2026?", mode="report")
+    assert stream.done["outcome"] == "published", stream.raw[-800:]
+    assert_only_status_before_publication(stream)
+    seen = steps(stream)
+    waiting, over = ("model_wait", "waiting"), ("model_wait", "completed")
+    assert seen.count(waiting) == seen.count(over) == 1, seen
+    assert seen.index(waiting) < seen.index(over) < seen.index(("publication", "completed"))
+    assert len(stream.of("done")) == 1
+    stats = env.run(stream.run_id).stats
+    assert stats["model_busy"]["rejected"] == 2 == len(env.gateway.refused)
+    assert 0 < stats["model_busy"]["waited_seconds"] < 1
+    assert len(stats["model_calls"]) == len(env.gateway.answered), "refusals are not generations"
+
+
+def test_a_free_model_shows_no_wait(env: Env) -> None:
+    stream = ask(env.client, env.token(), "What were sales in Q1 2026?", mode="report")
+    assert stream.done["outcome"] == "published"
+    assert "model_wait" not in stream.raw
+    assert "model_busy" not in env.run(stream.run_id).stats
+
+
+# -- it stays busy -------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("mode", "ref", "question"),
+    [
+        ("general", FINANCE, "Why do river deltas grow?"),
+        ("documents", OTHER, "Who must approve a discount above 20%?"),
+    ],
+)
+def test_a_model_that_stays_busy_is_named_busy_not_unreachable(
+    env: Env, mode: str, ref: str, question: str
+) -> None:
+    env.gateway.refuse = lambda _p: BUSY
+    began = time.monotonic()
+    stream = ask(env.client, env.token(ref), question, mode=mode)
+    assert time.monotonic() - began < 5
+    assert stream.done["outcome"] == "failed"
+    (error,) = stream.of("error")
+    assert (error.data["code"], error.data["message"]) == ("model_busy", BUSY_TEXT)
+    assert "detail" not in error.data
+    assert "unavailable" not in stream.raw and "reached" not in stream.raw
+    assert stream.of("token") == []
+    row = env.run(stream.run_id)
+    assert (row.status, row.outcome_code) == ("failed", "model_busy")
+    assert (
+        row.stats["model_busy"]["rejected"] == len(env.gateway.refused) <= mc.BUSY_MAX_RETRIES + 1
+    )
+    assert row.stats["private_reason"] == "busy"
+
+
+@pytest.mark.parametrize(
+    ("reply", "detail", "requests"),
+    [
+        (httpx.Response(503, json={"error": {"code": "down"}}), "unavailable", 2),
+        (httpx.Response(401, json={"error": {"code": "unauthorized"}}), "auth_failed", 1),
+    ],
+)
+def test_an_outage_and_a_refused_token_are_reported_as_before(
+    env: Env, reply: httpx.Response, detail: str, requests: int
+) -> None:
+    env.gateway.refuse = lambda _p: reply
+    stream = ask(env.client, env.token(), "Why do river deltas grow?", mode="general")
+    (error,) = stream.of("error")
+    assert (error.data["code"], error.data["detail"]) == ("model_unavailable", detail)
+    assert len(env.gateway.refused) == requests
+    assert "model_wait" not in stream.raw
+
+
+def test_a_report_keeps_its_verified_table_when_only_the_summary_finds_no_slot(env: Env) -> None:
+    env.gateway.refuse = lambda p: BUSY if p == "report" else None
+    stream = ask(env.client, env.token(), "What were sales in Q1 2026?", mode="report")
+    assert stream.done["outcome"] == "published", stream.raw[-800:]
+    (table,) = [f for f in stream.of("token") if f.data["part"] == "table"]
+    assert table.data["table"]["rows"]
+    if env.gateway.refused:  # the fixed path has a model summary; the planner's has its own
+        assert stream.done["verification"]["narrative"] == "withheld_model_busy"
+
+
+def test_the_consultant_falls_back_to_its_rules_within_one_budget(env: Env) -> None:
+    calm = ask(env.client, env.token(EXEC), DISCOUNT, mode="consultant")
+    env.gateway.reset()
+    env.gateway.refuse = lambda _p: BUSY
+    began = time.monotonic()
+    stream = ask(env.client, env.token(EXEC), DISCOUNT, mode="consultant")
+    took = time.monotonic() - began
+    assert stream.done["outcome"] == calm.done["outcome"] == "published", stream.raw[-800:]
+    (token,) = stream.of("token")
+    assert token.data["brief"]["recommendation"]
+    stats = env.run(stream.run_id).stats
+    assert stats["model_busy"]["waited_seconds"] <= mc.BUSY_BUDGET_SECONDS + 0.2, stats
+    # After the first stage has used the budget, each later one asks once and moves on.
+    assert len(env.gateway.refused) <= mc.BUSY_MAX_RETRIES + 1 + 4, env.gateway.refused
+    assert took < 10
+
+
+def test_a_dashboard_question_is_planned_by_rules_or_says_busy(env: Env) -> None:
+    view = {"start": "2026-06-01", "end": "2026-06-30", "region": None, "currency": "USD"}
+    env.gateway.refuse = lambda _p: BUSY
+    token = env.token()
+    simple = ask(env.client, token, "What were net sales?", dashboard=view)
+    assert simple.done["outcome"] == "published", simple.raw[-800:]
+    harder = ask(env.client, token, "Which products drove the change?", dashboard=view)
+    if harder.done["outcome"] != "published":  # never "not from this view": it was not read
+        assert [f.data["code"] for f in harder.of("error")] == ["model_busy"], harder.raw[-800:]
+
+
+# -- while the question is read, before a run exists ----------------------------------------
+
+
+def test_an_arabic_question_that_finds_no_slot_saves_nothing_and_can_be_asked_again(
+    env: Env,
+) -> None:
+    token, before = env.token(), env.saved()
+    question, key = "ما إجمالي المبيعات في الربع الأول 2026؟", uuid.uuid4().hex
+    env.gateway.refuse = lambda _p: BUSY
+    stream = ask(env.client, token, question, client_request_id=key)
+    assert (stream.status_code, stream.run_id) == (200, None)
+    assert stream.events() == ["error", "done"]
+    assert stream.frames[0].data == {"code": "model_busy", "message": BUSY_TEXT}
+    assert stream.done["outcome"] == "failed"
+    assert env.saved() == before
+    assert set(env.gateway.refused) == {"translate"}
+
+    env.gateway.reset()
+    again = ask(env.client, token, question, client_request_id=key)
+    assert again.done["outcome"] == "published", again.raw[-800:]
+    runs, turns, chats = env.saved()
+    assert (runs, turns, chats) == (before[0] + 1, before[1] + 1, before[2] + 1)
+
+
+def test_a_translation_that_fails_for_another_reason_still_asks_to_rephrase(env: Env) -> None:
+    env.gateway.refuse = lambda _p: httpx.Response(503)
+    stream = ask(env.client, env.token(), "ما إجمالي المبيعات في الربع الأول 2026؟")
+    assert stream.done["abstention"]["code"] == "clarification_needed"
+
+
+def test_an_unread_question_that_the_rules_can_answer_is_answered(env: Env) -> None:
+    question = "Give me the revenue figure for Q1 2026 please"
+    env.gateway.refuse = lambda p: BUSY if p == "understand" else None
+    stream = ask(env.client, env.token(), question)
+    assert stream.done["outcome"] == "published", stream.raw[-800:]
+    assert set(env.gateway.refused) == {"understand"}
+
+
+def test_the_run_has_only_the_rest_of_the_budget(env: Env) -> None:
+    env.gateway.refuse = lambda _p: BUSY
+    began = time.monotonic()
+    ask(env.client, env.token(), "Give me the revenue figure for Q1 2026 please")
+    assert time.monotonic() - began < 5
+    in_run = [p for p in env.gateway.refused if p != "understand"]
+    assert env.gateway.refused.count("understand") >= 4
+    assert len(in_run) == len(set(in_run)), f"each stage asks once: {in_run}"
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "How about that?",  # too vague for the rules
+        "Why do river deltas grow?",  # no company words: it may still be about the company
+        "Total sales for June?",  # the rules find no year
+    ],
+)
+def test_an_unread_question_is_never_called_unclear_or_general(env: Env, question: str) -> None:
+    env.gateway.refuse = lambda p: BUSY if p == "understand" else None
+    stream = ask(env.client, env.token(), question)
+    assert [f.data["code"] for f in stream.of("error")] == ["model_busy"], stream.raw[-800:]
+    assert stream.done["outcome"] == "failed" and stream.done["abstention"] is None
+    assert stream.of("token") == []
+
+
+def test_an_unread_question_about_data_the_reader_may_not_see_is_still_refused(env: Env) -> None:
+    question = "Give me the revenue figure for Q1 2026 please"
+    env.gateway.refuse = lambda p: BUSY if p == "understand" else None
+    stream = ask(env.client, env.token("niletech/engineering-reader"), question)
+    assert stream.of("error") == [], stream.raw[-800:]
+    assert stream.done["abstention"]["code"] in ("no_accessible_data", "no_sources")
+
+
+def test_the_wait_before_a_run_is_visible_to_its_owner_only_and_stops_at_once(
+    long_waits: Env,
+) -> None:
+    env = long_waits
+    token, before, key = env.token(), env.saved(), uuid.uuid4().hex
+    others = [env.token(OTHER), env.token(OUTSIDER)]
+    path = f"/chat/requests/{key}"
+    assert env.request("GET", path, token).status_code == 404
+    env.gateway.refuse = lambda _p: BUSY
+    with ThreadPoolExecutor(1) as pool:
+        asked = pool.submit(
+            ask, env.client, token, "ما إجمالي المبيعات في الربع الأول 2026؟", client_request_id=key
+        )
+        wait_until(lambda: env.request("GET", path, token).json().get("state") == "waiting")
+        for other in others:
+            assert env.request("GET", path, other).status_code == 404
+            assert env.request("POST", f"{path}/cancel", other).status_code == 404
+        assert not asked.done()
+        began = time.monotonic()
+        reply = env.request("POST", f"{path}/cancel", token)
+        assert (reply.status_code, reply.json()) == (202, {"state": "cancelled"})
+        stream = asked.result(timeout=5)
+        assert time.monotonic() - began < 1.0
+    assert [f.data["code"] for f in stream.of("error")] == ["cancelled"]
+    assert stream.done["outcome"] == "cancelled" and stream.run_id is None
+    assert env.saved() == before
+    assert len(env.gateway.refused) == 1 and env.gateway.answered == []
+    assert env.request("GET", path, token).status_code == 404
+    assert env.client.get(f"/api/v1{path}").status_code == 401
+
+
+# -- while the run waits ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("by_key", [False, True], ids=["by run", "by request"])
+def test_cancelling_a_waiting_run_ends_the_wait_within_a_second(
+    long_waits: Env, by_key: bool
+) -> None:
+    env, key = long_waits, uuid.uuid4().hex
+    token = env.token()
+    env.gateway.refuse = lambda _p: BUSY
+    with ThreadPoolExecutor(1) as pool:
+        asked = pool.submit(
+            ask,
+            env.client,
+            token,
+            "Why do river deltas grow?",
+            mode="general",
+            client_request_id=key,
+        )
+        run_id = wait_until(
+            lambda: owner_exec(
+                env.db,
+                "SELECT r.id::text FROM report_runs r JOIN report_run_events e ON e.run_id = r.id"
+                " WHERE r.client_request_id = :k AND e.payload->>'step' = 'model_wait'",
+                {"k": key},
+            ).scalar_one_or_none()
+        )
+        path = f"/chat/requests/{key}/cancel" if by_key else f"/runs/{run_id}/cancel"
+        assert env.request("POST", path, token).status_code == 202
+        cancelled = datetime.now(UTC)
+        stream = asked.result(timeout=10)
+    assert wait_for_run(env.db, run_id) == "cancelled"
+    row = env.run(run_id)
+    assert (row.finished_at - cancelled).total_seconds() < 1.0
+    assert stream.done["outcome"] == "cancelled"
+    assert [f.data["code"] for f in stream.of("error")] == ["cancelled"]
+    assert stream.of("token") == []
+    assert len(env.gateway.refused) == 1
+
+
+def test_a_reader_without_access_is_refused_whatever_the_load(env: Env) -> None:
+    question = "What were sales in Q1 2026?"
+    denied = "niletech/engineering-reader"
+    calm = ask(env.client, env.token(denied), question, mode="report")
+    env.gateway.reset()
+    env.gateway.refuse = lambda _p: BUSY
+    loaded = ask(env.client, env.token(denied), question, mode="report")
+    assert calm.done["outcome"] == "abstained"
+    assert shown(loaded) == shown(calm)
+    assert env.gateway.refused == []

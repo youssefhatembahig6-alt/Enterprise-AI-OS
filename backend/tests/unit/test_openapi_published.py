@@ -36,6 +36,9 @@ def test_published_openapi_matches_app() -> None:
         "/api/v1/auth/renew",
         "/api/v1/me",
         "/api/v1/chat",
+        # A question that has no run yet: whether it waits for a busy model, and Stop
+        "/api/v1/chat/requests/{client_request_id}",
+        "/api/v1/chat/requests/{client_request_id}/cancel",
         # The sales dashboard (docs/contracts/dashboard.md)
         "/api/v1/dashboard/views",
         "/api/v1/dashboard/sales",

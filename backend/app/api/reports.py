@@ -29,6 +29,7 @@ from app.api.deps import CurrentContext
 from app.api.errors import ApiError, temporarily_unavailable, unauthenticated
 from app.chat.arabic import CLARIFY, to_arabic, with_arabic
 from app.chat.history import ChatHistory, ConversationNotFound
+from app.chat.pending import PendingRequests
 from app.chat.routing import ChatRoute, clarifying_question, is_settled, route_chat
 from app.chat.translation import (
     UNREADABLE_MESSAGE,
@@ -44,13 +45,21 @@ from app.reporting.access import authorize_dataset
 from app.reporting.asked import read_fixed
 from app.reporting.contracts import (
     ABSTENTION_MESSAGES,
+    ERROR_MESSAGES,
     AbstentionCode,
+    ErrorCode,
     EventType,
+    Outcome,
     RunStatus,
     Step,
 )
 from app.reporting.dashboard_question import ViewLimit, scoped_question
-from app.reporting.model_client import ModelClient
+from app.reporting.model_client import (
+    CancelToken,
+    GatewayBusy,
+    InferenceCancelled,
+    ModelClient,
+)
 from app.reporting.requirements import classify_order, is_order_identity_question
 from app.reporting.router import _TOPIC, _YEAR_ONLY, extract_periods, unsupported_reason
 from app.reporting.service import (
@@ -62,7 +71,13 @@ from app.reporting.service import (
 )
 from app.reporting.workflow import SUPPORTED_REPORT
 from app.schemas.auth import ErrorResponse
-from app.schemas.reports import ChatRequest, EvidenceOut, RunFigureOut, RunOut
+from app.schemas.reports import (
+    ChatRequest,
+    ChatRequestState,
+    EvidenceOut,
+    RunFigureOut,
+    RunOut,
+)
 from app.security.context import AccessContext
 from app.tenancy.config import RUN_KIND_PACK, CapabilityDisabled, load_settings
 
@@ -168,6 +183,14 @@ def get_model(request: Request) -> ModelClient:
 Model = Annotated[ModelClient, Depends(get_model)]
 
 
+def get_pending(request: Request) -> PendingRequests:
+    pending: PendingRequests = request.app.state.pending_chats
+    return pending
+
+
+Pending = Annotated[PendingRequests, Depends(get_pending)]
+
+
 @dataclass(frozen=True, slots=True)
 class _Read:
     """The question in English (None: the model could not translate it) and its meaning."""
@@ -175,6 +198,7 @@ class _Read:
     english: str | None
     reading: Reading | None = None
     rest: tuple[str, ...] = ()  # the other questions of the same message, in order
+    busy: bool = False  # not translated because the model was busy, whatever the wording
 
 
 def _read(
@@ -183,14 +207,14 @@ def _read(
     arabic: bool,
     earlier: Sequence[str] = (),
     quote: str | None = None,
+    cancel: CancelToken | None = None,
 ) -> _Read:
     english = question
     if arabic:
         try:
-            english = to_english(model, question)
+            english = to_english(model, question, cancel)
         except TranslationFailed as exc:
-            logger.warning("question_translation_failed", extra={"reason": exc.code})
-            return _Read(None)
+            return _untranslated(exc)
     order = classify_order(english)
     if order.kind == "mixed":
         if not order.parts or quote or earlier:
@@ -200,28 +224,33 @@ def _read(
     else:
         if is_settled(english) and not quote:
             return _Read(english)
-        reading = read_question(model, english, earlier, quoted=quote)
+        reading = read_question(model, english, earlier, cancel, quoted=quote)
         if reading is None or not reading.parts or order.kind == "record":
             return _Read(english, reading)
         first, *rest = reading.parts
     if arabic:
         # The client asks the other parts next, so they go back in Arabic: answered in English
         # otherwise. Checked like every Arabic answer; when that fails the message stays whole.
-        back = to_arabic(model, rest)
+        back = to_arabic(model, rest, cancel)
         if back is None:
             return _Read(english, reading)
         rest = back
-    return _Read(first, None if is_settled(first) else read_question(model, first), tuple(rest))
+    meaning = None if is_settled(first) else read_question(model, first, cancel=cancel)
+    return _Read(first, meaning, tuple(rest))
 
 
-def _read_documents(model: ModelClient, question: str) -> _Read:
+def _read_documents(model: ModelClient, question: str, cancel: CancelToken | None = None) -> _Read:
     """Translate an explicit document request without changing its source scope."""
 
     try:
-        return _Read(to_english(model, question))
+        return _Read(to_english(model, question, cancel))
     except TranslationFailed as exc:
-        logger.warning("question_translation_failed", extra={"reason": exc.code})
-        return _Read(None)
+        return _untranslated(exc)
+
+
+def _untranslated(exc: TranslationFailed) -> _Read:
+    logger.warning("question_translation_failed", extra={"reason": exc.code})
+    return _Read(None, busy=exc.code == GatewayBusy.code)
 
 
 # Only record-shaped requests are ambiguous between sales SQL and documents.
@@ -388,13 +417,75 @@ def _clarify_response(
     )
 
 
+def _unstarted_response(code: ErrorCode) -> StreamingResponse:
+    """The question ended before it had a run: cancelled, or the busy model could not read it
+    in time and nothing else can. The two events are those of a run that ended this way.
+    Nothing is saved, so asking again leaves no second copy in the chat."""
+
+    outcome = Outcome.CANCELLED if code is ErrorCode.CANCELLED else Outcome.FAILED
+    done = {
+        "message_id": None,
+        "outcome": outcome.value,
+        "verification": None,
+        "abstention": None,
+        "inference": None,
+    }
+    error = {"code": code.value, "message": ERROR_MESSAGES[code]}
+    frames = [
+        sse_frame(1, EventType.ERROR.value, error),
+        sse_frame(2, EventType.DONE.value, done),
+    ]
+    return StreamingResponse(
+        iter(frames),
+        media_type="text/event-stream",
+        headers=SSE_HEADERS,
+    )
+
+
+@router.get(
+    "/chat/requests/{client_request_id}",
+    response_model=ChatRequestState,
+    responses={401: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
+)
+def chat_request_state(
+    client_request_id: str, ctx: CurrentContext, pending: Pending
+) -> ChatRequestState:
+    """Whether the caller's own question is being read, or waits for a busy model, before its
+    run exists. 404 once the run exists or the request ended."""
+
+    state = pending.state(ctx, client_request_id)
+    if state is None:
+        raise _not_found()
+    return ChatRequestState(state=state)
+
+
+@router.post(
+    "/chat/requests/{client_request_id}/cancel",
+    status_code=status.HTTP_202_ACCEPTED,
+    responses={401: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
+)
+def cancel_chat_request(
+    client_request_id: str, ctx: CurrentContext, service: Service, pending: Pending
+) -> ChatRequestState:
+    """Stops the caller's own question by its ``client_request_id``: while it is being read,
+    which ends any wait for the model at once, or else the run it already became."""
+
+    if not pending.cancel(ctx, client_request_id):
+        try:
+            service.cancel_request(ctx, client_request_id)
+        except RunNotFound as exc:
+            raise _not_found() from exc
+    return ChatRequestState(state="cancelled")
+
+
 @router.post("/chat", response_class=StreamingResponse, responses=_SSE_DOC)
-def chat(  # noqa: PLR0915 - one request: route, consultant or document scope
+def chat(
     body: ChatRequest,
     ctx: CurrentContext,
     service: Service,
     history: History,
     model: Model,
+    pending: Pending,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
 ) -> StreamingResponse:
     """Route the question, create the handler's run and stream its events. Only status
@@ -408,10 +499,37 @@ def chat(  # noqa: PLR0915 - one request: route, consultant or document scope
     conversation, and fixed rules check the reading and choose the handler; a General reply
     still gets the original question. When one message asks several things, this run answers
     the first and ``X-Next-Questions`` (percent-encoded JSON) names the others, which the
-    client asks next as questions of their own."""
+    client asks next as questions of their own.
+
+    Until the run exists, ``/chat/requests/{client_request_id}`` says whether the question
+    waits for a busy model, and its ``/cancel`` stops it. A question that is stopped by then,
+    or that needs the reading a busy model could not give, gets an ``error`` and a ``done``
+    event, no run and no saved turn."""
 
     _require_available(service)
     token = _token(credentials)
+    key = body.client_request_id or secrets.token_urlsafe(16)
+    with pending.reading(ctx, key) as cancel:
+        try:
+            response = _chat(body, ctx, service, history, model, token, key, cancel)
+        except InferenceCancelled:
+            return _unstarted_response(ErrorCode.CANCELLED)
+    run_id = response.headers.get("X-Run-ID")
+    if cancel.cancelled and run_id is not None:  # stopped while the run was being created
+        service.cancel(ctx, UUID(run_id))
+    return response
+
+
+def _chat(  # noqa: PLR0915 - one request: route, consultant or document scope
+    body: ChatRequest,
+    ctx: AccessContext,
+    service: ReportService,
+    history: ChatHistory,
+    model: ModelClient,
+    token: str,
+    key: str,
+    cancel: CancelToken,
+) -> StreamingResponse:
     question = body.question.strip()
     quote = " ".join((body.quote or "").split()) or None
     if quote is not None and not history.quote_usable(ctx, quote):
@@ -427,22 +545,25 @@ def chat(  # noqa: PLR0915 - one request: route, consultant or document scope
             earlier = history.earlier_questions(ctx, body.conversation_id)
         except ConversationNotFound as exc:
             raise _not_found() from exc
-    key = body.client_request_id or secrets.token_urlsafe(16)
     arabic = needs_translation(question)
     read = _Read(question)
     # Before the transaction below, which must not stay open during a model call.
     view = ViewLimit.of(body.dashboard) if body.dashboard is not None else None
     if view is not None:
         if arabic and not service.has_run(ctx, key):
-            read = _read_documents(model, question)
+            read = _read_documents(model, question, cancel)
     elif body.mode == "auto" and body.sources == "company" and not service.has_run(ctx, key):
-        read = _read(model, question, arabic, earlier, quote)
+        read = _read(model, question, arabic, earlier, quote, cancel)
     elif (
         (body.sources == "drive" or body.mode in ("documents", "consultant"))
         and arabic
         and not service.has_run(ctx, key)
     ):
-        read = _read_documents(model, question)
+        read = _read_documents(model, question, cancel)
+    # Stopped or given up while it was read: nothing is created or saved.
+    cancel.raise_if_cancelled()
+    if read.busy:
+        return _unstarted_response(ErrorCode.MODEL_BUSY)
     try:
         with service.submission(ctx, key) as submission:
             conn = submission.conn
@@ -451,7 +572,7 @@ def chat(  # noqa: PLR0915 - one request: route, consultant or document scope
                 enabled = load_settings(conn).enabled_packs
                 route_reason: str | None = None
                 kind: str
-                asked = question
+                asked, unread = question, False
                 if view is not None:
                     # Always the sales report, held to the view by the report workflow.
                     if read.english is None:
@@ -502,6 +623,14 @@ def chat(  # noqa: PLR0915 - one request: route, consultant or document scope
                         service.planner,
                         lambda: _sales_allowed(conn, ctx),
                     )
+                    unread = cancel.gave_up and read.reading is None
+                    unplaced = route.reason == "no_company_terms" or (
+                        route.route == "clarify" and message.endswith(clarifying_question(enabled))
+                    )
+                    if unread and unplaced:
+                        # The rules cannot place it and the busy model has not read it: it
+                        # may be a clear question about the company.
+                        return _unstarted_response(ErrorCode.MODEL_BUSY)
                     if route.route == "clarify":
                         conversation = history.record_clarification(
                             conn, ctx, body.conversation_id, question, message, quote
@@ -519,6 +648,10 @@ def chat(  # noqa: PLR0915 - one request: route, consultant or document scope
                     "drive" if body.sources == "drive" else "company",
                     view.record() if view is not None else None,
                 )
+                if created and (cancel.busy_spent or unread):
+                    # The run has only what is left of this question's waiting budget.
+                    stats = {"busy_spent": round(cancel.busy_spent, 1), "unread_busy": unread}
+                    store.update_run(conn, run.id, stats=stats)
                 if created and kind == "consultant":
                     consultant_store.save(
                         conn,
@@ -794,6 +927,7 @@ _DIAGNOSTIC_KEYS = (
     "checker_scores",
     "rejections",
     "model_errors",
+    "model_busy",
 )
 
 

@@ -10,7 +10,8 @@ Route composition (docs/contracts/model-gateway.md):
 Every call sends ``Authorization: Bearer <MODEL_GATEWAY_TOKEN>`` (server-side only),
 uses a connect timeout, a per-chunk read timeout and a whole-call deadline, and can be
 cancelled through a ``CancelToken``. A cancelled chat closes the HTTP stream, which
-makes vLLM abort the request (measured in M1). Failures are typed.
+makes vLLM abort the request (measured in M1). Failures are typed. A chat refused because
+every slot is in use (429) is asked again within one bounded budget (``GatewayBusy``).
 
 ``FakeModelClient`` is an explicit deterministic double. Its ``mode`` is ``"fake"``;
 the workflow stores that on the run and every event, and the UI labels it.
@@ -21,13 +22,17 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import math
+import random
 import re
 import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any, Literal, Protocol
 
 import httpx
@@ -50,7 +55,19 @@ Purpose = Literal[
     "consult_review",
 ]
 
+logger = logging.getLogger("eaios.model")
+
 RETRY_PAUSE_SECONDS = 0.5
+
+# A busy gateway (429: every chat slot is in use) refused the request before running anything,
+# so it is asked again: after about 1, 2, 4 and 8 s, then every 8 s, for at most
+# BUSY_BUDGET_SECONDS without the model taking a request. A question that needs several calls
+# shares that budget (``CancelToken``). Every wait differs by up to a quarter, so questions
+# refused together do not all come back together.
+BUSY_PAUSES = (1.0, 2.0, 4.0, 8.0)
+BUSY_JITTER = 0.25
+BUSY_BUDGET_SECONDS = 30.0
+BUSY_MAX_RETRIES = 8  # what the budget allows with the shortest waits
 
 
 class ModelError(Exception):
@@ -67,6 +84,18 @@ class GatewayNotConfigured(ModelError):
 
 class GatewayUnavailable(ModelError):
     code = "unavailable"
+
+
+class GatewayBusy(ModelError):
+    """The gateway answered 429: it is up, but every chat slot is in use. It ran nothing.
+    Deliberately not a ``GatewayUnavailable``: callers that repeat a dropped call must not
+    repeat, and multiply, the waiting that ``chat`` has already done."""
+
+    code = "busy"
+
+    def __init__(self, detail: str = "", retry_after: float | None = None) -> None:
+        super().__init__(detail)
+        self.retry_after = retry_after  # seconds the gateway asked for, if it did
 
 
 class GatewayTimeout(ModelError):
@@ -105,8 +134,22 @@ class SpeechNotServed(ModelError):
 
 
 class CancelToken:
-    def __init__(self) -> None:
+    """A question's hold on its model calls. It cancels them, and it carries what they share
+    while the model is busy: the waiting budget, the counts and whom to tell.
+
+    ``on_busy`` gets True when a call starts to wait for a free slot and False when the
+    gateway takes the request. ``busy_spent`` is waiting done before this token existed."""
+
+    def __init__(
+        self, on_busy: Callable[[bool], None] | None = None, busy_spent: float = 0.0
+    ) -> None:
         self._event = threading.Event()
+        self._on_busy = on_busy
+        self.waiting = False
+        self.gave_up = False  # the last call ended busy
+        self.busy_spent = busy_spent  # seconds, since the model last took a request
+        self.busy_seconds = 0.0  # in all
+        self.busy_rejected = 0  # requests refused with 429
 
     def cancel(self) -> None:
         self._event.set()
@@ -118,6 +161,31 @@ class CancelToken:
     def raise_if_cancelled(self) -> None:
         if self._event.is_set():
             raise InferenceCancelled
+
+    def wait(self, seconds: float) -> bool:
+        """Waits, or returns True as soon as the question is cancelled."""
+
+        return self._event.wait(seconds)
+
+    def busy_for(self, seconds: float) -> None:
+        self.busy_spent += seconds
+        self.busy_seconds += seconds
+
+    def start_waiting(self) -> None:
+        if not self.waiting:
+            self.waiting = True
+            if self._on_busy is not None:
+                self._on_busy(True)
+
+    def accepted(self) -> None:
+        """The gateway took a request: the next busy period starts a budget of its own."""
+
+        self.busy_spent = 0.0
+        self.gave_up = False
+        if self.waiting:
+            self.waiting = False
+            if self._on_busy is not None:
+                self._on_busy(False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -261,6 +329,23 @@ def _error_code(response: httpx.Response) -> str | None:
     return code if isinstance(code, str) and re.fullmatch(r"[a-z_]{1,40}", code) else None
 
 
+def _retry_after(response: httpx.Response) -> float | None:
+    """The seconds a ``Retry-After`` header asks for (a number or an HTTP date), or None
+    without a usable one. The gateway does not have to send it."""
+
+    value = response.headers.get("Retry-After", "").strip()
+    if re.fullmatch(r"[0-9]{1,100}", value):
+        return float(value)
+    try:
+        until = parsedate_to_datetime(value)
+    except (ValueError, TypeError):
+        return None
+    if until.tzinfo is None:
+        return None
+    seconds: float = (until - datetime.now(UTC)).total_seconds()
+    return max(0.0, seconds)
+
+
 # A connection that could not be opened is tried again, each time with a fresh DNS lookup.
 # Nothing was sent, so this is safe for every call, chat included. Seen on the laptop stack:
 # Docker's resolver sometimes answers the tunnel's name with IPv6 addresses only, which a
@@ -348,7 +433,9 @@ class GatewayModelClient:
             raise GatewayProtocolError(f"redirect refused ({response.status_code})")
         if response.status_code in (401, 403):
             raise GatewayAuthError(str(response.status_code))
-        if response.status_code >= 500 or response.status_code in (404, 429):
+        if response.status_code == 429:
+            raise GatewayBusy("429", _retry_after(response))
+        if response.status_code >= 500 or response.status_code == 404:
             raise GatewayUnavailable(str(response.status_code))
         if response.status_code >= 400:
             code = _error_code(response)
@@ -445,26 +532,75 @@ class GatewayModelClient:
         cancel: CancelToken | None = None,
         json_schema: dict[str, Any] | None = None,
     ) -> ChatResult:
-        """One chat completion, tried once more after a brief tunnel failure (a dropped
-        connection, a 502/503/504/429 from the tunnel, an engine error event). The reply is
-        collected whole before anyone sees it, so a retry never shows half an answer twice;
-        it is skipped once half the deadline has gone."""
+        """One chat completion. A busy gateway is asked again within the busy budget. A brief
+        tunnel failure (a dropped connection, a 502/503/504, an engine error event) is tried
+        once more, unless half the deadline has gone. The reply is collected whole before
+        anyone sees it, so neither shows half an answer twice, and an answer that has been
+        given is never asked for again."""
 
+        question = cancel or CancelToken()
         started = time.monotonic()
-        for last in (False, True):
-            try:
-                return self._chat_once(
-                    messages,
-                    purpose=purpose,
-                    max_tokens=max_tokens,
-                    cancel=cancel,
-                    json_schema=json_schema,
-                )
-            except GatewayUnavailable:
-                if last or time.monotonic() - started > self._deadline / 2:
-                    raise
-            time.sleep(RETRY_PAUSE_SECONDS)
-        raise AssertionError("unreachable")
+        refused = 0
+        lost = 0.0  # seconds of this call that went to a busy gateway
+        tried_again = False
+        try:
+            while True:
+                asked = time.monotonic()
+                try:
+                    return self._chat_once(
+                        messages,
+                        purpose=purpose,
+                        max_tokens=max_tokens,
+                        cancel=question,
+                        json_schema=json_schema,
+                        deadline=self._deadline - lost,
+                    )
+                except GatewayBusy as exc:
+                    refused += 1
+                    question.busy_rejected += 1
+                    question.busy_for(time.monotonic() - asked)
+                    pause = self._busy_pause(
+                        exc.retry_after,
+                        refused,
+                        BUSY_BUDGET_SECONDS - question.busy_spent,
+                        self._deadline - (time.monotonic() - started),
+                    )
+                    logger.info(
+                        "model_busy",
+                        extra={"purpose": purpose, "refused": refused, "retry_in": pause},
+                    )
+                    if pause is None:
+                        question.gave_up = True
+                        raise
+                    question.start_waiting()
+                    began = time.monotonic()
+                    cancelled = question.wait(pause)
+                    question.busy_for(time.monotonic() - began)
+                    if cancelled:
+                        raise InferenceCancelled(f"{purpose} waiting for a slot") from exc
+                    lost += time.monotonic() - asked
+                except GatewayUnavailable:
+                    if tried_again or time.monotonic() - started > self._deadline / 2:
+                        raise
+                    tried_again = True
+                    time.sleep(RETRY_PAUSE_SECONDS)
+        finally:
+            question.waiting = False
+
+    @staticmethod
+    def _busy_pause(
+        retry_after: float | None, refused: int, budget: float, deadline: float
+    ) -> float | None:
+        """How long to wait before asking a busy gateway again, or None to give up: never
+        sooner than it asked for, never beyond the budget or the call's own deadline."""
+
+        asked = retry_after or 0.0
+        if refused > BUSY_MAX_RETRIES or budget <= 0 or asked > budget:
+            return None
+        usual = BUSY_PAUSES[min(refused, len(BUSY_PAUSES)) - 1]
+        usual *= random.uniform(1 - BUSY_JITTER, 1 + BUSY_JITTER)  # noqa: S311 - not a secret
+        pause = min(max(asked, usual), budget)
+        return pause if pause < deadline else None
 
     def _chat_once(
         self,
@@ -472,8 +608,9 @@ class GatewayModelClient:
         *,
         purpose: Purpose,
         max_tokens: int,
-        cancel: CancelToken | None = None,
-        json_schema: dict[str, Any] | None = None,
+        cancel: CancelToken,
+        json_schema: dict[str, Any] | None,
+        deadline: float,
     ) -> ChatResult:
         body = {
             "model": self._s.model_chat_name,
@@ -497,17 +634,17 @@ class GatewayModelClient:
         parts: list[str] = []
         finish: str | None = None
         tokens: int | None = None
-        if cancel:
-            cancel.raise_if_cancelled()
+        cancel.raise_if_cancelled()
         with (
             self._errors(),
             self._client.stream("POST", self.url(self._s.model_chat_path), json=body) as response,
         ):
             self._raise_for_status(response)
+            cancel.accepted()
             for line in response.iter_lines():
-                if cancel and cancel.cancelled:
+                if cancel.cancelled:
                     raise InferenceCancelled(f"{purpose} stream closed")
-                if time.monotonic() - started > self._deadline:
+                if time.monotonic() - started > deadline:
                     raise GatewayTimeout(f"{purpose} deadline")
                 if not line.startswith("data:"):
                     continue
