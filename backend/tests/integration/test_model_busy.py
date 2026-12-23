@@ -1,9 +1,10 @@
 """Questions asked while every chat slot of the model gateway is in use (BUG-007).
 
 The app runs on real PostgreSQL and Qdrant with the real ``GatewayModelClient``. Only the
-gateway is scripted (``httpx.MockTransport``): it refuses chats with 429 when a test says so
-and otherwise answers with the deterministic double's text, so the figures come from the
-database and the rules. The waits are shortened, except where a test cancels one.
+gateway is scripted (``httpx.MockTransport``): it refuses chats with 429 when a test says so,
+or when more of them arrive at once than it has slots, and otherwise answers with the
+deterministic double's text, so the figures come from the database and the rules. No test
+calls a model. The waits are shortened, except where a test cancels one.
 """
 
 from __future__ import annotations
@@ -44,6 +45,7 @@ from tests.integration.test_consultant import DISCOUNT, DOCS, EXEC, upload
 
 FINANCE = "niletech/finance-reader"
 OTHER = "niletech/sales-reader"
+HR = "niletech/hr-reader"
 OUTSIDER = "isolation-test/finance-reader"
 BUSY = httpx.Response(429, json={"error": {"code": "busy"}})
 BUSY_TEXT = "The AI model is busy with other questions. Please try again in a minute."
@@ -52,7 +54,27 @@ ARABIC = {
     "اعرض أهم العملاء.": "Show the top customers.",
     "ما سياسة العمل عن بعد؟": "What is the remote work policy?",
     "ما إجمالي المبيعات في الربع الأول 2026؟": "What were total sales in Q1 2026?",
+    "ما هو الحد الأقصى لتكلفة الجهاز للموظف الجديد؟": (
+        "What is the maximum device cost for a new employee?"
+    ),
 }
+EQUIPMENT = b"""# New employee equipment guide (synthetic)
+
+The maximum device cost for a new employee is USD 1,350. Finance approves any higher cost.
+"""
+TERMS = b"""# Test vendor terms (synthetic)
+
+The payment term for the Silver tier is 35 days. The payment term for the Gold tier is 45 days.
+"""
+LEAVE = b"""# Annual leave rules (synthetic)
+
+Employees in Egypt get 23 annual leave days per year. The line manager approves each request.
+"""
+MORE_DOCS = [
+    ("equipment.md", "New Employee Equipment Guide", "finance", "internal", EQUIPMENT),
+    ("vendor-terms.md", "Test Vendor Terms", "finance", "internal", TERMS),
+    ("annual-leave.md", "Annual Leave Rules", "hr", "internal", LEAVE),
+]
 
 
 class _Client(GatewayModelClient):
@@ -67,7 +89,9 @@ class _Client(GatewayModelClient):
 
 
 class Gateway:
-    """``refuse`` decides on every chat request: a response to send instead of an answer."""
+    """``refuse`` decides on every chat request: a response to send instead of an answer (or
+    an error to raise). With ``slots``, an answer holds one of them for ``hold`` seconds, and
+    a request that finds none is refused, as the real gateway does."""
 
     def __init__(self, settings: Settings) -> None:
         self._s = settings
@@ -79,6 +103,9 @@ class Gateway:
         self.refuse: Callable[[str], httpx.Response | None] = lambda _purpose: None
         self.answered: list[str] = []
         self.refused: list[str] = []
+        self.slots: int | None = None
+        self.hold = 0.0
+        self.running = self.most = 0
 
     def busy_first(self, times: int, purpose: str | None = None) -> None:
         left = [times]
@@ -112,12 +139,22 @@ class Gateway:
         purpose = _Client.now.purpose
         with self._lock:
             refused = self.refuse(purpose)
+            if refused is None and self.slots is not None and self.running >= self.slots:
+                refused = BUSY
             (self.answered if refused is None else self.refused).append(purpose)
+            if refused is None:
+                self.running += 1
+                self.most = max(self.most, self.running)
         if refused is not None:
             return httpx.Response(
                 refused.status_code, content=refused.content, headers=refused.headers
             )
-        return httpx.Response(200, content=_sse(_reply(purpose, body["messages"])))
+        try:
+            time.sleep(self.hold)
+            return httpx.Response(200, content=_sse(_reply(purpose, body["messages"])))
+        finally:
+            with self._lock:
+                self.running -= 1
 
 
 def _reply(purpose: str, messages: list[dict[str, str]]) -> str:
@@ -192,12 +229,17 @@ def _env(
             MODEL_MODE="gateway",
             LLM_BASE_URL="https://gpu-gateway.example.test",
             MODEL_GATEWAY_TOKEN="service-token-for-tests-only",
+            DATABASE_POOL_SIZE=20,
+            REPORT_POOL_SIZE=8,
+            REPORT_PLANNER="true",  # as deployed
         )
         gateway = Gateway(settings)
         with TestClient(create_app(settings, model=gateway.client)) as client:
             for _key, name, title, department, classification in DOCS:
                 document = upload(client, db, name, title, department, classification)
                 wait_status(db, document, {"ready"})
+            for more in MORE_DOCS:
+                wait_status(db, upload(client, db, *more), {"ready"})
             packs = owner_exec(
                 db,
                 "SELECT enabled_packs FROM tenant_settings WHERE tenant_id = :t",
@@ -293,6 +335,154 @@ def test_a_question_under_load_gets_the_answer_it_gets_without(
     assert kept[0] - before[0] == (1 if loaded.run_id else 0), "at most one run"
     if generations:
         assert env.gateway.refused
+
+
+# The questions the audit asked (FIN-01 and 05, SAL-01, CON-01 and 03, DOC-02 and 06, CA-1,
+# CB-1, TRP-14) with their roles, on this file's own documents and amounts.
+AUDITED: list[tuple[str, str, dict[str, Any]]] = [
+    (FINANCE, "What is our total revenue?", {}),
+    (FINANCE, "Which customers generate the most revenue?", {}),
+    (FINANCE, "Who are our top 5 customers in the first half of 2026?", {}),
+    (
+        FINANCE,
+        "Based on our sales, which three customers should management focus on first, and why?",
+        {"mode": "consultant"},
+    ),
+    (FINANCE, "What is the total outstanding amount in Odoo right now?", {"mode": "consultant"}),
+    (FINANCE, "What is the payment term for the Silver tier in the test vendor terms?", {}),
+    (FINANCE, "ما هو الحد الأقصى لتكلفة الجهاز للموظف الجديد؟", {}),
+    (FINANCE, "What is our total revenue in Q2 2026?", {}),
+    (HR, "How many annual leave days do employees get in Egypt?", {}),
+    (FINANCE, "What can you help me with?", {}),
+]
+
+
+@pytest.fixture
+def many(env: Env, monkeypatch: pytest.MonkeyPatch) -> Iterator[Env]:
+    """Ten runs at the same time: only the model's slots are scarce, not the workers."""
+
+    dispatcher = env.client.app.state.reports._dispatcher  # type: ignore[attr-defined]
+    with ThreadPoolExecutor(10) as pool:
+        monkeypatch.setattr(dispatcher, "_pool", pool)
+        yield env
+
+
+@pytest.fixture
+def four_slots(many: Env, monkeypatch: pytest.MonkeyPatch) -> Env:
+    """Four slots of 0.5 s per answer, and a tenth of the real waits and budget."""
+
+    monkeypatch.setattr(mc, "BUSY_PAUSES", (0.1, 0.2, 0.4, 0.8))
+    monkeypatch.setattr(mc, "BUSY_BUDGET_SECONDS", 3.0)
+    monkeypatch.setattr(mc, "RETRY_PAUSE_SECONDS", mc.RETRY_PAUSE_SECONDS / 10)
+    many.gateway.slots = 4
+    return many
+
+
+@pytest.mark.parametrize(
+    "questions", [AUDITED, [(r, q, {}) for r, q in VARIANTS]], ids=["audited", "variants"]
+)
+def test_ten_people_asking_at_once_all_get_the_answers_of_a_quiet_hour(
+    four_slots: Env, questions: list[tuple[str, str, dict[str, Any]]]
+) -> None:
+    env = four_slots
+    tokens = {ref: env.token(ref) for ref, _, _ in questions}
+
+    def one(item: tuple[str, str, dict[str, Any]]) -> Stream:
+        ref, question, body = item
+        return ask(env.client, tokens[ref], question, **body)
+
+    calm = [one(item) for item in questions]
+    generations = sorted(env.gateway.answered)
+    assert env.gateway.refused == [], "one question at a time never waits"
+    env.gateway.answered, env.gateway.hold = [], 0.5
+    before = env.saved()
+    with ThreadPoolExecutor(len(questions)) as pool:
+        loaded = list(pool.map(one, questions))
+
+    for (_, question, _), quiet, busy in zip(questions, calm, loaded, strict=True):
+        assert shown(busy) == shown(quiet), question
+        assert len(busy.of("done")) == 1
+    raw = "".join(s.raw for s in loaded)
+    assert "model_unavailable" not in raw and "model_busy" not in raw
+    assert env.gateway.most == 4, "never more than four answers at once"
+    assert env.gateway.refused, "some had to wait"
+    assert sorted(env.gateway.answered) == generations, "no extra and no missing generation"
+    assert env.saved()[1] == before[1] + len(questions), "one turn per question"
+    rejected = [
+        env.run(s.run_id).stats.get("model_busy", {}).get("rejected", 0) for s in loaded if s.run_id
+    ]
+    assert sum(rejected) <= len(env.gateway.refused)
+
+
+def test_one_person_stopping_under_load_disturbs_nobody_else(
+    many: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = many
+    question = "Why do river deltas grow?"
+    calm = ask(env.client, env.token(), question, mode="general")
+    env.gateway.reset()
+    monkeypatch.setattr(mc, "BUSY_PAUSES", (0.3,))
+    monkeypatch.setattr(mc, "BUSY_BUDGET_SECONDS", 30.0)
+    monkeypatch.setattr(mc, "BUSY_MAX_RETRIES", 100)
+    env.gateway.slots, env.gateway.running = 4, 4  # four other answers are being written
+    keys, tokens = [uuid.uuid4().hex for _ in range(3)], [env.token() for _ in range(3)]
+    waits = (
+        "SELECT count(DISTINCT r.id) FROM report_runs r JOIN report_run_events e ON e.run_id = r.id"
+        " WHERE r.client_request_id = ANY(:k) AND e.payload->>'step' = 'model_wait'"
+    )
+    with ThreadPoolExecutor(3) as pool:
+        asked = [
+            pool.submit(ask, env.client, t, question, mode="general", client_request_id=k)
+            for t, k in zip(tokens, keys, strict=True)
+        ]
+        wait_until(lambda: owner_exec(env.db, waits, {"k": keys}).scalar_one() == 3)
+        path = f"/chat/requests/{keys[0]}/cancel"
+        assert env.request("POST", path, tokens[0]).status_code == 202
+        cancelled = datetime.now(UTC)
+        stopped = asked[0].result(timeout=10)
+        assert not asked[1].done() and not asked[2].done()
+        env.gateway.running = 0  # the four answers end
+        others = [a.result(timeout=10) for a in asked[1:]]
+    assert stopped.done["outcome"] == "cancelled" and stopped.of("token") == []
+    assert (env.run(stopped.run_id).finished_at - cancelled).total_seconds() < 1.0
+    assert [shown(o) for o in others] == [shown(calm)] * 2
+    assert len(env.gateway.answered) == 2, "nothing was generated for the stopped question"
+
+
+@pytest.mark.parametrize("after", ["60", "3600"])
+def test_a_retry_time_beyond_the_budget_is_reported_at_once(env: Env, after: str) -> None:
+    env.gateway.refuse = lambda _p: httpx.Response(429, headers={"Retry-After": after})
+    stream = ask(env.client, env.token(), "Why do river deltas grow?", mode="general")
+    assert [f.data["code"] for f in stream.of("error")] == ["model_busy"]
+    assert len(env.gateway.refused) == 1, "asked once, not waited for"
+    assert "model_wait" not in stream.raw
+
+
+def test_a_retry_time_within_the_budget_is_kept(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(mc, "BUSY_BUDGET_SECONDS", 5.0)
+    replies = iter([httpx.Response(429, headers={"Retry-After": "1"})])
+    env.gateway.refuse = lambda _p: next(replies, None)
+    stream = ask(env.client, env.token(), "Why do river deltas grow?", mode="general")
+    assert stream.done["outcome"] == "published", stream.raw[-800:]
+    waited = env.run(stream.run_id).stats["model_busy"]
+    assert waited["rejected"] == 1 and 1.0 <= waited["waited_seconds"] < 3.0
+
+
+def test_a_timeout_after_a_wait_is_a_timeout_and_is_not_repeated(env: Env) -> None:
+    turns = iter([BUSY])
+
+    def refuse(_purpose: str) -> httpx.Response:
+        if reply := next(turns, None):
+            return reply
+        env.gateway.refused.append("timeout")
+        raise httpx.ReadTimeout("no answer")
+
+    env.gateway.refuse = refuse
+    stream = ask(env.client, env.token(), "Why do river deltas grow?", mode="general")
+    (error,) = stream.of("error")
+    assert (error.data["code"], error.data["detail"]) == ("model_unavailable", "timeout")
+    assert env.gateway.refused == ["general", "timeout"]
+    assert env.run(stream.run_id).stats["model_busy"]["rejected"] == 1
 
 
 def test_the_wait_is_shown_and_counted_and_the_answer_is_published_once(env: Env) -> None:
