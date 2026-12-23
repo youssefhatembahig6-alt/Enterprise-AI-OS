@@ -58,7 +58,7 @@ _KINDS: dict[str, frozenset[str]] = {
     name: frozenset(k for w in listed.split() for k in _keys(w))
     for name, listed in {
         "money": "cost costs price priced amount value worth paid pay fee charge spend spent"
-        " expense تكلفه تكاليف سعر ثمن قيمه مبلغ كلف",
+        " expense how-much تكلفه تكاليف سعر ثمن قيمه مبلغ كلف كلفت",
         "buy": "purchase purchased acquisition acquired acquire buying bought buy procurement"
         " شراء اقتناء مشتريات",
         "budget": "budget budgeted allocation allocated ميزانيه موازنه مخصص",
@@ -72,6 +72,58 @@ _KINDS: dict[str, frozenset[str]] = {
     }.items()
 }
 _NUMERIC = frozenset({"money", "budget", "count"})
+_MONEY = frozenset({"money", "budget"})
+
+
+def _listed(words: str) -> frozenset[str]:
+    return frozenset(k for w in words.split() for k in _keys(w))
+
+
+# Words of one kind that are the same name of a column, in both languages. "Cost" and "Price"
+# are two names: one stands for the other only where a table has a single column of the kind.
+_COST = _listed("cost costs paid pay spend spent expense تكلفه تكاليف كلف كلفت")
+_NEUTRAL = tuple(map(_listed, ("price priced سعر ثمن", "amount مبلغ", "value worth قيمه")))
+_NAMES = (
+    _COST,
+    *_NEUTRAL,
+    *map(
+        _listed,
+        (
+            "fee charge",
+            "budget budgeted ميزانيه موازنه",
+            "allocation allocated مخصص",
+            "location located locate موقع",
+            "place مكان",
+            "address عنوان",
+            "owner owns owned مالك صاحب",
+            "custodian holder",
+            "responsible مسؤول",
+            "quantity qty كميه",
+            "count عدد",
+            "status حاله",
+        ),
+    ),
+)
+# Of these, each that is said asks for a column of its own.
+_MEASURES = _listed("cost costs price fee تكلفه تكاليف سعر ثمن")
+# What tells two columns of one kind apart: a selling price is no purchase price.
+_SENSES = {
+    "buy": _KINDS["buy"],
+    "sell": _listed("sell selling sells sold sale sales resale بيع مبيع مبيعات"),
+    "unit": _listed("unit وحده قطعه"),
+    "total": _listed("total اجمالي"),
+}
+# An amount of its own beside the price of a thing.
+_EXTRA = _listed(
+    "shipping delivery freight tax vat discount insurance maintenance repair service"
+    " installation handling شحن توصيل ضريبه خصم تامين صيانه تركيب"
+)
+_WITH = re.compile(
+    r"\b(?:incl\w*|excl\w*|with|without|before|after|plus)\b|(?<!\w)(?:شامل\w*|قبل|بعد|بدون|مع)(?!\w)"
+)
+# A column that is called nothing but a total.
+_TOTALS = _listed("total totals subtotal اجمالي مجموع")
+_ONLY_TOTAL = _listed("total totals subtotal grand line net gross اجمالي مجموع كلي")
 _FILLER = checked.words(
     "please show tell me give find look up say says state stated states listed list lists"
     " mentioned recorded shown appear appears beside next alongside against all every each any"
@@ -94,6 +146,14 @@ _TOTAL_WORD = re.compile(
     re.I,
 )
 _SPLIT = re.compile(r"\b(?:per|by|each|every)\b|(?<!\w)(?:حسب|لكل)(?!\w)")
+_PER_UNIT = re.compile(r"\bper\s+(?:unit|item|piece|one|each)\b|(?<!\w)لكل\s+(?:وحده|قطعه)(?!\w)")
+# "The total cost" may be the name of a column; "the total of the costs" is not.
+_TOTAL_NAME = re.compile(
+    r"\btotal\s+(?!(?:of|for|in|from|up|across|the|all|every|each|these|this|that|to|is|was)\b)\w"
+    r"|(?<!\w)(?:ال)?اجمالي\s+(?!(?:عمود|كل|جميع|في)(?!\w))\w"
+)
+_TOTAL_COLUMN = re.compile(r"\btotal\s+column\b|(?<!\w)عمود\s+(?:ال)?(?:اجمالي|مجموع)(?!\w)")
+_COLUMN = re.compile(r"\bcolumn\b|(?<!\w)(?:ال)?عمود(?!\w)")
 _PLACES: dict[str, int] = {"first": 0, "top": 0, "last": -1, "final": -1, "bottom": -1}
 _EDGE = re.compile(
     r"\b(first|top|last|final|bottom)\s+(?:([\w-]+)\s+)?(?:row|line|entry|record)\b", re.I
@@ -149,23 +209,54 @@ class Table:
         return tuple(_said_keys(_UNIT.sub(" ", cell)) for cell in self.header.cells)
 
     @cached_property
+    def parts(self) -> tuple[tuple[str, ...], ...]:
+        """The words of each header that a question has to have to name it in full."""
+
+        return tuple(_header_words(cell)[0] for cell in self.header.cells)
+
+    @cached_property
     def kinds(self) -> tuple[frozenset[str], ...]:
         """What each column is about. An amount or a count is only where numbers stand."""
 
-        out = []
-        for n, cell in enumerate(self.header.cells):
-            kinds = {k for w in _split(_UNIT.sub(" ", cell)) for k in _kinds(w)}
-            if kinds & _NUMERIC and not _amounts([r.cells[n] for r in self.rows if r.cells[n]]):
+        numbers = [_amounts([r.cells[n] for r in self.rows if r.cells[n]]) for n in self.places]
+        out: list[set[str]] = []
+        for parts, amounts in zip(self.parts, numbers, strict=True):
+            kinds = {k for w in parts for k in _kinds(w)}
+            if kinds & _NUMERIC and not amounts:
                 kinds -= _NUMERIC | {"buy"}
-            out.append(frozenset(kinds))
-        return tuple(out)
+            if kinds & _MONEY:
+                kinds.discard("count")  # a unit price counts nothing
+            out.append(kinds)
+        if any("money" in kinds for kinds in out):
+            for n in self.places:
+                if numbers[n] and not out[n] and self.only_total(n):
+                    out[n].add("money")  # "Price | Quantity | Total"
+        return tuple(map(frozenset, out))
+
+    @property
+    def places(self) -> range:
+        return range(len(self.header.cells))
+
+    def per_one(self, n: int) -> bool:
+        """Whether the amounts of a column are each for one of something, or a share."""
+
+        return bool(_PER_ONE.search(_plain(self.header.cells[n])))
+
+    def only_total(self, n: int) -> bool:
+        parts = self.parts[n]
+        return any(_keys(p) & _TOTALS for p in parts) and all(_keys(p) & _ONLY_TOTAL for p in parts)
 
     @cached_property
     def about(self) -> frozenset[str]:
         """The words of its file, sheet and headers."""
 
-        said = _all_keys(f"{self.source.name} {self.sheet} {self.caption}")
-        return said | frozenset(k for keys in self.headers for k in keys)
+        return self.titled | frozenset(k for keys in self.headers for k in keys)
+
+    @cached_property
+    def titled(self) -> frozenset[str]:
+        """The words of its file, its sheet and the lines above it."""
+
+        return _all_keys(f"{self.source.name} {self.sheet} {self.caption}")
 
     @property
     def name(self) -> str:
@@ -193,6 +284,38 @@ def _amounts(values: Sequence[str]) -> bool:
 
 def _split(text: str) -> list[str]:
     return _WORD.findall(text)
+
+
+def _content(words: Sequence[str]) -> list[str]:
+    """The words that say something about a table, of a question as of a header."""
+
+    return [
+        w
+        for w in words
+        if _kinds(w) or not (w in language.STOPWORDS or w in _FILLER or w in _FILLER_AR)
+    ]
+
+
+def _plain(header: str) -> str:
+    """A header as words: "unit_price" and "UnitPrice" are a "unit price"."""
+
+    apart = re.sub(r"(?<=[a-z])(?=[A-Z][a-z])", " ", header).replace("_", " ")
+    return language.fold(apart)
+
+
+def _header_words(cell: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The words that name a column, and those in brackets that only tell it from another one:
+    the currency of "Price (USD)". "Price (selling)" is a selling price."""
+
+    def words(text: str) -> list[str]:
+        said = _split(_PER_UNIT.sub(" unit ", _plain(text)).replace("/", " "))
+        return ["unit" if w == "each" else w for w in said]
+
+    beside = [w for text in _UNIT.findall(cell) for w in words(text)]
+    senses = [w for w in beside if any(_keys(w) & s for s in _SENSES.values())]
+    outside = words(_UNIT.sub(" ", cell))
+    parts = _content(outside) or outside
+    return (*parts, *senses), tuple(w for w in beside if w not in senses)
 
 
 def _all_keys(text: str) -> frozenset[str]:
@@ -286,6 +409,9 @@ class Asked:
     form: str  # "row", "edge" or "total"
     words: tuple[str, ...]  # what the table has to know, in order
     place: int = 0  # of an edge row: the first or the last one
+    file: tuple[str, ...] = ()  # those said as the name of a file: "in the tool costs file"
+    total: bool = False  # "the total cost", which a column may be called itself
+    column: bool = False  # a column is asked for as such
 
 
 _FILE = re.compile(
@@ -294,6 +420,13 @@ _FILE = re.compile(
     r"|\b(?:in|of|from)\s+(?:the|this|that|our|my)\s+(?:[\w-]+\s+){0,4}(?:file|table|register|list)\b"
     r"|\b(?:row|column|cell)s?\b",
     re.I,
+)
+_FILE_WORD = r"(?:sheet|spreadsheet|worksheet|workbook|csv|excel|xlsx|file|table|register|list)"
+_NAME_WORDS = r"(?:(?!(?:in|of|from|for|and|the|column|في|من|عن|علي)(?!\w))[\w-]+\W+){1,6}"
+# The name of a file as it is said: before the word "file", or after it.
+_FILE_NAME = re.compile(
+    rf"\b(?:in|of|from)\s+(?:the|this|that|our|my)\s+({_NAME_WORDS}){_FILE_WORD}\b"
+    rf"|(?:\b{_FILE_WORD}|(?<!\w)(?:ملف|جدول|ورقه|سجل))\W+({_NAME_WORDS})"
 )
 _BESIDE = re.compile(
     r"\b(?:appears?|stands?|is|shown|listed)\s+(?:beside|next\s+to|against)\b", re.I
@@ -313,7 +446,10 @@ def asked(question: str) -> Asked | None:
     text = " ".join(language.fold(question).split())
     if not _ASKS.match(text) or _MORE.search(text) or len(text) > 200:
         return None
-    place = 0
+    place, column = 0, bool(_COLUMN.search(text))
+    file = [w for m in _FILE_NAME.finditer(f"{text} ") for w in _split(m[1] or m[2])]
+    text, called = _TOTAL_COLUMN.subn(" ", text)
+    total = bool(_TOTAL_NAME.search(text))
     if edge := _EDGE.search(text):
         form, place = "edge", _PLACES[edge.group(1)]
         text = f"{text[: edge.start()]} {edge.group(2) or ''} {text[edge.end() :]}"
@@ -327,14 +463,13 @@ def asked(question: str) -> Asked | None:
     if form == "row" and how_many:
         return None  # "How many assets do we have?" counts rows
     # "How much did the company pay": an amount, and who asks.
-    text = re.sub(r"\bhow\s+much\b", " cost " if form == "row" else " ", text)
+    text = re.sub(r"\bhow\s+much\b", " how-much " if form == "row" else " ", text)
     text = re.sub(r"\b(?:the|our)\s+company\b", " ", text)
-    kept = []
-    for word in _split(text):
-        plain = word in language.STOPWORDS or word in _FILLER or word in _FILLER_AR
-        if _kinds(word) or not plain:
-            kept.append(word)
-    return Asked(form, tuple(kept), place) if kept or form == "edge" else None
+    kept = _content(_split(_PER_UNIT.sub(" unit ", text)))
+    kept += ["total"] if called and form != "edge" else []
+    if not kept and form != "edge":
+        return None
+    return Asked(form, tuple(kept), place, tuple(file), total, column)
 
 
 def recognised(question: str) -> bool:
@@ -347,7 +482,7 @@ def recognised(question: str) -> bool:
         return True
     kinds = {k for w in want.words for k in _kinds(w)}
     if want.form == "total":
-        return bool(kinds & _NUMERIC and _FILE.search(question))
+        return bool((kinds & _NUMERIC or "total" in want.words) and _FILE.search(question))
     return bool(kinds) and bool(_FILE.search(question) or _BESIDE.search(question))
 
 
@@ -357,55 +492,374 @@ class _Read:
 
     columns: tuple[int, ...]  # asked about
     rest: tuple[str, ...]  # words that have to stand in a row
+    known: frozenset[str]  # what such a word may also be: the file, or the column by its name
+    open: tuple[int, ...] = ()  # columns that could each be meant: the employee is asked
 
 
-def _read(table: Table, words: Sequence[str]) -> _Read | None:
-    """The columns the words name, and the words that are left for a row. None when a word
-    names a kind of column that the table has none of, or several of."""
+_ADDED = -1  # the place of the "total" in "the total cost"
 
-    left = list(words)
-    columns: list[int] = []
-    naming: list[int] = []  # "the cost centre Harbour Larch": names the row, asks nothing
-    names = {
-        k
-        for row in table.rows
-        for n, keys in enumerate(row.keys)
-        if _naming(table, n)
-        for k in keys
-    }
 
-    def says(word: str, header: frozenset[str], kinds: frozenset[str]) -> bool:
-        return bool(_keys(word) & header) or bool(_kinds(word) & kinds)
+@dataclass(frozen=True)
+class _Fit:
+    """A column that has a word that asks for one."""
 
-    # Whole headers first ("purchase price" is the Purchase cost), the longest one first.
-    sizes = [len(_split(_UNIT.sub(" ", c))) for c in table.header.cells]
-    for n in sorted(range(len(sizes)), key=lambda n: -sizes[n]):
-        parts = _split(_UNIT.sub(" ", table.header.cells[n]))
-        used: list[str] = []
-        for part in parts:
-            kinds = frozenset(_kinds(part)) & table.kinds[n]
-            hit = next((w for w in left if w not in used and says(w, _keys(part), kinds)), None)
-            if hit is None:
-                break
-            used.append(hit)
-        if parts and len(used) == len(parts):
-            (naming if _naming(table, n) else columns).append(n)
-            left = [w for w in left if w not in used]
-    for word in list(left):
-        wanted = _kinds(word)
-        if not wanted:
-            continue
-        if any(wanted & table.kinds[n] for n in columns):
-            left.remove(word)  # "how much did it cost": both words mean the column found
-            continue
-        if _keys(word) & names:
-            continue  # "Value Street depot": a name, looked for in the rows below
-        fits = [n for n, kinds in enumerate(table.kinds) if wanted & kinds]
-        if len(fits) != 1:
+    column: int
+    at: int  # the word that asks for it, by its place in the question
+    words: frozenset[int]  # every word of the question that its header has
+    missing: tuple[str, ...]  # words of its header that the question does not have
+    named: bool  # it is called that, in one of the languages, and not only of the same kind
+    exact: bool  # in the very words of the question
+    plain: bool  # nothing in its brackets is left unsaid
+
+
+def _alike(word: str, part: str) -> int:
+    """2 for the same word, 1 for the same name of a column in other words, else 0."""
+
+    keys, other = _keys(word), _keys(part)
+    if keys & other:
+        return 2
+    return int(any(keys & same and other & same for same in (*_NAMES, *_SENSES.values())))
+
+
+def _sense(word: str) -> bool:
+    return any(_keys(word) & _SENSES[name] for name in ("buy", "sell", "unit"))
+
+
+class _Columns:
+    """Which columns of a table the words of a question mean. A column that is called so comes
+    before one that only means something like it, and the order of the columns decides nothing:
+    where several are left, all of them are ``open``."""
+
+    def __init__(self, table: Table, ask: Asked) -> None:
+        self.table, self.ask, self.words = table, ask, ask.words
+        # The words that ask for a column, each with its kinds. The "unit" of a "unit price"
+        # asks for no count.
+        self.heads = {
+            i: kinds
+            for i, w in enumerate(self.words)
+            if (kinds := frozenset(_kinds(w) - {"buy"} if w != "unit" else ()))
+        }
+        naming = [n for n in table.places if _naming(table, n)]
+        self.names = frozenset(k for r in table.rows for n in naming for k in r.keys[n])
+        self.named = self._file_name()
+        self.named |= self._row_names(naming) if ask.form == "row" else frozenset()
+
+    def _besides(self, found: set[int]) -> frozenset[int]:
+        """These words, if others are left that ask for a column."""
+
+        return frozenset(found) if set(self.heads) - found else frozenset()
+
+    def _file_name(self) -> frozenset[int]:
+        """The words that name the file: the "costs" of "the tool costs file" are no column."""
+
+        words, table = [_keys(w) for w in self.words], self.table
+        found: set[int] = set()
+        for w in self.ask.file:
+            if _keys(w) & table.titled:
+                # The last one of them: "the total cost in the tool costs file".
+                found.update([i for i, keys in enumerate(words) if keys & _keys(w)][-1:])
+        for title in (table.source.name, table.sheet):
+            name = [_keys(w) for w in _content(_split(language.fold(title)))]
+            size = len(name)
+            if size < 2 or all(k & self._called for k in name):
+                continue  # "Purchase cost" may be the column as well
+            for i in range(len(words) - size + 1):
+                if all(a & b for a, b in zip(words[i : i + size], name, strict=True)):
+                    found.update(range(i, i + size))
+        return self._besides(found)
+
+    @cached_property
+    def _called(self) -> frozenset[str]:
+        """The words of the headers, and every word for a kind of column."""
+
+        listed = frozenset(k for keys in _KINDS.values() for k in keys)
+        return listed | frozenset(k for keys in self.table.headers for k in keys)
+
+    def _row_names(self, naming: Sequence[int]) -> frozenset[int]:
+        """Words that stand next to each other in the name of a row: the "unit" of "the price
+        of the unit heater" is no unit price."""
+
+        keys = [_keys(w) for w in self.words]
+        near = [
+            i for i in range(len(keys) - 1) if keys[i] & self.names and keys[i + 1] & self.names
+        ]
+        found: set[int] = set()
+        for row in self.table.rows if near else ():
+            for n in naming:
+                cell = [_keys(w) for w in _split(row.cells[n])]
+                for i in near:
+                    if any(a & keys[i] and b & keys[i + 1] for a, b in itertools.pairwise(cell)):
+                        found |= {i, i + 1}
+        return self._besides(found)
+
+    # -- the columns that have the words -------------------------------------------------------
+
+    def _fit(self, n: int, at: int) -> _Fit | None:
+        """Column ``n`` for the word at ``at``, with the other words its header has."""
+
+        table, word = self.table, self.words[at]
+        kinds = self.heads[at] & table.kinds[n]
+        if not kinds:
             return None
-        columns += fits
-        left.remove(word)
-    return _Read(tuple(columns or naming), tuple(left))
+        parts = [*table.parts[n], *(["%"] if re.search("[%٪]", table.header.cells[n]) else [])]
+        alike = [_alike(word, p) for p in parts]
+        grade = max(alike)
+        if grade:
+            first = alike.index(grade)
+        else:
+            first = next((i for i, p in enumerate(parts) if _kinds(p) & kinds), 0)
+        found = {i: self._near(p, at) for i, p in enumerate(parts) if i != first}
+        beside = {p: self._near(p, at) for p in _header_words(table.header.cells[n])[1]}
+        mine = {at, *(i for i in (*found.values(), *beside.values()) if i is not None)}
+        # "The purchase price and the cost": "purchase" belongs to the price.
+        for i in mine - {at, _ADDED}:
+            if any(x in self.heads and x not in mine for x in range(min(i, at) + 1, max(i, at))):
+                mine.discard(i)
+        said = [i for i in found.values() if i in mine]
+        if not grade and not any(i != _ADDED and _sense(self.words[i]) for i in said):
+            return None
+        return _Fit(
+            column=n,
+            at=at,
+            words=frozenset(mine),
+            missing=tuple(parts[i] for i, hit in found.items() if hit not in mine),
+            named=grade > 0,
+            exact=grade == 2
+            and all(
+                i == _ADDED or _alike(self.words[i], parts[p]) == 2
+                for p, i in found.items()
+                if i in mine
+            ),
+            plain=all(i in mine for i in beside.values()),
+        )
+
+    def _near(self, part: str, at: int) -> int | None:
+        """The word nearest to ``at`` that is this part of a header."""
+
+        if self.ask.total and _keys(part) & _SENSES["total"]:
+            return _ADDED
+        hits = [
+            i
+            for i, w in enumerate(self.words)
+            if i != at and i not in self.named and _alike(w, part)
+        ]
+        return min(hits, key=lambda i: (abs(i - at), i), default=None)
+
+    def _own(self) -> list[_Fit]:
+        """The columns without a kind that are named in full: "Supplier", "VAT", "Cost centre"."""
+
+        out = []
+        for n in self.table.places:
+            if self.table.kinds[n] - {"buy"} and not self.table.only_total(n):
+                continue
+            keys = [_keys(p) for p in self.table.parts[n]]
+            size = len(keys)
+            spans = [
+                range(i, i + size)
+                for i in range(len(self.words) - size + 1)
+                if all(any(_keys(self.words[j]) & k for j in range(i, i + size)) for k in keys)
+            ]
+            for span in spans[:1] if size else ():
+                word = self.words[span[0]]
+                if size == 1 and _sense(word) and {span[0] - 1, span[0] + 1} & set(self.heads):
+                    continue  # the "purchase" of a purchase price
+                if not self.named.isdisjoint(span):
+                    continue
+                out.append(_Fit(n, span[0], frozenset(span), (), True, True, True))
+        return out
+
+    # -- the choice ----------------------------------------------------------------------------
+
+    def read(self) -> _Read | None:
+        table = self.table
+        own = self._own()
+        fits = [f for at in self.heads for n in table.places if (f := self._fit(n, at))]
+        fits = [
+            f for f in (*own, *fits) if not any(f.words < other.words for other in (*own, *fits))
+        ]
+        columns: list[int] = []
+        naming: list[int] = []
+        open_: set[int] = set()
+        used: set[int] = set()
+        for f in own:
+            if f in fits:
+                (naming if _naming(table, f.column) else columns).append(f.column)
+                used |= f.words
+        later = []
+        for at in self.heads:
+            mine = [f for f in fits if at in f.words and f not in own]
+            whole = any(not f.missing for f in mine)
+            if at in self.named or (self._a_name(at) and not whole):
+                continue  # "Value Street depot": looked for in the rows
+            if not mine:
+                later += [at] if at not in used else []
+                continue
+            for group in self._by_words(mine):
+                chosen, several = self._chosen(at, group)
+                columns += chosen
+                open_ |= several
+                used |= {i for f in group for i in f.words}
+        if later and not self._of_a_kind(later, columns, open_):
+            return None
+        used |= set(later)
+        rest = tuple(w for i, w in enumerate(self.words) if i not in used)
+        shown = tuple(dict.fromkeys(columns)) or (() if open_ else tuple(naming))
+        return _Read(shown, rest, self._known((*shown, *open_)), tuple(sorted(open_)))
+
+    def _a_name(self, at: int) -> bool:
+        """A word of a row's name beside another one that asks for a column."""
+
+        return bool(_keys(self.words[at]) & self.names) and any(
+            not _keys(self.words[i]) & self.names for i in self.heads if i != at
+        )
+
+    def _known(self, columns: Sequence[int]) -> frozenset[str]:
+        """The words of the file, of the columns asked about and of the columns without a
+        kind. A "purchase date" does not make the only price a purchase price."""
+
+        table = self.table
+        plain = {n for n in table.places if not table.kinds[n]}
+        return table.titled | frozenset(k for n in {*columns, *plain} for k in table.headers[n])
+
+    def _by_words(self, fits: Sequence[_Fit]) -> list[list[_Fit]]:
+        """Fits with the same words of the question compete: the closest to them are left. The
+        name in other words ("Expense") and a longer name with the word ("Actual cost") are
+        equally close to a "cost"."""
+
+        groups: dict[frozenset[int], list[_Fit]] = {}
+        for f in fits:
+            groups.setdefault(f.words, []).append(f)
+        out = []
+        for group in groups.values():
+            left = [f for f in group if f.named] or group
+            left = (
+                [f for f in left if f.exact and not f.missing]
+                or [f for f in left if f.exact or not f.missing]
+                or left
+            )
+            out.append([f for f in left if f.plain] or left)
+        return out
+
+    def _chosen(self, at: int, group: Sequence[_Fit]) -> tuple[list[int], set[int]]:
+        """The column of these that is meant, or all that could be."""
+
+        fits = {f.column: f for f in group}
+        if self.ask.form == "total" and (aside := {n for n in fits if self._per_one(fits[n])}):
+            fits = {n: f for n, f in fits.items() if n not in aside}
+            if not fits:
+                return self._added_up(aside)
+        found = set(fits)
+        if len(fits) == 1:
+            ((n, fit),) = fits.items()
+            if "money" in self.table.kinds[n]:
+                found |= self._rivals(at, fit)
+            if self._another(fit):
+                return [], found
+        return (list(found), set()) if len(found) == 1 else ([], found)
+
+    def _per_one(self, fit: _Fit) -> bool:
+        """A column of unit prices, which nobody asked for by that name, in a total."""
+
+        said = " ".join(self.words[i] for i in fit.words if i != _ADDED)
+        return self.table.per_one(fit.column) and not (
+            _PER_ONE.search(said) or any(_keys(w) & _SENSES["unit"] for w in said.split())
+        )
+
+    def _added_up(self, aside: set[int]) -> tuple[list[int], set[int]]:
+        """What a total adds up where the column that is named has amounts per unit: the
+        amounts of the rows. A price does not stand for a cost beside a unit cost."""
+
+        table = self.table
+        others = [n for n in table.places if "money" in table.kinds[n] and not table.per_one(n)]
+        lines = [
+            n
+            for n in others
+            if table.only_total(n)
+            or any(_keys(p) & same for p in table.parts[n] for same in _NEUTRAL[1:])
+        ]
+        if len(lines) == 1:
+            return lines, set()
+        if others:
+            return [], {*(lines or [*others, *aside])}
+        return (list(aside), set()) if len(aside) == 1 else ([], aside)
+
+    def _another(self, fit: _Fit) -> bool:
+        """Whether the header says that this is an amount of its own: a shipping cost."""
+
+        header = _plain(self.table.header.cells[fit.column])
+        return not _WITH.search(header) and any(_keys(p) & _EXTRA for p in fit.missing)
+
+    def _rivals(self, at: int, fit: _Fit) -> set[int]:
+        """Columns that could be meant as well as the only one that has the word."""
+
+        table, out = self.table, set()
+        cost = bool(_keys(self.words[at]) & _COST)
+        loose = [
+            p
+            for p in fit.missing
+            if not _keys(p) & (_SENSES["unit"] | _SENSES["total"])
+            and not any(_keys(p) & same for same in _NEUTRAL)
+            and not (cost and _keys(p) & _SENSES["buy"])
+        ]
+        adding = self.ask.form == "total"
+        for n in table.places:
+            if n == fit.column or "money" not in table.kinds[n]:
+                continue
+            if adding and table.per_one(n):
+                continue
+            if table.only_total(n):
+                # "The total cost" beside the columns "Cost" and "Total" is one or the other.
+                if adding and self.ask.total and not self.ask.column and _ADDED not in fit.words:
+                    out.add(n)
+            elif (
+                loose and len(fit.words) == 1 and all("money" in _kinds(p) for p in table.parts[n])
+            ):
+                out.add(n)  # "cost" beside "Price" and "Actual cost"
+        return out
+
+    def _of_a_kind(self, heads: Sequence[int], columns: list[int], open_: set[int]) -> bool:
+        """The columns that are only of the kind asked for. One is what is meant; of several
+        the employee chooses. False when the table has none."""
+
+        table = self.table
+        groups: dict[str, list[int]] = {}
+        for at in heads:
+            for kind in self.heads[at]:
+                groups.setdefault(kind, []).append(at)
+        missed = set(heads)
+        for kind, asking in groups.items():
+            fits = {n for n in table.places if kind in table.kinds[n]}
+            if self.ask.form == "total":
+                fits = {n for n in fits if not table.per_one(n)} or fits
+            if not fits:
+                continue
+            missed -= set(asking)
+            if fits & ({*columns} | open_):
+                if any(_keys(self.words[at]) & _MEASURES for at in asking):
+                    # "The price and the cost" where no column is a cost: not the price twice.
+                    columns[:] = [n for n in columns if n not in fits]
+                    open_ |= fits
+                continue  # "how much did we pay for it": both words mean the column found
+            if len(fits) > 1:
+                open_ |= fits
+                continue
+            (n,) = fits
+            # Neither a selling price nor a shipping cost is the cost of a thing.
+            costs = all(_keys(self.words[at]) & _COST for at in asking)
+            sold = any(_keys(p) & _SENSES["sell"] for p in table.parts[n])
+            other = _Fit(n, asking[0], frozenset(asking), table.parts[n], False, False, True)
+            if self._another(other) or (costs and sold):
+                open_.add(n)
+            else:
+                columns.append(n)
+        return not missed
+
+
+def _read(table: Table, ask: Asked) -> _Read | None:
+    """The columns the words name, and the words that are left for a row. None when a word
+    asks for a kind of column that the table has none of."""
+
+    return _Columns(table, ask).read()
 
 
 def _naming(table: Table, n: int) -> bool:
@@ -417,26 +871,28 @@ def _naming(table: Table, n: int) -> bool:
     return not unit and any(row.cells[n] and not _number(row.cells[n]) for row in table.rows)
 
 
-def _matching(table: Table, read: _Read) -> list[tuple[int, tuple[int, ...]]]:
+def _matching(table: Table, read: _Read) -> list[tuple[int, tuple[int, ...], tuple[int, ...]]]:
     """The rows that have every word left, one of them in a column that names the row and
     none in a column that is asked about. With each, the columns to show: "the bay and the
-    price of the forklift" finds "bay" in its location, which then belongs in the answer."""
+    price of the forklift" finds "bay" in its location, which then belongs in the answer. And
+    the columns that have the name it was asked for by."""
 
     out = []
     for index, row in enumerate(table.rows):
-        named, shown = False, list(read.columns)
+        named: set[int] = set()
+        shown = list(read.columns)
         for word in read.rest:
             keys = _keys(word)
             own = [n for n, cell in enumerate(row.keys) if keys & cell and n not in read.columns]
-            if not own and not keys & table.about:
+            if not own and not keys & read.known:
                 break
-            if any(_naming(table, n) for n in own):
-                named = True
+            if names := [n for n in own if _naming(table, n)]:
+                named.update(names)
             else:
                 shown += own
         else:
             if named:
-                out.append((index, tuple(sorted(set(shown)))))
+                out.append((index, tuple(sorted(set(shown))), tuple(sorted(named))))
     return out
 
 
@@ -522,11 +978,17 @@ def _above(table: Table, columns: Sequence[int]) -> tuple[str, str]:
     )
 
 
-def _row_said(table: Table, index: int, columns: Sequence[int], place: str) -> Statement | None:
+def _row_said(
+    table: Table, index: int, columns: Sequence[int], place: str, by: Sequence[int] = ()
+) -> Statement | None:
     """One row: what it is about, then the asked columns, or all of them. None when the file
-    leaves an asked one blank."""
+    leaves an asked one blank. ``by``: the columns with the name it was asked for by, so that
+    "the lamp" is not only called by its supplier when that stands first."""
 
-    row, named = table.rows[index], _naming_cells(table, table.rows[index])
+    row = table.rows[index]
+    named = _naming_cells(table, row)
+    if not set(by) & set(named):
+        named = sorted({*named, *by})
     name = ", ".join(row.cells[n] for n in named)
     said = {name, *(row.cells[n] for n in named)}
     shown = [n for n in dict.fromkeys(columns) if row.cells[n] not in said]
@@ -560,7 +1022,14 @@ def _row_said(table: Table, index: int, columns: Sequence[int], place: str) -> S
                 table.header.end,
             ),
         ),
-        rows={**table.at, "form": "row", "row": index, "columns": list(columns), "place": place},
+        rows={
+            **table.at,
+            "form": "row",
+            "row": index,
+            "columns": list(columns),
+            "place": place,
+            "by": list(by),
+        },
     )
 
 
@@ -731,7 +1200,7 @@ def _total_said(table: Table, n: int) -> list[Statement]:
             f"I can't add up {table.name}: it {why[0]}.",
             f"لا يمكنني جمع {table.name_ar}: {why[1]}.",
         )
-    if _PER_ONE.search(language.fold(header)):
+    if table.per_one(n):
         raise NotAdded(
             f"I can't add up “{header}” in {table.name}: its amounts are not parts of one total.",
             f"لا يمكنني جمع «{header}» في {table.name_ar}: مبالغه ليست أجزاء من إجمالي واحد.",
@@ -1025,9 +1494,11 @@ class _SumWords:
         found = [h for i, h in enumerate(table.header.cells) if "count" in table.kinds[i]]
         if not found or found == [table.header.cells[self.column]]:
             return "", ""
+        named = checked.joined([f"“{h}”" for h in found])
+        named_ar = checked.joined_arabic([f"«{h}»" for h in found])
         return (
-            f" Amounts are added as listed, not multiplied by “{found[0]}”.",
-            f" جُمعت المبالغ كما هي مدرجة دون ضربها في «{found[0]}».",
+            f" Amounts are added as listed, not multiplied by {named}.",
+            f" جُمعت المبالغ كما هي مدرجة دون ضربها في {named_ar}.",
         )
 
     def _status(self, rows: _Counted) -> Said:
@@ -1051,7 +1522,8 @@ def problem(planned: dict[str, Any], title: str, found: store.TextRow) -> str | 
     again: list[Statement | None] = []
     if (table := _table(source, at["start"], at["end"], at["sheet"])) is not None:
         if at["form"] == "row" and at["row"] < len(table.rows):
-            again = [_row_said(table, at["row"], at["columns"], at["place"])]
+            by = at.get("by", ())
+            again = [_row_said(table, at["row"], at["columns"], at["place"], by)]
         elif at["form"] == "total":
             try:
                 again = [s for s in _total_said(table, at["column"]) if s.rows == at]
@@ -1122,7 +1594,21 @@ def _patterns(words: Sequence[str]) -> tuple[str, ...]:
 
     keys = {k for w in words for k in _keys(w)}
     keys |= {k for w in words for kind in _kinds(w) for k in _KINDS[kind]}
-    return (rf"\m(?:{'|'.join(sorted(map(re.escape, keys)))})",) if keys else ()
+    # "purchase_cost" has a cost in it as well.
+    return (rf"(?:\m|_)(?:{'|'.join(sorted(map(_as_stored, keys)))})",) if keys else ()
+
+
+_SPELLED = {"ا": "[اأإآٱ]", "ه": "[هة]", "ي": "[يى]"}  # noqa: RUF001
+
+
+def _as_stored(key: str) -> str:
+    """The pattern of a folded word in text that is not folded: an Arabic header has its
+    article ("التكلفة") and any spelling of its letters."""
+
+    if not language.has_arabic(key):
+        return re.escape(key)
+    letters = "".join(_SPELLED.get(c, re.escape(c)) for c in key)
+    return rf"[وفبلك]?(?:ال|لل|ل)?{letters}"
 
 
 def plan(
@@ -1155,7 +1641,7 @@ def plan(
     ]
     forms = {ask.form for _, ask in pairs}
     if forms == {"total"}:
-        result = _plan_total(pairs)
+        result = _plan_total(pairs) or _plan_own_total(pairs)
     elif forms == {"edge"}:
         result = _plan_edge(pairs)
     elif forms == {"row"}:
@@ -1172,19 +1658,25 @@ def _stats(form: str, tables_: Sequence[Table]) -> dict[str, Any]:
 def _plan_rows(pairs: Sequence[tuple[Table, Asked]]) -> Plan | None:
     said: dict[str, Statement] = {}
     used: list[Table] = []
+    several: list[tuple[Table, tuple[int, ...]]] = []
     repeated = 0
     for table, ask in pairs:
-        read = _read(table, ask.words)
-        if read is None or not read.columns or not read.rest:
+        read = _read(table, ask)
+        if read is None or not (read.columns or read.open) or not read.rest:
             continue
         rows = _matching(table, read)
-        for index, columns in rows:
-            statement = _row_said(table, index, columns, "")
+        if read.open:
+            several += [(table, read.open)] if rows else []
+            continue
+        for index, columns, by in rows:
+            statement = _row_said(table, index, columns, "", by)
             if statement is None:
                 return None  # the file leaves it blank: other sources may state it
             repeated += statement.text in said
             said.setdefault(statement.text, statement)
         used += [table] if rows else []
+    if several and not said:
+        return _which_column("row", several)
     if not said or len(said) > MAX_SAID:
         return None
     notes: list[Said] = []
@@ -1200,6 +1692,21 @@ def _plan_rows(pairs: Sequence[tuple[Table, Asked]]) -> Plan | None:
         stats=_stats("row", used),
         consulted=tuple(dict.fromkeys(t.source for t in used)),
     )
+
+
+def _plan_own_total(pairs: Sequence[tuple[Table, Asked]]) -> Plan | None:
+    """ "The total cost of the lamp" where the lamp has one row and a column is called "Total
+    cost": what that says. Nothing is added up, so several rows are left alone."""
+
+    rows = []
+    for table, summed in pairs:
+        ask = replace(summed, form="row")
+        read = _read(table, ask) if ask.total else None
+        if read is None or read.open or not read.rest or len(read.columns) != 1:
+            continue
+        if any(_keys(p) & _SENSES["total"] for p in table.parts[read.columns[0]]):
+            rows += [(table, ask)] * len(_matching(table, read))
+    return _plan_rows(rows) if len(rows) == 1 else None
 
 
 def _which(form: str, tables_: Sequence[Table]) -> Plan:
@@ -1225,21 +1732,67 @@ def _which(form: str, tables_: Sequence[Table]) -> Plan:
     )
 
 
+def _which_column(form: str, tables_: Sequence[tuple[Table, tuple[int, ...]]]) -> Plan:
+    """Several columns fit, or one that is not quite what was asked for: the employee names
+    the one that is meant. No value is said, and the names stand in the order of the alphabet,
+    whatever their order in the file."""
+
+    named: dict[Source, set[str]] = {}
+    for table, columns in tables_:
+        named.setdefault(table.source, set()).update(table.header.cells[n] for n in columns)
+    english, arabic = [], []
+    for source, headers in list(named.items())[:MAX_NAMED]:
+        some = sorted(headers, key=lambda h: (h.casefold(), h))[:MAX_NAMED]
+        if len(some) == 1:
+            english.append(
+                f"“{source.name}” has no column for exactly this; the closest one is “{some[0]}”."
+            )
+            arabic.append(
+                f"لا يوجد في «{source.name}» عمود بهذا المعنى تحديدًا، وأقرب عمود هو «{some[0]}»."
+            )
+            continue
+        names = [f"“{h}”" for h in some]
+        names_ar = [f"«{h}»" for h in some]
+        english.append(
+            f"Which column of “{source.name}” do you mean, {', '.join(names[:-1])} or {names[-1]}?"
+        )
+        arabic.append(
+            f"أي عمود في «{source.name}» تقصد: {'، '.join(names_ar[:-1])} أو {names_ar[-1]}؟"
+        )
+    return Plan(
+        refusal=(
+            AbstentionCode.CLARIFICATION_NEEDED,
+            "several_columns",
+            (
+                f"{' '.join(english)} Ask again with the name of the column.",
+                f"{' '.join(arabic)} اسأل مرة أخرى مع ذكر اسم العمود.",
+            ),
+        ),
+        stats=_stats(form, [t for t, _ in tables_]),
+        consulted=tuple(named),
+    )
+
+
 def _plan_total(pairs: Sequence[tuple[Table, Asked]]) -> Plan | None:
     fits: list[tuple[Table, int]] = []
+    several: list[tuple[Table, tuple[int, ...]]] = []
     for table, ask in pairs:
-        read = _read(table, ask.words)
-        if read is None:
+        read = _read(table, ask)
+        # A word the file, its sheet and its headers do not have may ask for some rows only.
+        if read is None or not all(_keys(w) & read.known for w in read.rest):
             continue
         numeric = [n for n in read.columns if table.kinds[n] & _NUMERIC]
-        # A word the file, its sheet and its headers do not have may ask for some rows only.
-        if len(numeric) == 1 and all(_keys(w) & table.about for w in read.rest):
+        if any(table.kinds[n] & _NUMERIC for n in read.open):
+            several.append((table, read.open))
+        elif len(numeric) == 1:
             fits.append((table, numeric[0]))
-    if not fits:
+    found = [t for t, _ in (*fits, *several)]
+    if not found:
         return None
-    found = [t for t, _ in fits]
-    if len({t.source for t in found}) > 1 or len(fits) > MAX_SAID:
+    if len({t.source for t in found}) > 1 or len(found) > MAX_SAID:
         return _which("total", found)
+    if several:
+        return _which_column("total", several)
     statements: list[Statement] = []
     try:
         for table, n in fits:

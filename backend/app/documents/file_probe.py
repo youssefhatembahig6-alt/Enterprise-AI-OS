@@ -71,8 +71,8 @@ class FileProbe:
                 return False
             if asks_row:
                 found = table_rows.plan(conn, ctx.user_id, elig, question, original)
-                if found is not None and found[0].statements:
-                    return True
+                if found is not None and (found[0].statements or found[0].refusal):
+                    return True  # the row is there, also when its column has to be asked for
             if words:
                 near = self._by_words(conn, elig, question, original)
         if not near:

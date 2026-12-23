@@ -3245,7 +3245,10 @@ class DocumentAnswerWorkflow(ReportWorkflow):
                 original,
                 rows,
             )
-            if plan is None or any(s.rows and instruction_text(s.text) for s in plan.statements):
+            said = [s.text for s in plan.statements if s.rows] if plan is not None else []
+            if plan is not None and plan.refusal and plan.refusal[1] == "several_columns":
+                said.append(plan.refusal[2][0])  # it names headers of the file
+            if plan is None or any(map(instruction_text, said)):
                 # A cell that gives an assistant orders is no more quoted than a paragraph.
                 return None, ()
             try:
