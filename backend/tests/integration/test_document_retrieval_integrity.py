@@ -1,0 +1,279 @@
+"""Plan PR 8, review of de29c3d, from the uploaded file to the published answer: amounts keep
+their sign, unit and currency, total rows are not added again, and an Arabic rule keeps its
+durations and limits. The models are scripted, as in ``test_document_retrieval``; PostgreSQL,
+Qdrant, extraction and the workflow are real."""
+
+# ruff: noqa: F811, RUF001 - fixtures of the other file are parameters here; Arabic text
+
+from __future__ import annotations
+
+import json
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from tests.integration.conftest import DbHarness, login
+from tests.integration.report_support import ask, replay
+from tests.integration.retrieval_support import (
+    FILES,
+    Fact,
+    File,
+    Offline,
+    Reader,
+    csv_of,
+    seed,
+    xlsx_of,
+)
+from tests.integration.test_document_retrieval import (  # noqa: F401 - fixtures
+    FINANCE,
+    Use,
+    in_arabic,
+    only_the_seeded_files,
+    opened,
+    quotes,
+    reading,
+    said,
+    seeded,
+    use,
+)
+
+pytestmark = pytest.mark.parametrize("seeded", [True], indirect=True, ids=["rerank"])
+Seeded = tuple[TestClient, dict[str, str]]
+Rows = Sequence[Sequence[str]]
+DOCUMENTS = reading("documents")
+OWNERS = FILES["assets"][0]  # finance
+
+# -- tables ------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Table:
+    id: str
+    rows: Rows
+    want: str = ""  # "" when nothing may be added up
+    never: tuple[str, ...] = ()
+
+
+TABLES = [
+    Table(
+        "subtotal-in-the-second-column",
+        [
+            ["Department", "Item", "Cost"],
+            ["HR", "Pen", "10"],
+            ["HR", "Book", "5"],
+            ["HR", "Subtotal", "15"],
+            ["IT", "Router", "20"],
+        ],
+        "adds up to 35 (all 3 rows)",
+        ("50",),
+    ),
+    Table(
+        "nested-and-grand-total",
+        [
+            ["Region", "Department", "Item", "Cost (USD)"],
+            ["North", "HR", "Pen", "10.25"],
+            ["North", "HR", "Book", "5.25"],
+            ["North", "HR", "Subtotal", "15.50"],
+            ["North", "IT", "Router", "20.00"],
+            ["North", "IT", "Subtotal", "20.00"],
+            ["North total", "", "", "35.50"],
+            ["South", "HR", "Desk", "(4.50)"],
+            ["South total", "", "", "(4.50)"],
+            ["Grand total", "", "", "31.00"],
+        ],
+        "adds up to USD 31.00 (all 4 rows)",
+    ),
+    Table(
+        "arabic-subtotals",
+        [
+            ["القسم", "البند", "Cost"],
+            ["المالية", "أقلام", "١٢٫٥٠"],
+            ["المالية", "كتب", "٧٫٥٠"],
+            ["المالية", "المجموع الفرعي", "٢٠٫٠٠"],
+            ["التقنية", "موجه", "٣٠٫٠٠"],
+            ["الإجمالي الكلي", "", "٥٠٫٠٠"],
+        ],
+        "adds up to 50.00 (all 3 rows)",
+    ),
+    Table(
+        "negative-in-parentheses",
+        [["Item", "Cost"], ["Refund", "(-10.00)"], ["Chair", "25.00"]],
+        "adds up to 15.00 (all 2 rows)",
+        ("35.00",),
+    ),
+    Table(
+        "scaled-header",
+        [["Item", "Cost (USD thousands)"], ["Roof", "10"], ["Walls", "5"]],
+        "adds up to USD 15,000 (all 2 rows)",
+    ),
+    Table(
+        "total-row-in-another-currency",
+        [
+            ["Item", "Cost", "Currency"],
+            ["Roof", "600", "USD"],
+            ["Walls", "300", "USD"],
+            ["Total", "900", "EUR"],
+        ],
+        "adds up to USD 900 (all 2 rows)",
+        ("own total row says USD",),
+    ),
+    Table("two-numbers-in-a-cell", [["Item", "Cost"], ["Roof", "1 2"], ["Walls", "5"]]),
+    Table(
+        "a-total-that-fits-nothing",
+        [["Dept", "Item", "Cost"], ["HR", "Pen", "10"], ["HR", "Subtotal", "14"]],
+    ),
+]
+
+
+def table_file(table: Table, kind: str) -> File:
+    data = csv_of(table.rows) if kind == "csv" else xlsx_of({"Spend": table.rows})
+    return OWNERS, "Quillfeather spend", f"quillfeather.{kind}", data
+
+
+@pytest.mark.parametrize("kind", ["csv", "xlsx"])
+@pytest.mark.parametrize("table", TABLES, ids=lambda t: t.id)
+def test_an_uploaded_table_is_added_up_once(
+    seeded: Seeded, documents_db: DbHarness, use: Use, table: Table, kind: str
+) -> None:
+    client = seeded[0]
+    seed(client, documents_db, {"spend": table_file(table, kind)})
+    offline = use(Offline(Reader(), reading=DOCUMENTS))
+    token = login(client, documents_db, FINANCE)
+    stream = ask(client, token, "What is the total cost in the Quillfeather spend file?")
+    if not table.want:
+        assert stream.done["outcome"] != "published", said(stream)
+        assert not stream.of("citation") and "adds up to" not in said(stream)
+        return
+    assert stream.done["outcome"] == "published", stream.done
+    assert table.want in said(stream), said(stream)
+    for words in table.never:
+        assert words not in said(stream)
+    assert stream.of("citation") and offline.count("answer") == 0
+    opened(client, token, stream)
+    again = replay(client, token, str(stream.run_id))
+    assert (said(again), quotes(again)) == (said(stream), quotes(stream))
+
+
+# -- Arabic rules ------------------------------------------------------------------------------
+
+
+class Attempts(Offline):
+    """A model that translates differently on each attempt."""
+
+    def __init__(self, reader: Reader, *attempts: dict[str, str], **kw: Any) -> None:
+        super().__init__(reader, attempts[0], DOCUMENTS, **kw)
+        self.attempts = attempts
+        self.asked: list[list[dict[str, str]]] = []
+
+    def _translate(self, messages: list[dict[str, str]]) -> str:
+        self.translations = self.attempts[min(len(self.asked), len(self.attempts) - 1)]
+        self.asked.append(messages)
+        return super()._translate(messages)
+
+
+STUDY = "الحد الأقصى لإجازة الدراسة 5 أيام في السنة."
+STUDY_EN = "The maximum study leave is 5 days a year."
+NOTICE = "يجب تقديم طلب النقل قبل 3 أسابيع على الأقل من تاريخ النقل."
+NOTICE_EN = "A transfer request must be submitted at least 3 weeks before the transfer date."
+RULES: File = (
+    OWNERS,
+    "Zephyrine rules",
+    "zephyrine.md",
+    f"# Zephyrine rules\n\n## Study leave\n\n{STUDY}\n\n## Transfers\n\n{NOTICE}\n".encode(),
+)
+ASKED = {
+    STUDY: "What is the maximum study leave in the Zephyrine rules?",
+    NOTICE: "When must a transfer request be submitted under the Zephyrine rules?",
+}
+RIGHT = {STUDY: STUDY_EN, NOTICE: NOTICE_EN}
+WRONG = [
+    (STUDY, "The maximum study leave is 5 hours a year."),
+    (STUDY, "The maximum study leave is 5 years."),
+    (STUDY, "The minimum study leave is 5 days a year."),
+    (STUDY, "The maximum study leave is 5 days a month."),
+    (NOTICE, "A transfer request must be submitted at least 3 months before the transfer date."),
+    (NOTICE, "A transfer request must be submitted at least 3 weeks after the transfer date."),
+    (NOTICE, "A transfer request must be submitted at most 3 weeks before the transfer date."),
+    (NOTICE, "A transfer request must not be submitted 3 weeks before the transfer date."),
+]
+
+
+@pytest.mark.parametrize("then", ["right", "wrong"])
+@pytest.mark.parametrize(("arabic", "wrong"), WRONG)
+def test_a_changed_rule_is_translated_again_or_not_published(
+    seeded: Seeded, documents_db: DbHarness, use: Use, arabic: str, wrong: str, then: str
+) -> None:
+    """The model reads the wrong rule and says it: its own claim agrees with it."""
+
+    client, english = seeded[0], RIGHT[arabic]
+    seed(client, documents_db, {"rules": RULES})
+    text = english if then == "right" else wrong
+    second = {arabic: english} if then == "right" else {arabic: wrong}
+    offline = Attempts(Reader([Fact(arabic, text)]), {arabic: wrong}, second)
+    use(offline)
+    token = login(client, documents_db, FINANCE)
+    stream = ask(client, token, ASKED[arabic])
+    assert len(offline.asked) == 2  # the existing allowance, no more
+    assert wrong not in stream.raw
+    if then == "wrong":
+        assert stream.done["outcome"] == "abstained", stream.done
+        assert not stream.of("citation")
+        return
+    assert stream.done["outcome"] == "published", stream.done
+    assert english in said(stream) and quotes(stream) == arabic
+    assert stream.of("citation")[0].data["translation"] == english
+    opened(client, token, stream)
+    again = replay(client, token, str(stream.run_id))
+    assert (said(again), quotes(again)) == (said(stream), quotes(stream))
+    # The second request says what was wrong; the passage stays as it was.
+    first_request, second_request = offline.asked
+    assert second_request[1] == first_request[1] and len(second_request) == 3
+    assert wrong not in json.dumps(second_request, ensure_ascii=False)
+
+
+def test_a_claim_with_another_duration_than_its_quote_is_not_published(
+    seeded: Seeded, documents_db: DbHarness, use: Use
+) -> None:
+    """The translation is right and the claim is not. The checker is not sure to notice."""
+
+    client = seeded[0]
+    seed(client, documents_db, {"rules": RULES})
+    claim = "The maximum study leave is 5 weeks a year."
+    offline = Offline(Reader([Fact(STUDY, claim)]), RIGHT, DOCUMENTS)
+    use(offline)
+    stream = ask(client, login(client, documents_db, FINANCE), ASKED[STUDY])
+    assert stream.done["outcome"] != "published", said(stream)
+    assert "5 weeks" not in stream.raw
+    assert offline.checked  # it came as far as the checker
+
+
+@pytest.mark.parametrize("then", ["right", "wrong"])
+def test_an_arabic_reply_keeps_the_unit(
+    seeded: Seeded, documents_db: DbHarness, use: Use, then: str
+) -> None:
+    client = seeded[0]
+    asked = "كم مدة ضمان مضخة أوسبري؟"
+    fact = Fact(
+        "The Osprey pump has a warranty of 31 months from delivery.",
+        "The Osprey pump has a warranty of 31 months from delivery.",
+    )
+    good, bad = (
+        "مدة ضمان مضخة أوسبري 31 شهرًا من التسليم.",
+        "مدة ضمان مضخة أوسبري 31 سنة من التسليم.",
+    )
+    question = {asked: "How long is the warranty of the Osprey pump?"}
+    offline = Attempts(
+        Reader([fact]),
+        question,
+        {**question, fact.text: bad},
+        {**question, fact.text: good if then == "right" else bad},
+    )
+    use(offline)
+    stream = ask(client, login(client, documents_db, FINANCE), asked)
+    assert stream.done["outcome"] == "published", stream.done
+    assert "31 months" in said(stream) and bad not in stream.raw
+    assert (good in in_arabic(stream)) == (then == "right")
+    assert len(offline.asked) == 3
