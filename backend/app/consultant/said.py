@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+from typing import NamedTuple
 
+from app.consultant import amounts
 from app.consultant.alternatives import GROUP, NEEDED, NEEDED_AR, Told, marked_sentences
 from app.consultant.intent import main_question
 from app.consultant.words import bare, leftover, plain
@@ -314,4 +316,220 @@ def about(text: str, names: list[str], figures: Iterable[str]) -> Told:
     return Told("other" if others or chosen else "nothing")
 
 
-__all__ = ["about"]
+# -- what has to be paid besides -------------------------------------------------------------------
+
+# That the price of an option holds another cost lets it fit the budget, so all of a sentence has to
+# say it: "the prices should include them" and "only part of them" do not.
+_MANY = r"(?:(?:both|all|each|every|either|any|the|these|those|our|of|two|three|four|five) )*"
+_NAMES = r"§\d+(?:(?:,| ,)?(?: and| or)? §\d+)*"
+_STILL = r"(?:(?:already|also|now|both|all|each|fully) )*"
+_PRICE = (
+    rf"(?:{_MANY}(?:(?:total|quoted|listed|stated|given|full|complete|overall|final) )*"
+    r"(?:prices?|totals?|figures?|costs?|quotes?|amounts?|options?|¤)"
+    rf"(?: (?:of|for|given for|quoted for) {_MANY}(?:options?|{_NAMES}|step|decision))?"
+    rf"|{_MANY}{_NAMES}(?: ?'s)?(?: (?:total )?(?:prices?|totals?|figures?|costs?|quotes?))?)"
+)
+_ALL_EXTRAS = (
+    rf"(?:{_MANY}(?:(?:other|such|mandatory|required|necessary|compulsory|additional|extra) )+"
+    r"(?:expenses?|costs?|expenditures?|spending|works?|items?|charges?|fees?|options?)"
+    r"|everything(?: (?:else|we need|needed|required|mandatory))?)"
+)
+_IT = r"(?:both|all) of them|both|them|it|these|those|they"
+_HELD = rf"(?:{_MANY}(?:cost of )?(?P<names>{{n}})|(?P<all>{_ALL_EXTRAS})|(?P<it>{_IT}))"
+_NOTHING_MORE = r"(?:,? (?:so|and) (?:nothing|no (?:extra|additional|further|other)) .*)?"
+_HOLDS = r"(?:includes?|covers?|contains?|(?:is|are) inclusive of)"
+_INSIDE = r"(?:included|covered|contained)"
+_PRICE_AR = (
+    r"(?:(?:كلا|كل|جميع|هذه|من|في) )*(?:ال)?(?:سعر|سعران|سعرين|اسعار|اجمالي|مبلغ|مبالغ|تكلفه|"
+    r"تكلفتان|تكلفتين|تكاليف|خياران|خيارين|الاثنان|الاثنين|كل منهما|¤)"
+    r"(?: (?:ال)?(?:اجمالي|كلي|نهائي|معلن)\w*)?"
+    r"(?: (?:ل|من )?(?:كل خيار|كل منهما|كلا الخيارين|الخيارين|الاثنين|§\d+(?: و ?§\d+)*))?"
+)
+_NAMES_AR = r"§\d+(?:(?:،|,)? ?و? ?§\d+)*"
+_ALL_EXTRAS_AR = (
+    r"(?:(?:جميع|كل|كافه) )(?:ال(?:نفقات|تكاليف|مصاريف|مصروفات|بنود|اعمال|خطط)"
+    r"(?: ال(?:الزامي|اضافي|مطلوب|ضروري|لازم|اخري|اجباري)\w*)+|شيء)"
+)
+_HOLDS_AR = r"[يت](?:شمل|تضمن|غطي|حتوي علي)(?:ان|ون)?"
+_INCLUDES = tuple(
+    re.compile(pattern.replace("{h}", _HELD.replace("{n}", names)))
+    for pattern, names in (
+        (rf"{_PRICE} {_STILL}{_HOLDS} {_STILL}{{h}}{_NOTHING_MORE}", _NAMES),
+        (rf"{{h}} (?:is|are) {_STILL}{_INSIDE}(?: (?:in|by|within) {_PRICE})?{_NOTHING_MORE}",
+         _NAMES),
+    )
+)  # fmt: skip
+_HELD_AR = rf"(?:(?:كلا من |كل من )?(?P<names>{_NAMES_AR})|(?P<all>{_ALL_EXTRAS_AR}))"
+_INCLUDES_AR = (
+    re.compile(rf"{_PRICE_AR} {_HOLDS_AR} {_HELD_AR}"),
+    re.compile(rf"{_NAMES_AR} {_HOLDS_AR} {_HELD_AR}"),
+    re.compile(rf"{_HOLDS_AR} {_PRICE_AR} {_HELD_AR}"),
+    re.compile(rf"{_HELD_AR} (?:مشمول|متضمن|محسوب|داخل)\w* (?:في|ضمن) {_PRICE_AR}"),
+)
+# For something else, unless the same sentence also says that it has to be paid.
+_APART = re.compile(
+    r"\b(?:another|a different|a separate|some other|an unrelated|(?:its|their) own) (?:\w+ )?"
+    r"(?:project|programme|budget|decision|department|division|company|branch|office|client|team)"
+    r"\b|\bunrelated\b|\bnothing to do with\b|\bnot (?:a )?(?:part of|related to|relevant to) "
+    r"(?:this|the) (?:\w+ )?(?:decision|choice|question|project|step)\b|"
+    r"\bfor (?:comparison|reference|information) only\b"
+    r"|(?<!\w)(?:(?:مشروع|قرار|قسم|فرع) اخر|ميزانيه (?:اخري|مستقله|منفصله)|لا علاقه|"
+    r"(?:ليس|ليست) جزءا من (?:هذا|القرار))(?!\w)"
+)
+_WHICHEVER = (
+    r"whichever|whatever|regardless|irrespective|no matter|either way|(?:in|for|to|with|under|of) "
+    r"(?:any|either|both|every|each) (?:cases?|options?)|also|too|as well|additionally|"
+    r"in addition|on top|extra"
+)
+_WHICHEVER_AR = (
+    r"ايا كان\w*|اي كان\w*|مهما|بغض النظر|(?:كلتا )?الحالتين|(?:كل|جميع) (?:الاحوال|"
+    r"الحالات)|سواء|ايضا|كذلك|\w{0,2}الاضافه|اضافه الي|علاوه علي|فوق ذلك"
+)
+_PAY = (
+    r"(?:pay (?:for |the |an? |our |their )|(?:buy|fund|finance|purchase|cover) |"
+    r"be (?:paid|funded|financed|bought|covered))"
+)
+_COMES_TOO = re.compile(
+    rf"\b(?:{_WHICHEVER}|{NEEDED}|{_PAY.strip()})(?!\w)|(?<!\w)(?:{_WHICHEVER_AR}|{NEEDED_AR}|"
+    r"(?:ال)?(?:دفع|تمويل|شراء)|[نس]\w?دفع|لا يمكن (?:تجنب|تاجيل|الاستغناء))(?!\w)"
+)
+# "Every option needs it".
+_BY_OPTION = re.compile(
+    r"\b(?:both|either|each|every|all|any)(?: (?:of )?the)?(?: \w+)? options?\b"
+    r"|(?<!\w)(?:كلا الخيارين|(?:كل|جميع|اي) (?:ال)?خيار\w*|كل منهما)(?!\w)"
+)
+_HAS_TO = re.compile(
+    rf"{_COMES_TOO.pattern}|\b(?:must|ha(?:ve|s) to|needs?|requires?|cannot|can't|pay)\b"
+    r"|(?<!\w)(?:يجب|علينا|لا بد|[نيت]حتاج|[يت]لزم\w*|[يت]تطلب)(?!\w)"
+)
+# "We need EUR 900,000 for the Cairo depot" gives a cost, and does not say that it comes besides.
+_GIVES = re.compile(
+    r"\b(?:needs?|requires?|pay|spend|costs?) (?:\w+ )?¤ (?:for|to|on)\b|¤ (?:is|are|will be) "
+    r"(?:needed|required) (?:for|to)\b|(?<!\w)(?:[نيت]حتاج|دفع|[يت]لزم\w*|[يت]تطلب|مطلوب\w*)"
+    r"(?: \w+)?(?: الي)? ¤"
+)
+_PLURAL = re.compile(
+    r"(?<!one of )\b(?:both|all|these|those|they|them|the (?:two|three|four))\b(?! (?:\w+ )?§)"
+    r"|(?<!\w)(?:كلاهما|كلتاهما|كلها|هما|جميعها)(?!\w)"
+)
+# "If we choose the Orlop plan, the safety plan is needed": said of that option only.
+_WITH_IT = re.compile(
+    r"\b(?:if|when|once|only|with|under|for) (?:we )?(?:\w+ )?(?P<if>§\d+)"
+    r"|(?P<needs>§\d+) (?:\w+ ){0,2}?(?:needs?|requires?|depends? on|calls? for|comes? with|"
+    r"[يت]حتاج|[يت]تطلب|[يت]ستلزم)(?!\w)"
+    r"|(?<!\w)(?:اذا|لو|مع|في حال\w*) (?:\w+ )?(?P<ar>§\d+)"
+)
+# An expense that has no figure at all: "we must also pay for the harbour plan".
+_SOMETHING = re.compile(
+    r"\b(?!(?:which\w*|what\w*|the|an?|any|our|this|that|chosen|selected|best|better|new|final|"
+    r"same|right|whole|entire|approved|preferred|other|either|each|every|one|§\d+) )\w+ "
+    r"(?:plans?|projects?|works?|refit|upgrade)\b|"
+    r"(?<!\w)(?:خطه|مشروع|اعمال|تكلفه|رسوم) (?:ال)?\w{3,}"
+)
+_ON_TOP_OF = re.compile(
+    r"\b(?:in addition to|on top of|besides|as well as|along with|alongside) (?:whichever|whatever|"
+    r"either|any|both|each|every|the (?:chosen|selected))\b"
+)
+
+
+class Besides(NamedTuple):
+    """What is said of the costs that are none of the options, by their place in the list, each
+    with the options that it is said of. ``open``: something has to be paid that has no figure, or
+    the prices are said to leave something out."""
+
+    needed: dict[int, frozenset[int]]
+    inside: dict[int, frozenset[int]]
+    apart: frozenset[int]
+    open: bool = False
+
+
+def _held(sentence: str) -> re.Match[str] | None:
+    """The sentence when all of it says that a price includes something."""
+
+    said = sentence.strip(" .!;،,")
+    return next((m for p in (*_INCLUDES, *_INCLUDES_AR) if (m := p.fullmatch(said))), None)
+
+
+def whichever(text: str) -> bool:
+    """Whether a text is about what comes besides the choice."""
+
+    return bool(re.search(rf"\b(?:{_WHICHEVER})\b|(?<!\w)(?:{_WHICHEVER_AR})(?!\w)", plain(text)))
+
+
+def _comes_too(text: str, *, by_option: bool = False) -> bool:
+    """Whether a text says that something has to be paid whichever option is chosen, or that an
+    option needs it (``by_option``: it names one), and not only what it costs."""
+
+    text = _GIVES.sub(" ", text)
+    by_option = by_option or bool(_BY_OPTION.search(text))
+    return bool(_COMES_TOO.search(text) or (by_option and _HAS_TO.search(text)))
+
+
+def _required(sentence: str) -> bool:
+    """Whether a sentence that names no cost says that something else has to be paid."""
+
+    if re.search(r"[?؟]|§", sentence):
+        return bool(_ON_TOP_OF.search(sentence))
+    thing = amounts.PART.search(sentence) or _SOMETHING.search(sentence)
+    paid = re.search(rf"\b{_PAY}|(?<!\w)(?:دفع|تمويل|شراء|ندفع)(?!\w)", sentence)
+    return bool(
+        _ON_TOP_OF.search(sentence)
+        or (whichever(sentence) and _HAS_TO.search(sentence) and (paid or thing))
+    )
+
+
+def beside(
+    text: str, options: list[str], costs: list[str], *, plans: Iterable[int] = ()
+) -> Besides:
+    """What the text says of ``costs``, the ones that are none of the ``options``. ``plans``: the
+    places of those that are plans too, so that "both plans" can be said of them."""
+
+    first, every, plans = len(options), frozenset(range(len(options))), set(plans)
+    needed: dict[int, frozenset[int]] = {}
+    inside: dict[int, frozenset[int]] = {}
+    apart: set[int] = set()
+    rest: list[str] = []  # what can still say that a price leaves something out
+    unpriced = holds_them = False
+
+    def need(rows: Iterable[int], of: frozenset[int] = every) -> None:
+        for n in rows:
+            needed[n] = needed.get(n, of) | of
+
+    # "A mandatory licence costs EUR 90,000": its name says it.
+    names = [(n, plain(cost)) for n, cost in enumerate(costs)]
+    need(n for n, name in names if _comes_too(name) and not re.search(r"\btotal\b|اجمالي", name))
+    known = _FIGURE | leftover(" ".join(map(plain, costs)), _FIGURE)
+    for sentence in marked_sentences(text, [*options, *costs]):
+        named = {int(n) for n in re.findall(r"§(\d+)", sentence)}
+        rows, on = {n - first for n in named if n >= first}, frozenset(named & every)
+        if _only_figures(sentence, known):
+            continue
+        if m := _held(sentence):
+            holds_them = holds_them or not m["names"]
+            for n in rows if m["names"] else ():
+                inside[n] = inside.get(n, frozenset()) | (on or every)
+            continue
+        duty = bool(_HAS_TO.search(sentence))
+        if rows.isdisjoint(plans):  # something else by its name: more has to be said
+            duty = _comes_too(sentence, by_option=bool(on))
+        rest.append(re.sub(r"\balso\b", " ", sentence) if rows and duty else sentence)
+        if rows:
+            if _APART.search(sentence) and not duty:
+                apart |= rows
+            elif duty:
+                one = _WITH_IT.search(sentence)
+                only = one is not None and len(on) == 1
+                need(rows, on if only else every)
+        elif costs and not on and _COMES_TOO.search(sentence) and (m := _PLURAL.search(sentence)):
+            # "Both plans" are the options, unless another cost is a plan too.
+            of_options = re.match(r" (?:\w+ )?options\b", sentence[m.end() :])
+            need(plans if of_options else range(len(costs)))
+        elif _required(sentence):
+            unpriced = True
+    if holds_them:  # "both prices include them": what was said to be needed
+        inside = dict.fromkeys(needed, every) | inside
+        unpriced = False
+    return Besides(needed, inside, frozenset(apart), unpriced or amounts.left_open(" ".join(rest)))
+
+
+__all__ = ["Besides", "about", "beside"]

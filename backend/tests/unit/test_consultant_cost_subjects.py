@@ -601,8 +601,32 @@ def test_only_the_ones_named_are_needed_together() -> None:
     lead = brief["recommendation"]["text"]
     assert "“Safety plan” and “Drainage plan” are needed together" in lead
     assert "“Brindle plan” is over the approved budget by EUR 60,000" in lead
-    _, draft, _ = weigh(f"Should we choose the Brindle plan or the Orlop plan? {need} {given}")
+    # The two that the question names still compete. What is needed besides them has a cost too, so
+    # the price of the cheaper one does not show that the decision fits the budget.
+    asked = "Should we choose the Brindle plan or the Orlop plan?"
+    _, draft, brief = weigh(f"{asked} {need} {given}")
+    assert list(costs(draft)) == ["choose the Brindle plan", "the Orlop plan"]
+    assert list(costs(draft).values()) == ["infeasible", "unknown"] and draft.preferred is None
+    assert not worked_out(draft) and "to be paid as well" in brief["recommendation"]["text"]
+    assert "already include Safety plan (EUR 90,000), Drainage plan" in " ".join(draft.missing)
+
+
+@pytest.mark.parametrize(
+    "included",
+    [
+        "The total price of each option includes all mandatory expenses.",
+        "Both prices already include the safety plan and the drainage plan.",
+    ],
+)
+def test_what_is_needed_with_every_option_can_be_in_the_price(included: str) -> None:
+    given = ("Safety plan: EUR 90,000. Drainage plan: EUR 80,000. Brindle plan: EUR 700,000. Orlop "
+             "plan: EUR 210,000.")  # fmt: skip
+    need = "We need both the safety plan and the drainage plan."
+    asked = "Should we choose the Brindle plan or the Orlop plan?"
+    _, draft, _ = weigh(f"{asked} {need} {included} {given}")
     assert list(costs(draft).values()) == ["infeasible", "feasible"]
+    assert draft.preferred == "the Orlop plan"
+    assert results(draft) == {"60000.00", "430000.00", "490000.00"}
 
 
 @pytest.mark.parametrize(

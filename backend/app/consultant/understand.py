@@ -15,9 +15,10 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
@@ -138,6 +139,10 @@ class Assumption:
     role: amounts.Role = "cost"  # what an amount of money is for (``amounts``)
     own: str = ""  # its Arabic name as the employee wrote it, when ``label`` is a translation
     wrote: str = ""  # the same in whatever letters: the words beside it in the typed question
+    # What the employee says of a cost that is none of the options (``said.beside``): it has to be
+    # paid as well, the price given includes it, or it is for something else.
+    said: Literal["", "needed", "inside", "apart"] = ""
+    of: tuple[str, ...] = ()  # the options that this is said of; none: all of them
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -181,7 +186,7 @@ class Frame:
     clear: bool = True  # the rules settled the reading; the model is not needed for it
     in_words: bool = False  # an amount is written out in words, which is not guessed
     left_open: bool = False  # the employee says that the costs given are not all of them
-    limits: tuple[str, ...] = ()  # the constraints that the employee gave in the form
+    limits: tuple[str, ...] = ()  # the constraints that the employee gave in the form, only
     typed: str = ""  # an Arabic question as the employee wrote it; ``question`` is translated
 
     @property
@@ -190,11 +195,22 @@ class Frame:
 
         return self.operation in intent.FACT_OPERATIONS
 
+    def words(self, text: str) -> str:
+        """``text`` (the question, in either language) and the constraints of the form. They
+        restrict the decision as much as what the question says, so all that reads what the
+        employee says reads both."""
+
+        return with_limits(text, self.limits)
+
     def money_assumptions(self) -> list[Assumption]:
         return [a for a in self.assumptions if a.unit == "money" and a.change is None]
 
     def changes(self) -> list[Assumption]:
         return [a for a in self.assumptions if a.change is not None]
+
+
+def with_limits(text: str, limits: Iterable[str]) -> str:
+    return " ".join([text, *(f"{c.strip(' .')}." for c in limits)])
 
 
 def _count(word: str) -> Decimal:
@@ -351,7 +367,8 @@ def read_frame(
         add(item.label, item.value, item.unit, item.currency, origin="input", role=role)
     typed = " ".join(amounts.by_line(typed).split()) if ARABIC.search(typed) else ""
     typed = typed.translate(amounts.DIGITS)  # names hold them too
-    costed = any(g.role != "other" for g in given) or any(
+    limited = [g for limit in extra.constraints for g in amounts.read(limit) if g.currency]
+    costed = any(g.role != "other" for g in (*given, *limited)) or any(
         a.unit == "money" and a.role != "other" for a in assumptions
     )
     alternatives = list(extra.alternatives) or intent.read_options(text, costed)
@@ -374,6 +391,12 @@ def read_frame(
         for g in given:
             if not g.currency:
                 add(g.label, g.value, "money", None, origin="question", role=g.role)
+        asked = meaning()
+    # An amount in a constraint is read as it is in the question. It comes last, so that the ids
+    # of the others stay the same (a recalculation names them).
+    for g in limited:
+        add(g.label, g.value, "money", g.currency, origin="input", role=g.role)
+    if limited:
         asked = meaning()
     if typed:
         assumptions = _as_written(assumptions, typed)
@@ -401,6 +424,7 @@ def read_frame(
         horizon = m.group(0).strip()
     sources = tuple(extra.sources) if extra.sources else SOURCE_KEYS
     has_costs = any(a.unit == "money" and a.label != "proposed investment" for a in assumptions)
+    words = with_limits(text, extra.constraints)
     # The decision itself: the first question. The figures after it are assumptions, listed
     # (and changed on recalculation) separately, so they are not repeated here.
     first = text[: text.index("?") + 1] if "?" in text else text
@@ -428,8 +452,8 @@ def read_frame(
         gaps=asked.gaps + (("periods",) if _dates_unread(text, asked) else ()),
         budgeted=asked.budgeted,
         clear=asked.clear,
-        in_words=asked.budgeted and amounts.in_words(text),
-        left_open=asked.budgeted and amounts.left_open(text),
+        in_words=asked.budgeted and amounts.in_words(words),
+        left_open=asked.budgeted and amounts.left_open(words),
         typed=typed,
     )
 

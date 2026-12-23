@@ -318,10 +318,10 @@ _TOGETHER = tuple(
 _LINKED = re.compile(
     r"\b(?:done|delivered|built|bought|funded|go|goes|belong|come|comes|work) (?:hand in hand|"
     r"together)\b|\bcomplement(?:ary|s? (?:each other|one another))\b|\bone without the other\b|"
-    r"\bas (?:a|one) (?:single )?(?:package|bundle|set)\b|\binseparable\b|"
+    r"\b(?:as|are) (?:a|one) (?:single )?(?:package|bundle|set)\b|\binseparable\b|"
     r"\bnot (?:really )?(?:a |an )?(?:choice|question of|either[- ]or)\b|"
     r"\bnot (?:really |real |actually )?(?:alternatives|competing|mutually exclusive|options|"
-    r"rivals|choices)\b|\b(?:neither|none|no)(?: of (?:them|these|those|the two))?"
+    r"rivals|choices)\b|\b(?:neither|none|no)(?: of (?:them|these|those|the)(?: two| three)?)?"
     r"(?: (?:plans?|one|options?))? "
     r"(?:can|could|may|is) (?:be )?(?:skipped|dropped|omitted|left out|avoided|removed|optional|"
     r"cut)\b|\bcannot (?:skip|drop|omit|leave out|do without|avoid) (?:either|any)\b|"
@@ -394,10 +394,11 @@ def _mentions(label: str) -> list[str]:
     """How a text may call a cost: "the safety plan", "safety", or "walls" for "depot walls"."""
 
     whole = _PRICE_WORD.sub(" ", plain(label)).split()
-    head, own = _split(label)
     ways = [plain(label).split(), whole]
     if done := _ACT.match(plain(label)):  # "choose the safety plan" is also the plan itself
-        ways.append(plain(label)[done.end() :].split())
+        label = plain(label)[done.end() :]
+        ways.append(label.split())
+    head, own = _split(label)
     if own and len(" ".join(own)) > 2:
         kind = any(re.fullmatch(nouns, head) for nouns in _NOUNS.values())
         ways.append(own if kind else [head])
@@ -406,6 +407,12 @@ def _mentions(label: str) -> list[str]:
         if ARABIC.search(" ".join(way)) else " ".join(map(re.escape, way))
         for way in ways if way
     ]  # fmt: skip
+
+
+_ALL_COSTS = re.compile(
+    rf"\b(?:all|any|every|each)(?: the| other| of the)* {NEEDED} (?:additional |extra )?"
+    r"(?:costs?|expenses?|expenditures?|spending|works?|items?|charges?|fees?)\b"
+)
 
 
 def _counted_arabic(noun: str, text: str) -> str:
@@ -419,7 +426,10 @@ def _counted_arabic(noun: str, text: str) -> str:
     # The plural keeps the letters of the word and changes what stands between them.
     root = [re.escape(c) for c in noun if c not in "\u0627\u0648\u064a\u0647\u0626"]
     many = "[\u0627\u0648\u064a\u0626]{0,2}".join(root) + (f"{root[-1]}?" if root else "-")
-    return re.sub(rf"(?<!\w)(?:كل|جميع|كافه) (?:هذه )?ال{many}(?:ات)?(?!\w)", "كلها", text)
+    counted = rf"ال{many}(?:ات)? (?:الثلاث|الاربع|الخمس)\w?"
+    return re.sub(
+        rf"(?<!\w)(?:(?:كل|جميع|كافه) (?:هذه )?ال{many}(?:ات)?|{counted})(?!\w)", "كلها", text
+    )
 
 
 def marked_sentences(text: str, labels: list[str]) -> list[str]:
@@ -443,10 +453,37 @@ def marked_sentences(text: str, labels: list[str]) -> list[str]:
         low = re.sub(rf"(?<![\w§])(و(?=\w))?{way}(?!\w)", rf"\1 §{n} ", low)
     low = re.sub(r"\b(?:the|an?|our|its|their|your) +(?=§)", "", low)
     low = re.sub(rf"\b(?:{known})(?:e?s)\b", "options", low)
+    # "The plans are mandatory" is said of all of them, like "these plans are".
+    low = re.sub(
+        r"(?<![\w§] )(?<!of )\bthe (?=options (?:are|must|have|go|form|make)\b)", "these ", low
+    )
+    low = re.sub(rf"\bthe {_COUNT} of (?=(?:them|these|those)\b)", "both of ", low)
+    # "Both prices include all mandatory expenses" does not say that all of them are mandatory.
+    low = _ALL_COSTS.sub("everything needed", low)
     return [
         " ".join(re.sub(r"(?<=\d) +([.,;:!?])", r"\1", sentence).split())
         for sentence in _SAID.split(low)
     ]
+
+
+_ALONE = (
+    re.compile(rf"{_NAME} {_IS}{NEEDED}\b{_FOR_ITSELF}"),
+    re.compile(rf"\b(?:must|have to|has to|need to|{_BOUND_TO} to) {_DO} {_NAME}(?! (?:or|nor) )"),
+    re.compile(
+        rf"{_NAME} {NEEDED_AR}|(?<!\w)(?:يجب|علينا|لا بد من) (?!{_STUDY_AR})\w+ {_NAME}(?! او )"
+    ),
+)
+
+
+def needed_alone(text: str, labels: list[str]) -> bool:
+    """Whether the text says that one of the names has to be done, whatever is chosen."""
+
+    return any(
+        not _DENIED.search(said[: m.start()])
+        for said in marked_sentences(text, labels)
+        for pattern in _ALONE
+        for m in pattern.finditer(said)
+    )
 
 
 def together(text: str, labels: list[str], *, by_name: bool = False) -> list[str]:
@@ -501,6 +538,27 @@ def reads_as_plan(label: str) -> bool:
     known = re.fullmatch(rf"{_NOUNS['option']}|{_NOUNS['plan']}|{_NOUNS['offer']}", head)
     return bool((known and not amounts.PART.search(" ".join(own))) or VERSION.fullmatch(
         _PRICE_WORD.sub(" ", plain(label)).strip()))  # fmt: skip
+
+
+def is_plan(label: str) -> bool:
+    """Whether a name is that of a plan. Another plan beside the ones to choose from can be part of
+    the same decision; another depot, project or client is something else by its name."""
+
+    return bool(re.fullmatch(_NOUNS["plan"], _split(label)[0]))
+
+
+_CALLED = re.compile(
+    r"(?<!\w)[ولب]?((?:خطه|نسخه|عرض|مقترح) ال\w+)"
+    r"|\b(?!(?:the|an?|our|this|that|both|each|every|any|either|chosen|whichever|which) )"
+    r"([a-z]+ (?:plan|version|offer|proposal))\b"
+)
+
+
+def called(text: str) -> list[str]:
+    """The plans that a text names ("خطة السلامة"), when the names of the costs are in the other
+    script and cannot be found in it."""
+
+    return list(dict.fromkeys(a or b for a, b in _CALLED.findall(plain(text))))
 
 
 def revisions(labels: list[str], *, listed: bool = False) -> bool:

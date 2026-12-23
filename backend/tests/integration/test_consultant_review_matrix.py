@@ -488,6 +488,111 @@ def test_a_choice_that_is_stated_is_still_answered(
     assert {"remaining_budget", "savings"} <= {c["kind"] for c in brief["calculations"]}
 
 
+OFFICE = "for the Riyadh office"
+BOTH_NEEDED = "Should we choose the safety plan or the drainage plan {}? {}{}"
+PLAN_COSTS = "Safety plan: $1,900,000. Drainage plan: $1,100,000."
+
+
+@pytest.mark.parametrize(
+    "said",
+    ["Both plans are mandatory.", "We cannot select just one of these plans.",
+     "يجب تنفيذ الخطتين معًا."],
+)  # fmt: skip
+@pytest.mark.parametrize("origin", ["question", "form", "arabic"])
+def test_a_constraint_of_the_form_counts_as_much_as_the_question(
+    env: Env, model: UseModel, origin: str, said: str
+) -> None:
+    """Also for plans that are named as the options, and after every recalculation."""
+
+    english = BOTH_NEEDED.format(OFFICE, "", PLAN_COSTS)
+    arabic = (
+        "هل نختار خطة السلامة أم خطة الصرف لمكتب الرياض؟ خطة السلامة: 1,900,000 دولار. خطة الصرف: "
+        "1,100,000 دولار."
+    )
+    asked = {"question": english, "arabic": arabic,
+             "form": f"What should we do {OFFICE}? {PLAN_COSTS}"}[origin]  # fmt: skip
+    form = {"sources": ["documents", "policies"]} | (
+        {"alternatives": ["Safety plan", "Drainage plan"]} if origin == "form" else {}
+    )
+    use = evaluation.translator(english) if origin == "arabic" else talkative()
+    token = env.token(EXEC)
+    # An unrelated constraint leaves the choice as it is.
+    model(use)
+    neutral = {"constraints": ["The work must finish by June 2027."]}
+    free = brief_of(env.consult(EXEC, asked, consultant=form | neutral))
+    assert free["recommendation"]["preferred_option"] is not None
+    assert {"remaining_budget", "savings"} <= {c["kind"] for c in free["calculations"]}
+    model(evaluation.translator(english) if origin == "arabic" else talkative())
+    stream = env.consult(EXEC, asked, consultant=form | {"constraints": [said]})
+    run, brief = str(stream.run_id), brief_of(stream)
+    for aid, value in (("a1", "1600000"), ("a2", "1000000"), ("", "")):
+        answer = brief["recommendation"]
+        assert brief["options"] == [] and answer["preferred_option"] is None
+        assert "needed together" in answer["text"] and brief["missing"]
+        assert not {c["kind"] for c in brief["calculations"]} & {"remaining_budget", "savings"}
+        if aid:
+            r = env.client.post(
+                f"/api/v1/consultant/runs/{run}/recalculate",
+                json={"changes": [{"id": aid, "value": value}]},
+                headers=auth(token),
+            )
+            assert r.status_code == 202, r.text
+            run = r.json()["run_id"]
+            brief = brief_of(replay(env.client, token, run))
+
+
+BESIDES = (
+    "Should we choose the Brindle plan or the Orlop plan for the Riyadh office? {}Safety plan: "
+    "$90,000. Drainage plan: $80,000. Brindle plan: $1,900,000. Orlop plan: $1,750,000."
+)
+WHICHEVER = [
+    "We need both the safety plan and the drainage plan in addition to whichever option we choose.",
+    "Both the safety plan and the drainage plan are mandatory regardless of which option we choose.",
+    "We must also pay for both the safety plan and the drainage plan.",
+]
+
+
+@pytest.mark.parametrize("sources", [["documents", "policies"], EVERY], ids=["documents", "every"])
+@pytest.mark.parametrize("field", ["question", "form"])
+@pytest.mark.parametrize("said", WHICHEVER)
+def test_a_required_expense_beside_the_options_stays_in_the_decision(
+    env: Env, model: UseModel, said: str, field: str, sources: list[str]
+) -> None:
+    def ask(*sentences: str) -> tuple[str, dict[str, Any]]:
+        model(talkative())
+        asked = BESIDES.format("" if field == "form" else "".join(f"{s} " for s in sentences))
+        limits = {"constraints": list(sentences)} if field == "form" else {}
+        stream = env.consult(EXEC, asked, consultant={"sources": sources, **limits})
+        return str(stream.run_id), brief_of(stream)
+
+    run, brief = ask(said)
+    token = env.token(EXEC)
+    for step in range(3):
+        answer = brief["recommendation"]
+        assert [o["feasibility"] for o in brief["options"]] == ["infeasible", "unknown"]
+        assert answer["preferred_option"] is None and "have to be paid as well" in answer["text"]
+        kinds = {c["kind"] for c in brief["calculations"]}
+        assert not kinds & {"remaining_budget", "savings", "what_if"}
+        assert any("already include Safety plan" in m for m in brief["missing"])
+        assert "something other than what you asked" not in json.dumps(brief)
+        if step < 2:
+            orlop = next(a["id"] for a in brief["assumptions"] if a["label"] == "Orlop plan")
+            r = env.client.post(
+                f"/api/v1/consultant/runs/{run}/recalculate",
+                json={"changes": [{"id": orlop, "value": ("1700000", "1790000")[step]}]},
+                headers=auth(token),
+            )
+            assert r.status_code == 202, r.text
+            run = r.json()["run_id"]
+            brief = brief_of(replay(env.client, token, run))
+    # The employee says that the prices hold it: the complete costs are known, and count once.
+    _, brief = ask(said, "The total price of each option includes all mandatory expenses.")
+    assert [o["feasibility"] for o in brief["options"]] == ["infeasible", "feasible"]
+    assert "Orlop plan" in brief["recommendation"]["preferred_option"]
+    left = next(c for c in brief["calculations"] if c["kind"] == "remaining_budget")
+    assert "50,000" in json.dumps(left)
+
+
 @pytest.mark.parametrize("sources", [["documents", "policies"], EVERY])
 @pytest.mark.parametrize(
     "said",

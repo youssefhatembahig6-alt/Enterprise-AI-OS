@@ -436,6 +436,21 @@ def cost_not_complete(options: list[str]) -> Pair:
     )
 
 
+def as_well(labels: list[str]) -> Pair:
+    """What the employee says has to be paid besides, and is not shown to be in any price."""
+
+    names, names_ar = (
+        _join([en(n) for n in labels], "en"),
+        _join([f"«{n}»" for n in labels], "ar"),
+    )
+    return (
+        f"You say that {names} {'has' if len(labels) == 1 else 'have'} to be paid as well. The "
+        "prices given are not shown to include that, and nothing was added up.",
+        f"ذكرتَ أنه يجب دفع {names_ar} أيضًا. لا يتبين أن الأسعار المذكورة تشمل ذلك، ولم يُجمع أي "
+        "شيء.",
+    )
+
+
 def not_complete(parts: list[str], loose: list[str], *, over: bool) -> Pair:
     """Why an option's cost is not taken as its whole cost. ``parts``: the costs given for
     it; ``loose``: costs that may or may not belong to it."""
@@ -1071,6 +1086,12 @@ def missing(key: str, **p: str) -> tuple[str, str]:
             "أي ميزانية معتمدة تنطبق (الوثائق تذكر أرقامًا مختلفة)",
         ),
         "option_cost": (f"the cost (or saving) of “{n}”", f"تكلفة {name(n)} (أو ما توفره)"),
+        "as_well": (
+            f"confirmation that the prices given already include {p.get('figures', '')}, or the "
+            "complete cost with everything that has to be paid",
+            f"تأكيد أن الأسعار المذكورة تشمل {p.get('figures', '')}، أو التكلفة الكاملة مع كل ما "
+            "يجب دفعه",
+        ),
         "whole_cost": (
             f"the complete cost of “{n}” (the amounts given are not shown to cover all of it)",
             f"التكلفة الكاملة لـ{name(n)} (لا يتبين أن المبالغ المذكورة تغطيها كلها)",
@@ -1152,6 +1173,15 @@ def your_figure(label: str, shown: str, about: str = "asked") -> tuple[str, str]
         "other": (
             " It is for something other than what you asked about, so it was not used.",
             " وهو يخص شيئًا غير ما سألت عنه، لذلك لم يُستخدم.",
+        ),
+        "needed": (
+            " You say that it has to be paid as well, so it was not compared with anything or "
+            "added to anything.",
+            " وذكرتَ أنه يجب دفعه أيضًا، لذلك لم يُقارن بشيء ولم يُضف إلى شيء.",
+        ),
+        "inside": (
+            " You say that it is included in the price given, so it was not added to it.",
+            " وذكرتَ أنه مشمول في السعر المذكور، لذلك لم يُضف إليه.",
         ),
         "unsure": (
             " Which option it is for is not certain, so it was not used.",
