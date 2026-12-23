@@ -76,7 +76,7 @@ Heartbeats are SSE comments (`: heartbeat`) every 15 s and are not persisted. Be
 
 **Resuming.** A client that knows the run id and loses the connection, including a read error in the middle of the body, reads `GET /runs/{id}/events?after=<id of the last event it applied>` and never repeats the POST. The web client ignores any event id it has already applied, makes at most 5 attempts, and stops on a user abort, on any HTTP error response and on a stream-level `error` (no event id).
 
-**Before the run exists.** The model translates and reads a question before its run is created, so `POST /chat` can take a while to answer when the model is busy ([waiting rules](model-gateway.md#a-busy-gateway)). Until then the caller can use its own `client_request_id`:
+**Before the run exists.** The model translates and reads a question before its run is created, so `POST /chat` can take a while to answer when the model is busy ([waiting rules](model-gateway.md#a-busy-gateway)). That waiting comes out of the question's one budget of 30 s, and the run gets the rest. Until then the caller can use its own `client_request_id`:
 
 | Route | Reply |
 | --- | --- |

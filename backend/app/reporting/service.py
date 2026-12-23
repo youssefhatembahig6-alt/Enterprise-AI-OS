@@ -115,7 +115,7 @@ class ReportRunner:
             run.owner_user_id,
             run.question,
             run.inference_mode,
-            busy_spent=float(run.stats.get("busy_spent", 0.0)),
+            model_busy=run.stats.get("model_busy"),
         )
         return "ran"
 

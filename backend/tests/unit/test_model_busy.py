@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import socket
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -22,7 +23,7 @@ from app.chat.arabic import to_arabic
 from app.chat.translation import TranslationFailed, to_english
 from app.chat.understanding import read_question
 from app.reporting import model_client as mc
-from tests.unit.test_model_client import HEALTH, chunk, client_with, sse
+from tests.unit.test_model_client import HEALTH, chunk, client_with, settings, sse
 from tests.unit.test_model_gateway_contract import (
     GATEWAY_FILE,
     ROOT,
@@ -69,7 +70,8 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
     return fake
 
 
-Step = int | Exception | httpx.Response
+Reply = int | Exception | httpx.Response
+Step = Reply | Callable[[], Reply]
 
 
 class Gateway:
@@ -83,6 +85,8 @@ class Gateway:
     def _answer(self, request: httpx.Request) -> httpx.Response:
         self.requests += 1
         step = self.steps.pop(0) if len(self.steps) > 1 else self.steps[0]
+        if callable(step):
+            step = step()
         if isinstance(step, Exception):
             raise step
         if isinstance(step, httpx.Response):
@@ -98,6 +102,29 @@ class Gateway:
 
 def busy_for(seconds: str) -> httpx.Response:
     return httpx.Response(429, json={"error": {"code": "busy"}}, headers={"Retry-After": seconds})
+
+
+def after(clock: Clock, seconds: float, reply: Reply) -> Step:
+    """The reply, once the request has taken that long."""
+
+    def take() -> Reply:
+        clock.now += seconds
+        return reply
+
+    return take
+
+
+def answer_of(clock: Clock, seconds: int) -> httpx.Response:
+    """An answer that is written for that long, one chunk a second."""
+
+    class Slow(httpx.SyncByteStream):
+        def __iter__(self) -> Iterator[bytes]:
+            for second in range(1, seconds + 1):
+                clock.now += 1
+                written = chunk("x", "stop" if second == seconds else None)
+                yield f"data: {json.dumps(written)}\n\n".encode()
+
+    return httpx.Response(200, stream=Slow())
 
 
 def failure(gateway: Gateway, cancel: mc.CancelToken | None = None) -> str:
@@ -199,16 +226,145 @@ def test_waiting_never_outlives_the_calls_own_deadline(clock: Clock) -> None:
 
 
 def test_waiting_does_not_extend_the_deadline_of_the_answer(clock: Clock) -> None:
-    class Slow(httpx.SyncByteStream):
-        def __iter__(self) -> Iterator[bytes]:
-            for _ in range(20):
-                clock.now += 1
-                yield f"data: {json.dumps(chunk('x'))}\n\n".encode()
-
-    waited = busy_for("9")
-    gateway = Gateway(waited, httpx.Response(200, stream=Slow()), MODEL_CALL_DEADLINE_SECONDS=20)
+    gateway = Gateway(busy_for("9"), answer_of(clock, 20), MODEL_CALL_DEADLINE_SECONDS=20)
     assert failure(gateway) == "timeout"  # the model took the request: no longer "busy"
     assert clock.elapsed <= 21  # 9 s waiting and 11 of the answer, not 9 and 20
+
+
+def outage(clock: Clock) -> list[Step]:
+    """A 6 s outage (the client then pauses 0.5 s) and a 5 s wait for a slot."""
+
+    return [after(clock, 6, httpx.ConnectError("gone")), busy_for("5")]
+
+
+def wait_first(clock: Clock) -> list[Step]:
+    return [busy_for("5"), after(clock, 4, 502)]
+
+
+MIXED = pytest.mark.parametrize(
+    ("trouble", "spent"),
+    [(outage, 11.5), (wait_first, 9.5)],
+    ids=["outage, then busy", "busy, then outage"],
+)
+
+
+@MIXED
+def test_an_outage_and_a_wait_both_count_against_the_one_deadline(
+    clock: Clock, trouble: Callable[[Clock], list[Step]], spent: float
+) -> None:
+    gateway = Gateway(*trouble(clock), answer_of(clock, 60), MODEL_CALL_DEADLINE_SECONDS=20)
+    assert failure(gateway) == "timeout"
+    assert gateway.requests == 3
+    # Seen with the first chunk after 20 s. The answer has what is left, not 15 or 20 s.
+    assert 20 < clock.elapsed <= 21, spent
+
+
+@MIXED
+def test_an_answer_that_fits_the_rest_of_the_deadline_is_given(
+    clock: Clock, trouble: Callable[[Clock], list[Step]], spent: float
+) -> None:
+    question = mc.CancelToken()
+    gateway = Gateway(*trouble(clock), answer_of(clock, 8), MODEL_CALL_DEADLINE_SECONDS=20)
+    assert gateway.ask(question).finish_reason == "stop"
+    assert clock.elapsed == spent + 8
+    assert question.busy_spent == 5  # the outage is not waiting for a slot
+
+
+def test_a_wait_that_an_outage_left_no_time_for_is_not_begun(clock: Clock) -> None:
+    trouble = after(clock, 6, httpx.ConnectError("gone"))
+    gateway = Gateway(trouble, busy_for("14"), 200, MODEL_CALL_DEADLINE_SECONDS=20)
+    assert failure(gateway) == "busy"  # 14 s fit the budget, but only 13.5 s are left
+    assert clock.elapsed == 6.5 and gateway.requests == 2
+
+
+# Opening the connection: the transport tries again by itself, within the same deadline.
+
+
+def reconnecting(handler: Callable[[httpx.Request], httpx.Response], **settings: Any) -> Any:
+    client = client_with(handler, **settings)
+    client._client = httpx.Client(
+        transport=mc.Reconnecting(httpx.MockTransport(handler)), timeout=client._client.timeout
+    )
+    return client
+
+
+def test_connection_attempts_and_their_pauses_stay_within_the_deadline(clock: Clock) -> None:
+    allowed: list[float] = []
+
+    def no_connection(request: httpx.Request) -> httpx.Response:
+        allowed.append(request.extensions["timeout"]["connect"])
+        clock.now += allowed[-1]
+        raise httpx.ConnectTimeout("no connection", request=request)
+
+    client = reconnecting(no_connection, MODEL_CALL_DEADLINE_SECONDS=20)
+    with pytest.raises(mc.GatewayTimeout):
+        client.chat(ASK, purpose="plan", max_tokens=5)
+    assert allowed[:3] == [5, 5, 5] and allowed[3] == pytest.approx(3.5)  # after 0.5 and 1 s
+    assert clock.elapsed == 20
+
+
+def test_a_request_may_not_wait_longer_than_what_is_left(clock: Clock) -> None:
+    asked: list[dict[str, float]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(dict(request.extensions["timeout"]))
+        return busy_for("17") if len(asked) == 1 else httpx.Response(200, content=ANSWER)
+
+    client = reconnecting(handler, MODEL_CALL_DEADLINE_SECONDS=20, MODEL_READ_TIMEOUT_SECONDS=60)
+    client.chat(ASK, purpose="plan", max_tokens=5)
+    assert asked[0] == {"connect": 5, "read": 20, "write": 10, "pool": 5}
+    assert asked[1] == {"connect": 3, "read": 3, "write": 3, "pool": 3}
+
+
+def test_a_call_without_a_deadline_reconnects_as_before(clock: Clock) -> None:
+    attempts = [0]
+
+    def refused(request: httpx.Request) -> httpx.Response:
+        attempts[0] += 1
+        raise httpx.ConnectError("refused", request=request)
+
+    with pytest.raises(mc.GatewayUnavailable):
+        reconnecting(refused).check([("premise", "hypothesis")])
+    assert attempts[0] == 7 and clock.waits == [0, 0.5, 1, 2, 4, 8]
+
+
+@pytest.fixture
+def nobody_there() -> Iterator[str]:
+    """An address that refuses every connection."""
+
+    with socket.socket() as closed:
+        closed.bind(("127.0.0.1", 0))  # bound, never listening
+        yield f"http://127.0.0.1:{closed.getsockname()[1]}"
+
+
+def test_a_gateway_that_is_gone_is_reported_within_the_deadline(nobody_there: str) -> None:
+    """The real transport and the real clock."""
+
+    here = settings(LLM_BASE_URL=nobody_there, MODEL_CALL_DEADLINE_SECONDS=2)
+    began = time.monotonic()
+    with pytest.raises(mc.GatewayUnavailable):
+        mc.GatewayModelClient(here).chat(ASK, purpose="plan", max_tokens=5)
+    assert time.monotonic() - began < 2.2
+
+
+def test_cancelling_ends_the_attempts_to_connect(nobody_there: str) -> None:
+    question = mc.CancelToken()
+    threading.Timer(1.0, question.cancel).start()  # in the pause of 1 s after 0.5 s
+    began = time.monotonic()
+    with pytest.raises(mc.InferenceCancelled):
+        mc.GatewayModelClient(settings(LLM_BASE_URL=nobody_there)).chat(
+            ASK, purpose="plan", max_tokens=5, cancel=question
+        )
+    assert time.monotonic() - began < 1.4
+
+
+def test_cancelling_ends_the_pause_after_an_outage(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(mc, "RETRY_PAUSE_SECONDS", 5)
+    gateway, question = Gateway(502), mc.CancelToken()
+    threading.Timer(0.2, question.cancel).start()
+    began = time.monotonic()
+    assert failure(gateway, question) == "cancelled"
+    assert time.monotonic() - began < 1.0 and gateway.requests == 1
 
 
 # -- one question, several calls -----------------------------------------------------------
@@ -223,19 +379,63 @@ def test_the_calls_of_one_question_share_the_budget(clock: Clock) -> None:
     assert later.requests == 1 and clock.elapsed == spent <= BUDGET
 
 
-def test_an_accepted_request_renews_the_budget(clock: Clock) -> None:
+def test_two_calls_that_want_25_seconds_each_do_not_get_50(clock: Clock) -> None:
     question = mc.CancelToken()
-    Gateway(busy_for("25"), 200).ask(question)
-    Gateway(busy_for("25"), 200).ask(question)
-    assert clock.waits == [25.0, 25.0]
+    Gateway(busy_for("25"), 200).ask(question)  # the model takes this one
+    second = Gateway(busy_for("25"), 200)
+    assert failure(second, question) == "busy"
+    assert second.requests == 1 and clock.waits == [25.0]
+    Gateway(busy_for("5"), 200).ask(question)  # what is left can still be used
+    assert clock.waits == [25.0, 5.0]
+    assert question.busy_spent == BUDGET and question.busy_rejected == 3
+
+
+def test_many_short_waits_add_up_to_one_budget(clock: Clock) -> None:
+    question, answered = mc.CancelToken(), 0
+    for _ in range(60):  # each call is refused once and then taken
+        try:
+            Gateway(429, 200).ask(question)
+            answered += 1
+        except mc.GatewayBusy:
+            pass
+    assert 24 <= answered <= 41  # waits of 0.75 to 1.25 s
+    assert clock.elapsed == question.busy_spent == pytest.approx(BUDGET)
+    free = Gateway(200)
+    free.ask(question)  # an empty budget does not keep a free model from answering
+    assert free.requests == 1
+
+
+def test_a_budget_used_up_in_one_stage_leaves_none_to_the_next(clock: Clock) -> None:
+    question = mc.CancelToken()
+    Gateway(busy_for("20"), 200).ask(question)
+    assert failure(Gateway(429), question) == "busy"  # waits for the last 10 s
+    assert clock.elapsed == pytest.approx(BUDGET)
+    for _ in range(3):
+        later = Gateway(429)
+        assert failure(later, question) == "busy"
+        assert later.requests == 1
+    assert clock.elapsed == pytest.approx(BUDGET)
+
+
+def test_cancelling_in_a_later_stage_ends_the_question() -> None:
+    question = mc.CancelToken(busy_spent=4.0, busy_rejected=2)
+    Gateway(200).ask(question)
+    threading.Timer(0.2, question.cancel).start()
+    second, third = Gateway(busy_for("25")), Gateway(200)
+    began = time.monotonic()
+    assert failure(second, question) == "cancelled"
+    assert time.monotonic() - began < 1.0
+    assert failure(third, question) == "cancelled"
+    assert (second.requests, third.requests) == (1, 0)
+    assert question.busy_rejected == 3 and 4.0 < question.busy_spent < 5.0
 
 
 def test_the_waiting_and_the_refusals_are_counted(clock: Clock) -> None:
-    question = mc.CancelToken()
+    question = mc.CancelToken(busy_spent=2.5, busy_rejected=1)  # before the run existed
     Gateway(busy_for("3"), busy_for("4"), 200).ask(question)
     Gateway(200).ask(question)
-    assert question.busy_rejected == 2
-    assert question.busy_seconds == pytest.approx(7.0)
+    assert question.busy_rejected == 3
+    assert question.busy_spent == pytest.approx(9.5)
 
 
 def test_the_caller_hears_about_the_wait_until_a_slot_is_given(clock: Clock) -> None:

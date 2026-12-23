@@ -60,14 +60,14 @@ logger = logging.getLogger("eaios.model")
 RETRY_PAUSE_SECONDS = 0.5
 
 # A busy gateway (429: every chat slot is in use) refused the request before running anything,
-# so it is asked again: after about 1, 2, 4 and 8 s, then every 8 s, for at most
-# BUSY_BUDGET_SECONDS without the model taking a request. A question that needs several calls
-# shares that budget (``CancelToken``). Every wait differs by up to a quarter, so questions
-# refused together do not all come back together.
+# so it is asked again: after about 1, 2, 4 and 8 s, then every 8 s. A question waits for at
+# most BUSY_BUDGET_SECONDS in all, however many calls it needs and however many of them the
+# model takes in between (``CancelToken``). Every wait differs by up to a quarter, so
+# questions refused together do not all come back together.
 BUSY_PAUSES = (1.0, 2.0, 4.0, 8.0)
 BUSY_JITTER = 0.25
 BUSY_BUDGET_SECONDS = 30.0
-BUSY_MAX_RETRIES = 8  # what the budget allows with the shortest waits
+BUSY_MAX_RETRIES = 8  # of one call: what the budget allows with the shortest waits
 
 
 class ModelError(Exception):
@@ -138,18 +138,21 @@ class CancelToken:
     while the model is busy: the waiting budget, the counts and whom to tell.
 
     ``on_busy`` gets True when a call starts to wait for a free slot and False when the
-    gateway takes the request. ``busy_spent`` is waiting done before this token existed."""
+    gateway takes the request. ``busy_spent`` and ``busy_rejected`` start with what the same
+    question has already waited and been refused, before this token existed."""
 
     def __init__(
-        self, on_busy: Callable[[bool], None] | None = None, busy_spent: float = 0.0
+        self,
+        on_busy: Callable[[bool], None] | None = None,
+        busy_spent: float = 0.0,
+        busy_rejected: int = 0,
     ) -> None:
         self._event = threading.Event()
         self._on_busy = on_busy
         self.waiting = False
         self.gave_up = False  # the last call ended busy
-        self.busy_spent = busy_spent  # seconds, since the model last took a request
-        self.busy_seconds = 0.0  # in all
-        self.busy_rejected = 0  # requests refused with 429
+        self.busy_spent = busy_spent  # seconds in all: never given back
+        self.busy_rejected = busy_rejected  # requests refused with 429
 
     def cancel(self) -> None:
         self._event.set()
@@ -167,9 +170,12 @@ class CancelToken:
 
         return self._event.wait(seconds)
 
-    def busy_for(self, seconds: float) -> None:
-        self.busy_spent += seconds
-        self.busy_seconds += seconds
+    def busy_stats(self) -> dict[str, Any]:
+        """``report_runs.stats.model_busy``: the question as a whole. A wait that is still
+        going on counts as the whole budget: its end is not known yet."""
+
+        spent = max(self.busy_spent, BUSY_BUDGET_SECONDS) if self.waiting else self.busy_spent
+        return {"rejected": self.busy_rejected, "waited_seconds": round(spent, 2)}
 
     def start_waiting(self) -> None:
         if not self.waiting:
@@ -178,9 +184,8 @@ class CancelToken:
                 self._on_busy(True)
 
     def accepted(self) -> None:
-        """The gateway took a request: the next busy period starts a budget of its own."""
+        """The gateway took a request: the question is not waiting any more."""
 
-        self.busy_spent = 0.0
         self.gave_up = False
         if self.waiting:
             self.waiting = False
@@ -351,7 +356,42 @@ def _retry_after(response: httpx.Response) -> float | None:
 # Docker's resolver sometimes answers the tunnel's name with IPv6 addresses only, which a
 # container without IPv6 cannot reach ("Network is unreachable"), and the run then ended
 # as checker_unavailable or model_unavailable.
-CONNECT_RETRIES = 6  # httpx backs off 0.5, 1, 2, 4 and 8 s: about 15 s in all
+CONNECT_PAUSES = (0.0, 0.5, 1.0, 2.0, 4.0, 8.0)  # about 15 s in all
+
+
+class Reconnecting(httpx.BaseTransport):
+    """Opens a connection again as described above. httpx can do that too, but it knows
+    nothing of a call's deadline: seven attempts and their pauses can take 50 s.
+
+    A chat passes ``ends`` (its deadline on the monotonic clock) and ``cancel`` as request
+    extensions. No pause goes past ``ends`` then, no timeout of an attempt is longer than
+    what is left when the attempt begins, and cancelling ends a pause at once."""
+
+    def __init__(self, transport: httpx.BaseTransport) -> None:
+        self._transport = transport
+
+    def close(self) -> None:
+        self._transport.close()
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        ends: float = request.extensions.get("ends", math.inf)
+        cancel: CancelToken = request.extensions.get("cancel") or CancelToken()
+        usual = request.extensions["timeout"]
+        for pause in (*CONNECT_PAUSES, None):
+            left = ends - time.monotonic()
+            if left <= 0:
+                raise httpx.ConnectTimeout("no time left", request=request)
+            if left < math.inf:
+                limits = {k: left if v is None else min(v, left) for k, v in usual.items()}
+                request.extensions["timeout"] = limits
+            try:
+                return self._transport.handle_request(request)
+            except (httpx.ConnectError, httpx.ConnectTimeout):
+                if pause is None or time.monotonic() + pause >= ends:
+                    raise
+            if cancel.wait(pause):
+                raise InferenceCancelled("connecting")
+        raise AssertionError("unreachable")
 
 
 class GatewayModelClient:
@@ -377,7 +417,7 @@ class GatewayModelClient:
                 "User-Agent": "eaios-backend",
             },
             follow_redirects=False,
-            transport=transport or httpx.HTTPTransport(retries=CONNECT_RETRIES),
+            transport=transport or Reconnecting(httpx.HTTPTransport()),
         )
 
     def url(self, path: str) -> str:
@@ -534,14 +574,15 @@ class GatewayModelClient:
     ) -> ChatResult:
         """One chat completion. A busy gateway is asked again within the busy budget. A brief
         tunnel failure (a dropped connection, a 502/503/504, an engine error event) is tried
-        once more, unless half the deadline has gone. The reply is collected whole before
-        anyone sees it, so neither shows half an answer twice, and an answer that has been
-        given is never asked for again."""
+        once more, unless half the deadline has gone. All of it, attempts, pauses and waits,
+        happens before the one moment ``ends``. The reply is collected whole before anyone
+        sees it, so neither shows half an answer twice, and an answer that has been given is
+        never asked for again."""
 
         question = cancel or CancelToken()
         started = time.monotonic()
+        ends = started + self._deadline
         refused = 0
-        lost = 0.0  # seconds of this call that went to a busy gateway
         tried_again = False
         try:
             while True:
@@ -553,17 +594,17 @@ class GatewayModelClient:
                         max_tokens=max_tokens,
                         cancel=question,
                         json_schema=json_schema,
-                        deadline=self._deadline - lost,
+                        ends=ends,
                     )
                 except GatewayBusy as exc:
                     refused += 1
                     question.busy_rejected += 1
-                    question.busy_for(time.monotonic() - asked)
+                    question.busy_spent += time.monotonic() - asked
                     pause = self._busy_pause(
                         exc.retry_after,
                         refused,
                         BUSY_BUDGET_SECONDS - question.busy_spent,
-                        self._deadline - (time.monotonic() - started),
+                        ends - time.monotonic(),
                     )
                     logger.info(
                         "model_busy",
@@ -575,15 +616,15 @@ class GatewayModelClient:
                     question.start_waiting()
                     began = time.monotonic()
                     cancelled = question.wait(pause)
-                    question.busy_for(time.monotonic() - began)
+                    question.busy_spent += time.monotonic() - began
                     if cancelled:
                         raise InferenceCancelled(f"{purpose} waiting for a slot") from exc
-                    lost += time.monotonic() - asked
-                except GatewayUnavailable:
+                except GatewayUnavailable as exc:
                     if tried_again or time.monotonic() - started > self._deadline / 2:
                         raise
                     tried_again = True
-                    time.sleep(RETRY_PAUSE_SECONDS)
+                    if question.wait(RETRY_PAUSE_SECONDS):
+                        raise InferenceCancelled(f"{purpose} after an outage") from exc
         finally:
             question.waiting = False
 
@@ -610,7 +651,7 @@ class GatewayModelClient:
         max_tokens: int,
         cancel: CancelToken,
         json_schema: dict[str, Any] | None,
-        deadline: float,
+        ends: float,
     ) -> ChatResult:
         body = {
             "model": self._s.model_chat_name,
@@ -637,14 +678,19 @@ class GatewayModelClient:
         cancel.raise_if_cancelled()
         with (
             self._errors(),
-            self._client.stream("POST", self.url(self._s.model_chat_path), json=body) as response,
+            self._client.stream(
+                "POST",
+                self.url(self._s.model_chat_path),
+                json=body,
+                extensions={"ends": ends, "cancel": cancel},
+            ) as response,
         ):
             self._raise_for_status(response)
             cancel.accepted()
             for line in response.iter_lines():
                 if cancel.cancelled:
                     raise InferenceCancelled(f"{purpose} stream closed")
-                if time.monotonic() - started > deadline:
+                if time.monotonic() > ends:
                     raise GatewayTimeout(f"{purpose} deadline")
                 if not line.startswith("data:"):
                     continue

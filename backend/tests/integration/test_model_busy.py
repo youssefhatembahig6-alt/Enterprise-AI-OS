@@ -369,7 +369,7 @@ def many(env: Env, monkeypatch: pytest.MonkeyPatch) -> Iterator[Env]:
 
 @pytest.fixture
 def four_slots(many: Env, monkeypatch: pytest.MonkeyPatch) -> Env:
-    """Four slots of 0.5 s per answer, and a tenth of the real waits and budget."""
+    """Four slots, and a tenth of the real waits and budget."""
 
     monkeypatch.setattr(mc, "BUSY_PAUSES", (0.1, 0.2, 0.4, 0.8))
     monkeypatch.setattr(mc, "BUSY_BUDGET_SECONDS", 3.0)
@@ -394,7 +394,9 @@ def test_ten_people_asking_at_once_all_get_the_answers_of_a_quiet_hour(
     calm = [one(item) for item in questions]
     generations = sorted(env.gateway.answered)
     assert env.gateway.refused == [], "one question at a time never waits"
-    env.gateway.answered, env.gateway.hold = [], 0.5
+    # At 0.3 s an answer, four slots have written all 30 within the budget, whoever has bad
+    # luck with the waits. At 0.5 s a question can use up its budget now and then.
+    env.gateway.answered, env.gateway.hold = [], 0.3
     before = env.saved()
     with ThreadPoolExecutor(len(questions)) as pool:
         loaded = list(pool.map(one, questions))
@@ -641,6 +643,159 @@ def test_the_run_has_only_the_rest_of_the_budget(env: Env) -> None:
     in_run = [p for p in env.gateway.refused if p != "understand"]
     assert env.gateway.refused.count("understand") >= 4
     assert len(in_run) == len(set(in_run)), f"each stage asks once: {in_run}"
+
+
+# The question is read before its run ("understand"); the run then plans, writes SQL and reports.
+STAGES = "Give me the revenue figure for Q1 2026 please"
+
+
+@pytest.fixture
+def even_waits(env: Env, monkeypatch: pytest.MonkeyPatch) -> Env:
+    """Waits of exactly 0.4 s and a budget of 1 s."""
+
+    monkeypatch.setattr(mc, "BUSY_PAUSES", (0.4,))
+    monkeypatch.setattr(mc, "BUSY_JITTER", 0.0)
+    monkeypatch.setattr(mc, "BUSY_BUDGET_SECONDS", 1.0)
+    return env
+
+
+def refused_twice_per_stage(env: Env) -> None:
+    """Every stage finds the model busy twice before it is taken."""
+
+    def refuse(purpose: str) -> httpx.Response | None:
+        return BUSY if env.gateway.refused.count(purpose) < 2 else None
+
+    env.gateway.refuse = refuse
+
+
+def test_waiting_before_and_during_the_run_is_counted_together(env: Env) -> None:
+    left = {"understand": 2, "plan": 1, "report": 1}
+
+    def refuse(purpose: str) -> httpx.Response | None:
+        left[purpose] = left.get(purpose, 0) - 1
+        return BUSY if left[purpose] >= 0 else None
+
+    env.gateway.refuse = refuse
+    stream = ask(env.client, env.token(), STAGES)
+    assert stream.done["outcome"] == "published", stream.raw[-800:]
+    assert env.gateway.refused == ["understand", "understand", "plan", "report"]
+    stats = env.run(stream.run_id).stats
+    assert stats["model_busy"]["rejected"] == 4
+    # 0.02 + 0.04 s before the run and 0.02 s twice in it, each up to a quarter shorter
+    assert 0.07 <= stats["model_busy"]["waited_seconds"] <= mc.BUSY_BUDGET_SECONDS
+    assert len(stats["model_calls"]) == len(env.gateway.answered) - 1  # "understand" has no run
+
+
+def test_waiting_only_before_the_run_is_in_its_statistics(env: Env) -> None:
+    env.gateway.busy_first(2, "understand")
+    stream = ask(env.client, env.token(), STAGES)
+    assert stream.done["outcome"] == "published", stream.raw[-800:]
+    assert env.run(stream.run_id).stats["model_busy"]["rejected"] == 2
+    assert "model_wait" not in stream.raw, "the run itself did not wait"
+
+
+def test_waiting_for_the_arabic_answer_is_in_the_statistics(env: Env) -> None:
+    """The checked answer is translated while it is being published."""
+
+    question = "ما هو الحد الأقصى لتكلفة الجهاز للموظف الجديد؟"
+    token = env.token()
+
+    def refuse(purpose: str) -> httpx.Response | None:
+        after_the_answer = "answer" in env.gateway.answered
+        return BUSY if after_the_answer and len(env.gateway.refused) < 2 else None
+
+    env.gateway.refuse = refuse
+    stream = ask(env.client, token, question)
+    assert stream.done["outcome"] == "published", stream.raw[-800:]
+    assert env.gateway.refused == ["translate", "translate"]
+    assert env.run(stream.run_id).stats["model_busy"]["rejected"] == 2
+
+
+def test_accepted_calls_do_not_renew_the_budget_of_the_question(even_waits: Env) -> None:
+    env = even_waits
+    refused_twice_per_stage(env)
+    stream = ask(env.client, env.token(), STAGES)
+    # 0.8 s while the question was read. The plan gets the last 0.2 s and finds no slot, and
+    # each later call asks once. The rules plan; the SQL is needed, so the question ends.
+    assert [f.data["code"] for f in stream.of("error")] == ["model_busy"], stream.raw[-800:]
+    assert env.gateway.answered[0] == "understand", "the model did take a request in between"
+    waited = env.run(stream.run_id).stats["model_busy"]
+    assert waited["rejected"] == len(env.gateway.refused)
+    assert 1.0 <= waited["waited_seconds"] < 1.3, waited
+
+
+def test_cancelling_a_run_that_also_waited_before_it_existed(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mc, "BUSY_PAUSES", (0.3, 20.0))
+    monkeypatch.setattr(mc, "BUSY_BUDGET_SECONDS", 30.0)
+    token, key = env.token(), uuid.uuid4().hex
+    env.gateway.refuse = lambda p: (
+        BUSY if p != "understand" or "understand" not in env.gateway.refused else None
+    )
+    with ThreadPoolExecutor(1) as pool:
+        asked = pool.submit(ask, env.client, token, STAGES, client_request_id=key)
+        wait_until(lambda: env.gateway.refused == ["understand", "plan", "plan"])  # now 15 s
+        cancelled = datetime.now(UTC)
+        reply = env.request("POST", f"/chat/requests/{key}/cancel", token)
+        assert reply.status_code == 202
+        stream = asked.result(timeout=10)
+    row = env.run(stream.run_id)
+    assert stream.done["outcome"] == row.status == "cancelled"
+    assert (row.finished_at - cancelled).total_seconds() < 1.0
+    assert env.gateway.refused == ["understand", "plan", "plan"], "no stage asks again"
+    assert row.stats["model_busy"]["rejected"] == 3
+    assert 0.4 <= row.stats["model_busy"]["waited_seconds"] < 2.0
+
+
+@pytest.mark.parametrize("dies", ["waiting", "after a wait"])
+def test_a_run_taken_over_from_a_dead_worker_keeps_the_rest_of_the_budget(
+    even_waits: Env, monkeypatch: pytest.MonkeyPatch, dies: str
+) -> None:
+    env, key = even_waits, uuid.uuid4().hex
+    wait, waits = mc.CancelToken.wait, []
+
+    def waiting(token: mc.CancelToken, seconds: float) -> bool:
+        waits.append(seconds)
+        if dies == "waiting" and len(waits) == 3:
+            raise SystemExit  # not an Exception: nothing in the run handles it
+        return wait(token, seconds)
+
+    def refuse(purpose: str) -> httpx.Response | None:
+        if purpose == "sql" and dies == "after a wait" and "sql" not in env.gateway.refused:
+            env.gateway.refused.append("sql")
+            raise SystemExit
+        if purpose == "understand" or (dies == "after a wait" and purpose == "plan"):
+            return BUSY if purpose not in env.gateway.refused else None
+        return BUSY
+
+    monkeypatch.setattr(mc.CancelToken, "wait", waiting)
+    env.gateway.refuse = refuse
+    with ThreadPoolExecutor(1) as pool:
+        asked = pool.submit(ask, env.client, env.token(), STAGES, client_request_id=key)
+        find = "SELECT id, tenant_id FROM report_runs WHERE client_request_id = :k"
+        last = (
+            (lambda: len(waits) == 3) if dies == "waiting" else lambda: "sql" in env.gateway.refused
+        )
+        wait_until(last)
+        time.sleep(0.3)  # the worker is gone
+        run = owner_exec(env.db, find, {"k": key}).one()
+        assert env.run(run.id).finished_at is None
+        before = len(waits)
+        owner_exec(
+            env.db,
+            "UPDATE report_jobs SET claimed_until = now() - interval '1 second' WHERE run_id = :r",
+            {"r": run.id},
+        )
+        assert env.client.app.state.report_runner.run_job(run.id, run.tenant_id) == "ran"  # type: ignore[attr-defined]
+        stream = asked.result(timeout=15)
+    assert [f.data["code"] for f in stream.of("error")] == ["model_busy"], stream.raw[-800:]
+    second = waits[before:]
+    if dies == "waiting":  # a wait that was cut short counts as the whole rest
+        assert second == []
+    else:  # 0.4 s while it was read and 0.4 s in the first attempt
+        assert len(second) == 1 and 0.1 < second[0] < 0.2
+    assert env.run(run.id).stats["model_busy"]["waited_seconds"] < 1.3
 
 
 @pytest.mark.parametrize(

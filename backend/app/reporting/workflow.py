@@ -28,7 +28,7 @@ import re
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from decimal import Decimal
@@ -395,7 +395,6 @@ class ReportWorkflow:
                 logger.exception("report_node_failed", extra={"stage": name})
                 update = {"terminal": {"kind": "fail", "code": ErrorCode.INTERNAL}}
             self._timing(state, name, time.monotonic() - started)
-            self._busy_stats(state)
             return update
 
         # LangGraph derives a node's input schema from its first parameter's annotation.
@@ -410,7 +409,13 @@ class ReportWorkflow:
         return tenant_transaction(self.deps.app_engine, state["tenant_id"], state["user_id"])
 
     def _stats_for(self, state: Any) -> dict[str, Any]:
-        return self._stats.setdefault(state["run_id"], {"timings": {}, "rejections": []})
+        stats = self._stats.setdefault(state["run_id"], {"timings": {}, "rejections": []})
+        token = self._cancel_tokens.get(state["run_id"])
+        if token is not None and token.busy_rejected:
+            # The refusals and the waiting of the whole question, also from before its run
+            # existed. ``model_calls`` holds only the calls the model answered.
+            stats["model_busy"] = token.busy_stats()
+        return stats
 
     def _stat(self, state: Any, key: str, value: Any) -> None:
         self._stats_for(state).setdefault(key, []).append(value)
@@ -419,22 +424,18 @@ class ReportWorkflow:
         timings = self._stats_for(state)["timings"]
         timings[name] = round(timings.get(name, 0.0) + seconds, 3)
 
-    def _busy_stats(self, state: Any) -> None:
-        """The refused requests and the waiting, apart from the calls the model answered."""
-
-        token = self._cancel_tokens.get(state["run_id"])
-        if token is not None and token.busy_rejected:
-            self._stats_for(state)["model_busy"] = {
-                "rejected": token.busy_rejected,
-                "waited_seconds": round(token.busy_seconds, 2),
-            }
-
     def _show_waiting(self, state: Any, waiting: bool) -> None:
-        """Tells the employee that the model is busy, and when it took the request. A notice
-        only: a run never fails because it could not be written."""
+        """Tells the employee that the model is busy, and when it took the request. Also keeps
+        what the question has waited on its run, in case this worker dies and another takes
+        the run over. A run never fails because any of this could not be written."""
 
         try:
             self._status(state, Step.MODEL_WAIT, "waiting" if waiting else "completed")
+            with self._tx(state) as conn:
+                run = store.lock_run(conn, state["run_id"])
+                if run is not None and run.status not in TERMINAL_STATUSES:
+                    stats = {**run.stats, "model_busy": self._token(state).busy_stats()}
+                    store.update_run(conn, run.id, stats=stats)
         except Exception:
             logger.warning("model_wait_notice_failed", exc_info=True)
 
@@ -2616,10 +2617,11 @@ class ReportWorkflow:
         user_id: UUID,
         question: str,
         mode: str,
-        busy_spent: float = 0.0,
+        model_busy: Mapping[str, Any] | None = None,
     ) -> None:
-        """``busy_spent``: how long this question already waited for a busy model while it was
-        read, before the run existed. The run has only the rest of that budget."""
+        """``model_busy``: what this question has already waited for a busy model, and how
+        often it was refused, while it was read or in an earlier attempt at this run. The
+        run has only the rest of the budget and its statistics go on from there."""
 
         state: RunState = {
             "run_id": run_id,
@@ -2629,7 +2631,12 @@ class ReportWorkflow:
             "inference_mode": mode,
             "terminal": None,
         }
-        token = CancelToken(lambda waiting: self._show_waiting(state, waiting), busy_spent)
+        busy = model_busy or {}
+        token = CancelToken(
+            lambda waiting: self._show_waiting(state, waiting),
+            busy_spent=float(busy.get("waited_seconds", 0.0)),
+            busy_rejected=int(busy.get("rejected", 0)),
+        )
         self._cancel_tokens[run_id] = token
         stop = threading.Event()
         watcher = threading.Thread(
