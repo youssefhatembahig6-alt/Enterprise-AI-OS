@@ -329,7 +329,8 @@ def test_an_arabic_question_keeps_its_choice() -> None:
      "Should we choose the safety plan or the drainage plan? Please compare both and explain the "
      "risks of each.",
      "Should we choose the safety plan or the drainage plan? Outline how both would affect us.",
-     "Should we choose the safety plan or the drainage plan? Evaluate both and recommend one."],
+     "Should we choose the safety plan or the drainage plan? Evaluate both and recommend one.",
+     "Which option suits the Aswan depot - the safety plan and the drainage plan?"],
 )  # fmt: skip
 def test_asking_about_both_is_not_a_remark(question: str) -> None:
     rows = " Safety plan: EUR 680,000. Drainage plan: EUR 390,000."

@@ -681,6 +681,13 @@ def _leaves_it_open(sentence: str) -> bool:
     )
 
 
+# The options of a question: "which one suits us - phased hiring and a full launch?"
+_LISTED = (
+    r"(?:(?:an?|the|our|between|either) )*§\d+"
+    r"(?:(?:,|،)? ?(?:and|or|versus|vs|و|او|ام)? ?(?:(?:an?|the|our) )?§\d+)*"
+)
+
+
 def _remarks(sentence: str) -> list[str]:
     """What a sentence says: all of it, or what it says beside what it asks."""
 
@@ -699,7 +706,7 @@ def _remarks(sentence: str) -> list[str]:
             asks = None
         if not asks:
             named = " ".join(_PRICED.sub(" ", part).split())
-            if not re.fullmatch(rf"{_OR}|(?:{_FOR_THEM.pattern}) ?", named):
+            if not re.fullmatch(rf"{_OR}|{_LISTED}|(?:{_FOR_THEM.pattern}) ?", named):
                 out.append(part)
             continue
         # "Should we choose §0 or §1 now both contracts are signed?"

@@ -471,9 +471,9 @@ def test_plans_known_only_from_their_costs_are_asked_about(
         ("Which Riyadh office plan should we choose? We need only one of them.", {}),
         ("Which Riyadh office plan should we choose?", {}),
         ("Should we choose the safety plan or the drainage plan for the Riyadh office? Both plans "
-         "have strong supporters.", {}),
-        ("What should we do about the Riyadh office? Both plans have strong supporters.",
-         {"alternatives": ["Safety plan", "Drainage plan"]}),
+         "have strong supporters. We need only one of them.", {}),
+        ("What should we do about the Riyadh office? Both plans have strong supporters. We need "
+         "only one of them.", {"alternatives": ["Safety plan", "Drainage plan"]}),
     ],
     ids=["one of them", "nothing else", "named in the question", "named in the form"],
 )  # fmt: skip
