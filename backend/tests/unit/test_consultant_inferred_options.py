@@ -498,6 +498,7 @@ ALLOWED_AR = [
     "لدينا ما يكفي لواحدة فقط.",
     "لن نمول سوى واحدة منهما.",
     "سنمول واحدا منهما فقط.",
+    "لدينا ميزانية لخطة واحدة فقط.",
     "الميزانية تكفي لواحد فقط.",
 ]
 
@@ -518,6 +519,17 @@ def test_an_arabic_choice(said: str) -> None:
         prefers(weigh(english, wrote=typed)[1], "Drainage plan", "390,000")
     # A translation that says something else than the employee is asked about.
     asks(*weigh(ASK + "The regulator wants the lot." + COSTS, wrote=typed)[1:])
+
+
+@pytest.mark.parametrize(
+    "said", ["البنك يمول الكل أو لا شيء.", "الخطط مترابطة أو متكاملة.", "نبدأ في يناير أو فبراير."]
+)
+def test_an_or_in_a_question_whose_costs_are_no_options(said: str) -> None:
+    """What the employee typed is read again for the names of the options, also when there are
+    none; that used to fail."""
+
+    typed = f"ما الخطة التي يجب أن نختارها لمستودع أسوان؟ {said}{COSTS_AR}"
+    assert weigh(PLAIN, wrote=typed)[1].decision.preferred is None
 
 
 def test_the_plain_arabic_question() -> None:

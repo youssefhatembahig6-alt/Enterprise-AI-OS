@@ -144,6 +144,8 @@ def _heard(rows: Sequence[Iterable[str]], among: Sequence[str]) -> list[int | No
 def listed(text: str, count: int) -> list[str]:
     """The ``count`` alternatives in the order that the question names them, or none."""
 
+    if count < 2:
+        return []
     main = main_question(text)
     for sentence in (main, *_SENTENCE.split(text)):
         joins = list(_JOIN.finditer(sentence))
