@@ -1,7 +1,8 @@
 import { Alert, Button, StatusPill, type StatusTone } from "@eaios/ui";
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { admin } from "./admin";
 import { ApiError, type Identity } from "./api";
+import { createFilesList, filesView, inProgress } from "./filesList";
 import { deleteDocument, listDocuments, uploadDocument, type DocumentSummary } from "./reports";
 import {
   failedFiles,
@@ -27,11 +28,12 @@ interface UploadResult {
   message?: string;
 }
 
-const IN_PROGRESS = new Set(["queued", "parsing", "indexing"]);
+const NO_FILES: DocumentSummary[] = [];
+const POLL_MS = 1500;
 
 function statusTone(doc: DocumentSummary): StatusTone {
   if (doc.status === "ready") return doc.searchable && doc.can_read ? "ok" : "warn";
-  if (IN_PROGRESS.has(doc.status)) return "unknown";
+  if (inProgress(doc)) return "unknown";
   return "error";
 }
 
@@ -39,7 +41,7 @@ function statusLabel(doc: DocumentSummary): string {
   if (doc.status === "ready" && doc.permission_state === "unknown") return "Indexed · sharing not set";
   if (doc.status === "ready") return readyFileLabel(doc);
   if (doc.status === "needs_ocr") return "Needs OCR";
-  if (IN_PROGRESS.has(doc.status)) return `Ingesting (${doc.status})`;
+  if (inProgress(doc)) return `Ingesting (${doc.status})`;
   return doc.status === "failed" ? "Failed" : doc.status;
 }
 
@@ -52,17 +54,25 @@ async function toBase64(file: File): Promise<string> {
   return btoa(binary);
 }
 
-export function DocumentsPanel({
-  token,
-  canUpload,
-  identity,
-}: {
+interface Props {
   token: string;
   canUpload: boolean;
   identity: Identity;
-  /** Bumped by the composer's paperclip: open the file picker. */
-}) {
-  const [docs, setDocs] = useState<DocumentSummary[]>([]);
+}
+
+/** Another account or session starts from nothing: no file, choice or result of the one
+ * before it stays, not even for the first frame. */
+export function DocumentsPanel(props: Props) {
+  const { identity, token } = props;
+  return <AccountFiles key={`${identity.tenant.id} ${identity.user_id} ${token}`} {...props} />;
+}
+
+function AccountFiles({ token, canUpload, identity }: Props) {
+  const [list] = useState(() => createFilesList((signal) => listDocuments(token, signal)));
+  const state = useSyncExternalStore(list.subscribe, list.getState);
+  const docs = state.files ?? NO_FILES;
+  const view = filesView(state);
+  const refreshing = state.files !== null && state.pending === "load";
   const [error, setError] = useState<string | null>(null);
   const [files, setFiles] = useState<File[]>([]);
   const [skipped, setSkipped] = useState<Rejected<File>[]>([]);
@@ -77,18 +87,7 @@ export function DocumentsPanel({
   const [knownDepartments, setKnownDepartments] = useState<string[]>([]);
   const [filter, setFilter] = useState("");
 
-
-  const refresh = useCallback(async () => {
-    try {
-      setDocs(await listDocuments(token));
-    } catch {
-      setError("Could not load documents.");
-    }
-  }, [token]);
-
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
+  useEffect(() => list.open(), [list]);
 
   useEffect(() => {
     if (!canUpload) return;
@@ -117,10 +116,10 @@ export function DocumentsPanel({
     setGroups((current) => (current.includes(key) ? current.filter((g) => g !== key) : [...current, key]));
 
   useEffect(() => {
-    if (!docs.some((d) => IN_PROGRESS.has(d.status))) return;
-    const timer = setInterval(() => void refresh(), 1500);
-    return () => clearInterval(timer);
-  }, [docs, refresh]);
+    if (state.pending || !state.files?.some(inProgress)) return;
+    const timer = setTimeout(() => void list.poll(), POLL_MS);
+    return () => clearTimeout(timer);
+  }, [state, list]);
 
   const pick = (picked: FileList | null) => {
     if (!picked || picked.length === 0) return;
@@ -141,7 +140,7 @@ export function DocumentsPanel({
       setError(err instanceof ApiError ? err.message : `Could not delete ${doc.title}.`);
     } finally {
       setDeleting(null);
-      await refresh();
+      await list.refresh();
     }
   };
 
@@ -178,7 +177,7 @@ export function DocumentsPanel({
     }
     setFiles(failedFiles(queue, done));
     setProgress(null);
-    await refresh();
+    await list.refresh();
   };
 
   const shown = docs.filter((d) => {
@@ -298,16 +297,34 @@ export function DocumentsPanel({
           ) : null}
         </form>
       ) : null}
-      <div className="card">
-        <input
-          className="f filter"
-          placeholder="Filter files…"
-          aria-label="Filter files"
-          value={filter}
-          onChange={(e) => setFilter(e.target.value)}
-        />
+      <div className="card" aria-busy={state.pending === "load"}>
+        <div className="files-bar">
+          <input
+            className="f"
+            placeholder="Filter files…"
+            aria-label="Filter files"
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+          />
+          <button type="button" className="btn" disabled={state.pending === "load"} onClick={() => void list.refresh()}>
+            {refreshing ? <span className="spin" aria-hidden /> : null}
+            {refreshing ? "Refreshing…" : "Refresh"}
+          </button>
+        </div>
         {error ? <Alert>{error}</Alert> : null}
-        {docs.length === 0 ? (
+        {state.failed && state.pending !== "load" ? (
+          <Alert>
+            {state.files ? "Could not refresh the list. It may be out of date." : "Could not load your files."}{" "}
+            <button type="button" className="btn sm" onClick={() => void list.refresh()}>
+              Try again
+            </button>
+          </Alert>
+        ) : null}
+        {view === "loading" ? (
+          <p className="muted files-loading" role="status">
+            <span className="spin" aria-hidden /> Loading files…
+          </p>
+        ) : view === "failed" ? null : view === "empty" ? (
           <p className="muted">No documents you can see yet.</p>
         ) : shown.length === 0 ? (
           <p className="muted">No files match “{filter.trim()}”.</p>

@@ -261,7 +261,10 @@ dialog :is(textarea, input[type=text], input:not([type])) { unicode-bidi: plaint
 .eaios-shell .import { margin-top: 14px; display: flex; flex-direction: column; gap: 8px; }
 .eaios-shell .apnote { margin-top: -6px; margin-bottom: 16px; }
 /* Files */
-.eaios-shell .filter { margin-bottom: 10px; }
+.eaios-shell .files-bar { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; }
+.eaios-shell .files-bar .f { flex: 1; min-width: 0; margin: 0; }
+.eaios-shell .files-bar .btn { flex: none; display: inline-flex; gap: 6px; align-items: center; }
+.eaios-shell .files-loading { display: flex; gap: 8px; align-items: center; }
 .eaios-shell table.docs td.name { max-width: 380px; }
 .eaios-shell table.docs .nm { display: flex; gap: 6px; align-items: center; min-width: 0; }
 .eaios-shell table.docs .nm svg.i { width: 16px; height: 16px; color: var(--muted); }
