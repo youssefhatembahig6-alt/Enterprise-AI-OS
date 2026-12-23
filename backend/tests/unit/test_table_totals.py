@@ -4,6 +4,7 @@ adds up others is never added again. Files are made up; nothing calls a model.""
 
 from __future__ import annotations
 
+import random
 from collections.abc import Sequence
 from decimal import Decimal
 
@@ -56,6 +57,79 @@ def test_a_row_with_the_amount_of_the_rows_above_it_is_named(monkeypatch: Patch)
     assert note in text(total(monkeypatch, rows))
     for other in ([*rows[:3], ["Chair", "16"]], [*rows[:2], ["Chair", "10"]]):
         assert "was counted" not in text(total(monkeypatch, other))
+
+
+def test_a_group_that_comes_back_in_another_part_of_the_table(monkeypatch: Patch) -> None:
+    """ "Total HR" stands for the HR rows above it, not for those of the next region as well."""
+
+    rows = [
+        ["Region", "Department", "Item", "Cost"],
+        ["North", "HR", "Pen", "10"],
+        ["North", "HR", "Book", "5"],
+        ["Total HR", "", "", "15"],
+        ["North", "Legal", "Stamp", "4"],
+        ["Total Legal", "", "", "4"],
+        ["Total North", "", "", "19"],
+        ["South", "HR", "Desk", "7"],
+        ["Total HR", "", "", "7"],
+        ["Total South", "", "", "7"],
+        ["Grand total", "", "", "26"],
+    ]
+    assert "adds up to 26 (all 4 rows)" in text(total(monkeypatch, rows))
+    rows[8] = ["Total HR", "", "", "8"]
+    assert "“Total HR”" in refused(total(monkeypatch, rows))
+    rows[8] = ["Total Legal", "", "", "7"]  # the amount of the HR rows, not of Legal
+    assert "“Total Legal”" in refused(total(monkeypatch, rows))
+
+
+def grouped(rnd: random.Random, off: bool) -> tuple[list[list[str]], Decimal, bool]:
+    """A table with one to three levels of groups, the sum of its items, and whether one of
+    its subtotals was altered."""
+
+    levels, every, place = rnd.randint(1, 3), rnd.random() < 0.5, rnd.randrange(3)
+    rows: list[list[str]] = [["Region", "Department", "Item"][-levels:] + ["Cost"]]
+    items: list[Decimal] = []
+    altered = False
+
+    def label(path: list[str]) -> list[str]:
+        name = rnd.choice(["Subtotal", "Total", "المجموع الفرعي", "إجمالي"])
+        cells = ([*path, name], [*path[:-1], f"{path[-1]} total"], [f"Total {path[-1]}"])[place]
+        return cells + [""] * (levels - len(cells))
+
+    def group(path: list[str]) -> Decimal:
+        nonlocal altered
+        amount = Decimal(0)
+        if len(path) < levels - 1:
+            names = ("HR", "Workshop", "Legal") if path else ("North", "South", "East")
+            for name in names[: rnd.randint(1, 3)]:
+                amount += group([*path, name])
+        else:
+            for n in range(rnd.randint(1, 4)):
+                items.append(Decimal(rnd.randint(-20000, 900000)) / 100)
+                above = path if every or not n else [""] * len(path)
+                rows.append([*above, f"Part {len(items)}", f"{items[-1]:,.2f}"])
+                amount += items[-1]
+        if path:
+            wrong = off and not altered
+            altered = altered or wrong
+            rows.append([*label(path), f"{amount + (Decimal('0.07') if wrong else 0):,.2f}"])
+        return amount
+
+    whole = group([])
+    rows.append(["Grand total", *[""] * (levels - 1), f"{whole:,.2f}"])
+    return rows, whole, altered
+
+
+@pytest.mark.parametrize("seed", range(120))
+def test_every_table_gives_the_sum_of_its_items_or_none(monkeypatch: Patch, seed: int) -> None:
+    rnd = random.Random(seed)
+    rows, whole, altered = grouped(rnd, off=seed % 4 == 0)
+    plan = planned(monkeypatch, QUESTION, csv_file("Spend", rows))
+    assert plan is not None
+    if altered:
+        assert "may be a total itself" in refused(plan)
+    else:
+        assert f"adds up to {whole:,.2f} (" in text(plan)
 
 
 @pytest.mark.parametrize("name", ["Tot.", "Ttl", "Sub-tot", "Altogether", "الجمع", "المحصلة"])

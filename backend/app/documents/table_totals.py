@@ -175,14 +175,18 @@ def split(
     def of_group(row: int, groups: Sequence[frozenset[str]]) -> list[int]:
         return [i for i in body if i != row and all(_names(group_of[i], g) for g in groups)]
 
-    def beside(row: int, least: int = 1) -> frozenset[int] | None:
-        """The rows right above or right below, up to another total or the end."""
+    def beside(
+        row: int, least: int = 1, among: Sequence[int] | None = None
+    ) -> frozenset[int] | None:
+        """The rows right above or right below (of those ``among`` them), up to another total
+        or the end."""
 
-        before = [i for i in body if i < row]
+        near = body if among is None else among
+        before = [i for i in near if i < row]
         for start in sorted({-1, *(i for i in own if i < row)}, reverse=True):
             if found := gives(row, [i for i in before if i > start], least):
                 return found
-        after = [i for i in body if i > row]
+        after = [i for i in near if i > row]
         for end in sorted({len(grid.cells), *(i for i in own if i > row)}):
             if found := gives(row, [i for i in after if i < end], least):
                 return found
@@ -196,7 +200,9 @@ def split(
         if said.groups:
             # "Total | Engine oil": a supplier's name, unless several rows confirm it.
             least = 2 if said.beside and not said.part else 1
-            found = gives(row, of_group(row, said.groups), least)
+            named = of_group(row, said.groups)
+            # A group may come back in another part of the table: "Total HR" for each region.
+            found = gives(row, named, least) or beside(row, least, named)
             if found is None and not (said.part and beside(row)):
                 raise Unclear(row, "rows")
         elif said.part:
@@ -219,13 +225,22 @@ def split(
         if left:
             raise Unclear(min(left), "outside")
     _unlabelled(grid, body, lambda i, groups: gives(i, of_group(i, groups), 2) or beside(i, 2))
-    # "Zwischensumme": a total by a name that no rule knows, or a coincidence. It is said.
-    alike: list[int] = []
+    alike = _alike(body, own, lambda i, rows: bool(values[i]) and gives(i, rows, 2) is not None)
+    return Parts(tuple(body), tuple(own), (*whole, *differ), tuple(differ), alike)
+
+
+def _alike(
+    body: Sequence[int], own: Sequence[int], same: Callable[[int, Sequence[int]], bool]
+) -> tuple[int, ...]:
+    """The rows with the amount of the rows above them. "Zwischensumme" is a total by a name
+    that no rule knows, "Desk" a coincidence: the answer says so and leaves it open."""
+
+    out: list[int] = []
     for row in body:
-        start = max([i for i in (*own, *alike) if i < row], default=-1)
-        if values[row] and gives(row, [i for i in body if start < i < row], 2):
-            alike.append(row)
-    return Parts(tuple(body), tuple(own), (*whole, *differ), tuple(differ), tuple(alike))
+        start = max([i for i in (*own, *out) if i < row], default=-1)
+        if same(row, [i for i in body if start < i < row]):
+            out.append(row)
+    return tuple(out)
 
 
 def _filled(grid: Grid, labels: dict[int, Label]) -> list[list[frozenset[str]]]:
