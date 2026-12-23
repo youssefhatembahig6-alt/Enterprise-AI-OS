@@ -173,6 +173,7 @@ _CHOICE = (
     # "Only one of them will be built", "one plan is enough", "either would do"
     rf"|(?:only|just) one(?: option)?(?: of {_THESE})? (?:(?:can|will|may|should|is to|would) "
     rf"(?:be {_DONE}|go ahead|proceed|win)|is (?:needed|necessary|possible|affordable))"
+    rf"|(?:only|just) one(?: option)?(?: of {_THESE})? (?:is|gets|is being|is getting) {_DONE}"
     rf"|one(?: option)?(?: of {_THESE})? will be (?:chosen|picked|selected)"
     rf"|(?:{_ONE}|{_ANY}) (?:{_ENOUGH}|(?:will|would) (?:do|suffice|work))"
     rf"|{_ANY} (?:can|may|could) be (?:left out|dropped|skipped|omitted)"
@@ -354,6 +355,8 @@ _GROUP = re.compile(
     r"lot|"
     r"set|package|bundle)(?! of (?!them|these|those|both)))\b|\ba (?:package|bundle|pair)\b(?! of)"
     r"|\b(?:the )?(?:first|former) (?:and|or) (?:the )?(?:second|latter)\b"
+    r"|\bthe (?:first|former)\b.*\bthe (?:second|latter)\b"
+    rf"|\bthe (?:second|latter)(?= {_AUX}\b|[.,;:!?)]|$)"
     # What was agreed for the options: "the contracts are signed", "we paid two deposits".
     r"|\b(?:contracts|agreements|orders|purchases|deposits|invoices|commitments|deals|leases)\b"
     r"|\b(?:are|is|be|been|come|comes|go|goes|sold) (?:\w+ )?(?:together|jointly)\b"
@@ -369,7 +372,7 @@ _GROUP = re.compile(
     r"|(?<!\w)(?:و|ف|ب|ل|ك)?(?:كلا|كلتا|هاتان|هاتين|هذان|هذين|كلها|جميعها|كل منها|كل شيء|"
     r"(?:ال|لل)?اثن(?:ان|ين|تان|تين)|ال\w{3,}ت(?:ان|ين)|\w*هما|الكل|"
     # "العقدين" (the two contracts), and not "الموظفين" (the staff) or "القوانين" (the laws)
-    r"ال[^\Wمتا][^\Wا](?:(?!ا)\w){1,4}ين|ال\w{3,}ان \w+ان|"  # noqa: RUF001
+    r"ال[^\Wمتا][^\Wا](?:(?!ا)\w){1,4}ين|ال\w{3,}ان \w{3,}(?:ان|ا)|"  # noqa: RUF001
     r"(?:ال)?(?:عقود|طلبيات|فواتير|دفعات|التزامات|اتفاقيات|اتفاقات|مشتريات)|"
     rf"(?:و|ف|ب|ل)?(?:كل|جميع) (?:{_KIND_AR}|ال(?:خطط|خيارات|عروض|مشاريع|مشروعات|مواقع|بدائل))|"
     r"^ال(?:خطط|خيارات|عروض|مشاريع|مشروعات|بدائل))(?!\w)"
@@ -401,6 +404,10 @@ _BY = (
     r"(?:we|i|they|management|(?:the|our|an?|two|some|its)(?: (?!(?:and|or|but|the|which|that|"
     r"who)\b|"
     r"(?!asked)\w+ed\b)\w+){1,4}?)"
+)
+_BY_AR = (
+    r"(?:(?:قد|لقد|سوف|ان|يجب|نريد|نود|علينا|يمكننا|بعد|تم|تمت|جرت|جري|لم|لا|نحتاج|يلزم|"
+    r"الي|ال\w+) ){0,3}?"
 )
 # Words that begin something new about the options: the rest of a remark that is known holds none.
 # (May is a month after these.)
@@ -510,6 +517,11 @@ _SETTLED = tuple(
         rf"(?:nobody|no one|none of us) (?:wants|needs|asked for|asks for) (?:{_REF})",
         rf"neither(?: one| option)?(?: of them)? is {_BINDING}(?: by {_ON}+)?",
         rf"(?:{_REF}) (?:are|is) (?:not {_BINDING}|optional|voluntary)",
+        rf"{_BY} (?:(?:{_AUX}|to) )*(?:drop|skip|omit|leave out|reject) one(?: option)?"
+        rf"(?: of (?:{_REF}))?",
+        rf"either(?: one| option)?(?: of (?:{_REF}))? (?:(?:would|will|can|could) )?(?:solves?|"
+        rf"meets?|fix(?:es)?|suits?|serves?|satisf(?:y|ies)|answers?) {_ON}+",
+        rf"(?:{_REF}) compete for {_ON}+",
         rf"(?:neither(?: one| option)? depends|§\d+ does not depend) on {_THE_OTHER}",
         rf"(?:each|either|both|they|§\d+)(?: one| option)? can be {_DONE} without {_THE_OTHER}",
         rf"(?:{_REF}) are (?:not (?:linked|connected|related)|(?:not parts of one \w+)|(?:(?:two|"
@@ -523,7 +535,8 @@ _SETTLED = tuple(
         # The answer to the question that is asked here: "we have not signed for either".
         rf"(?:{_BY} )?(?:(?:have|has|did|are|is) not|(?:have|has|did|are|is)n't) (?:(?:yet|"
         r"already|been) )*"
-        rf"{_AGREED} (?:either|any)(?: (?:one|option))?(?: of (?:{_REF}))?(?: (?:yet|so far))?",
+        rf"{_AGREED}(?: (?:anything|any \w+|an? \w+))?(?: (?:for|with|on|to))? "
+        rf"(?:either|any)(?: (?:one|option))?(?: of (?:{_REF}))?(?: (?:yet|so far))?",
         rf"(?:neither(?: one| option)?(?: of (?:{_REF}))?|nothing|none of (?:{_REF})) (?:(?:is|"
         r"has|was|"
         rf"been|yet) )+{_AGREED}(?: (?:yet|so far))?",
@@ -558,7 +571,7 @@ _SETTLED = tuple(
         rf"everything (?:must|has to|needs to|should) be (?:ready|finished|completed?|done) (?:by|"
         rf"before|within|no later than) {_ON}+",
         # The same in Arabic.
-        rf"(?:(?:\w+ ){{0,3}}?(?:س?[اتني]?(?:قارن|فاضل|حتار|درس|راجع|ناقش|قيم|عاين|حلل|بحث|زار|زر)"
+        rf"(?:{_BY_AR}(?:س?[اتني]?(?:قارن|فاضل|حتار|درس|راجع|ناقش|قيم(?!ه)|عاين|حلل|بحث|زار|زر)"  # noqa: RUF001
         rf"\w{{0,3}}|(?:{STUDY_AR})\w*)(?: (?!و|\w*اثن)\w+){{0,2}}?(?: بين)? (?:{_REF_AR}))(?: "
         r"(?:في|من "
         r"قبل|مع|قبل|بعد|خلال|امس|اليوم|الان|جيدا|بعنايه)(?: (?!و)\w+){0,4})?",
@@ -683,15 +696,27 @@ def _remarks(sentence: str) -> list[str]:
 _TOO = re.compile(r"\b(?:also|too|as well|already|now|the)\b|(?<!\w)(?:ايضا|كذلك)(?!\w)|[^\w\s§]")
 
 
+# When or where: "ordered in May", and "ordered in June".
+_AT = re.compile(
+    r" (?:in|on|since|last|next|this|by|at|during|from|until|yesterday|today) ?.*$"
+    r"|(?<!\w)(?:في|منذ|امس|اليوم|قبل|خلال) ?.*$"
+)
+
+
 def _alike(sentences: list[str]) -> set[str]:
-    """The sentences that say the same of two options, one at a time: "the contract for §0 is
-    signed. The contract for §1 is signed too." """
+    """The sentences that say the same of two options, one at a time ("the contract for §0 is
+    signed. The contract for §1 is signed too."), or that each has a contract, order or debt."""
 
     same: dict[str, dict[str, str]] = {}
     for sentence in sentences:
         if len(names := re.findall(r"§\d+", sentence)) == 1:
-            key = _TOO.sub(" ", sentence.replace(names[0], "§"))
-            same.setdefault(" ".join(key.split()), {})[names[0]] = sentence
+            key = " ".join(_TOO.sub(" ", sentence.replace(names[0], "§")).split())
+            short = _AT.sub("", key)
+            keys = {short if re.sub(rf"\b{_AUX}\b|§", "", short).strip() else key}
+            if _COMMITS.search(sentence):
+                keys.add("")
+            for k in keys:
+                same.setdefault(k, {})[names[0]] = sentence
     return {s for rows in same.values() if len(rows) > 1 for s in rows.values()}
 
 
@@ -720,6 +745,13 @@ def _beyond_figures(remark: str, known: frozenset[str]) -> str:
         return remark
     clauses = _APIECE.split(_NEEDS_IT.sub(" ", remark))
     return " , ".join(c for c in clauses if leftover(c, known))
+
+
+def _comes_besides(sentence: str) -> bool:
+    """Whether what a sentence names is needed whichever option is chosen, and not only "§1 too"."""
+
+    rest = _TOO.sub(" ", sentence)
+    return whichever(rest) or (whichever(sentence) and bool(_HAS_TO.search(rest)))
 
 
 # "Nothing is signed yet, and only one will go ahead."
@@ -761,7 +793,7 @@ def about_named(
         and len(theirs := called(s)) > 1
         and not any(_same_script(n, theirs[0]) for n in names)
     }
-    sentences = [s for s in sentences if not (s in foreign and whichever(s))]
+    sentences = [s for s in sentences if not (s in foreign and _comes_besides(s))]
     alike = _alike([s for s in sentences if _beyond_figures(s, known) == s])
     chosen: list[str] = []
     others: list[str] = []
@@ -788,7 +820,8 @@ def about_named(
             for said in [p for p in (m["before"], m["after"]) if p] if m else [part]:
                 if not (_of_all(said, first) or whole in alike or whole in foreign):
                     continue
-                if _leaves_it_open(said) or _held(said) or (extras and of_extras(said, plans)):
+                every = re.sub(r"§\d+", _TOGETHER, said) if whole in alike else said
+                if _leaves_it_open(every) or _held(said) or (extras and of_extras(said, plans)):
                     continue
                 others.append(said)
                 doubt |= bool(chosen and not m)

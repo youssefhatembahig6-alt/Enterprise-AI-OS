@@ -138,6 +138,8 @@ UNKNOWN = [
     "The safety plan is flimmered and so is the drainage plan.",
     "The safety plan is flimmered. The drainage plan is flimmered.",
     "The safety plan is flimmered. The drainage plan is flimmered too.",
+    "The safety plan was flimmered in May; the drainage plan was flimmered in June.",
+    "The first is half flimmered and the second starts next week.",
     "The plans are flimmered.",
     "One is not flimmered without the other.",
     "We compared both plans and flimmered them.",
@@ -150,6 +152,9 @@ UNKNOWN = [
     "زبرقنا خطة السلامة وخطة الصرف.",
     "الخطط مزبرقة.",
     "زبرقنا أمر شراء لكل خطة.",
+    "سنزبرق كامل قيمة الخطتين.",
+    "المورّدان زبرقا الدفعة الأولى.",
+    "خطة السلامة مزبرقة وخطة الصرف كذلك.",
 ]
 
 
@@ -165,6 +170,7 @@ def test_what_is_not_understood_of_all_of_them_is_asked(said: str, field: str, o
     ["Both are locked in.", "Work on both starts in March.", "Both invoices are due in April.",
      "The bank has paid for the two of them.", "Both suppliers have been paid.",
      "Cancelling either would cost us the full price.", "دفعنا عربونًا لكليهما.",
+     "The safety plan is under contract. The drainage plan has been paid for.",
      "بدأ العمل في الاثنين."],
 )  # fmt: skip
 @pytest.mark.parametrize("origin", EXPLICIT)
@@ -228,6 +234,8 @@ CHOICE = [
     "We have not signed for either of them yet.",
     "Neither plan has been ordered.",
     "We will sign for just one.",
+    "Only one of the plans gets built.",
+    "We have not signed anything for either.",
     "Nothing has been signed yet, and only one will go ahead.",
     "لا نستطيع تحمل تكلفة الاثنين.",
     "نحتاج إلى خطة واحدة فقط.",
@@ -259,6 +267,9 @@ UNDERSTOOD = [
     "Both prices include VAT.",
     "The safety plan takes six months and the drainage plan takes four.",
     "The drainage plan is quicker to build than the safety plan.",
+    "The safety plan was reviewed in May. The drainage plan was reviewed in June.",
+    "The safety plan is in the north. The drainage plan is in the south.",
+    "Either one solves the problem.",
     "درسنا الخطتين.",
     "يجب أن تلتزم الخطتان بقواعد البناء.",
 ]
