@@ -315,6 +315,16 @@ class Intent:
 # -- the question and its options ---------------------------------------------------------------
 
 
+def chooses(text: str) -> bool:
+    """Whether a choice is asked for ("which plan should we choose?")."""
+    return bool(_CHOOSE.search(text))
+
+
+def intends(text: str) -> bool:
+    """Whether a step is described that the employee means to take ("we plan to ...")."""
+    return bool(_INTENDS.search(text))
+
+
 def main_question(text: str) -> str:
     """The first question asked, without the statements before it; all of the text when it
     has no question mark ("Summarise the open issues")."""

@@ -202,13 +202,13 @@ _WHO = rf"(?:(?:both |all )?(?:{GROUP}|{_NAME}){_SORT}|{_THEY}|{_THEY_AR})"
 _MANY = rf"(?:(?:both |all )?(?:of )?:? ?{GROUP}|{_EVERY}|(?:كل من )?{GROUP}|{_EVERY_AR})"
 # After "both" on its own: "both speed and quality" is about something else.
 _STUDY = r"compar|consider|review|evaluat|assess|weigh|stud|discuss|analy|approv"
-_STUDY_AR = r"مقارن|دراس|تقييم|مراجع|مناقش|تحليل|تسعير|موافق|اختيار"
+STUDY_AR = r"مقارن|دراس|تقييم|مراجع|مناقش|تحليل|تسعير|موافق|اختيار"
 _ENDS = (
     r"(?= ?(?:[.,;:!?؟()،¤]|$)| (?:eventually|anyway|now|too|together|at once|"
     rf"for(?! (?:\w+ ){{0,2}}?(?:{_STUDY}))|in|by|because|"
     r"since|so|as|this|and we|regardless|معا|في|لان|حتي|قبل|من اجل|كي)\b"
     r"| to (?:open|run|operate|finish|complete|launch|start|make|get)\b"
-    rf"| ل(?!ل?(?:{_STUDY_AR}))\w{{3,}})"
+    rf"| ل(?!ل?(?:{STUDY_AR}))\w{{3,}})"
 )
 _WEIGHED = rf"(?!(?:{_STUDY}|look|pric|cost|ask|check|sign|quot|not\b|never\b)\w*)"
 # What is done with a plan, said of "the two plans": they can also be chosen between or ranked.
@@ -256,7 +256,7 @@ NEEDED_AR = r"(?:مطلوب|ضروري|لازم|الزامي|اجباري|اسا
 _NEEDS_AR = (
     r"(?<!\w)(?:س?[نيت]حتاج|[يت]تطلب|[يت]ستلزم|[يت]ستدعي|[يت]شترط|[يت]لزم\w{0,3}|نريد|لا بد من|"
     r"لا غني عن|يجب|ينبغي|يتعين|علينا|سوف|سننفذ|(?:ب|في )?(?:ال)?(?:حاجه|احتياج))"
-    rf"(?: (?!{_STUDY_AR}|[نيت]?(?:ختار|قارن|درس|قيم|راجع|ناقش|قرر|حدد)|قرار|راي|بين|احد|واحد|اي\b|"
+    rf"(?: (?!{STUDY_AR}|[نيت]?(?:ختار|قارن|درس|قيم|راجع|ناقش|قرر|حدد)|قرار|راي|بين|احد|واحد|اي\b|"
     r"من\b|عن\b|لا\b|سعر|معلوم|تفاصيل)\w+){0,3}?"
 )
 _TOGETHER = tuple(
@@ -284,7 +284,7 @@ _TOGETHER = tuple(
         rf"{_NEEDS_AR} {_MANY}{_ENDS}",
         # "نحتاجهما" and "نحتاج إليهما" (we need them both), "من الضروري تنفيذ الخطتين"
         rf"(?<!\w)س?[نيت](?:حتاج|تطلب|ستلزم|ريد|نفذ)\w{{0,2}}(?:هما| اليهما){_ENDS}",
-        rf"(?<!\w)(?:(?:ال)?{NEEDED_AR}|(?:ملزم|مجبر|مضطر)\w*) (?:ان )?(?!{_STUDY_AR})\w+ "
+        rf"(?<!\w)(?:(?:ال)?{NEEDED_AR}|(?:ملزم|مجبر|مضطر)\w*) (?:ان )?(?!{STUDY_AR})\w+ "
         rf"{_MANY}{_ENDS}",
         rf"(?<!\w)(?:لا|لن|ليس)(?: \w+){{1,5}}? (?:بدون|دون|من غير|الا ب|الا مع) ?{_MANY}{_ENDS}",
         # "Committed to delivering both", "both go ahead", "both will be carried out"
@@ -480,7 +480,7 @@ _ALONE = (
     re.compile(rf"{_NAME} {_IS}{NEEDED}\b{_FOR_ITSELF}"),
     re.compile(rf"\b(?:must|have to|has to|need to|{_BOUND_TO} to) {_DO} {_NAME}(?! (?:or|nor) )"),
     re.compile(
-        rf"{_NAME} {NEEDED_AR}|(?<!\w)(?:يجب|علينا|لا بد من) (?!{_STUDY_AR})\w+ {_NAME}(?! او )"
+        rf"{_NAME} {NEEDED_AR}|(?<!\w)(?:يجب|علينا|لا بد من) (?!{STUDY_AR})\w+ {_NAME}(?! او )"
     ),
 )
 
@@ -691,6 +691,7 @@ __all__ = [
     "NEEDED",
     "NEEDED_AR",
     "ONE_SIDED",
+    "STUDY_AR",
     "VERSION",
     "Choice",
     "Told",

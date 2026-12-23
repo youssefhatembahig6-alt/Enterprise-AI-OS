@@ -94,10 +94,14 @@ JOINT = [
     "said",
     ["We are committed to delivering both of them.", "Dropping either one is not permitted.",
      "Management has already ruled that both go ahead.",
-     "Our licence is conditional on completing both."],
+     "Our licence is conditional on completing both.",
+     "Both are going to happen.", "The investors expect us to finish both.",
+     "One cannot work without the other.", "It is not a matter of one or the other.",
+     "Leaving one of them out would breach our permit.",
+     "لا بد من تنفيذ كليهما.", "لا يمكن أن يعمل أحدهما بدون الآخر."],
 )  # fmt: skip
 def test_named_options_that_are_all_to_be_done(said: str, field: str, origin: str) -> None:
-    """What a first run on unseen wordings showed: named options were still weighed."""
+    """What the first runs on unseen wordings showed: named options were still weighed."""
 
     if field == "form":
         nothing_chosen(*ask(origin, TWO, constraints=[said]))
@@ -218,6 +222,48 @@ def test_a_constraint_about_something_else_keeps_the_choice(limit: str, origin: 
     assert outcome(draft, brief)[:-1] == outcome(*plain)[:-1]
     preferred = ask(origin, TWO, constraints=[limit], overrides={"a2": "410000"})[0].preferred
     assert preferred is not None
+
+
+@pytest.mark.parametrize("origin", EXPLICIT)
+@pytest.mark.parametrize(
+    "said",
+    ["Both look good on paper.", "We will compare both before the meeting.",
+     "Both must pass an inspection.", "We cannot do both.", "Staff prefer neither.",
+     "Neither depends on the other.", "The quotes for both are valid until May.",
+     "Both need approval.", "We do not intend to do both.", "لن ننفذ الاثنين."],
+)  # fmt: skip
+def test_a_remark_on_both_options_keeps_the_choice(said: str, origin: str) -> None:
+    """Each has to meet it, or it ends in a choice: neither of them binds the employee to both."""
+
+    for draft, brief in (ask(origin, TWO, said), ask(origin, TWO, constraints=[said])):
+        assert draft.preferred is not None and "rainage" in draft.preferred
+        assert worked_out(draft) == {"remaining_budget", "savings"}
+        assert brief["recommendation"]["text"] == ask(origin, TWO)[1]["recommendation"]["text"]
+
+
+@pytest.mark.parametrize("origin", EXPLICIT)
+@pytest.mark.parametrize(
+    "said",
+    ["Only one of them can be approved.", "Weekend work is not permitted.",
+     "No discounts are allowed."],
+)  # fmt: skip
+def test_a_restriction_is_not_a_question_about_a_policy(said: str, origin: str) -> None:
+    for draft, _ in (ask(origin, TWO, said), ask(origin, TWO, constraints=[said])):
+        assert draft.preferred is not None and "rainage" in draft.preferred
+
+
+@pytest.mark.parametrize("origin", EXPLICIT)
+@pytest.mark.parametrize(
+    "said",
+    ["The choice must comply with company policy.", "Check it against our approval policy.",
+     "Please confirm that the approval rules are met.", "Is a discount allowed?"],
+)  # fmt: skip
+def test_a_policy_that_is_named_or_asked_about_is_checked(said: str, origin: str) -> None:
+    """In either field: no policy was found, so nothing is preferred."""
+
+    for draft, brief in (ask(origin, TWO, said), ask(origin, TWO, constraints=[said])):
+        assert draft.preferred is None and draft.decision.preferred is None
+        assert "no applicable policy" in brief["recommendation"]["text"]
 
 
 @pytest.mark.parametrize("origin", ["names", "prices"])

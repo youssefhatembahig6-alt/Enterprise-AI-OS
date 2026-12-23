@@ -706,6 +706,18 @@ def _named_options(frame: Frame) -> list[str]:
     return [] if len(held) >= 2 else names
 
 
+def _bound(frame: Frame, names: list[str]) -> bool:
+    """Whether the employee says that some duty or need holds all of the options, or that one of
+    them has to be done, so that another one cannot take its place."""
+
+    texts = _read_twice(frame, names)
+    if any(needed_alone(text, own) for text, own in texts):
+        return True
+    money = frame.money_assumptions()
+    others = any(not any(_is_about(a, n, money) for n in names) for a in money)
+    return not others and any(said.binds(text, own) for text, own in texts)
+
+
 def _joint(frame: Frame, names: list[str], *, by_name: bool = False) -> list[str]:
     """The names, of costs or options, that the employee says are needed together. What only one
     of the two texts of a translated question says counts too: a need that was lost in
@@ -731,13 +743,6 @@ def _joint(frame: Frame, names: list[str], *, by_name: bool = False) -> list[str
         if len(theirs) == len(names) and len(together(limit, theirs)) == len(theirs):
             return names
     return [n for n in names if n in held]
-
-
-def _has_to_be_done(frame: Frame, names: list[str]) -> bool:
-    """Whether the employee says that one of the options has to be done, so that another one
-    cannot take its place."""
-
-    return any(needed_alone(text, own) for text, own in _read_twice(frame, names))
 
 
 def _read_twice(frame: Frame, names: list[str]) -> list[tuple[str, list[str]]]:
@@ -1768,7 +1773,7 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
     # -- options, costs and the budget --------------------------------------------------------
     named = _named_options(frame)
     choice_read = Choice(named) if named else _labelled_options(frame)
-    if len(named) > 1 and _has_to_be_done(frame, named):
+    if len(choice_read.names) > 1 and _bound(frame, choice_read.names):
         choice_read = Choice([], unclear=True)
     names = choice_read.names
     listed_need: list[str] = []
@@ -1813,7 +1818,7 @@ def decide(  # noqa: PLR0915 - one pass over the decision rules
         explicit = all(
             getattr(c, "explicit", True) for n, cost in more if n in plans for c in cost.claims
         )
-        if not explicit and _told(frame, plans).kind == "other":
+        if _bound(frame, plans) if explicit else _told(frame, plans).kind == "other":
             plans = []
         own_costs = any(a not in besides for a in (*supplied.own, *supplied.doubtful()))
         if not own_costs and (names or len(plans) >= 2):

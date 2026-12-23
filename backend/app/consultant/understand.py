@@ -264,6 +264,35 @@ def _type(text: str) -> str:
     return "strategic"
 
 
+# A rule that is named, or a discount that is meant to be given, is to be checked wherever it is
+# written; so is one that is asked about.
+_RULE = re.compile(r"\b(?:polic(?:y|ies)|complian\w*)\b", re.I)
+_GIVEN_AWAY = re.compile(r"\b(?:discounts?|free months?)\b", re.I)
+_ASKED_FOR = re.compile(
+    r"[?؟]\s*$|^\W*(?:(?:please|kindly|also|and|then)\s+)*"
+    r"(?:check|confirm|verify|ensure|make sure|tell|say|explain|review|assess|see)\b",
+    re.I,
+)
+
+
+def _asked_type(text: str, constraints: Iterable[str], named: bool) -> str:
+    """The kind of decision. In a choice between options, "only one can be approved" restricts the
+    choice, in the question as in the form: it asks for no policy."""
+
+    kind = _type(text)
+    asks = " ".join(re.findall(r"[^.!?؟]*[?؟]", text))
+    if not asks or not (named or intent.chooses(asks)):
+        return kind
+    if kind == "policy" and PERCENT.search(text):
+        return kind
+    for part in (text, *constraints):
+        for said in re.findall(r"[^.!?؟]+[.!?؟]*", part):
+            meant = _GIVEN_AWAY.search(said) and intent.intends(said)
+            if (meant or _RULE.search(said) or _ASKED_FOR.search(said)) and _type(said) == "policy":
+                return "policy"
+    return _type(asks) if kind == "policy" else kind
+
+
 def _needs(
     kind: str, text: str, alternatives: list[str], has_costs: bool, asked: intent.Intent
 ) -> list[str]:
@@ -372,7 +401,7 @@ def read_frame(
         a.unit == "money" and a.role != "other" for a in assumptions
     )
     alternatives = list(extra.alternatives) or intent.read_options(text, costed)
-    kind = _type(text)
+    kind = _asked_type(text, extra.constraints, len(alternatives) >= 2)
 
     def meaning() -> intent.Intent:
         return intent.read_intent(

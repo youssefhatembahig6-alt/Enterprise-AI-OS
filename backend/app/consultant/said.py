@@ -13,7 +13,14 @@ from collections.abc import Iterable
 from typing import NamedTuple
 
 from app.consultant import amounts
-from app.consultant.alternatives import GROUP, NEEDED, NEEDED_AR, Told, marked_sentences
+from app.consultant.alternatives import (
+    GROUP,
+    NEEDED,
+    NEEDED_AR,
+    STUDY_AR,
+    Told,
+    marked_sentences,
+)
 from app.consultant.intent import main_question
 from app.consultant.words import bare, leftover, plain
 
@@ -316,6 +323,60 @@ def about(text: str, names: list[str], figures: Iterable[str]) -> Told:
     return Told("other" if others or chosen else "nothing")
 
 
+# -- what binds options that were named ------------------------------------------------------------
+
+# Options that are named stand, whatever is said of both of them ("both look good"). They do not
+# when it is a duty, a promise or a need that holds all of them, however it is put, unless it is
+# one that each has to meet ("both must comply with the code") or one that ends in a choice
+# ("we cannot do both").
+_THEM_ALL = (
+    r"(?:both(?! (?:\w+ and|prices?|quotes?|costs?|totals?|figures?)\b)|"
+    r"the (?:two|three|four|other)|all (?:two|three|four|of (?:them|these|those))|"
+    r"(?:leaving|dropping|skipping|omitting|cutting) (?:out )?(?:one|either|any)|كلاهما|كليهما|"
+    r"كلتاهما|كلتيهما|الاثن\w+|كلها|جميعها|احدهما|احداهما|الاخر\w?)(?!\w)"
+)
+_BINDS = re.compile(
+    rf"\b(?:must|shall|needs?|ha(?:ve|s) to|{NEEDED}|cannot|can't|only if|expect\w*|wants?|"
+    r"insist\w*|demand\w*|commit\w*|promised?|oblig\w*|bound|agreed|going to|happening|"
+    rf"breach\w*|violat\w*|not)\b|\b(?:without|unless|until) (?:\w+ ){{0,3}}?{_THEM_ALL}"
+    rf"|(?<!\w)(?:يجب|علينا|لا بد|[نيت]حتاج|[يت]لزم|{NEEDED_AR}|بدون|دون|ملتزم\w*|تعهد\w*|لا|لن|"
+    r"سوف|س[نيت]\w+)(?!\w)"
+)
+_WEIGH = (
+    r"(?:compar|consider|review|evaluat|assess|weigh|stud|discuss|analy|look|see|pric|cost|ask|check|"
+    r"quot|visit|inspect|present|read|talk|hear|decid|choos|rank)\w*"
+)
+_EACH_MEETS = re.compile(
+    rf"\b{_WEIGH} (?:\w+ ){{0,3}}?{_THEM_ALL}|\b(?:quotes?|prices?|figures?|offers?|details|views?)"
+    rf" (?:\w+ )?(?:for|on|of) {_THEM_ALL}|\b(?:than|whether|skip|drop) {_THEM_ALL}"
+    rf"|^if (?!.*\bnot\b)|\b(?:can|could) (?:\w+ ){{1,4}}?without {_THEM_ALL}"
+    rf"|(?<!\w)(?:{STUDY_AR})\w* (?:\w+ )?{_THEM_ALL}"
+    rf"|\b{_THEM_ALL}(?: \w+){{0,2}} (?:(?:(?:must|shall|ha(?:ve|s) to|needs? to|are {NEEDED} to)"
+    rf" )?(?:be )?(?:{_WEIGH}|have(?! to)|(?:comply|meet|pass|satisf|respect|follow|observe|get|"
+    r"obtain|show|fit|stay|approv|certif|licen|insur|regist|sign|test|audit)\w*)|needs? (?:an?|the|"
+    r"some|more|approval|permission|time|\d+)|(?:do|does|did|are|is|were|was|has|have) not)\b"
+)
+_NOT_ALL = re.compile(
+    r"\b(?:cannot|can't|not|never|no need|unable|won't|don't|nobody|no one)\b(?! (?:\w+ ){0,3}?"
+    rf"(?:without|unless|until|drop|skip|omit|leave|cut|one or))(?: \w+){{1,5}}? {_THEM_ALL}"
+    rf"|(?<!\w)(?:لا|لن|ليس\w*)(?: \w+){{1,4}}? {_THEM_ALL}(?! (?:بدون|دون))"
+)
+
+
+def binds(text: str, names: list[str]) -> bool:
+    """Whether the text says that a duty or a need holds all of the options named, so that taking
+    one of them may not be open."""
+
+    group = re.compile(rf"(?<!\w){_THEM_ALL}")
+    return any(
+        group.search(s)
+        and _BINDS.search(s)
+        and not (re.search(r"[?؟]", s) or whichever(s) or _stated(s) or _held(s))
+        and not (_EACH_MEETS.search(s) or _NOT_ALL.search(s))
+        for s in marked_sentences(text, names)
+    )
+
+
 # -- what has to be paid besides -------------------------------------------------------------------
 
 # That the price of an option holds another cost lets it fit the budget, so all of a sentence has to
@@ -543,4 +604,4 @@ def beside(
     return Besides(needed, inside, frozenset(apart), unpriced or amounts.left_open(" ".join(rest)))
 
 
-__all__ = ["Besides", "about", "beside"]
+__all__ = ["Besides", "about", "beside", "binds", "whichever"]
