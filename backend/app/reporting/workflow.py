@@ -28,7 +28,7 @@ import re
 import threading
 import time
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from decimal import Decimal
@@ -190,6 +190,7 @@ class RunState(TypedDict, total=False):
     fallback_reason: str
     plan: an.Plan | None
     plan_attempt: int
+    group_limit: int  # how many groups may be read when they are not all shown in a table
     plan_feedback: list[str]
     vocab: an.Vocab
     analysis: dict[str, Any]
@@ -918,10 +919,16 @@ class ReportWorkflow:
         """Record the uploaded files whose orders this result may include, after checking
         the caller may still read each one (publication boundary). A denial is returned."""
 
-        uploads = state["dataset"].get("uploads") or []
         planned = state.get("plan")
-        if planned is not None and state.get("analysis"):
-            periods = list(planned.periods)
+        ran = planned is not None and state.get("analysis")
+        return self._record_uploads(conn, state, planned.periods if planned and ran else None)
+
+    def _record_uploads(self, conn: Any, state: Any, periods: Iterable[Period] | None) -> Any:
+        """``periods``: those the figures cover, or None for every readable upload."""
+
+        uploads = state["dataset"].get("uploads") or []
+        if periods is not None:
+            periods = list(periods)
             used = [
                 u
                 for u in uploads
@@ -1719,15 +1726,51 @@ class ReportWorkflow:
                     terminal = self._abstain(AbstentionCode.UNSUPPORTED_REQUEST, why)
                     terminal["messages"] = messages
                     return {"terminal": terminal}
+        ran = self.run_plan(state, planned)
+        if "parts" not in ran:
+            return ran
+        parts = ran["parts"]
+        self._status(state, Step.QUERY_EXECUTION, "completed")
+        self._checked(state)
+        first = parts[0]
+        analysis = {
+            "groups": first["groups"],
+            "totals": first["totals"],
+            "evidence": [e for p in parts for e in p["evidence"]],
+            "currency": first["currency"],
+        }
+        if len(parts) == 1:
+            return {
+                "plan": planned,
+                "analysis": analysis,
+                "facts": first["found"],
+                "summary_attempt": 0,
+                "zero": first["zero"],
+                "trend": first["trend"],
+            }
+        return {
+            "analysis": {**analysis, "by_currency": parts},
+            "facts": [f for p in parts for f in p["found"]],
+            "summary_attempt": 0,
+            "zero": all(p["zero"] for p in parts),
+            "trend": all(p["trend"] for p in parts),
+        }
+
+    def run_plan(self, state: RunState, planned: an.Plan) -> dict[str, Any]:
+        """Run one checked plan: its SQL passes the read-only rules, the caller's access to
+        the dataset is checked now, and every currency is read, checked against its own total
+        and saved as evidence by itself. ``{"parts": [...]}`` with one part per currency, or
+        the dict that ends or re-plans the run. The Chat's reports and the Consultant's sales
+        figures both come from here, so one plan gives both the same numbers."""
+
+        profile = state["profile"]
         try:
             for sql in an.compile_sql(planned):
                 validate_sql(sql)
         except SqlRejected as exc:
             logger.warning("analysis_sql_rejected", extra={"code": exc.code})
             return self._fall_back(state, f"sql_{exc.code}")
-        self._status(
-            state, Step.SQL_VALIDATION, "completed", label="Wrote a read-only query from the plan"
-        )
+        self._sql_checked(state)
         with self._tx(state) as conn:
             decision = authorize_dataset(conn, state["user_id"], profile.resource_id)
         if not decision.allowed:
@@ -1742,48 +1785,20 @@ class ReportWorkflow:
             )
         except (QueryError, SqlRejected) as exc:
             return self._fall_back(state, f"currency_{getattr(exc, 'code', 'check')}")
-        if len(currencies) <= 1:
-            currency = currencies[0][0] if currencies else profile.currency
-            part = self._analyse_one(state, planned, currency)
-            if "found" not in part:
-                return part
-            self._status(state, Step.QUERY_EXECUTION, "completed")
-            self._checked(state)
-            return {
-                "plan": planned,
-                "analysis": {
-                    "groups": part["groups"],
-                    "totals": part["totals"],
-                    "evidence": part["evidence"],
-                    "currency": currency,
-                },
-                "facts": part["found"],
-                "summary_attempt": 0,
-                "zero": part["zero"],
-                "trend": part["trend"],
-            }
+        single = len(currencies) <= 1
         parts = []
-        for code, orders in currencies:
-            part = self._analyse_one(state, replace(planned, currency=code), code)
+        for code, orders in currencies or [(profile.currency, 0)]:
+            one = planned if single else replace(planned, currency=code)
+            part = self._analyse_one(state, one, code)
             if "found" not in part:
                 return part
             parts.append({**part, "currency": code, "orders": orders})
-        self._status(state, Step.QUERY_EXECUTION, "completed")
-        self._checked(state)
-        first = parts[0]
-        return {
-            "analysis": {
-                "groups": first["groups"],
-                "totals": first["totals"],
-                "evidence": [e for p in parts for e in p["evidence"]],
-                "currency": first["currency"],
-                "by_currency": parts,
-            },
-            "facts": [f for p in parts for f in p["found"]],
-            "summary_attempt": 0,
-            "zero": all(p["zero"] for p in parts),
-            "trend": all(p["trend"] for p in parts),
-        }
+        return {"parts": parts}
+
+    def _sql_checked(self, state: RunState) -> None:
+        self._status(
+            state, Step.SQL_VALIDATION, "completed", label="Wrote a read-only query from the plan"
+        )
 
     def _checked(self, state: RunState) -> None:
         self._status(
@@ -1813,7 +1828,7 @@ class ReportWorkflow:
         if "terminal" in read or "planning" in read:
             return read
         groups, total, zero = read["groups"], read["totals"], read["zero"]
-        if len(groups) > an.MAX_GROUPS:
+        if len(groups) > state.get("group_limit", an.MAX_GROUPS):
             if state.get("plan_attempt", 0) < self.max_drafts:
                 return {
                     "plan_feedback": [

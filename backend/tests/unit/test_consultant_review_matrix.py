@@ -587,7 +587,6 @@ UNREAD = [
     "Compare sales this month with last month.",
     "How much were sales in Sept?",
     # One date is read and another is not, or what is read is only a boundary.
-    "What were sales in May and in Q3 2025?",
     "What were sales since October 2025?",
     "What were sales after Q3 2025?",
     "What were sales up to October 2025?",

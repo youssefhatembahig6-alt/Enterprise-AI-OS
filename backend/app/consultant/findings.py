@@ -15,17 +15,16 @@ from datetime import date
 from decimal import Decimal
 
 from app.consultant import asked, calc, render
+from app.consultant import sales_text as say
 from app.consultant.asked import MEASURES, owed_order, states_measure
 from app.consultant.connectors import CONNECTOR_KEYS, ODOO_WINDOW_DAYS, Gathered
 from app.consultant.decide import Draft, SalesFact, Stmt
 from app.consultant.evidence import Item
-from app.consultant.intent import asks_issues, asks_orders, asks_overdue, asks_sales
+from app.consultant.intent import asks_issues, asks_orders, asks_overdue
+from app.consultant.sales import SALES_GAPS
+from app.consultant.sales_answer import SalesRead
 from app.consultant.understand import Frame
 
-# These gaps concern the sales records, so an ungrouped or other-period query is not run.
-SALES_GAPS = frozenset(
-    {"grouped_sales", "register_receivables", "target", "periods", "sales_scope"}
-)
 # With these the open invoices do not answer the question: their total is not stated.
 _NOT_THE_OPEN_TOTAL = frozenset({"odoo_orders", "odoo_other", "owed_scope"})
 _AFTER = (
@@ -33,19 +32,6 @@ _AFTER = (
     "owed_age",
     "register_receivables",
 )  # said after the figures they qualify
-
-
-def skips_sales(frame: Frame) -> bool:
-    """Whether the sales records cannot give what is asked of them, so no query is run. A
-    second request that is not calculated ("... and which product sold most") does not take
-    the first one's answer away."""
-
-    gaps = SALES_GAPS & set(frame.gaps)
-    if frame.operation != "ranking":
-        gaps -= {"grouped_sales"}
-    if asks_sales(frame.question):
-        gaps -= {"register_receivables"}
-    return bool(gaps)
 
 
 def _measured(frame: Frame, passages: tuple[Item, ...], external: Gathered) -> set[str]:
@@ -185,29 +171,92 @@ def _odoo(
         out.found(render.nothing_open(ODOO_WINDOW_DAYS), [i.id for i in invoices[:4]])
 
 
-def _sales(out: _Leads, frame: Frame, draft: Draft, sales: list[SalesFact]) -> None:
+def _sales(
+    out: _Leads, frame: Frame, draft: Draft, sales: list[SalesFact], read: SalesRead
+) -> None:
+    """The verified figures: the values of the periods asked for and the change between them,
+    or the sentence that an order of customers, products or places opens with."""
+
+    for lead in read.leads:
+        if read.basis:
+            out.found(lead, read.basis)
+        else:
+            out.add(lead)
+    told: list[object] = []
+    for fact in sales:
+        if fact.lead is not None:
+            out.found(fact.lead, [fact.evidence_id])
+        # The sentences of one query share its values: they are stated once.
+        if fact.values and not any(fact.values is v for v in told):
+            told.append(fact.values)
+            _values(out, frame, draft, fact)
+    for text, _ in read.lacking:
+        out.add(text)
     if not sales:
         return
+    for limit in read.limits:
+        out.add(limit)
+    # Only what was read shows what changed.
+    if draft.decision.action == "investigate" and not read.alone:
+        out.add(render.WHAT_NOT_WHY)
+
+
+def add_changes(draft: Draft, sales: list[SalesFact]) -> None:
+    """The difference and the percentage between the first and the last period of each verified
+    comparison, as calculations of the brief. From zero there is no percentage."""
+
+    told: list[object] = []
+    for fact in sales:
+        if len(fact.values) < 2 or any(fact.values is v for v in told):
+            continue
+        told.append(fact.values)
+        (first, (a, currency)), *_, (last, (b, _)) = fact.values.items()
+        of, of_ar = (f", {fact.part[0]},", f"، {fact.part[1]}،") if fact.part else ("", "")
+        before = calc.Input(f"net sales {first}", a, "money", currency, fact.evidence_id)
+        after = calc.Input(f"net sales {last}", b, "money", currency, fact.evidence_id)
+        label = f"Net sales change{of} from {first} to {last}"
+        label_ar = f"تغيّر صافي المبيعات{of_ar} من {first} إلى {last}"
+        n = len(draft.calculations)
+        draft.calculations.append(
+            calc.in_arabic(calc.difference(f"k{n + 1}", before, after, label), label_ar)
+        )
+        if a > 0:
+            change = calc.percent_change(f"k{n + 2}", before, after, label)
+            draft.calculations.append(calc.in_arabic(change, label_ar))
+
+
+def _values(out: _Leads, frame: Frame, draft: Draft, fact: SalesFact) -> None:
     if asks_orders(frame.question):
-        if counted := sales[0].orders:
+        if counted := fact.orders:
             shown_orders = [(period, f"{int(n):,}") for period, n in counted.items()]
-            out.found(render.orders(shown_orders), [sales[0].evidence_id])
+            out.found(render.orders(shown_orders, fact.part, fact.whole), [fact.evidence_id])
         return
     values = [
         (period, calc.show(value, "money", currency))
-        for period, (value, currency) in sales[0].values.items()
+        for period, (value, currency) in fact.values.items()
     ]
-    change = next((c for c in draft.calculations if c.kind == "percent_change"), None)
-    if change is not None and len(values) == 2 and frame.operation != "figure":
+    mine = [
+        c for c in draft.calculations
+        if c.refs == (fact.evidence_id,) and [i.value for i in c.inputs]
+        == [v for v, _ in (*list(fact.values.values())[:1], *list(fact.values.values())[-1:])]
+    ]  # fmt: skip
+    change = next((c for c in mine if c.kind == "difference"), None)
+    percent = next((c for c in mine if c.kind == "percent_change"), None)
+    if change is None or len(values) > 2 or frame.operation == "figure":
+        out.found(render.net_sales(values, fact.part, fact.whole), [fact.evidence_id])
+    if change is not None and frame.operation != "figure":
         way = "up" if change.result > 0 else "down" if change.result < 0 else "flat"
-        shown = calc.show(abs(change.result), "percent")
         out.found(
-            render.net_sales_change(values[0], values[1], shown, way), [*change.refs, change.id]
+            render.net_sales_change(
+                values[0],
+                values[-1],
+                calc.show(abs(change.result), "money", change.currency),
+                calc.rate(percent.result, change.result) if percent else "",
+                way,
+                fact.part,
+            ),
+            [*change.refs, change.id, *([percent.id] if percent else [])],
         )
-    elif values:
-        out.found(render.net_sales(values), [sales[0].evidence_id])
-    if draft.decision.action == "investigate":
-        out.add(render.WHAT_NOT_WHY)
 
 
 def _live(
@@ -253,6 +302,41 @@ def _live(
         out.found(render.docs_read(len(docs)), [i.id for i in docs[:4]])
 
 
+def _open_gaps(frame: Frame, read: SalesRead, stated: set[str]) -> list[str]:
+    """What the question asks that neither a source nor a verified query answered."""
+
+    known = (g for g in frame.gaps if g not in SALES_GAPS or g in read.gaps)
+    selected = set(frame.sources)
+    # The company's own records matter only when they were selected.
+    sales = "sales_reports" in selected or not selected & set(CONNECTOR_KEYS)
+    closed = stated | read.closed
+    return [
+        g
+        for g in dict.fromkeys((*known, *read.gaps))
+        if g not in closed and (sales or g not in SALES_GAPS)
+    ]
+
+
+def _open(gap: str, read: SalesRead) -> tuple[render.Pair, tuple[str, ...]]:
+    """What is said of an open gap, and the evidence that it rests on, if any."""
+
+    return read.target if gap == "target" and read.target else (render.GAPS[gap][0], ())
+
+
+def _add_missing(out: _Leads, draft: Draft, lacking: list[render.Pair], read: SalesRead) -> None:
+    lacking += [item for _, item in read.lacking] + read.missing
+    if read.lacking and (general := render.missing("sales"))[0] in draft.missing:
+        # Which figures, and why they are not there, is said more exactly.
+        draft.missing.remove(general[0])
+        draft.missing_ar.remove(general[1])
+    if not (lacking or draft.missing or out.answered or draft.facts):
+        lacking = [render.missing("evidence")]
+    for en, ar in lacking:
+        if en not in draft.missing:
+            draft.missing.append(en)
+            draft.missing_ar.append(ar)
+
+
 def conclude(
     draft: Draft,
     frame: Frame,
@@ -260,43 +344,44 @@ def conclude(
     external: Gathered,
     coverage: dict[str, str],
     today: date,
-    default_periods: bool = False,
+    read: SalesRead | None = None,
 ) -> None:
-    """Write the lead, the basis, the status and the gaps of a factual brief."""
+    """Write the lead, the basis, the status and the gaps of a factual brief. ``read``: what the
+    sales question came to; its gaps are the ones that no verified query closed."""
 
+    read = read or SalesRead(gaps=frame.gaps)
     if not frame.factual:
+        if read.unreal:
+            _add_missing(_Leads(), draft, [], read)
         return
     out = _Leads()
     needed = [k for k in frame.evidence if k != "web_search"]
     selected = set(frame.sources)
     stated = _measured(frame, draft.passages, external)
-    gaps = [
-        g
-        for g in frame.gaps
-        if g not in stated
-        # The company's own records matter only when they were selected.
-        and (
-            g not in SALES_GAPS or "sales_reports" in selected or not selected & set(CONNECTOR_KEYS)
-        )
-    ]
+    odoo_read = coverage.get("odoo") in ("complete", "partial", "none")
+    register_only = read.overdue and coverage.get("odoo") not in ("complete", "partial")
+    gaps = _open_gaps(frame, read, stated | ({"overdue_amount"} if register_only else set()))
     for gap in (g for g in gaps if g not in _AFTER):
-        out.add(render.GAPS[gap][0])
-    read = coverage.get("odoo") in ("complete", "partial", "none")
-    if "odoo" in needed and read and not _NOT_THE_OPEN_TOTAL & set(gaps):
+        out.add(*_open(gap, read))
+    if "odoo" in needed and odoo_read and not _NOT_THE_OPEN_TOTAL & set(gaps):
         _odoo(out, frame, draft, external, coverage["odoo"], today)
-    _sales(out, frame, draft, sales)
+    _sales(out, frame, draft, sales, read)
+    if read.register and coverage.get("odoo") in ("complete", "partial"):
+        out.add(say.REGISTER_IS_NOT_ODOO)
+        if read.closed:
+            out.add(say.ODOO_NOT_RANKED)
     _live(out, frame, external, coverage, today, bool(stated))
     if stated and out.answered:
         out.said[:0] = [render.stated(key) for key in MEASURES if key in stated]
     for gap in (g for g in _AFTER if g in gaps):
-        out.add(render.GAPS[gap][0])
+        out.add(*_open(gap, read))
     if frame.operation == "explanation" and draft.facts and not sales:
         out.found(render.CAUSE_ONLY_IF_STATED)
     elif draft.facts and not out.answered and (not out.said or gaps == ["target"]):
         out.found(render.QUOTED_BELOW)
     for source in needed:
         state = coverage.get(source)
-        if source == "sales_reports" and skips_sales(frame):
+        if source == "sales_reports" and (SALES_GAPS & set(gaps) or read.lacking):
             continue  # said above
         wanted = source in frame.named or not out.answered
         if source not in selected:
@@ -308,16 +393,12 @@ def conclude(
             out.add(render.no_match(source))
     if not out.said:
         out.add(render.NOTHING_FOUND)
-    lacking = [render.GAPS[gap][1] for gap in gaps]
-    if not (lacking or draft.missing or out.answered or draft.facts):
-        lacking = [render.missing("evidence")]
-    for en, ar in lacking:
-        if en not in draft.missing:
-            draft.missing.append(en)
-            draft.missing_ar.append(ar)
-    if default_periods and sales:
-        en, ar = render.DEFAULT_PERIODS
-        draft.facts.append(Stmt(en, "rule_judgment", [sales[0].evidence_id], ar=ar))
+    _add_missing(out, draft, [render.GAPS[gap][1] for gap in gaps], read)
+    if sales:
+        for en, ar in read.notes:
+            draft.facts.append(Stmt(en, "rule_judgment", [sales[0].evidence_id], ar=ar))
+        for en, ar in read.steps:
+            draft.next_steps.append(Stmt(en, "rule_judgment", [sales[0].evidence_id], ar=ar))
     answered = out.answered or bool(draft.facts)
     action = draft.decision.action
     draft.decision = replace(
@@ -335,9 +416,14 @@ def shown_amounts(draft: Draft) -> set[str]:
 
     return (
         {c.shown() for c in draft.calculations}
+        | {
+            calc.show(abs(c.result), "money", c.currency)
+            for c in draft.calculations
+            if c.kind == "difference"
+        }
         | {i.money() for c in draft.calculations for i in c.inputs if i.unit == "money"}
         | set(draft.verified)
     )
 
 
-__all__ = ["conclude", "on_subject", "shown_amounts", "skips_sales"]
+__all__ = ["add_changes", "conclude", "on_subject", "shown_amounts"]

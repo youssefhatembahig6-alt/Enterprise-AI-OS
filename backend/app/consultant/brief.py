@@ -20,7 +20,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from pydantic import ValidationError
@@ -52,6 +52,8 @@ class SqlEvidence:
     label: str
     retrieved_at: str
     authorization: str
+    facts: dict[str, str] = field(default_factory=dict)  # its period, currency and filters
+    partial: bool = False  # days or orders it asks for are not in the records
 
 
 @dataclass
@@ -156,11 +158,11 @@ def _evidence(
                 "source_type": "sql_report",
                 "title": "Verified sales report",
                 "quote": s.label,
-                "facts": {"query_evidence": s.evidence_uuid},
+                "facts": {"query_evidence": s.evidence_uuid, **s.facts},
                 "retrieved_at": s.retrieved_at,
                 "authorization": s.authorization,
                 "verification": "verified_query",
-                "completeness": "complete",
+                "completeness": "partial" if s.partial else "complete",
                 "freshness": "current",
                 "nature": "actual",
             }

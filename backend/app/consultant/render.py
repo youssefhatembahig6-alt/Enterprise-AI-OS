@@ -333,16 +333,41 @@ NOTHING_FOUND: Pair = (
 )
 
 
-def net_sales(values: list[tuple[str, str]]) -> Pair:
-    en = _join([f"{shown} in {period}" for period, shown in values], "en")
-    ar = _join([f"{shown} في {period}" for period, shown in values], "ar")
-    return (f"Verified net sales: {en}.", f"صافي المبيعات الموثّق: {ar}.")
+def _values(values: list[tuple[str, str]], whole: bool) -> Pair:
+    if whole and len(values) == 1:
+        ((period, shown),) = values
+        return (
+            f"{shown} over all available data ({period})",
+            f"{shown} على كل البيانات المتاحة ({iso(period)})",
+        )
+    return (
+        _join([f"{shown} in {period}" for period, shown in values], "en"),
+        _join([f"{shown} في {period}" for period, shown in values], "ar"),
+    )
 
 
-def orders(values: list[tuple[str, str]]) -> Pair:
-    en = _join([f"{shown} in {period}" for period, shown in values], "en")
-    ar = _join([f"{shown} في {period}" for period, shown in values], "ar")
-    return (f"Verified orders: {en}.", f"عدد الطلبات الموثّق: {ar}.")
+def iso(text: str) -> str:
+    """A name or a figure in Latin letters, kept in its own direction in an Arabic sentence."""
+
+    return f"\u2068{text}\u2069"
+
+
+def listed(names: list[str], lang: str) -> str:
+    return _join([iso(n) for n in names] if lang == "ar" else names, lang)
+
+
+def net_sales(values: list[tuple[str, str]], part: Pair | None = None, whole: bool = False) -> Pair:
+    """``part``: whose sales they are, when not the whole company's."""
+
+    en, ar = _values(values, whole)
+    of, of_ar = (f", {part[0]}", f"، {part[1]}") if part else ("", "")
+    return (f"Verified net sales{of}: {en}.", f"صافي المبيعات الموثّق{of_ar}: {ar}.")
+
+
+def orders(values: list[tuple[str, str]], part: Pair | None = None, whole: bool = False) -> Pair:
+    en, ar = _values(values, whole)
+    of, of_ar = (f", {part[0]}", f"، {part[1]}") if part else ("", "")
+    return (f"Verified orders{of}: {en}.", f"عدد الطلبات الموثّق{of_ar}: {ar}.")
 
 
 # -- the cost of one step ------------------------------------------------------------------------
@@ -734,14 +759,32 @@ def no_limit(conflict: bool) -> Pair:
     )
 
 
-def net_sales_change(first: Pair, second: Pair, change: str, way: str) -> Pair:
-    """``first`` and ``second``: (period, amount shown). ``way``: up, down or flat."""
+def net_sales_change(
+    first: Pair, second: Pair, difference: str, change: str, way: str, part: Pair | None = None
+) -> Pair:
+    """``first`` and ``second``: (period, amount shown). ``way``: up, down or flat. ``change``:
+    the percentage, or nothing when the first amount is zero and none is defined."""
 
-    en = {"up": f"rose by {change}", "down": f"fell by {change}", "flat": "did not change"}[way]
-    ar = {"up": f"ارتفع بنسبة {change}", "down": f"انخفض بنسبة {change}", "flat": "لم يتغير"}[way]
+    pct, pct_ar = (f" ({change})", f" ({iso(change)})") if change else ("", "")
+    en = {
+        "up": f"rose by {difference}{pct}",
+        "down": f"fell by {difference}{pct}",
+        "flat": "did not change",
+    }[way]
+    ar = {
+        "up": f"ارتفع بمقدار {iso(difference)}{pct_ar}",
+        "down": f"انخفض بمقدار {iso(difference)}{pct_ar}",
+        "flat": "لم يتغير",
+    }[way]
+    of, of_ar = (f", {part[0]},", f"، {part[1]}،") if part else ("", "")
+    base, base_ar = "", ""
+    if way != "flat" and not change:
+        base = " No percentage is given: the first amount is zero."
+        base_ar = " لا تُذكر نسبة: المبلغ الأول صفر."
     return (
-        f"Net sales {en}, from {first[1]} in {first[0]} to {second[1]} in {second[0]}.",
-        f"صافي المبيعات {ar}، من {first[1]} في {first[0]} إلى {second[1]} في {second[0]}.",
+        f"Net sales{of} {en}, from {first[1]} in {first[0]} to {second[1]} in {second[0]}.{base}",
+        f"صافي المبيعات{of_ar} {ar}، من {first[1]} في {first[0]} إلى {second[1]} في {second[0]}."
+        f"{base_ar}",
     )
 
 
@@ -821,26 +864,27 @@ GAPS: dict[str, tuple[Pair, Pair]] = {
     # key: (the sentence, the missing item)
     "grouped_sales": (
         (
-            "This brief cannot rank customers, products or regions by sales yet, so no order "
-            "is given.",
-            "لا يستطيع هذا الموجز بعد ترتيب العملاء أو المنتجات أو المناطق حسب المبيعات، لذلك "
-            "لا يُذكر ترتيب.",
+            "This brief cannot rank customers, products or regions by sales in the way this was "
+            "asked, so no order is given.",
+            "لا يستطيع هذا الموجز ترتيب العملاء أو المنتجات أو المناطق حسب المبيعات بالطريقة "
+            "المطلوبة، لذلك لا يُذكر ترتيب.",
         ),
         (
-            "a verified sales ranking (not calculated in decision briefs yet)",
-            "ترتيب موثّق للمبيعات (لا يُحسب في موجز القرار بعد)",
+            "a verified sales ranking of one thing (customers, products, regions, countries or "
+            "months) over named dates",
+            "ترتيب موثّق للمبيعات لشيء واحد (العملاء أو المنتجات أو المناطق أو الدول أو الأشهر) "
+            "عن تواريخ محددة",
         ),
     ),
     "register_receivables": (
         (
-            "The amounts outstanding in the company's own sales records are not calculated in "
-            "decision briefs yet.",
-            "المبالغ غير المسددة في سجلات مبيعات الشركة لا تُحسب في موجز القرار بعد.",
+            "No verified figure for the amounts outstanding in the company's own sales records is "
+            "available to you for this question.",
+            "لا يتوفر لك رقم موثّق للمبالغ غير المسددة في سجلات مبيعات الشركة لهذا السؤال.",
         ),
         (
-            "the amounts outstanding in the company's sales records (not calculated in decision "
-            "briefs yet)",
-            "المبالغ غير المسددة في سجلات مبيعات الشركة (لا تُحسب في موجز القرار بعد)",
+            "the amounts outstanding in the company's own sales records",
+            "المبالغ غير المسددة في سجلات مبيعات الشركة",
         ),
     ),
     "share": (
@@ -948,17 +992,30 @@ GAPS: dict[str, tuple[Pair, Pair]] = {
             "المبلغ المفتوح للعميل أو الفترة أو الحد المطلوب (لا يُحسب في موجز القرار بعد)",
         ),
     ),
-    "sales_scope": (
+    "two_periods": (
         (
-            "This brief states only the company's whole net sales and order count for a period, "
-            "so the part or the measure you asked for is not given.",
-            "لا يذكر هذا الموجز إلا إجمالي صافي مبيعات الشركة وعدد طلباتها عن فترة، لذلك لا يُذكر "
-            "الجزء أو المقياس الذي سألت عنه.",
+            "A change needs two periods to compare and the question does not name them, so no "
+            "order of growth is given.",
+            "يحتاج التغيّر إلى فترتين للمقارنة ولا يذكرهما السؤال، لذلك لا يُذكر ترتيب للنمو.",
         ),
         (
-            "verified sales for the part or the measure asked about (not calculated in decision "
-            "briefs yet)",
-            "مبيعات موثقة للجزء أو المقياس المطلوب (لا تُحسب في موجز القرار بعد)",
+            "the two periods to compare (for example two quarters, each with its year)",
+            "الفترتان المطلوب مقارنتهما (مثل ربعين مع سنة كل منهما)",
+        ),
+    ),
+    "sales_scope": (
+        (
+            "The question limits the sales in a way that the verified sales records cannot "
+            "confirm, so the part or the measure you asked for is not given, and the company's "
+            "whole net sales are not used in its place.",
+            "يحدد السؤال المبيعات بطريقة لا تستطيع سجلات المبيعات الموثقة تأكيدها، لذلك لا يُذكر "
+            "الجزء أو المقياس الذي سألت عنه، ولم يُستخدم إجمالي صافي مبيعات الشركة بدلًا منه.",
+        ),
+        (
+            "verified sales for the part or the measure asked about (the records hold customers, "
+            "products, regions and countries by name)",
+            "مبيعات موثقة للجزء أو المقياس المطلوب (تتضمن السجلات العملاء والمنتجات والمناطق "
+            "والدول بأسمائها)",
         ),
     ),
     "issues_scope": (
@@ -986,8 +1043,10 @@ GAPS: dict[str, tuple[Pair, Pair]] = {
     ),
     "target": (
         (
-            "Actual sales are not compared with a target in decision briefs yet.",
-            "لا تُقارن المبيعات الفعلية بالمستهدف في موجز القرار بعد.",
+            "No approved sales target for the same period and currency was found in what you can "
+            "open, so actual sales are not compared with a target.",
+            "لم يُعثر فيما يمكنك الاطلاع عليه على مستهدف مبيعات معتمد لنفس الفترة والعملة، لذلك لا "
+            "تُقارن المبيعات الفعلية بمستهدف.",
         ),
         (
             "an approved sales target for the period and the comparable actual sales",
@@ -1056,12 +1115,6 @@ def start_with(record: str, days: int) -> Pair:
         f"ابدأ بالفاتورة {record}، الأطول تأخيرًا ({_days_ar(days)})؛ تأكد أولًا من المبلغ المفتوح "
         "وجهة الاتصال في Odoo.",
     )
-
-
-DEFAULT_PERIODS: Pair = (
-    "The question names no dates, so the last two complete quarters of the sales data are used.",
-    "لا يذكر السؤال تواريخ، لذلك استُخدم آخر ربعين مكتملين في بيانات المبيعات.",
-)
 
 
 def policy_lead(found: bool) -> Pair:

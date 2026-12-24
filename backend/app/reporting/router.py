@@ -52,7 +52,7 @@ _QUARTER_PATTERNS = (
     re.compile(r"\bq\s?([1-4])\s*(?:of\s+)?(?:fy\s*)?(\d{4})\b", re.I),
     re.compile(r"\b(\d{4})\s*[-/ ]?\s*q([1-4])\b", re.I),
     re.compile(
-        r"\b(first|1st|second|2nd|third|3rd|fourth|4th)\s+quarter\s+(?:of\s+)?(\d{4})\b", re.I
+        r"\b(first|1st|second|2nd|third|3rd|fourth|4th)\s+quarters?\s+(?:of\s+)?(\d{4})\b", re.I
     ),
     re.compile(r"\b(last|final)\s+quarter\s+(?:of|in)\s+(\d{4})\b", re.I),
 )
@@ -62,11 +62,22 @@ _HALF_PATTERNS = (
     re.compile(r"\b(first|1st|second|2nd)\s+half\s+(?:of\s+|in\s+)?(\d{4})\b", re.I),
 )
 _MONTH_PATTERN = re.compile(rf"\b({_MONTH_RE})\.?\s+(?:of\s+)?(\d{{4}})\b", re.I)
-# "July and" before "September 2025", "Q1 to" before "Q2 2026": the year covers both, so the
-# request is for more than the one period that is written with its year.
+# "July and" before "September 2025", "Q1 to" before "Q2 2026", "May with" before "June 2026":
+# the year covers both, so the request is for more than the one period written with its year.
+_ORDINALS = r"first|1st|second|2nd|third|3rd|fourth|4th"
+_JOIN_WORDS = (
+    r"(?:and|or|versus|vs\.?|against|than|beat|(?:compared?\s+)?(?:to|with)|[-\u2013\u2014,&+/])"
+)
+_BEFORE_PART = r"\s*(?:(?:in|for|of|during)\s+)?(?:the\s+)?"
 _JOINED = re.compile(
-    rf"\b(?:({_MONTH_RE})\.?|q\s?([1-4])|(first|1st|second|2nd|third|3rd)(?:\s+quarter)?)"
-    r"\s*(?:and|or|to|till?|until|through|thru|versus|vs\.?|[-\u2013\u2014,&+/])\s*(?:the\s+)?$",
+    rf"\b(?:({_MONTH_RE})\.?|q\s?([1-4])|({_ORDINALS})(?:\s+quarter)?)"
+    rf"\s*(?:{_JOIN_WORDS}|till?|until|through|thru){_BEFORE_PART}$",
+    re.I,
+)
+# The same with the year on the first one: "March 2025 with April". Never "and may rise".
+_JOINED_AFTER = re.compile(
+    rf"\s*{_JOIN_WORDS}{_BEFORE_PART}(?!(?-i:may)\b)"
+    rf"(?:({_MONTH_RE})\b\.?|q\s?([1-4])\b|({_ORDINALS})\s+quarter\b)(?!\s*(?:of\s+|in\s+)?\d)",
     re.I,
 )
 # The fixed forms the chat writes for a question without a year ("net sales in the first
@@ -116,35 +127,54 @@ _UNSUPPORTED_RELATIVE = re.compile(
 # Written with years: "January to June 2026", "November 2025 to February 2026", "2025".
 _SPAN = re.compile(rf"({_MONTH_RE})(?: (\d{{4}}))? to ({_MONTH_RE}) (\d{{4}})", re.I)
 _RANGE_CONN_RE = r"(?:to|through|thru|till?|until|[-\u2013\u2014])"
+# The year may be written on either end, or on both ("from May 2025 to July").
+_MONTH_END = rf"({_MONTH_RE})\b(?:\.?\s+(?:of\s+)?(\d{{4}})\b|(?<!(?-i:may))\.?(?!\s+\d))"
 _MONTH_RANGE = re.compile(
-    rf"\b({_MONTH_RE})\.?(?:\s+(?:of\s+)?(\d{{4}}))?\s*({_RANGE_CONN_RE})\s*"
-    rf"({_MONTH_RE})\.?\s+(?:of\s+)?(\d{{4}})\b",
+    rf"\b({_MONTH_RE})\.?(?:\s+(?:of\s+)?(\d{{4}}))?\s*({_RANGE_CONN_RE})\s*{_MONTH_END}",
     re.I,
 )
 _BETWEEN_MONTH_RANGE = re.compile(
-    rf"\bbetween\s+({_MONTH_RE})\.?(?:\s+(?:of\s+)?(\d{{4}}))?\s+and\s+"
-    rf"({_MONTH_RE})\.?\s+(?:of\s+)?(\d{{4}})\b",
+    rf"\bbetween\s+({_MONTH_RE})\.?(?:\s+(?:of\s+)?(\d{{4}}))?\s+and\s+{_MONTH_END}",
     re.I,
 )
 _Q_PART = r"(?:q\s?([1-4])|(first|1st|second|2nd|third|3rd|fourth|4th)\s+quarter)"
+_Q_YEAR = r"(?:\s+(?:of\s+)?(?:fy\s*)?(\d{4})\b)?"
 _QUARTER_RANGE = re.compile(
-    rf"\b{_Q_PART}(?:\s+(?:of\s+)?(?:fy\s*)?(\d{{4}}))?\s*({_RANGE_CONN_RE})\s*"
-    rf"{_Q_PART}\s+(?:of\s+)?(?:fy\s*)?(\d{{4}})\b",
-    re.I,
+    rf"\b{_Q_PART}{_Q_YEAR}\s*({_RANGE_CONN_RE})\s*(?:the\s+)?{_Q_PART}\b{_Q_YEAR}", re.I
 )
 _BETWEEN_QUARTER_RANGE = re.compile(
-    rf"\bbetween\s+{_Q_PART}(?:\s+(?:of\s+)?(?:fy\s*)?(\d{{4}}))?\s+and\s+"
-    rf"{_Q_PART}\s+(?:of\s+)?(?:fy\s*)?(\d{{4}})\b",
-    re.I,
+    rf"\bbetween\s+(?:the\s+)?{_Q_PART}{_Q_YEAR}\s+and\s+(?:the\s+)?{_Q_PART}\b{_Q_YEAR}", re.I
+)
+# A movement of the figure itself: "did sales grow", "revenue went down", "a drop in orders".
+_MOVED = (
+    r"(?:grow(?:n|ing|th)?|grew|ris(?:e|en|ing)|rose|climb(?:ed|ing)?|jump(?:ed)?|"
+    r"increas(?:e|ed|ing)|improv(?:e|ed|ing|ement)|fall(?:en|ing)?|fell|drop(?:ped|ping)?|"
+    r"declin(?:e|ed|ing)|decreas(?:e|ed|ing)|shr[aiu]nk|slip(?:ped)?|dip(?:ped)?|"
+    r"chang(?:e|ed|ing)|(?:go|goes|going|gone|went)\s+(?:up|down))"
+)
+# What may stand between the movement and its two ends: "increase in net sales from",
+# "grew by how much from". Not "our growth plan needs the total from".
+_MOVED_WORDS = (
+    r"(?:\s+(?:in|of|our|the|any|net|total|overall|company|sales|revenues?|turnover|orders|by|how|"
+    r"much|at|all|or|not|up|down|sharply|slightly|steadily|significantly|most|least|fastest|"
+    r"slowest|more|less|[\u0600-\u06ff]+)){0,6}"
 )
 _EXPLICIT_COMPARE = re.compile(
-    r"\b(?:compar(?:e|ed|ing|ison)|versus|vs\.?|change\s+from|growth\s+from|"
-    r"increase\s+from|decrease\s+from|rose\s+from|fell\s+from|grew\s+from|dropped\s+from|"
-    r"difference\s+between|gap\s+between)\b",
+    r"\b(?:compar(?:e|ed|ing|ison)|versus|vs\.?|difference\s+between|gap\s+between"
+    rf"|{_MOVED}{_MOVED_WORDS}\s+from)\b",
     re.I,
 )
 _COMPARE_BETWEEN = re.compile(
-    r"\b(?:difference|gap|compar(?:e|ed|ing|ison)|ratio)\s+(?:[\w\s]{0,30}\s+)?$",
+    r"\b(?:difference|gap|compar(?:e|ed|ing|ison)|ratio)\s+(?:[\w\s]{0,30}\s+)?$"
+    rf"|\b{_MOVED}{_MOVED_WORDS}\s+$",
+    re.I,
+)
+# "The monthly change from January to June": every step of the range, not its two ends.
+_EACH_STEP = re.compile(
+    r"\b(?:trends?|daily|weekly|monthly|quarterly|yearly|over\s+time"
+    r"|(?:by|per|each|every)\s+(?:day|week|month|quarter|year)"
+    r"|(day|week|month|quarter|year)[- ](?:by|on|over|to|after)[- ]\1)\b"
+    r"|شهريا|شهر بشهر|كل شهر|لكل شهر|حسب الشهر",
     re.I,
 )
 _COMPARE_PAIR_SEP = re.compile(
@@ -171,11 +201,22 @@ _AR_MONTH_MAP: tuple[tuple[str, str], ...] = (
     ("نوفمبر|تشرين الثاني", "November"),
     ("ديسمبر|كانون الاول", "December"),
 )
+_AR_MONTH_NAMES = "|".join(names for names, _english in _AR_MONTH_MAP)
 _AR_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?<!\w)(?:ال)?فرق\s+بين(?!\w)"), " difference between "),
     (re.compile(r"(?<!\w)مقارنه\s+ب"), " compare "),
     (re.compile(r"(?<!\w)مقارنه(?!\w)"), " compare "),
     (re.compile(r"(?<!\w)مقابل(?!\w)"), " versus "),
+    (
+        re.compile(
+            r"(?<!\w)[وف]?(?:ارتفعت?|ارتفاع|زادت?|ازدادت?|زياده|نما|نمت|نمو|انخفضت?|انخفاض|تراجعت?|"
+            r"هبطت?|هبوط|تغيرت?|تحسنت?)(?!\w)"
+        ),
+        " changed ",
+    ),
+    # "الربع الاول والربع الثاني", "مايو بيونيو": the joining letter stays a word.
+    (re.compile(rf"(?<!\w)و(?=(?:ال|ل)?ربع\s|(?:{_AR_MONTH_NAMES})(?!\w))"), " و "),
+    (re.compile(rf"(?<!\w)ب(?=(?:ال)?ربع\s|(?:{_AR_MONTH_NAMES})(?!\w))"), " with "),
     (re.compile(r"(?<!\w)(?:ال)?ربع\s+(?:ال)?(?:ماضي|سابق|اخير)(?!\w)"), " last quarter "),
     (re.compile(r"(?<!\w)(?:ال)?شهر\s+(?:ال)?(?:ماضي|سابق|اخير)(?!\w)"), " last month "),
     (
@@ -234,6 +275,14 @@ _AR_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
         (re.compile(rf"{_AR_PREFIX}(?:{pattern})(?!\w)"), f" {english} ")
         for pattern, english in _AR_MONTH_MAP
     ),
+    # "الربع الثاني من عام 2026", "مارس في 2025": the year of that quarter or month.
+    (
+        re.compile(
+            rf"\b(Q[1-4]|{'|'.join(e for _names, e in _AR_MONTH_MAP)})\s+(?:من|في)\s+"
+            r"(?:(?:ال)?(?:عام|سنه)\s+)?(\d{4})\b"
+        ),
+        r" \1 \2 ",
+    ),
     (re.compile(r"(?<!\w)(?:عام|لعام|سنه|لسنه)\s+(\d{4})\b"), r" \1"),
     (re.compile(r"(?<!\w)بين(?!\w)"), " between "),
     (re.compile(r"(?<!\w)من(?!\w)"), " from "),
@@ -252,6 +301,12 @@ def _normalize_arabic_dates(text: str) -> str:
     for pattern, repl in _AR_REPLACEMENTS:
         folded = pattern.sub(repl, folded)
     return " ".join(folded.split())
+
+
+def english_dates(text: str) -> str:
+    """The text with its Arabic digits, months and quarters as the English words read here."""
+
+    return _normalize_arabic_dates(text)
 
 
 # Day-level dates: "3 Feb 2026", "February 3, 2026", "2026-02-03", and ranges of them
@@ -629,7 +684,7 @@ def _is_endpoint_compare(question: str, match: re.Match[str], total_ranges: int,
 
     if conn.lower() not in ("to", "-"):
         return False
-    if total_ranges >= 2:
+    if total_ranges >= 2 or _EACH_STEP.search(question):
         return False
     if not _EXPLICIT_COMPARE.search(question):
         return False
@@ -638,7 +693,36 @@ def _is_endpoint_compare(question: str, match: re.Match[str], total_ranges: int,
     return not (_COMPARE_PAIR_SEP.search(before) or _COMPARE_PAIR_SEP.search(after))
 
 
-def _extract_periods_and_mask(question: str) -> tuple[list[Period], str]:  # noqa: PLR0915 - ordered date-range passes
+def _years_of(first: int, y1: str | None, last: int, y2: str | None) -> tuple[int, int] | None:
+    """The years of "A to B" with the year written on either end; None without any."""
+
+    if y2:
+        return int(y1) if y1 else int(y2) - (first > last), int(y2)
+    return (int(y1), int(y1) + (last < first)) if y1 else None
+
+
+def _part(unit: str, number: int, year: int) -> Period:
+    return _quarter(number, year) if unit == "quarter" else _month(number, year)
+
+
+def _range_ends(unit: str, match: re.Match[str]) -> tuple[int, str | None, str, int, str | None]:
+    """(first, its year, the joining word, last, its year) of a range match. "Between A and
+    B" has no joining word."""
+
+    g = list(match.groups())
+    if unit == "month":
+        first, last = _MONTHS[g[0].lower()], _MONTHS[g[-2].lower()]
+        return first, g[1], g[2] if len(g) == 5 else "", last, g[-1]
+    first = int(g[0]) if g[0] else _ORDINAL_Q[g[1].lower()]
+    last = int(g[-3]) if g[-3] else _ORDINAL_Q[g[-2].lower()]
+    return first, g[2], g[3] if len(g) == 7 else "", last, g[-1]
+
+
+def _months_between(first: Period, last: Period) -> Period | None:
+    return span((first.start.year, first.start.month), (last.end.year, last.end.month))
+
+
+def _extract_periods_and_mask(question: str) -> tuple[list[Period], str]:  # noqa: PLR0915 - ordered date passes
     """Extract periods in order and return the text with matched range spans masked out."""
 
     question = _normalize_arabic_dates(question)
@@ -648,83 +732,66 @@ def _extract_periods_and_mask(question: str) -> tuple[list[Period], str]:  # noq
         if mention.period is not None:
             found[(mention.period.start, mention.period.end)] = (mention.start, mention.period)
     question = _without_days(question, days)
+    years = set(_DAY_YEAR.findall(question))
+    lone = years.pop() if len(years) == 1 else None
 
-    def add(period: Period, start: int) -> None:
-        key = (period.start, period.end)
-        if key not in found:
-            found[key] = (start, period)
-        while joined := _JOINED.search(question, 0, start):
-            month, digit, ordinal = joined.groups()
+    def add(period: Period, start: int, end: int) -> None:
+        year = period.start.year
+
+        def also(match: re.Match[str], at: int) -> bool:
+            month, digit, ordinal = match.groups()
             other = (
-                _month(_MONTHS[month.lower()], period.start.year)
+                _month(_MONTHS[month.lower()], year)
                 if month
-                else _quarter(int(digit or _ORDINAL_Q[ordinal.lower()]), period.start.year)
+                else _quarter(int(digit or _ORDINAL_Q[ordinal.lower()]), year)
             )
-            okey = (other.start, other.end)
-            if okey not in found:
-                found[okey] = (joined.start(), other)
+            if at >= end and other.start <= period.start:
+                return False  # "December 2025 with January": of which year is not said
+            found.setdefault((other.start, other.end), (at, other))
+            return True
+
+        found.setdefault((period.start, period.end), (start, period))
+        while joined := _JOINED.search(question, 0, start):
+            also(joined, joined.start())
             start = joined.start()
+        after = end
+        while (joined := _JOINED_AFTER.match(question, after)) and also(joined, joined.end()):
+            after = joined.end()
 
-    # 1. Explicit quarter ranges ("from Q1 2025 to Q2 2026", "from Q1 to Q3 2025",
-    #    "between Q1 2025 and Q4 2025").
-    q_ranges = list(_QUARTER_RANGE.finditer(question))
+    # 1. Explicit ranges of quarters, then of months: "from Q1 2025 to Q2 2026", "from January
+    #    to June 2026", "between January 2025 and May 2025". A change "from A to B" or "between
+    #    A and B" names its two ends instead, unless every step between them is asked for.
+    for unit, pattern in (
+        ("quarter", _QUARTER_RANGE),
+        ("quarter", _BETWEEN_QUARTER_RANGE),
+        ("month", _MONTH_RANGE),
+        ("month", _BETWEEN_MONTH_RANGE),
+    ):
+        ranges = list(pattern.finditer(question))
+        masked = question
+        for match in ranges:
+            first, y1, conn, last, y2 = _range_ends(unit, match)
+            held = _years_of(first, y1, last, y2 or (None if y1 else lone))
+            if held is None:
+                continue
+            one, other = _part(unit, first, held[0]), _part(unit, last, held[1])
+            ends = (
+                _is_endpoint_compare(question, match, len(ranges), conn)
+                if conn
+                else bool(_COMPARE_BETWEEN.search(question[: match.start()]))
+                and not _EACH_STEP.search(question)
+            )
+            if ends and one != other:
+                found.setdefault((one.start, one.end), (match.start(), one))
+                found.setdefault((other.start, other.end), (match.start() + 1, other))
+            elif ranged := _months_between(one, other):
+                found.setdefault((ranged.start, ranged.end), (match.start(), ranged))
+            else:
+                continue
+            masked = _mask_span(masked, match.start(), match.end())
+        question = masked
+
     masked = question
-    for match in q_ranges:
-        q1_d, q1_o, y1, conn, q2_d, q2_o, y2 = match.groups()
-        if _is_endpoint_compare(question, match, len(q_ranges), conn):
-            continue
-        q1 = int(q1_d) if q1_d else _ORDINAL_Q[q1_o.lower()]
-        q2 = int(q2_d) if q2_d else _ORDINAL_Q[q2_o.lower()]
-        end_y = int(y2)
-        start_y = int(y1) if y1 else end_y - (q1 > q2)
-        ranged = span((start_y, 3 * q1 - 2), (end_y, 3 * q2))
-        if ranged is not None:
-            found.setdefault((ranged.start, ranged.end), (match.start(), ranged))
-            masked = _mask_span(masked, match.start(), match.end())
-    question = masked
-
-    for match in _BETWEEN_QUARTER_RANGE.finditer(question):
-        if _COMPARE_BETWEEN.search(question[: match.start()]):
-            continue
-        q1_d, q1_o, y1, q2_d, q2_o, y2 = match.groups()
-        q1 = int(q1_d) if q1_d else _ORDINAL_Q[q1_o.lower()]
-        q2 = int(q2_d) if q2_d else _ORDINAL_Q[q2_o.lower()]
-        end_y = int(y2)
-        start_y = int(y1) if y1 else end_y - (q1 > q2)
-        ranged = span((start_y, 3 * q1 - 2), (end_y, 3 * q2))
-        if ranged is not None:
-            found.setdefault((ranged.start, ranged.end), (match.start(), ranged))
-            masked = _mask_span(masked, match.start(), match.end())
-    question = masked
-
-    # 2. Explicit month ranges ("from July 2024 to June 2026", "from January to June 2026",
-    #    "between January 2025 and May 2025").
-    m_ranges = list(_MONTH_RANGE.finditer(question))
-    masked = question
-    for match in m_ranges:
-        m1, y1, conn, m2, y2 = match.groups()
-        if _is_endpoint_compare(question, match, len(m_ranges), conn):
-            continue
-        first_m, last_m, end_y = _MONTHS[m1.lower()], _MONTHS[m2.lower()], int(y2)
-        start_y = int(y1) if y1 else end_y - (first_m > last_m)
-        ranged = span((start_y, first_m), (end_y, last_m))
-        if ranged is not None:
-            found.setdefault((ranged.start, ranged.end), (match.start(), ranged))
-            masked = _mask_span(masked, match.start(), match.end())
-    question = masked
-
-    for match in _BETWEEN_MONTH_RANGE.finditer(question):
-        if _COMPARE_BETWEEN.search(question[: match.start()]):
-            continue
-        m1, y1, m2, y2 = match.groups()
-        first_m, last_m, end_y = _MONTHS[m1.lower()], _MONTHS[m2.lower()], int(y2)
-        start_y = int(y1) if y1 else end_y - (first_m > last_m)
-        ranged = span((start_y, first_m), (end_y, last_m))
-        if ranged is not None:
-            found.setdefault((ranged.start, ranged.end), (match.start(), ranged))
-            masked = _mask_span(masked, match.start(), match.end())
-    question = masked
-
     # 3. Half-year periods ("H1 2026", "2025 H2", "first half of 2026").
     for pattern in _HALF_PATTERNS:
         for match in pattern.finditer(question):
@@ -751,9 +818,10 @@ def _extract_periods_and_mask(question: str) -> tuple[list[Period], str]:  # noq
                 q, year = _ORDINAL_Q[a.lower()], int(b)
             else:
                 q, year = int(a), int(b)
-            add(_quarter(q, year), match.start())
+            add(_quarter(q, year), match.start(), match.end())
     for match in _MONTH_PATTERN.finditer(question):
-        add(_month(_MONTHS[match.group(1).lower()], int(match.group(2))), match.start())
+        month = _month(_MONTHS[match.group(1).lower()], int(match.group(2)))
+        add(month, match.start(), match.end())
     ordered = [period for _pos, period in sorted(found.values(), key=lambda item: item[0])]
     return ordered, question
 
