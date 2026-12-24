@@ -522,6 +522,11 @@ _TARGET_APART: dict[str | None, Pair] = {
         "but its document could not be read whole to check what the target covers",
         "لكن تعذّرت قراءة مستنده كاملًا للتحقق مما يغطيه المستهدف",
     ),
+    "range": (
+        "but its line gives a range, a limit, a tolerance or more than one amount rather than "
+        "one amount",
+        "لكن سطره يذكر نطاقًا أو حدًا أو هامشًا أو أكثر من مبلغ بدل مبلغ واحد",
+    ),
     None: (
         "but the documents give more than one amount for it",
         "لكن المستندات تذكر له أكثر من مبلغ",

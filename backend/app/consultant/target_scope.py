@@ -23,7 +23,7 @@ from app.reporting.contracts import Period
 
 # Another length of time; a part of the company; not (or no longer) approved; not net sales; a
 # sentence about it that these rules cannot place; the document could not be read whole.
-Why = Literal["rate", "part", "status", "measure", "unclear", "unread"]
+Why = Literal["rate", "part", "status", "measure", "unclear", "unread", "range"]
 Named = Literal["none", "this", "last", "other"]
 
 

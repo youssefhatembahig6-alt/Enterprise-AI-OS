@@ -225,6 +225,77 @@ def test_a_qualified_target_is_not_compared(env: Env, text: str, why: str) -> No
     refused(asked(env, text)[1], why)
 
 
+ONE = "a range, a limit, a tolerance or more than one amount"
+FOR = "The net sales target for H1 2026 is "
+
+
+@pytest.mark.parametrize(
+    "amount",
+    [
+        "USD 300,000 to 600,000",
+        "USD 300,000\u2013600,000",
+        "USD 300,000\u2014600,000",
+        "USD 300,000 - 600,000",
+        "USD 300\u2013600 thousand",
+        "USD 0.3\u20130.6 million",
+        "between USD 300,000 and 600,000",
+        "between 300,000 and 600,000 USD",
+        "from USD 300,000 to USD 600,000",
+        "300,000 to 600,000 USD",
+        "USD 300,000 \u00b1 30,000",
+        "USD 300,000 +/- 10%",
+        "USD 300,000 plus or minus 5 percent",
+        "USD 300,000 or USD 360,000",
+        "at least USD 300,000",
+        "a minimum of USD 300,000",
+        "up to USD 300,000",
+        "no more than USD 300,000",
+        "USD 300,000 or more",
+    ],
+)
+def test_a_target_that_is_not_one_amount_is_not_compared(env: Env, amount: str) -> None:
+    """The first end of a range, or the middle of a tolerance, is never taken as the target:
+    no share and no difference is published, and the verified sales still are."""
+
+    refused(asked(env, f"{FOR}{amount}.")[1], ONE)
+
+
+def test_a_range_in_arabic_is_refused_in_arabic(
+    env: Env, model: Callable[[FakeModelClient], None]
+) -> None:
+    model(evaluation.translator(MET))
+    typed = "هل حققنا مستهدف صافي المبيعات للنصف الأول من عام 2026؟"
+    line = "مستهدف صافي المبيعات للنصف الأول 2026 هو بين USD 300,000 و USD 600,000."
+    with document(env, HEAD.format(title="Sales targets 2026") + line, "arabic-range.md"):
+        brief = brief_of(env.consult(FINANCE, typed, consultant={"sources": WITH_DOCUMENTS}))
+    arabic = re.sub("[\u2066-\u2069]", "", brief["arabic"]["recommendation/text"])
+    assert "لا تُقارن المبيعات الفعلية بمستهدف" in arabic and "300,000" not in arabic
+    assert not [c for c in brief["calculations"] if c["kind"] in ("difference", "share")]
+
+
+def test_one_clear_amount_beside_a_range_is_not_a_target(env: Env) -> None:
+    refused(asked(env, f"{LINE}\n\n{FOR}USD 300,000 to 600,000.")[1], ONE)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"{FOR}USD 300,000 for the half year (1 January\u201330 June 2026).",
+        f"{FOR}$0.3 million.",
+        f"{FOR}300,000 USD.",
+        f"{LINE} The sales team has 12 people in 3 offices.",
+        f"{LINE}\nLast year's net sales were USD 250,000.",
+        f"{LINE}\nThe board met on 4 January 2026 and on 2 February 2026.",
+    ],
+)
+def test_one_amount_is_still_compared(env: Env, text: str) -> None:
+    _, brief = asked(env, text)
+    said = brief["recommendation"]["text"]
+    assert "the target was met" in said and "USD 30,000" in said and NOT_SET not in said
+    kinds = {c["kind"]: Decimal(str(c["result"])) for c in brief["calculations"]}
+    assert kinds["difference"] == 30000 and kinds["share"] == 110
+
+
 def test_a_qualification_far_from_the_line_is_read(env: Env) -> None:
     """The sentence that takes the target back is not among the passages that were found."""
 

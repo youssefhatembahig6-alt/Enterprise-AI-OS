@@ -16,13 +16,13 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 
-from app.consultant import calc, dates, render
+from app.consultant import calc, dates, render, target_amounts
 from app.consultant import sales_text as say
+from app.consultant.amounts import MONEY, one_form, parse_money
 from app.consultant.decide import Draft, SalesFact
 from app.consultant.evidence import Item
 from app.consultant.sales_answer import SalesRead
 from app.consultant.target_scope import Reader, Why, doubt, without_rates
-from app.consultant.understand import MONEY, parse_money
 from app.consultant.words import cue, plain
 from app.reporting.contracts import Period
 
@@ -34,6 +34,15 @@ _NOT_SETTLED = cue(
     r"unapproved|superseded|previous|old|stretch|not",
     "مسوده", "مقترح", "مقترحه", "مبدئي", "غير",
 )  # fmt: skip
+# The other end of a range, a tolerance or a shared scale, which is no part of a date: a number
+# with thousands, one with a scale, or a short one beside a dash or the word of a range.
+_ends = re.compile(
+    r"(?<![\w.])(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|"
+    r"\d+(?:\.\d+)?\s?(?:k|m|mn|bn|b|thousand|million|billion|مليون|ملايين|ألف|الف|مليار)(?!\w)|"
+    r"\d{1,2}(?=\s*(?:[-\u2013\u2014]|to\b|and\b|و|[\u0625\u0627]ل[ىي]|%|percent)))"
+    r"|(?<=[-\u2013\u2014])\d+(?:\.\d+)?",
+    re.I,
+)
 _SENTENCE = re.compile(r"(?<=[.;؛])\s+|\n+|\s\|\s")
 
 
@@ -57,28 +66,40 @@ def _settled(item: Item, wanted: Period, today: date) -> bool:
     )
 
 
+def _split(text: str) -> list[str]:
+    return [part.strip() for part in _SENTENCE.split(text) if part.strip()]
+
+
 def _lines(item: Item) -> list[str]:
-    return [part.strip() for part in _SENTENCE.split(item.shown or item.quote) if part.strip()]
+    return _split(item.shown or item.quote)
 
 
-def _stated(item: Item, wanted: Period, first: date, last: date) -> list[tuple[str, Decimal, str]]:
+def _stated(
+    item: Item, wanted: Period, first: date, last: date, lines: Sequence[str] | None = None
+) -> list[tuple[str, Decimal, str, bool]]:
     """The lines of a passage that give an amount as a sales target for ``wanted``:
-    (line, amount, currency)."""
+    (line, amount, currency, whether the line gives that one amount and nothing else). A range,
+    a limit, a tolerance or two amounts is kept, with its first amount, so that it is reported
+    as a target that cannot be compared and never as a target of that first amount."""
 
     out = []
-    for line in _lines(item):
+    for line in _lines(item) if lines is None else lines:
         text = plain(line)
         if not (_TARGET.search(text) and _SALES.search(text)) or _NOT_SETTLED.search(text):
             continue
-        amounts = [parse_money(m) for m in MONEY.finditer(line)]
-        if len(amounts) != 1 or not amounts[0][1]:
+        one = target_amounts.single(line)
+        amounts = [parse_money(m) for m in MONEY.finditer(one_form(line))]
+        if not amounts or not amounts[0][1]:
             continue
-        read = dates.resolve(without_rates(MONEY.sub(" ", line)), first, last)
+        if one and len(list(MONEY.finditer(line))) != 1:
+            continue  # only a line that was already read as one amount is read as one
+        said = MONEY.sub(" ", one_form(line))
+        read = dates.resolve(without_rates(said if one else _ends.sub(" ", said)), first, last)
         if read is None or read.latest or read.relative:
             continue
         if [(p.start, p.end) for p in read.periods] != [(wanted.start, wanted.end)]:
             continue
-        out.append((line, amounts[0][0], str(amounts[0][1])))
+        out.append((line, amounts[0][0], str(amounts[0][1]), one))
     return out
 
 
@@ -119,7 +140,10 @@ def _targets(
         if not _settled(item, reader.wanted, reader.today):
             continue
         key = str(item.document_id or item.title)
-        for line, amount, currency in _stated(item, reader.wanted, *reader.data):
+        for line, amount, currency, one in _stated(item, reader.wanted, *reader.data):
+            if not one:
+                out.append(_Found(amount, currency, item, "range", None))
+                continue
             against = doubt(
                 line, amount, reader, title=item.title,
                 headings=[str(h) for h in item.heading_path or ()], text=whole.get(key),
@@ -127,6 +151,13 @@ def _targets(
             )  # fmt: skip
             why, said_by = against or (None, None)
             out.append(_Found(amount, currency, item, why, said_by))
+        # A line of the same document that the search did not bring, but that gives the
+        # target of this period as a range or a limit: there is then no one target.
+        for _, amount, currency, one in _stated(
+            item, reader.wanted, *reader.data, lines=_split(whole.get(key, ""))
+        ):
+            if not one:
+                out.append(_Found(amount, currency, item, "range", None))
     return out
 
 
@@ -166,7 +197,7 @@ def compare(
     if not every:
         return
     found = [f for f in every if f.why is None]
-    changed = any(f.why == "status" for f in every)
+    changed = any(f.why in ("status", "range") for f in every)
     if changed or len({(f.amount, f.currency) for f in found}) != 1:
         _not_compared(read, wanted, every, items)
         return

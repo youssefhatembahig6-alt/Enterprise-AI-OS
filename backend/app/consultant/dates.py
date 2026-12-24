@@ -165,6 +165,14 @@ def numbers_left(text: str) -> set[str]:
     return set(_FIGURES.findall(without(_DAYS.sub(" ", _english_months(text.translate(DIGITS))))))
 
 
+def digits_left(text: str) -> bool:
+    """Whether ``text`` (already ``plain``) holds any digit once its dates are taken out: a
+    percentage, an end of a range or a tolerance, which ``numbers_left`` does not count."""
+
+    rest = without(_DAYS.sub(" ", _english_months(text.translate(DIGITS))))
+    return any(c.isdigit() for c in rest)
+
+
 def unread(question: str, comparison: bool) -> bool:
     """Whether the periods read are not all, or not exactly, the dates the question names:
     one is left over or is only a boundary, one side of a comparison is missing, or there are
@@ -512,4 +520,4 @@ def _english_months(text: str) -> str:
     )
 
 
-__all__ = ["Asked", "beyond_today", "named", "resolve", "unread", "without"]
+__all__ = ["Asked", "beyond_today", "digits_left", "named", "resolve", "unread", "without"]
