@@ -9,8 +9,11 @@ verified sales, and a line of one amount must still be compared, in both scripts
 # ruff: noqa: RUF001
 from __future__ import annotations
 
+import time
+
 import pytest
 
+from app.consultant import target_amounts
 from tests.unit.test_consultant_target_scope import GOOD, compared, passages, read_beside
 
 HEAD = "The net sales target for Q1 2025 is "
@@ -306,14 +309,33 @@ def test_the_target_is_open_when_a_symbolic_limit_stands_beside_a_clear_amount(o
 
 
 def test_unrelated_tilde_in_path_does_not_reject_single_amount() -> None:
-    from app.consultant import target_amounts
-
     assert target_amounts.single(
         "The net sales target for Q1 2025 is USD 1,000,000 (https://example.com/~sales)."
     )
     assert target_amounts.single(
         "The net sales target for Q1 2025 is USD 1,000,000 (see ~/targets)."
     )
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # Nested-repetition backtracking traps on long formatted text must stay strictly linear
+        ("> " + "*" * 4_000 + " The net sales target for Q1 2025 is USD 1,000,000.", True),
+        ("> " + '* _ ` ( " ' * 1_000 + "The net sales target for Q1 2025 is USD 1,000,000.", True),
+        ("The net sales target for Q1 2025 is > " + "*" * 4_000 + " USD 1,000,000.", False),
+        (
+            "The net sales target for Q1 2025 is > " + "the total net " * 1_000 + "USD 1,000,000.",
+            False,
+        ),
+        ("The net sales target for Q1 2025 -> " + "*" * 4_000 + " USD 1,000,000.", True),
+        ("+" + " " * 4_000 + "The net sales target for Q1 2025 is USD 1,000,000.", True),
+    ],
+)
+def test_long_formatted_inputs_stay_bounded_and_fast(text: str, expected: bool) -> None:
+    started = time.perf_counter()
+    assert target_amounts.single(text) is expected
+    assert time.perf_counter() - started < 0.5
 
 
 # -- one amount -------------------------------------------------------------------------------

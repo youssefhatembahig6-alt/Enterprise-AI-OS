@@ -35,16 +35,32 @@ _UNI_OPS = (
     r"\u2248\u2243\u2245\u223c\u224b\uff5e\u301c\u2260"
 )
 _SIGNS = re.compile(
-    rf"\u00b1|\+\s*/?\s*-|-\s*/\s*\+|\u2213|[{_UNI_OPS}]"
+    rf"\u00b1|\+\s*-|\+\s*/\s*-|-\s*/\s*\+|\u2213|[{_UNI_OPS}]"
     r"|<\s*=|>\s*=|=\s*<|~\s*=|=\s*~|!\s*=|(?<![/\w])~(?!/)|\(\s*[<>]\s*\)"
 )
 # Angle-bracketed tags, emails or URLs that are markup/references rather than inequality signs.
 _ANGLE_REF = re.compile(r"</?[A-Za-z][A-Za-z0-9_.+-]*(?:[@:/][^<>]{0,80}|\s[^<>]{0,40})?>")
 # Context-sensitive ASCII operators (<, >, ~, =>) beside the amount, excluding arrows (->, <-).
-_FILLER = r"(?:the|a|an|total|net|amount|of|value|figure|sum|صافي|[إا]جمالي|مبلغ|قيم[ةه])\b"
-_OP_BEFORE = re.compile(
-    rf"(?:(?<!-)[<>]|~|=>)(?:[*_`\s(\[\"'«]+|\s+{_FILLER})*[*_`\s(\[\"'«]*$",
-    re.I,
+_WRAP_BEFORE = frozenset("*_`([\"'«")
+_FILLER_WORDS = frozenset(
+    {
+        "the",
+        "a",
+        "an",
+        "total",
+        "net",
+        "amount",
+        "of",
+        "value",
+        "figure",
+        "sum",
+        "صافي",
+        "إجمالي",
+        "اجمالي",
+        "مبلغ",
+        "قيمة",
+        "قيمه",
+    }
 )
 _OP_AFTER = re.compile(r"^[*_`\s)\"'»]*(?:(?<!-)>|<(?!-)|~|=>)|^\s*\(\s*(?:[<>~]|=>)\s*\)")
 # Currency separated from its figure by an inequality or approximation sign ("USD ≤ 1,000,000",
@@ -70,6 +86,34 @@ _JOINS = re.compile(
 )
 
 
+def _op_before(before: str) -> bool:
+    """Whether ``before`` ends with an ASCII inequality/approximation operator (<, >, ~, =>)
+    followed only by formatting punctuation or plain filler words, excluding arrows (->).
+
+    Scans strictly backward in a single linear pass so formatted text can never trigger regex
+    backtracking.
+    """
+
+    i = len(before)
+    while True:
+        while i > 0 and (before[i - 1].isspace() or before[i - 1] in _WRAP_BEFORE):
+            i -= 1
+        j = i
+        while j > 0 and before[j - 1].isalnum():
+            j -= 1
+        if j == i or before[j:i].lower() not in _FILLER_WORDS:
+            break
+        i = j
+    if i == 0:
+        return False
+    ch = before[i - 1]
+    if ch == "~":
+        return True
+    if ch in "<>":
+        return not (i >= 2 and before[i - 2] == "-")
+    return False
+
+
 def single(line: str) -> bool:
     """Whether ``line`` gives one amount, fully and exactly, as the target."""
 
@@ -84,7 +128,7 @@ def single(line: str) -> bool:
         return False
     before = _ANGLE_REF.sub("", text[:start])
     after = _ANGLE_REF.sub("", text[end:])
-    if _OP_BEFORE.search(before) or _OP_AFTER.search(after):
+    if _op_before(before) or _OP_AFTER.search(after):
         return False
     if _JOINED.match(text[end:]) or _JOINS.search(text[:start]):
         return False
