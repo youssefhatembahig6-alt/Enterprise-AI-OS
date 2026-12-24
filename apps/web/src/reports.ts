@@ -54,6 +54,9 @@ export interface Citation {
   page?: number | null;
   heading_path?: string[];
   quote?: string;
+  /** English of an Arabic `quote`: a machine translation, checked by fixed rules. The answer
+   *  was checked against it; `quote` stays the document's own words. */
+  translation?: string;
   // M5 code citations: repository, file, revision and exact lines.
   repository?: string;
   path?: string;

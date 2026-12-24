@@ -21,7 +21,7 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from app.chat.translation import _fold, _letters, named_periods
 from app.config import ModelMode
-from app.documents import numeric
+from app.documents import numeric, quantities
 from app.reporting.asked import Claim, Form, Section, check_claim
 from app.reporting.contracts import AbstentionCode, Period
 from app.reporting.model_client import (
@@ -254,7 +254,8 @@ def check_arabic(english: str, arabic: str) -> str | None:
         return "quarter_changed"
     if _NEGATION.search(english) and not _NEGATION_AR.search(_fold(arabic)):
         return "negation_lost"
-    return None
+    ours, theirs = quantities.read(english, arabic=False), quantities.read(arabic, arabic=True)
+    return "units_changed" if quantities.replaced(ours, theirs) else None
 
 
 def _parse(text: str, sentences: Sequence[str]) -> list[str]:
@@ -313,8 +314,8 @@ def to_arabic(
                 {
                     "role": "user",
                     "content": f"The previous translation was rejected ({exc.code}). "
-                    "Translate the same sentences again, keeping every number, month, "
-                    "quarter and negation.",
+                    "Translate the same sentences again, keeping every number and its unit, "
+                    "month, quarter and negation.",
                 },
             ]
     return None

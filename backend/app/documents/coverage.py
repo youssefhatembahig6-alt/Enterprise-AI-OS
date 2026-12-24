@@ -1,6 +1,6 @@
 """Which questions the documents workflow answers from whole records, and how (plan PR 7).
 
-Four kinds of question need every readable record, or one exact record, and not the five
+Five kinds of question need every readable record, or one exact record, and not the five
 best passages. ``recognised`` names the kind for the chat's routing, only when the rules
 understood the whole question. ``plan`` reads the records and returns the checked answer,
 a refusal, the documents to search instead, or None: then nothing changes for the question.
@@ -20,11 +20,14 @@ from app.documents import (
     checked,
     named_report,
     role_holders,
+    table_rows,
 )
 
 # The reasons the chat records for these questions. The rules decide them, not the model's
 # reading of the question.
-REASONS = frozenset({"named_source", "budget_variance", "role_holder", "access_request"})
+REASONS = frozenset(
+    {"named_source", "budget_variance", "role_holder", "access_request", "table_file"}
+)
 
 
 def recognised(question: str) -> str | None:
@@ -39,6 +42,8 @@ def recognised(question: str) -> str | None:
     steps = access_steps.asked(question)
     if steps is not None and steps.complete:
         return "access_request"
+    if table_rows.recognised(question):
+        return "table_file"
     return None
 
 
@@ -53,10 +58,17 @@ def is_whole(question: str) -> bool:
 
 
 def plan(
-    conn: Connection, user_id: UUID, elig: access.Eligibility, question: str, today: date
+    conn: Connection,
+    user_id: UUID,
+    elig: access.Eligibility,
+    question: str,
+    today: date,
+    original: str | None = None,
+    rows: bool = False,
 ) -> checked.Plan | None:
     """What the readable records answer. Only documents in ``elig`` are looked at, and
-    access to them is decided again before their text is read."""
+    access to them is decided again before their text is read. ``rows``: also look the
+    question up in the rows of table files, in ``original`` words when it was Arabic."""
 
     asked_both = named_report.split_register(question)
     of_report = asked_both[0] if asked_both else question
@@ -79,4 +91,7 @@ def plan(
     elif (steps := access_steps.asked(question)) is not None:
         scan = checked.read(conn, user_id, elig.document_ids, access_steps.PATTERNS)
         found = access_steps.plan(steps, scan, today)
+    if found is None and rows:
+        looked = table_rows.plan(conn, user_id, elig, question, original)
+        found, scan = looked if looked is not None else (None, scan)
     return checked.with_named(found, scan) if found is not None else None

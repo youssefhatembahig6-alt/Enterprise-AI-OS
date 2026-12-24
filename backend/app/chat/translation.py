@@ -21,7 +21,7 @@ import unicodedata
 from datetime import date
 
 from app.config import ModelMode
-from app.documents import numeric
+from app.documents import numeric, quantities
 from app.reporting.model_client import CancelToken, ModelClient, ModelError
 from app.reporting.prompts import MalformedOutput, _json_object
 from app.reporting.router import extract_periods
@@ -223,7 +223,8 @@ def check_translation(original: str, english: str) -> str | None:
     # "Q1 2026 ... with Q2": the second quarter has its year from the first.
     if periods and periods != named and named_periods(english) != named:
         return "period_changed"
-    return None
+    asked, said = quantities.read(original, arabic=True), quantities.read(english, arabic=False)
+    return "units_changed" if quantities.replaced(asked, said) else None
 
 
 _PHASE_HIRING = re.compile(
