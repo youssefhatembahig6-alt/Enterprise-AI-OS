@@ -110,6 +110,8 @@ class Statement:
     arabic: str | None = None  # None: translated and checked like a drafted sentence
     facts: tuple[str, ...] = ()  # names and terms that must stand in the quotes
     worked: tuple[Worked, ...] = ()
+    # Where the table rows it was made from are read again before publication.
+    rows: dict[str, Any] | None = field(default=None, hash=False)
 
 
 Said = tuple[str, str]  # the same words in English and Arabic
@@ -252,6 +254,7 @@ def passages(conn: Connection, plan: Plan) -> tuple[list[dict[str, Any]], list[d
             "cites": [number_of[s] for s in st.spans],
             "facts": list(st.facts),
             "worked": [{"op": w.op, "args": list(w.args), "result": w.result} for w in st.worked],
+            "rows": st.rows,
         }
         for st in plan.statements
     ]
@@ -334,6 +337,8 @@ def problem(sentence: dict[str, Any], quotes: list[str]) -> str | None:
     for fact in sentence["facts"]:
         if " ".join(fact.split()).casefold() not in plain:
             return "a name is not in the quote"
+    if sentence.get("rows"):
+        return None  # ``table_rows.problem`` makes the whole sentence again
     text = sentence["text"].replace("**", "")
     if not (sentence["worked"] or AMOUNT.search(text)):
         return None

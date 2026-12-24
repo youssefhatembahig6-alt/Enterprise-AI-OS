@@ -178,7 +178,7 @@ class LegalAnswerWorkflow(DocumentAnswerWorkflow):
                 if version is None or version.canonical_text is None:
                     continue
                 facts = lx.analyse(version.canonical_text, version.elements)
-                if not facts.is_contract:
+                if not facts.is_contract and not facts.labelled:
                     continue
                 contracts.append(
                     {
@@ -188,6 +188,13 @@ class LegalAnswerWorkflow(DocumentAnswerWorkflow):
                         "facts": facts,
                     }
                 )
+        if any(c["facts"].labelled for c in contracts):
+            # A question about all contracts keeps to those that call themselves one.
+            titles = {str(c["doc"].id): c["doc"].title for c in contracts}
+            named = set(named_contracts(state["question"], titles)[0])
+            contracts = [
+                c for c in contracts if not c["facts"].labelled or str(c["doc"].id) in named
+            ]
         stats = self._stats_for(state)
         stats["retrieval"] = {
             "policy_epoch": elig.policy_epoch,

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import date
 from uuid import UUID
 
-from app.documents import access, numeric, reconciliations, record_facts, store
+from app.documents import access, language, numeric, reconciliations, record_facts, store
 from app.documents.evidence import requested_source
 from app.documents.identifiers import kind_identifiers
 from app.documents.numeric import ID_RE as _ID_RE
@@ -226,12 +226,34 @@ def _is_arabic_candidate(candidate: Candidate) -> bool:
     return arabic_letters >= 4 and arabic_letters > latin_letters
 
 
+def _own_words(original: str, candidates: list[Candidate]) -> dict[int, float]:
+    """For each passage in Arabic, its share of the words of the question as typed in Arabic."""
+
+    asked = language.arabic_words(original)
+    if not asked:
+        return {}
+    has = {
+        i: {
+            n
+            for n, word in enumerate(asked)
+            if word & {form for said in language.arabic_words(c.text) for form in said}
+        }
+        for i, c in enumerate(candidates)
+        if language.is_arabic(c.text)
+    }
+    freq = Counter(n for found in has.values() for n in found)
+    weights = [math.log1p(len(candidates) / (1 + freq[n])) for n in range(len(asked))]
+    total = sum(weights) or 1
+    return {i: sum(weights[n] for n in sorted(found)) / total for i, found in has.items()}
+
+
 def rank(  # noqa: PLR0915 - single bounded scoring and deduplication pass
     question: str,
     candidates: list[Candidate],
     terms: Callable[[str], set[str]],
     bounds: tuple[date, date] | None = None,
     prefer_arabic: bool = False,
+    original: str | None = None,
 ) -> list[int]:
     """Keep dense similarity for paraphrases, favour rare shared terms and identifiers.
     Deduplicate repeated evidence before taking the prompt budget. Retain secondary
@@ -249,10 +271,22 @@ def rank(  # noqa: PLR0915 - single bounded scoring and deduplication pass
     exact_sets: list[set[str]] = []
     requested_ok: list[bool] = []
     field_lookup = record_facts.needs_field(question)
-    for c, match in zip(candidates, matches, strict=True):
+    shares = [sum(weights[t] for t in sorted(match)) / total for match in matches]
+    if original:
+        for i, share in _own_words(original, candidates).items():
+            shares[i] = max(shares[i], share)
+    elif not prefer_arabic:
+        # Typed in English: the words of an Arabic passage cannot be compared with it.
+        # It counts like the average of the others, unless its English edition is one of them.
+        arabic = {i for i, c in enumerate(candidates) if language.is_arabic(c.text)}
+        editions = {_edition_info(c.title) for c in candidates}
+        compared = [s for i, s in enumerate(shares) if i not in arabic]
+        for i in arabic if compared else ():
+            if (_edition_info(candidates[i].title)[0] or "", "en") not in editions:
+                shares[i] = max(shares[i], sum(compared) / len(compared))
+    for c, match, share in zip(candidates, matches, shares, strict=True):
         surface = c.title + " " + c.text
-        lexical = sum(weights[t] for t in sorted(match)) / total
-        lexical_bonus = 0.22 * lexical
+        lexical_bonus = 0.22 * share
         exact = ids & set(_ID_RE.findall(surface.lower()))
         exact_sets.append(exact)
         nonlexical = 0.24 if exact else 0.0
@@ -389,6 +423,7 @@ def select(
     limit: int,
     fused: list[Hit],
     prefer_arabic: bool = False,
+    original: str | None = None,
 ) -> list[Hit]:
     allowed = set(eligible.point_ids)
     prior = {h.point_id: 0.8 / (10 + i) for i, h in enumerate(fused)}
@@ -414,5 +449,7 @@ def select(
         valid.append(hit)
     return [
         valid[i]
-        for i in rank(question, candidates, terms, bounds, prefer_arabic=prefer_arabic)[:limit]
+        for i in rank(
+            question, candidates, terms, bounds, prefer_arabic=prefer_arabic, original=original
+        )[:limit]
     ]

@@ -54,6 +54,16 @@ class Hit:
     payload: dict[str, Any]
 
 
+def nearest(hits: list[Hit], limit: int) -> list[Hit]:
+    """Each point once with its best score, the best first."""
+
+    best: dict[str, Hit] = {}
+    for hit in hits:
+        if hit.point_id not in best or hit.score > best[hit.point_id].score:
+            best[hit.point_id] = hit
+    return sorted(best.values(), key=lambda h: (-h.score, h.point_id))[:limit]
+
+
 class QdrantClient:
     def __init__(
         self,
@@ -63,7 +73,14 @@ class QdrantClient:
         on_request: Callable[[str, str, dict[str, Any] | None], None] | None = None,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
-        self._http = httpx.Client(base_url=url.rstrip("/"), timeout=timeout, transport=transport)
+        # Qdrant closes a connection that was idle for about 4.5 seconds, httpx reuses one for
+        # 5: a search in between failed the whole question ("RemoteProtocolError").
+        limits = httpx.Limits(
+            max_connections=100, max_keepalive_connections=20, keepalive_expiry=2.0
+        )
+        self._http = httpx.Client(
+            base_url=url.rstrip("/"), timeout=timeout, transport=transport, limits=limits
+        )
         self.on_request = on_request
 
     def close(self) -> None:
@@ -163,14 +180,33 @@ class QdrantClient:
     def query_dense(
         self, name: str, dense: list[float], flt: dict[str, Any], limit: int
     ) -> list[Hit]:
-        body = {
+        return self._search(name, self._dense_body(dense, flt, limit))
+
+    @staticmethod
+    def _dense_body(dense: list[float], flt: dict[str, Any], limit: int) -> dict[str, Any]:
+        return {
             "query": dense,
             "using": DENSE,
             "filter": flt,
             "limit": limit,
             "with_payload": True,
         }
-        return self._search(name, body)
+
+    def query_nearest(
+        self, name: str, vectors: list[list[float]], flt: dict[str, Any], limit: int
+    ) -> list[Hit]:
+        """The points nearest to any of the vectors (one question in two languages), each
+        with its best score, in one request. Every search of it carries the filter."""
+
+        if len(vectors) == 1:
+            return self.query_dense(name, vectors[0], flt, limit)
+        body = {"searches": [self._dense_body(v, flt, limit) for v in vectors]}
+        try:
+            found = self._call("POST", f"/collections/{name}/points/query/batch", body)
+        except CollectionMissing:
+            logger.warning("qdrant_collection_missing", extra={"collection": name})
+            return []
+        return nearest([h for result in found or [] for h in self._hits(result)], limit)
 
     def _search(self, name: str, body: dict[str, Any]) -> list[Hit]:
         """A search against a missing collection finds nothing (and is logged): the

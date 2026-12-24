@@ -285,9 +285,11 @@ def _choose(
     enabled: frozenset[str] | None,
     planner: bool = False,
     sales_allowed: Callable[[], bool] | None = None,
+    in_files: bool = False,
 ) -> tuple[ChatRoute, str, str]:
     """(handler, the question it gets, the reply when the handler is ``clarify``).
     A reader without dataset access can still ask about a profile or a targets record.
+    ``in_files``: a file the employee may open answers what the rules could not place.
     Ordinary report requests always use the report handler and its authorization checks."""
 
     if read.english is None:
@@ -299,15 +301,11 @@ def _choose(
         route = ChatRoute("clarify", "model_unclear_follow_up")
         message = clarifying_question(enabled)
         return route, typed, f"{CLARIFY}\n{message}" if arabic else message
-    if (
-        reading
-        and reading.follow_up
-        and reading.question
-        and not is_order_identity_question(english)
-        and (reading.about != "sales" or is_order_identity_question(reading.question))
-    ):
-        english = reading.question
+    english = _standalone(read) or english
     route = route_chat(english, enabled, reading)
+    documents = enabled is None or RUN_KIND_PACK["documents"] in enabled
+    if in_files and route.reason in _UNPLACED and documents:
+        route = ChatRoute("documents", "matching_file")
     if route.reason in ("order_record_unavailable", "mixed_order_request"):
         if route.reason == "mixed_order_request":
             message = (
@@ -328,7 +326,7 @@ def _choose(
         route.route == "report"
         and _SALES_RECORD.search(english)
         and sales_allowed is not None
-        and (enabled is None or RUN_KIND_PACK["documents"] in enabled)
+        and documents
         and not sales_allowed()
     ):
         route = ChatRoute("documents", f"{route.reason}_no_dataset")
@@ -340,6 +338,50 @@ def _choose(
         return route, typed, with_arabic(code, message) if arabic else message
     message = clarifying_question(enabled)
     return route, asked, f"{CLARIFY}\n{message}" if arabic else message
+
+
+def _standalone(read: _Read) -> str | None:
+    """The question in full, also when it follows an earlier one."""
+
+    reading, english = read.reading, read.english
+    if (
+        english is not None
+        and reading
+        and reading.follow_up
+        and reading.question
+        and not is_order_identity_question(english)
+        and (reading.about != "sales" or is_order_identity_question(reading.question))
+    ):
+        return reading.question
+    return english
+
+
+# Routes chosen without a company word in the question: by the model, or because nothing else
+# was left. ``route_chat`` answers greetings, definitions and writing requests before them.
+_UNPLACED = frozenset({"no_company_terms", "model_general", "model_unclear", "model_report"})
+
+
+def _in_files(
+    service: ReportService, ctx: AccessContext, typed: str, read: _Read, cancel: CancelToken
+) -> bool:
+    """Whether a file the employee may open answers a question that has no company word.
+    Asked before the request's transaction: it may wait for one embedding."""
+
+    if service.files is None or cancel.gave_up or (asked := _standalone(read)) is None:
+        return False
+    if read.reading and read.reading.follow_up and read.reading.about == "unclear":
+        return False
+    reason = route_chat(asked, None, read.reading).reason
+    if reason not in _UNPLACED:
+        return False
+    return service.files.matches(
+        ctx,
+        asked,
+        typed if needs_translation(typed) and asked == read.english and not read.rest else None,
+        # The model read a question about sales: only a table row may say otherwise.
+        rows_only=reason == "model_report",
+        cancel=cancel,
+    )
 
 
 def _asked(
@@ -551,7 +593,7 @@ def _chat(  # noqa: PLR0915 - one request: route, consultant or document scope
         except ConversationNotFound as exc:
             raise _not_found() from exc
     arabic = needs_translation(question)
-    read = _Read(question)
+    read, in_files = _Read(question), False
     # Before the transaction below, which must not stay open during a model call.
     view = ViewLimit.of(body.dashboard) if body.dashboard is not None else None
     if view is not None:
@@ -559,6 +601,8 @@ def _chat(  # noqa: PLR0915 - one request: route, consultant or document scope
             read = _read_documents(model, question, cancel)
     elif body.mode == "auto" and body.sources == "company" and not service.has_run(ctx, key):
         read = _read(model, question, arabic, earlier, quote, cancel)
+        cancel.raise_if_cancelled()
+        in_files = not read.busy and _in_files(service, ctx, question, read, cancel)
     elif (
         (body.sources == "drive" or body.mode in ("documents", "consultant"))
         and arabic
@@ -627,6 +671,7 @@ def _chat(  # noqa: PLR0915 - one request: route, consultant or document scope
                         enabled,
                         service.planner,
                         lambda: _sales_allowed(conn, ctx),
+                        in_files,
                     )
                     unread = cancel.gave_up and read.reading is None
                     unplaced = route.reason == "no_company_terms" or (
@@ -652,6 +697,10 @@ def _chat(  # noqa: PLR0915 - one request: route, consultant or document scope
                     shown if asked != question else None,
                     "drive" if body.sources == "drive" else "company",
                     view.record() if view is not None else None,
+                    # Documents are also searched with the employee's own Arabic words.
+                    question
+                    if arabic and kind == "documents" and asked == read.english and not read.rest
+                    else None,
                 )
                 if created and cancel.busy_rejected:
                     # The run has only what is left of this question's waiting budget, and
