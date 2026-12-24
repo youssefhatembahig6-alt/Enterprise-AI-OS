@@ -29,8 +29,31 @@ _LIMIT = cue(
     "لا يقل", "لا تقل", "لا يزيد", "لا تزيد", "لا يتجاوز", "لا تتجاوز", "زائد او ناقص",
     "ناقص", "تقريبا او",
 )  # fmt: skip
-# The symbols are not words, so no word boundary stands before them.
-_SIGNS = re.compile(r"±|\+\s*/?\s*-|-\s*/\s*\+|\u2213")
+# Unambiguous tolerance, inequality and approximation symbols (never ordinary prose punctuation).
+_UNI_OPS = (
+    r"\u2264\u2265\u2266\u2267\u2a7d\u2a7e\u226a\u226b"
+    r"\u2248\u2243\u2245\u223c\u224b\uff5e\u301c\u2260"
+)
+_SIGNS = re.compile(
+    rf"\u00b1|\+\s*/?\s*-|-\s*/\s*\+|\u2213|[{_UNI_OPS}]"
+    r"|<\s*=|>\s*=|=\s*<|~\s*=|=\s*~|!\s*=|(?<![/\w])~(?!/)|\(\s*[<>]\s*\)"
+)
+# Angle-bracketed tags, emails or URLs that are markup/references rather than inequality signs.
+_ANGLE_REF = re.compile(r"</?[A-Za-z][A-Za-z0-9_.+-]*(?:[@:/][^<>]{0,80}|\s[^<>]{0,40})?>")
+# Context-sensitive ASCII operators (<, >, ~, =>) beside the amount, excluding arrows (->, <-).
+_FILLER = r"(?:the|a|an|total|net|amount|of|value|figure|sum|صافي|[إا]جمالي|مبلغ|قيم[ةه])\b"
+_OP_BEFORE = re.compile(
+    rf"(?:(?<!-)[<>]|~|=>)(?:[*_`\s(\[\"'«]+|\s+{_FILLER})*[*_`\s(\[\"'«]*$",
+    re.I,
+)
+_OP_AFTER = re.compile(r"^[*_`\s)\"'»]*(?:(?<!-)>|<(?!-)|~|=>)|^\s*\(\s*(?:[<>~]|=>)\s*\)")
+# Currency separated from its figure by an inequality or approximation sign ("USD ≤ 1,000,000",
+# "$~1,000,000"): never a single target, but recognized so the brief states why it was not compared.
+_GAP_OP = re.compile(
+    r"(?P<c>(?:USD|EUR|GBP|EGP|SAR|AED|KWD|QAR)\b|[$€£])\s*"
+    rf"(?:[<>!~]\s*=|=\s*[<>~]|(?<!-)[<>]|[{_UNI_OPS}~])\s*(?=\d)",
+    re.I,
+)
 # "over USD 1,000,000", "USD 1,000,000 or more": said only right beside the amount, as the
 # words are also those of "over the quarter" and "under review".
 _BEFORE = re.compile(r"\b(?:over|under|above|below|beyond|from|exceeding)\s*$", re.I)
@@ -59,10 +82,24 @@ def single(line: str) -> bool:
     start, end = found[0].span()
     if _BEFORE.search(text[:start]) or _AFTER.search(text[end : end + 3]):
         return False
+    before = _ANGLE_REF.sub("", text[:start])
+    after = _ANGLE_REF.sub("", text[end:])
+    if _OP_BEFORE.search(before) or _OP_AFTER.search(after):
+        return False
     if _JOINED.match(text[end:]) or _JOINS.search(text[:start]):
         return False
     rest = plain(f"{text[:start]} {text[end:]}")
     return not dates.digits_left(rest)
 
 
-__all__ = ["single"]
+def strip_currency_ops(text: str) -> str:
+    """Remove an inequality or approximation operator placed between a currency and its figure.
+
+    Used only after ``single`` has already rejected the line, so the line can still be identified
+    as a non-comparable target for its period rather than silently ignored.
+    """
+
+    return _GAP_OP.sub(r"\g<c> ", text)
+
+
+__all__ = ["single", "strip_currency_ops"]

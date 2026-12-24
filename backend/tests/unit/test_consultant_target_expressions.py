@@ -119,6 +119,112 @@ RANGES = [
     line("\u00a31 to 2 million"),
 ]
 
+# Symbolic inequalities and approximations (Unicode and ASCII, with spacing and position variants)
+SYMBOLS = [
+    # the cases found by the review
+    line("\u2264 USD 1,000,000"),
+    line("\u2265 USD 1,000,000"),
+    line("< USD 1,000,000"),
+    line("> USD 1,000,000"),
+    line("\u2248 USD 1,000,000"),
+    line("~ USD 1,000,000"),
+    # ASCII multi-character and spacing variations
+    line("<= USD 1,000,000"),
+    line(">= USD 1,000,000"),
+    line("<=USD 1,000,000"),
+    line(">=USD 1,000,000"),
+    line("< = USD 1,000,000"),
+    line("> = USD 1,000,000"),
+    line("=< USD 1,000,000"),
+    line("=> USD 1,000,000"),
+    line("~= USD 1,000,000"),
+    line("=~ USD 1,000,000"),
+    line("!= USD 1,000,000"),
+    line("\u2260 USD 1,000,000"),
+    # tight spacing, currency symbols, suffix currencies, scales
+    line("\u2264USD 1,000,000"),
+    line("\u2265USD 1,000,000"),
+    line("<USD 1,000,000"),
+    line(">USD 1,000,000"),
+    line("\u2248USD 1,000,000"),
+    line("~USD 1,000,000"),
+    line("\u2264$1,000,000"),
+    line("\u2265$1m"),
+    line("<$1,000,000"),
+    line(">$1 million"),
+    line("\u2248$1,000,000"),
+    line("~$1,000,000"),
+    line("<=$1m"),
+    line(">=$1,000,000"),
+    line("\u2264 1,000,000 USD"),
+    line("\u22651,000,000 USD"),
+    line("<= 1,000,000 USD"),
+    line(">=1,000,000 USD"),
+    line("< 1,000,000 USD"),
+    line(">1,000,000 USD"),
+    line("\u2248 1,000,000 USD"),
+    line("~1,000,000 USD"),
+    line("~1 million USD"),
+    # other Unicode inequality and approximation glyphs
+    line("\u2266 USD 1,000,000"),
+    line("\u2267 USD 1,000,000"),
+    line("\u2a7d USD 1,000,000"),
+    line("\u2a7e USD 1,000,000"),
+    line("\u226a USD 1,000,000"),
+    line("\u226b USD 1,000,000"),
+    line("\u2243 USD 1,000,000"),
+    line("\u2245 USD 1,000,000"),
+    line("\u223c USD 1,000,000"),
+    line("\uff5e USD 1,000,000"),
+    line("\u301c USD 1,000,000"),
+    # operator between currency and figure
+    line("USD \u2264 1,000,000"),
+    line("USD \u2265 1,000,000"),
+    line("USD <= 1,000,000"),
+    line("USD >= 1,000,000"),
+    line("USD < 1,000,000"),
+    line("USD > 1,000,000"),
+    line("USD \u2248 1,000,000"),
+    line("USD ~ 1,000,000"),
+    line("$~1,000,000"),
+    line("$\u22651,000,000"),
+    # parenthesised, suffix, reversed and label forms
+    line("(\u2265 USD 1,000,000)"),
+    line("\u2265 (USD 1,000,000)"),
+    line("(~USD 1,000,000)"),
+    line("~ (USD 1,000,000)"),
+    line("USD 1,000,000~"),
+    line("USD 1,000,000 (~)"),
+    line("USD 1,000,000 (\u2248)"),
+    "Net sales target for Q1 2025 \u2265 USD 1,000,000.",
+    "Net sales target for Q1 2025 >= USD 1,000,000.",
+    "Net sales target for Q1 2025: ~USD 1,000,000.",
+    "USD 1,000,000 \u2264 net sales target for Q1 2025.",
+    "USD 1,000,000 <= net sales target for Q1 2025.",
+    "USD 1,000,000 < net sales target for Q1 2025.",
+    "USD 1,000,000 > net sales target for Q1 2025.",
+    "> USD 1,000,000 is the net sales target for Q1 2025.",
+    # Arabic with symbols
+    ARABIC + "\u2264 USD 1,000,000.",
+    ARABIC + "\u2265 USD 1,000,000.",
+    ARABIC + "<= USD 1,000,000.",
+    ARABIC + ">= USD 1,000,000.",
+    ARABIC + "< USD 1,000,000.",
+    ARABIC + "> USD 1,000,000.",
+    ARABIC + "\u2248 USD 1,000,000.",
+    ARABIC + "~ USD 1,000,000.",
+    ARABIC + "USD 1,000,000 \u2265.",
+    ARABIC + "USD \u2248 1,000,000.",
+    ARABIC + "\u2264 USD ١٬٠٠٠٬٠٠٠.",
+    ARABIC + "\u2248 USD ١٬٠٠٠٬٠٠٠.",
+    line("> total USD 1,000,000"),
+    line("< an amount of USD 1,000,000"),
+    line("\u2264 EUR 1,000,000"),
+    line("\u2265 \u20ac1m"),
+    line("< \u00a31,000,000"),
+    line("\u2248 SAR 5,000,000"),
+]
+
 ARABIC_RANGES = [
     ARABIC + "من 1,000,000 إلى 2,000,000 دولار.",
     ARABIC + "من 1 إلى 2 مليون دولار.",
@@ -149,7 +255,7 @@ ARABIC_RANGES = [
 ]
 
 
-@pytest.mark.parametrize("text", RANGES + ARABIC_RANGES)
+@pytest.mark.parametrize("text", RANGES + SYMBOLS + ARABIC_RANGES)
 def test_a_line_that_is_not_one_amount_is_not_compared(text: str) -> None:
     draft, read = read_beside(passages(text))
     assert "target" in read.gaps, text
@@ -161,7 +267,7 @@ def test_a_line_that_is_not_one_amount_is_not_compared(text: str) -> None:
 WITH_CODE = [a for a in ARABIC_RANGES if "USD" in a]
 
 
-@pytest.mark.parametrize("text", RANGES[:12] + WITH_CODE)
+@pytest.mark.parametrize("text", RANGES[:12] + SYMBOLS + WITH_CODE)
 def test_the_reason_is_given_and_nothing_of_the_target_is_calculated(text: str) -> None:
     _, read = read_beside(passages(text))
     assert read.target is not None, text
@@ -184,6 +290,30 @@ def test_the_target_is_open_when_a_range_stands_beside_a_clear_amount() -> None:
 
     items = passages(GOOD + "\n" + line("USD 1\u20132 million"))
     assert not compared(items)
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        line("\u2265 USD 1,000,000"),
+        line("USD \u2265 1,000,000"),
+        line("\u2248 USD 1,000,000"),
+        line("<= USD 1,000,000"),
+    ],
+)
+def test_the_target_is_open_when_a_symbolic_limit_stands_beside_a_clear_amount(other: str) -> None:
+    assert not compared(passages(GOOD + "\n" + other))
+
+
+def test_unrelated_tilde_in_path_does_not_reject_single_amount() -> None:
+    from app.consultant import target_amounts
+
+    assert target_amounts.single(
+        "The net sales target for Q1 2025 is USD 1,000,000 (https://example.com/~sales)."
+    )
+    assert target_amounts.single(
+        "The net sales target for Q1 2025 is USD 1,000,000 (see ~/targets)."
+    )
 
 
 # -- one amount -------------------------------------------------------------------------------
@@ -210,6 +340,21 @@ EXACT = [
     "Net sales target, January to March 2025: USD 1,000,000.",
     "The net sales target for Jan\u2013Mar 2025 is USD 1,000,000.",
     "The 2025 Q1 net sales target is USD 1,000,000.",
+    # ordinary exact targets with unrelated punctuation
+    "The net sales target for Q1 2025 = USD 1,000,000.",
+    "The net sales target for Q1 2025 is = USD 1,000,000.",
+    'The net sales target for Q1 2025 is "USD 1,000,000".',
+    "The net sales target for Q1 2025 is \u00abUSD 1,000,000\u00bb.",
+    "The net sales target for Q1 2025 is (USD 1,000,000).",
+    "The net sales target for Q1 2025 is **USD 1,000,000**.",
+    "> The net sales target for Q1 2025 is USD 1,000,000.",
+    "- The net sales target for Q1 2025 is USD 1,000,000.",
+    "The net sales target for Q1 2025 is USD 1,000,000!",
+    "Net sales target for Q1 2025 -> USD 1,000,000.",
+    "Net sales target for Q1 2025 --> USD 1,000,000.",
+    "Sales > The net sales target for Q1 2025 is USD 1,000,000.",
+    "The net sales target for Q1 2025 is <b>USD 1,000,000</b>.",
+    "The net sales target for Q1 2025 is USD 1,000,000 (<approved>).",
     ARABIC + "USD 1,000,000.",
 ]
 

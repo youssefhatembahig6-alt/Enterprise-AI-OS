@@ -88,12 +88,16 @@ def _stated(
         if not (_TARGET.search(text) and _SALES.search(text)) or _NOT_SETTLED.search(text):
             continue
         one = target_amounts.single(line)
-        amounts = [parse_money(m) for m in MONEY.finditer(one_form(line))]
+        norm = one_form(line)
+        amounts = [parse_money(m) for m in MONEY.finditer(norm)]
+        if not amounts and not one:
+            norm = target_amounts.strip_currency_ops(norm)
+            amounts = [parse_money(m) for m in MONEY.finditer(norm)]
         if not amounts or not amounts[0][1]:
             continue
         if one and len(list(MONEY.finditer(line))) != 1:
             continue  # only a line that was already read as one amount is read as one
-        said = MONEY.sub(" ", one_form(line))
+        said = MONEY.sub(" ", norm)
         read = dates.resolve(without_rates(said if one else _ends.sub(" ", said)), first, last)
         if read is None or read.latest or read.relative:
             continue

@@ -251,6 +251,18 @@ FOR = "The net sales target for H1 2026 is "
         "up to USD 300,000",
         "no more than USD 300,000",
         "USD 300,000 or more",
+        "\u2264 USD 300,000",
+        "\u2265 USD 300,000",
+        "< USD 300,000",
+        "> USD 300,000",
+        "\u2248 USD 300,000",
+        "~ USD 300,000",
+        "<= USD 300,000",
+        ">= USD 300,000",
+        "<=USD 300,000",
+        "~USD 300,000",
+        "USD \u2265 300,000",
+        "USD \u2248 300,000",
     ],
 )
 def test_a_target_that_is_not_one_amount_is_not_compared(env: Env, amount: str) -> None:
@@ -286,6 +298,10 @@ def test_one_clear_amount_beside_a_range_is_not_a_target(env: Env) -> None:
         f"{LINE} The sales team has 12 people in 3 offices.",
         f"{LINE}\nLast year's net sales were USD 250,000.",
         f"{LINE}\nThe board met on 4 January 2026 and on 2 February 2026.",
+        f"> {LINE}",
+        "The net sales target for H1 2026 = USD 300,000.",
+        "Net sales target for H1 2026 -> USD 300,000.",
+        f"Sales > {LINE}",
     ],
 )
 def test_one_amount_is_still_compared(env: Env, text: str) -> None:
